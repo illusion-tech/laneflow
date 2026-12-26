@@ -7,7 +7,7 @@ revised_date = "2026-12-26"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903"]
 related = ["adr-0021", "design-adapter-api", "design-parking-system", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
@@ -236,8 +236,11 @@ Bevy 适配器只把当前停车约束、前车和后车映射成可重试。这
 | `UnsafeFollower`                    | 使已有后车不安全，见 3.3 节    | 可稍后重试                               |
 | `BranchOriginMissing`               | 路线缺少驶入分支所经的边       | 须向前补足路线                           |
 | `OccupancyAllocFailed`              | 占用索引分配失败               | 世界状态未改变                           |
-| `InvalidDepartureState`             | 出发声明自身不合法             | 须修正声明                               |
-| `InitialSpeedExceedsDepartureBound` | 初速超过这份出发声明的速度上界 | 须降低初速或更换输入                     |
+| `InvalidDepartureState`             | 出发声明自身不合法                       | 须修正声明                                 |
+| `InitialSpeedExceedsDepartureBound` | 初速超过这份出发声明的速度上界           | 须降低初速或更换输入                       |
+| `ConflictDownstreamClearance`       | 剩余未通过冲突门的空下游净空不足以整车清空 | 同一输入再试仍失败，须更换路线或更短车型 |
+
+`ConflictDownstreamClearance` 携带 `ConflictDownstreamClearanceError`（含门跳下标与序数 `gate_hop` / `gate`、最紧硬边界来源 `DownstreamClearanceLimit` 与长度差 `deficit_mm`），覆盖生成、替换、离场、停车路线重绑、快照恢复与修订切换（#1903）。
 
 未知 profile、非法进度、超限速仍是输入错误。重叠在 `spawn_vehicle` 上仍是 `Overlap`，在替换上仍是可重试的 `Blocked`。没有出发声明时不做第 4 节的检查。开放入口错误见第 6 节，同样不是可重试结果。
 

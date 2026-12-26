@@ -1476,6 +1476,39 @@ fn restore_conflict_aggregate(
         .map_err(|_| SnapshotRestoreError::InvalidConflictHistory)?;
     }
     world.normalize_conflict_eligibility();
+    for (&snapshot_vehicle_id, &handle) in vehicle_map {
+        let Some(state) = world.vehicle_state(handle) else {
+            return Err(SnapshotRestoreError::InvalidConflictAuthority {
+                snapshot_vehicle_id,
+            });
+        };
+        if state.status != VehicleStatus::Active {
+            continue;
+        }
+        let cursor = usize::try_from(state.route_edge_index).map_err(|_| {
+            SnapshotRestoreError::InvalidConflictAuthority {
+                snapshot_vehicle_id,
+            }
+        })?;
+        let authorized_hop = world
+            .conflict_reservation(handle)
+            .map(|reservation| reservation.admission_gate_hop());
+        world
+            .check_active_conflict_capability_with_options(
+                state.route,
+                cursor,
+                state.progress_mm,
+                state.carry_um,
+                state.length_mm,
+                crate::kernel::tables::ConflictCapabilityOptions {
+                    authorized_hop,
+                    defer_authority_required: false,
+                },
+            )
+            .map_err(|_| SnapshotRestoreError::InvalidConflictAuthority {
+                snapshot_vehicle_id,
+            })?;
+    }
     if !world.conflict_state_valid() {
         return Err(SnapshotRestoreError::InvalidConflictHistory);
     }

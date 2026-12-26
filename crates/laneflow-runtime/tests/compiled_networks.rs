@@ -15,6 +15,8 @@ mod route_handoff;
 #[path = "support/static_route_steps.rs"]
 mod static_route_steps;
 
+#[path = "support/downstream_clearance_admission.rs"]
+mod downstream_clearance_admission;
 #[path = "support/platoon_admission.rs"]
 mod platoon_admission;
 #[path = "support/three_car_platoon.rs"]
@@ -1007,6 +1009,8 @@ struct ConflictPolicyFixture {
     short_vehicle: bool,
     /// 停车入口改到内部边 3 m 处，声明会越过它。
     early_parking_on_internal: bool,
+    /// 停车入口与出口改到东向入口边，位于冲突门上游。
+    entry_parking: bool,
     /// 排队区放在冲突后面的短出口上。这一拍够不着。
     late_waiting: bool,
     /// 北向冲突声明越过后面的排队入口。东向声明仍停在内部边里。
@@ -1057,6 +1061,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
         equal_priority,
         short_vehicle,
         early_parking_on_internal,
+        entry_parking,
         late_waiting,
         late_claim_crosses,
         close_internal_m,
@@ -1192,7 +1197,13 @@ fn conflict_road_editing_module_with_shape_and_speed(
             lfre::CanonicalFrameInput::try_new("frame-main").expect("canonical frame"),
         ))
         .expect("add canonical frame");
-    let exit_span = if late_waiting { 5.0 } else { 13.0 };
+    let exit_span = if late_waiting {
+        5.0
+    } else if conflict_after_release && include_long_vehicle {
+        17.0
+    } else {
+        13.0
+    };
     for (edge, start, end) in [
         ("east-entry", (-13.0, 0.0), (0.0, 0.0)),
         ("west-exit", (span, 0.0), (span + exit_span, 0.0)),
@@ -1662,13 +1673,17 @@ fn conflict_road_editing_module_with_shape_and_speed(
                 lfre::ParkingSpaceInput::try_new(
                     "space",
                     lfre::ParkingLaneAnchor::try_new(
-                        lfre::LaneEdgeReference::local(if early_parking_on_internal {
+                        lfre::LaneEdgeReference::local(if entry_parking {
+                            "east-entry"
+                        } else if early_parking_on_internal {
                             "east-internal"
                         } else {
                             "west-exit"
                         })
                         .expect("parking entry edge"),
-                        if early_parking_on_internal {
+                        if entry_parking {
+                            2.0
+                        } else if early_parking_on_internal {
                             3.0
                         } else {
                             f64::from(exit_parking_mm.unwrap_or(12_000)) / 1_000.
@@ -1676,8 +1691,19 @@ fn conflict_road_editing_module_with_shape_and_speed(
                     )
                     .expect("parking entry"),
                     lfre::ParkingLaneAnchor::try_new(
-                        lfre::LaneEdgeReference::local("east-internal").expect("parking exit edge"),
-                        if early_parking_on_internal { 8.0 } else { 10.5 },
+                        lfre::LaneEdgeReference::local(if entry_parking {
+                            "east-entry"
+                        } else {
+                            "east-internal"
+                        })
+                        .expect("parking exit edge"),
+                        if entry_parking {
+                            4.0
+                        } else if early_parking_on_internal {
+                            8.0
+                        } else {
+                            10.5
+                        },
                     )
                     .expect("parking exit"),
                     lfre::ParkingSpaceGeometry::try_new(1.5, 0.0, 5.0, 2.5)
@@ -4965,7 +4991,102 @@ fn a_full_waiting_zone_beyond_this_tick_still_lets_the_conflict_acquire() {
 #[cfg(feature = "placement-fixtures")]
 #[test]
 fn a_claim_past_the_waiting_entrance_does_not_keep_the_zone() {
-    let revision = late_waiting_revision(true);
+    let invalid_revision = late_waiting_revision(true);
+    let mut invalid = install_fixture(
+        Arc::clone(&invalid_revision),
+        WorldConfig::try_new(WorldConfigInput {
+            vehicle_capacity: 4,
+            route_capacity: 4,
+            route_edge_occurrence_capacity: 64,
+            route_conflict_occurrence_capacity: 8,
+            fixed_delta_time_ms: 100,
+        })
+        .expect("有效的交通配置"),
+    )
+    .expect("invalid world");
+    let invalid_routes = yield_routes(&mut invalid, invalid_revision.as_ref());
+    let north_length = approach_length(&invalid, invalid_routes[1]);
+    let first_gate = invalid
+        .route_gate(invalid_routes[1], 0)
+        .expect("first gate")
+        .gate();
+    let next_gate = invalid
+        .route_gate(invalid_routes[1], 1)
+        .expect("next gate")
+        .gate();
+    let expected = SpawnError::ConflictDownstreamClearance(
+        laneflow_runtime::ConflictDownstreamClearanceError {
+            gate_hop: 0,
+            gate: first_gate,
+            limit: laneflow_runtime::DownstreamClearanceLimit::NextGate {
+                hop: 1,
+                gate: next_gate,
+            },
+            deficit_mm: 2_500,
+        },
+    );
+    let cursor_before = invalid.command_cursor();
+    let seq_before = invalid.observation_state_sequence();
+    assert_eq!(
+        invalid.spawn_vehicle(
+            VehicleSpawnInput::new(
+                VehicleProfileOrdinal::from_raw(0),
+                invalid_routes[1],
+                0,
+                north_length - 400,
+                10_000,
+            )
+            .with_open_entrance()
+        ),
+        Err(expected),
+        "insufficient empty downstream clearance must be rejected at spawn"
+    );
+    assert_eq!(
+        invalid.spawn_vehicle(
+            VehicleSpawnInput::new(
+                VehicleProfileOrdinal::from_raw(0),
+                invalid_routes[1],
+                0,
+                north_length,
+                0,
+            )
+            .with_open_entrance()
+        ),
+        Err(expected),
+        "stationary vehicle with insufficient empty downstream clearance must be rejected at spawn"
+    );
+    assert_eq!(
+        invalid.place_existing_active_vehicle(
+            VehicleSpawnInput::new(
+                VehicleProfileOrdinal::from_raw(0),
+                invalid_routes[1],
+                0,
+                north_length - 400,
+                10_000,
+            )
+            .with_open_entrance()
+        ),
+        Err(expected),
+        "placement fixture also enforces empty downstream clearance"
+    );
+    assert!(invalid.live_vehicles().is_empty());
+    assert_eq!(invalid.command_cursor(), cursor_before);
+    assert_eq!(invalid.observation_state_sequence(), seq_before);
+
+    // 合法路线上因下游被临时阻塞而无法获准的竞争者，不占住冲突区；阻塞解除后可继续完成。
+    let revision =
+        compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
+            2,
+            false,
+            true,
+            false,
+            13.0,
+            ConflictPolicyFixture {
+                next_gate: true,
+                clearance: Some((1, 7.0)),
+                ..ConflictPolicyFixture::default()
+            },
+        ));
     let mut world = install_fixture(
         Arc::clone(&revision),
         WorldConfig::try_new(WorldConfigInput {
@@ -4981,20 +5102,13 @@ fn a_claim_past_the_waiting_entrance_does_not_keep_the_zone() {
     let held = world.revision();
     let routes = yield_routes(&mut world, held.as_ref());
     let north_length = approach_length(&world, routes[1]);
-    assert_eq!(
-        world.spawn_vehicle(
-            VehicleSpawnInput::new(
-                VehicleProfileOrdinal::from_raw(0),
-                routes[1],
-                0,
-                north_length - 400,
-                10_000,
-            )
-            .with_open_entrance()
-        ),
-        Err(SpawnError::StopConstraintUnsatisfiable),
-        "a claim the next tick will not grant is not admitted clear"
-    );
+    // 静止前车停在内部边 12.5 m（车尾 8.0 m > 7.0 m 已清空首门），占满 7.0 m 下游使后车本拍无法获准。
+    let blocker = world
+        .spawn_vehicle(
+            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), routes[1], 1, 12_500, 0)
+                .with_open_entrance(),
+        )
+        .expect("downstream blocker");
     let north = world
         .place_existing_active_vehicle(
             VehicleSpawnInput::new(
@@ -5048,6 +5162,22 @@ fn a_claim_past_the_waiting_entrance_does_not_keep_the_zone() {
         400u32.saturating_add(east_state.progress_mm())
     };
     assert_step_stays_in_emergency_envelope(10_000, east_state.speed_mm_s(), travel);
+
+    // 临时下游排队清除后，north 能够正常过门并完成行程。
+    world.despawn_vehicle(blocker).expect("remove blocker");
+    for _ in 0..400 {
+        world.step(TickInput::new(100)).expect("recover");
+        if world
+            .vehicle(north)
+            .is_some_and(|state| state.status() == VehicleStatus::Completed)
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        world.vehicle(north).expect("north").status(),
+        VehicleStatus::Completed
+    );
 }
 
 #[cfg(feature = "placement-fixtures")]

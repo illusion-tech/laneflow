@@ -1696,6 +1696,9 @@ impl crate::kernel::state::WorldState {
             Err(ConflictCapabilityError::AuthorityRequired) => {
                 return Err(ParkingError::ConflictAuthorityRequired);
             }
+            Err(ConflictCapabilityError::DownstreamClearance(error)) => {
+                return Err(ParkingError::ConflictDownstreamClearance(error));
+            }
         }
         let new_route_ref = (route != state.route)
             .then(|| self.route_ref_increment(route))
@@ -1866,7 +1869,7 @@ impl crate::kernel::state::WorldState {
         )?;
         self.validate_waiting_parking_anchor(new_route, anchor.route_occurrence)
             .map_err(map_waiting_parking_error)?;
-        match crate::kernel::tables::check_conflict_capability_with_gate(
+        match crate::kernel::tables::check_conflict_capability_with_options(
             self.compiled_route(new_route)
                 .ok_or(ParkingError::UnknownRoute)?,
             lengths,
@@ -1874,7 +1877,10 @@ impl crate::kernel::state::WorldState {
             state.progress_mm,
             state.carry_um,
             state.length_mm,
-            conflict.map(|held| held.admission_gate_hop()),
+            crate::kernel::tables::ConflictCapabilityOptions {
+                authorized_hop: conflict.map(|held| held.admission_gate_hop()),
+                defer_authority_required: false,
+            },
         ) {
             Ok(()) => {}
             Err(ConflictCapabilityError::InvalidCursor) => {
@@ -1882,6 +1888,9 @@ impl crate::kernel::state::WorldState {
             }
             Err(ConflictCapabilityError::AuthorityRequired) => {
                 return Err(ParkingError::ConflictAuthorityRequired);
+            }
+            Err(ConflictCapabilityError::DownstreamClearance(error)) => {
+                return Err(ParkingError::ConflictDownstreamClearance(error));
             }
         }
         let branches = self.check_rebound_branches(state, candidate)?;

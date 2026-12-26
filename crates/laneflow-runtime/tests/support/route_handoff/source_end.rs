@@ -3,8 +3,9 @@
 use super::stop_line::{SourceStop, road_lanes};
 use super::*;
 use laneflow_runtime::{
-    RouteHandle, RouteHandoffRequest, SnapshotRestoreError, SnapshotRestoreLimits, SpawnError,
-    TickInput, TrafficWorld, VehicleHandle, VehicleSpawnInput, encode_lfrs, restore_lfrs,
+    ConflictDownstreamClearanceError, DownstreamClearanceLimit, RouteHandle, RouteHandoffRequest,
+    SnapshotRestoreError, SnapshotRestoreLimits, SpawnError, TickInput, TrafficWorld,
+    VehicleHandle, VehicleSpawnInput, encode_lfrs, restore_lfrs,
 };
 use laneflow_static_contract::VehicleProfileOrdinal;
 use laneflow_static_network::SharedNetworkRevision;
@@ -182,19 +183,40 @@ fn a_car_is_granted_only_if_it_can_clear_before_the_change() {
     let (clear_m, required_mm) = SHORT;
     for (source_mm, granted) in [(required_mm, true), (required_mm - 1, false)] {
         let mut scene = scene(clear_m, source_mm);
-        let car = scene.place((0, 9_000), 3_000).unwrap();
+        let gate = scene
+            .world
+            .route_gate(scene.route, 1)
+            .expect("conflict gate")
+            .gate();
+        let placed = scene.place((0, 9_000), 3_000);
+        if !granted {
+            assert_eq!(
+                placed,
+                Err(SpawnError::ConflictDownstreamClearance(
+                    ConflictDownstreamClearanceError {
+                        gate_hop: 1,
+                        gate,
+                        limit: DownstreamClearanceLimit::Handoff { source_hop: SOURCE },
+                        deficit_mm: 1,
+                    },
+                )),
+                "源边 {source_mm} 差 1 mm 时绑定即拒绝"
+            );
+            assert!(scene.world.live_vehicles().is_empty());
+            continue;
+        }
+        let car = placed.unwrap();
         let mut held = false;
         for _ in 0..100 {
             scene.step_gently(car);
             held |= scene.holds(car);
         }
-        assert_eq!(held, granted, "源边 {source_mm}");
+        assert!(held, "源边 {source_mm}");
         assert!(!scene.holds(car), "源边 {source_mm}");
-        // 获准的车清空冲突段后停在源边末端，其余停在停止线前。
-        let (index, end_mm) = [(1, APPROACH_MM), (SOURCE, source_mm)][usize::from(granted)];
+        // 获准的车清空冲突段后停在源边末端。
         let (at, progress_mm) = scene.front(car);
-        assert_eq!((at, scene.speed(car)), (index, 0.), "源边 {source_mm}");
-        assert!((end_mm - 2..=end_mm).contains(&progress_mm));
+        assert_eq!((at, scene.speed(car)), (SOURCE, 0.), "源边 {source_mm}");
+        assert!((source_mm - 2..=source_mm).contains(&progress_mm));
     }
 }
 
@@ -203,6 +225,11 @@ fn a_new_car_that_cannot_clear_must_be_able_to_stop_at_the_line() {
     let (clear_m, required_mm) = SHORT;
     for (source_mm, granted) in [(required_mm, true), (required_mm - 1, false)] {
         let mut scene = scene(clear_m, source_mm);
+        let gate = scene
+            .world
+            .route_gate(scene.route, 1)
+            .expect("conflict gate")
+            .gate();
         // 离停止线 10 mm，以 1 m/s 行驶，紧急制动也停不住。
         let placed = scene.place((1, APPROACH_MM - 10), 1_000);
         if granted {
@@ -210,12 +237,17 @@ fn a_new_car_that_cannot_clear_must_be_able_to_stop_at_the_line() {
             scene.step(&[]);
             assert!(scene.holds(car));
         } else {
-            assert_eq!(placed, Err(SpawnError::StopConstraintUnsatisfiable));
-            let car = scene.place((1, APPROACH_MM - 10), 0).unwrap();
-            for _ in 0..20 {
-                scene.step_gently(car);
-                assert!(!scene.holds(car));
-            }
+            let expected = Err(SpawnError::ConflictDownstreamClearance(
+                ConflictDownstreamClearanceError {
+                    gate_hop: 1,
+                    gate,
+                    limit: DownstreamClearanceLimit::Handoff { source_hop: SOURCE },
+                    deficit_mm: 1,
+                },
+            ));
+            assert_eq!(placed, expected);
+            assert_eq!(scene.place((1, APPROACH_MM - 10), 0), expected);
+            assert!(scene.world.live_vehicles().is_empty());
         }
     }
 }

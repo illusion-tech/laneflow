@@ -14,8 +14,9 @@ use crate::kernel::conflict::ConflictAcquireError;
 use crate::kernel::occupancy::OccupancyIndex;
 use crate::kernel::parking::ParkingRuntimeState;
 use crate::kernel::tables::{
-    CompiledRoute, ConflictCapabilityError, RouteSlot, VehicleSlot, check_conflict_capability,
-    compile_route, occupancy_front_gap, route_access_denied,
+    CompiledRoute, ConflictCapabilityError, ConflictCapabilityOptions, RouteSlot, VehicleSlot,
+    check_conflict_capability_with_options, compile_route, occupancy_front_gap,
+    route_access_denied,
 };
 use crate::kernel::waiting::{WaitingQueueLink, WaitingZoneState};
 use crate::{
@@ -1259,7 +1260,7 @@ impl crate::kernel::state::WorldState {
     /// # Errors
     ///
     /// 车辆输入校验失败（profile/路线/进度/初速/容量/准入/开放入口/范围内车身/车身重叠/裁决权不可
-    /// 重建/等待区存储跨度不足/当前停车约束/前方降速/前车或后车安全/占用索引
+    /// 重建/冲突门下游空净空不足/等待区存储跨度不足/当前停车约束/前方降速/前车或后车安全/占用索引
     /// 分配）、观测状态序号或命令游标耗尽时返回相应 [`SpawnError`]；失败不留半辆车，
     /// 也不推进命令游标。
     pub fn spawn_vehicle(&mut self, input: VehicleSpawnInput) -> Result<VehicleHandle, SpawnError> {
@@ -1498,21 +1499,26 @@ impl crate::kernel::state::WorldState {
             {
                 return Err(SpawnError::Overlap);
             }
-            match self.check_active_conflict_capability(
+            match self.check_active_conflict_capability_with_options(
                 input.route(),
                 cursor,
                 input.progress_mm(),
                 carry_um,
                 vehicle_length,
+                ConflictCapabilityOptions {
+                    authorized_hop: None,
+                    defer_authority_required: admission.conflict_authority,
+                },
             ) {
                 Ok(()) => {}
                 Err(ConflictCapabilityError::InvalidCursor) => {
                     return Err(SpawnError::InvalidProgress);
                 }
-                Err(ConflictCapabilityError::AuthorityRequired) if admission.conflict_authority => {
-                }
                 Err(ConflictCapabilityError::AuthorityRequired) => {
                     return Err(SpawnError::ConflictAuthorityRequired);
+                }
+                Err(ConflictCapabilityError::DownstreamClearance(error)) => {
+                    return Err(SpawnError::ConflictDownstreamClearance(error));
                 }
             }
         }
@@ -1584,10 +1590,11 @@ impl crate::kernel::state::WorldState {
     ///
     /// 句柄失效或车辆未 `Completed`、停车占用未释放、冲突/等待不变量破坏、输入
     /// 校验失败（profile/路线/进度/初速/准入/开放入口/范围内车身，含新候选的等待区存储、冲突裁决权、
-    /// 当前停车约束、前方降速、前车或后车安全：`WaitingVehicleTooLong` /
+    /// 冲突门下游空净空不足、当前停车约束、前方降速、前车或后车安全：`WaitingVehicleTooLong` /
     /// `WaitingStatefulManeuverInterior` / `ConflictAuthorityRequired` /
-    /// `StopConstraintUnsatisfiable` / `DownstreamSpeedUnsatisfiable` /
-    /// `UnsafeLeader` / `UnsafeFollower` / `BranchOriginMissing` / `EntranceBody`）、观测状态序号或命令游标耗尽（
+    /// `ConflictDownstreamClearance` / `StopConstraintUnsatisfiable` /
+    /// `DownstreamSpeedUnsatisfiable` / `UnsafeLeader` / `UnsafeFollower` /
+    /// `BranchOriginMissing` / `EntranceBody`）、观测状态序号或命令游标耗尽（
     /// `ObservationStateSequenceExhausted` / `CommandCursorExhausted`）或入口占用
     /// 被占时返回相应 [`ReplaceError`]。[`ReplaceError::Blocked`]、当前停车约束、前车或后车不安全可稍后用同一输入再试。`DownstreamSpeedUnsatisfiable` 须降低初速或更换输入。`EntranceBody` 须修正入口或把范围内车尾写进路线，`BranchOriginMissing` 须向前补足路线，等下一拍都不能通过。输入错误为致命错误；任一失败保持已提交世界不变。
     pub fn replace_completed_vehicle(
@@ -1723,6 +1730,9 @@ impl crate::kernel::state::WorldState {
             }
             Err(ConflictCapabilityError::AuthorityRequired) => {
                 return Err(ReplaceError::ConflictAuthorityRequired);
+            }
+            Err(ConflictCapabilityError::DownstreamClearance(error)) => {
+                return Err(ReplaceError::ConflictDownstreamClearance(error));
             }
         }
         let update_sequence =
@@ -2152,7 +2162,7 @@ impl crate::kernel::state::WorldState {
         self.read_view().compiled_route(route)
     }
 
-    /// 校验活动车辆在给定路线位置具备通行冲突区所需的静态能力。
+    /// 校验活动车辆在给定路线位置具备通行冲突区所需的静态能力与空下游净空。
     pub(crate) fn check_active_conflict_capability(
         &self,
         route: RouteHandle,
@@ -2161,16 +2171,37 @@ impl crate::kernel::state::WorldState {
         carry_um: u16,
         vehicle_length_mm: u32,
     ) -> Result<(), ConflictCapabilityError> {
+        self.check_active_conflict_capability_with_options(
+            route,
+            cursor,
+            progress_mm,
+            carry_um,
+            vehicle_length_mm,
+            ConflictCapabilityOptions::default(),
+        )
+    }
+
+    /// 带可选既有授权跳的 Conflict 能力与空下游净空校验。
+    pub(crate) fn check_active_conflict_capability_with_options(
+        &self,
+        route: RouteHandle,
+        cursor: usize,
+        progress_mm: u32,
+        carry_um: u16,
+        vehicle_length_mm: u32,
+        options: ConflictCapabilityOptions,
+    ) -> Result<(), ConflictCapabilityError> {
         let compiled = self
             .compiled_route(route)
             .ok_or(ConflictCapabilityError::InvalidCursor)?;
-        check_conflict_capability(
+        check_conflict_capability_with_options(
             compiled,
             self.binding.revision.traffic().lane_lengths_millimetres(),
             cursor,
             progress_mm,
             carry_um,
             vehicle_length_mm,
+            options,
         )
     }
 
@@ -2637,7 +2668,7 @@ impl TrafficWorld {
     /// # Errors
     ///
     /// 车辆输入校验失败（profile/路线/进度/初速/容量/准入/开放入口/范围内车身/车身重叠/裁决权不可
-    /// 重建/等待区存储跨度不足/当前停车约束/前方降速/前车或后车安全/占用索引
+    /// 重建/冲突门下游空净空不足/等待区存储跨度不足/当前停车约束/前方降速/前车或后车安全/占用索引
     /// 分配）、观测状态序号或命令游标耗尽时返回相应 [`SpawnError`]；失败不留半辆车，
     /// 也不推进命令游标。
     ///
@@ -2762,10 +2793,11 @@ impl TrafficWorld {
     ///
     /// 句柄失效或车辆未 `Completed`、停车占用未释放、冲突/等待不变量破坏、输入
     /// 校验失败（profile/路线/进度/初速/准入/开放入口/范围内车身，含新候选的等待区存储、冲突裁决权、
-    /// 当前停车约束、前方降速、前车或后车安全：`WaitingVehicleTooLong` /
+    /// 冲突门下游空净空不足、当前停车约束、前方降速、前车或后车安全：`WaitingVehicleTooLong` /
     /// `WaitingStatefulManeuverInterior` / `ConflictAuthorityRequired` /
-    /// `StopConstraintUnsatisfiable` / `DownstreamSpeedUnsatisfiable` /
-    /// `UnsafeLeader` / `UnsafeFollower` / `BranchOriginMissing` / `EntranceBody`）、观测状态序号或命令游标耗尽（
+    /// `ConflictDownstreamClearance` / `StopConstraintUnsatisfiable` /
+    /// `DownstreamSpeedUnsatisfiable` / `UnsafeLeader` / `UnsafeFollower` /
+    /// `BranchOriginMissing` / `EntranceBody`）、观测状态序号或命令游标耗尽（
     /// `ObservationStateSequenceExhausted` / `CommandCursorExhausted`）或入口占用
     /// 被占时返回相应 [`ReplaceError`]。[`ReplaceError::Blocked`]、当前停车约束、前车或后车不安全可稍后用同一输入再试。`DownstreamSpeedUnsatisfiable` 须降低初速或更换输入。`EntranceBody` 须修正入口或把范围内车尾写进路线，`BranchOriginMissing` 须向前补足路线，等下一拍都不能通过。输入错误为致命错误；任一失败保持已提交世界不变。
     ///
