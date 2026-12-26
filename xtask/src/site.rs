@@ -158,7 +158,7 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
     problems.extend(pages::check(&html, &files, &root, &identity));
     problems.extend(fonts::check_characters(&root, &registry.fonts, &html)?);
     report(problems)?;
-    browser::check(&dist)?;
+    browser::check(&dist, &identity.home.commit)?;
     let digest = write_manifest(&root, &dist)?;
     println!(
         "网站核对通过：{} 个文件，第三方声明列出 {} 个组件\n源码提交 {}\n制品摘要 {digest}",
