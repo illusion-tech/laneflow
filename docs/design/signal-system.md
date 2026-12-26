@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-signal-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-10"
+revised_date = "2026-12-27"
 summary = "定义固定时制信号、门控与车辆合规。"
 scope = "Signals 静态领域、fixed-time runtime、车辆合规与性能边界。静态信号数据由编译器 / 共享静态路网承载。"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1723"]
-related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0009", "adr-0017", "adr-0028", "architecture", "design-parking-system", "design-road-junction-model", "design-route-system", "design-signalized-corridor-protected-turning", "design-traffic-runtime-integer-geometry", "design-vehicle-following", "roadmap"]
+related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0009", "adr-0017", "adr-0028", "architecture", "design-borrowed-lane-turns", "design-parking-system", "design-road-junction-model", "design-route-system", "design-signalized-corridor-protected-turning", "design-traffic-runtime-integer-geometry", "design-vehicle-following", "roadmap"]
 +++
 
 # Signal System 设计
@@ -17,6 +17,9 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0009", "adr-0017
 ## 适用边界与依据
 
 固定时制与 Gate 合规继续有效；相位时长必须是世界步长的正整数倍。停止目标速度归约、制动前视窗与黄灯困境区逐拍许可已随 #1272 实现交付；性能与清空重验按 #1272 验收面跟踪。§6 的停车可行性保持与困境区判据的精确表达式由 #196 G1 冻结，已随 #1505 实现交付；性能增量测量与走廊清空重验按 #1505 验收面跟踪。
+
+借道机动的许可放行和移动停止线后的配时复核见[借道转弯设计][borrowed-lane-turns] §5、§6，
+尚未实现。
 
 关联文档：
 
@@ -426,3 +429,4 @@ group-controlled entry ManeuverGate 和 authoring compatibility matrix。该 pro
 [waiting-zone-red-turn]: waiting-zone-conflict-right-of-way.md#621-中国机动车红灯右转的最小策略
 [protected-turning]: signalized-corridor-protected-turning.md
 [right-of-way-phased]: traffic-runtime-right-of-way-policy.md#34-按相位解释1723
+[borrowed-lane-turns]: borrowed-lane-turns.md

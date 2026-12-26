@@ -7,7 +7,7 @@ revised_date = "2026-12-27"
 summary = "定义静态路网编译架构、实体身份和规范化。"
 scope = "正本来源模块图（Authoritative Source Module Graph）、编译器中间表示 （Compiler IR）、静态路网编译裁决方、标识派生、可移植规范制品（Portable Canonical Artifact）、共享静态路网（Shared Static Network）、源映射（Source Map）、语义差异 （Semantic Diff）、compiler 后发射检查、交通运行时（Traffic Runtime）命名、 静态执行约束（Static Execution Constraints）、不可变路网修订 （Immutable Network Revision）"
 applicability = "#applicability"
-related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015", "adr-0017", "adr-0020", "adr-0021", "adr-0024", "adr-0025", "adr-0036", "design-compiler-foundation", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-core-id-handles", "design-cross-section-access", "design-participant-profile-set", "design-portable-canonical-artifact", "design-road-junction-model", "design-shared-static-network", "design-signal-system", "design-spatial-geometry", "design-waiting-zone-conflict-right-of-way", "reference-glossary"]
+related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015", "adr-0017", "adr-0020", "adr-0021", "adr-0024", "adr-0025", "adr-0036", "design-borrowed-lane-turns", "design-compiler-foundation", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-core-id-handles", "design-cross-section-access", "design-participant-profile-set", "design-portable-canonical-artifact", "design-road-junction-model", "design-shared-static-network", "design-signal-system", "design-spatial-geometry", "design-waiting-zone-conflict-right-of-way", "reference-glossary"]
 +++
 
 # 路网编译器与共享静态路网
@@ -24,6 +24,9 @@ related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015
 车辆配置，改为声明设计车辆。编译器解析每条车道边和机动路径的车体尺寸上限，核对冲突通行段的
 来源和范围、下一道门前的物理空间。§7.3 的 `VehicleProfile` 种类保留，由参与者配置集使用。见
 [参与者配置集与设计车辆][participant-profile-set] §3 和 §4。在此之前，本文仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §3 至 §5、§8 规定涉及借道的路径对如何证明和读回核对，
+尚未实现。
 
 关联决策与设计：
 
@@ -1256,3 +1259,4 @@ compiler/format 反向依赖动态运行时。
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

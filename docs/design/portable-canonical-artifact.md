@@ -7,7 +7,7 @@ revised_date = "2026-12-27"
 summary = "定义可移植规范制品、分块和容量合同。"
 scope = "LFCA、LFSM、LFSD、LFCP 的规范格式、规范排序、跨对象绑定、 失败关闭与格式安全天花板"
 applicability = "#applicability"
-related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "adr-0036", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-parking-system", "design-participant-profile-set", "design-shared-static-network"]
+related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-parking-system", "design-participant-profile-set", "design-shared-static-network"]
 +++
 
 # 可移植规范制品与辅助制品格式
@@ -20,6 +20,8 @@ LFCA 首次升版增加尺寸、冲突通行段所针对的范围与来源及借
 车道边的车宽上限决定，同步修改空表规则。再次升版去掉 `VehicleProfile` 实体及其到参与者类别的关系。字段
 语义见[参与者配置集与设计车辆][participant-profile-set] §3、§4 和 §8。在此之前，本文的对象集合、版本号和
 字段仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §8 规定借道标记、转向条件与证明来源的合法组合，尚未实现。
 
 关联决策与设计：
 
@@ -2326,3 +2328,4 @@ ConflictArbiter 或 Parking lifecycle。未定义或互相冲突的 wire 选择�
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

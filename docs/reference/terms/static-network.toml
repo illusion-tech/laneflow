@@ -45,6 +45,33 @@ references = [{ document = "design-participant-profile-set", anchor = "dimension
 related = ["authoring-body", "design-vehicle"]
 
 [[terms]]
+id = "borrowed-lane-segment"
+name = "被借路段"
+english_aliases = ["borrowed lane segment"]
+domains = ["static-network"]
+definition = "相邻同向或对向车道上，为保护借道转弯而划入本路口的路段，按路口内部边表达。"
+references = [{ document = "design-borrowed-lane-turns", anchor = "scope" }]
+related = ["borrowed-lane-turn"]
+
+[[terms]]
+id = "borrowed-lane-turn"
+name = "借道转弯"
+english_aliases = ["borrowed-lane turn"]
+domains = ["static-network"]
+definition = "转弯车辆在部分行程中需要占用相邻同向或对向车道空间的走法。"
+references = [{ document = "design-borrowed-lane-turns", anchor = "scope" }]
+related = ["authoring-body", "borrowed-lane-segment", "borrowing-path"]
+
+[[terms]]
+id = "borrowing-path"
+name = "借道路径"
+english_aliases = ["borrowing path"]
+domains = ["static-network"]
+definition = "为借道转弯专门编制的机动路径，须由工具验证路面容纳、转向条件和冲突保护。"
+references = [{ document = "design-borrowed-lane-turns", anchor = "scope" }]
+related = ["borrowed-lane-turn", "maneuver-path"]
+
+[[terms]]
 id = "canonical-network-origin"
 name = "规范路网来源绑定"
 english_aliases = ["canonical network origin"]

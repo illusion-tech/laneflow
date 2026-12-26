@@ -8,7 +8,7 @@ summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0036", "design-participant-profile-set", "design-waiting-zone-conflict-right-of-way"]
+related = ["adr-0036", "design-borrowed-lane-turns", "design-participant-profile-set", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 路权策略编译与 ConflictArbiter 实施合同
@@ -22,6 +22,8 @@ related = ["adr-0036", "design-participant-profile-set", "design-waiting-zone-co
 §3.2 中策略解析的类别集合，由 [#1904][issue-1904] 接受改为路网声明的全部参与者类别（[ADR 0036][adr-0036]），
 尚未实现。运行时届时从安装世界时建立的对应表取得车型的类别，见
 [参与者配置集与设计车辆][participant-profile-set] §3.6。在此之前，§3.2 仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §6 规定首版借道路径的门规则、让行目标与间隙参数，尚未实现。
 
 设计依据： ADR 0009、0019、0025、0028、0029；
 [`waiting-zone-conflict-right-of-way.md`][waiting-zone] §6
@@ -1051,3 +1053,4 @@ GitHub 中对应的验收及合并证据为准。
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

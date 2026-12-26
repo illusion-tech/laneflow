@@ -8,7 +8,7 @@ summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1051", "https://github.com/illusion-tech/laneflow/issues/1652", "https://github.com/illusion-tech/laneflow/issues/1655", "https://github.com/illusion-tech/laneflow/issues/1658", "https://github.com/illusion-tech/laneflow/issues/1665", "https://github.com/illusion-tech/laneflow/issues/1668", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1755", "https://github.com/illusion-tech/laneflow/issues/1800", "https://github.com/illusion-tech/laneflow/issues/1830", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/224", "https://github.com/illusion-tech/laneflow/issues/253", "https://github.com/illusion-tech/laneflow/issues/790", "https://github.com/illusion-tech/laneflow/issues/806", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0036", "design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-participant-profile-set", "design-spatial-geometry", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way", "governance-dependency-security"]
+related = ["adr-0036", "design-borrowed-lane-turns", "design-core-runtime-performance-baseline", "design-lust-passenger-vehicle-geometry", "design-participant-profile-set", "design-spatial-geometry", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way", "governance-dependency-security"]
 +++
 
 # 真实路网 Workload
@@ -22,6 +22,9 @@ related = ["adr-0036", "design-core-runtime-performance-baseline", "design-lust-
 尺寸范围计算（[ADR 0036][adr-0036]），尚未实现。转换器先按现有六款车型求范围并逐款检查，读回核对覆盖。
 车型移出路网后再同时交付路网与参与者配置集，见[参与者配置集与设计车辆][participant-profile-set] §3.3、§11 和 §12。
 在此之前，本文仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §5、§8 对导入路网只要求报告，尚未实现。手工路口的
+停止线和换道窗口调整规则不改变本文的来源限制。
 
 关联文档：
 
@@ -2356,3 +2359,4 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

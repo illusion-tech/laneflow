@@ -3,13 +3,13 @@ schema_version = 1
 id = "design-cross-section-stationing-and-lateral-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-27"
 decision_date = "2026-11-24"
 summary = "定义走廊共享里程、段级边界与整车扫过空间的几何合同。"
 scope = "共享里程、横断面与车道间隔支撑、路线交接与目标枚举、轮迹路幅和整车净空"
 issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637", "https://github.com/illusion-tech/laneflow/issues/1645", "https://github.com/illusion-tech/laneflow/issues/1669", "https://github.com/illusion-tech/laneflow/issues/1859"]
 applicability = "#applicability"
-related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-core-runtime-performance-baseline", "design-cross-section-access", "design-lane-change-minimal-contract", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-route-system", "design-shared-static-network", "design-spatial-geometry", "design-vehicle-following"]
+related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-borrowed-lane-turns", "design-core-runtime-performance-baseline", "design-cross-section-access", "design-lane-change-minimal-contract", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-route-system", "design-shared-static-network", "design-spatial-geometry", "design-vehicle-following"]
 +++
 
 # 走廊共享里程与横断面几何
@@ -18,6 +18,8 @@ related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-c
 ## 1. 适用范围
 
 本设计已通过 #273 的 G1 审阅，规定已知源车道、目标车道和候选纵向范围时需要的几何输入、查询和验收。选道意图由 #237 提供。§4.1 规定在已注册路线中显式标记可横向交接的出现对，§6 给出执行准入、预算和跨层验收。让行、竞争、快速后车及清尾条件见[换道行为验收][lane-change]。共享静态路网从 LFCA 独立构建站位与边进度映射。对完整开放的走廊，共享几何查询按候选与车型参数验证轮迹路幅、转向、跨越许可和整车净空。Runtime 的路线交接试算从同一修订中读取所选车型的几何与转向限值。§4.2 定义无头交通使用的车体参考姿态，§4.3 定义宿主从一条边枚举可登记交接的查询。固定步进依据净空限速和两侧进入者制动条件裁决申请，宿主从同拍已提交状态提取横移姿态。[#273 设计任务][issue-273]、[已合入的 G1 设计][g1-decision]
+
+[借道转弯设计][borrowed-lane-turns] §3 将本文的轮迹与逐轮转向条件用于机动路径验证，尚未实现。
 
 ## 2. 同一横断面上的位置
 
@@ -874,3 +876,4 @@ dP/ds_r = (1 − bκ)·T + aκ·B
 [shared-network]: shared-static-network.md
 [spatial]: spatial-geometry.md
 [lane-change-related]: traffic-runtime-revision-cutover.md
+[borrowed-lane-turns]: borrowed-lane-turns.md

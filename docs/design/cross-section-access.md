@@ -7,7 +7,7 @@ revised_date = "2026-12-27"
 summary = "定义横断面、所有者与准入覆盖规则。"
 scope = "#234 冻结的多模式道路横断面 owner、RoadSection/LaneGroup/LaneEdge/设施带关系、FacilityKind/ParticipantClass/AccessRule 分层、时间/地区 overlay、identity、authority 与 validation"
 applicability = "#applicability"
-related = ["adr-0001", "adr-0005", "adr-0007", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0020", "adr-0036", "architecture", "design-lane-graph", "design-network-compiler", "design-participant-profile-set", "design-portable-canonical-artifact", "design-road-junction-model", "design-spatial-geometry", "reference-glossary", "roadmap"]
+related = ["adr-0001", "adr-0005", "adr-0007", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0020", "adr-0036", "architecture", "design-borrowed-lane-turns", "design-lane-graph", "design-network-compiler", "design-participant-profile-set", "design-portable-canonical-artifact", "design-road-junction-model", "design-spatial-geometry", "reference-glossary", "roadmap"]
 +++
 
 # 多模式横断面与准入分层
@@ -22,6 +22,9 @@ related = ["adr-0001", "adr-0005", "adr-0007", "adr-0008", "adr-0009", "adr-0013
 §5.2 中按主导维度用子类别表达尺寸的做法，由 [#1904][issue-1904] 接受改为道路声明设计车辆（[ADR 0036][adr-0036]），
 尚未实现。尺寸届时由车道边和机动路径上的车体尺寸上限表达，不属于参与者分类的维度，见
 [参与者配置集与设计车辆][participant-profile-set] §3.7。在此之前，§5.2 仍指当前生产合同。
+
+停止线错开时走廊与方向区段的切分、换道窗口的保留条件见[借道转弯设计][borrowed-lane-turns] §2，
+尚未实现。
 
 关联文档：
 
@@ -676,3 +679,4 @@ laneEdge 胜过 roadSection。在参与者轴先裁决的顺序下，给 `motorV
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md
