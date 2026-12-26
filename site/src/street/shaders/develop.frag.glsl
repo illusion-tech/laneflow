@@ -6,8 +6,8 @@ uniform sampler2D glowMiddle;
 uniform sampler2D glowFar;
 uniform vec3 page;
 uniform float mist;
-// 横屏为 1，竖屏为 0：两种排版的文字位置不同。
-uniform float wide;
+// 薄雾的形状：越靠左抬高得越多，在两个高度之间由无到满。随文字的位置而定。
+uniform vec3 mistShape;
 uniform float bloom;
 varying vec2 at;
 
@@ -32,6 +32,6 @@ void main() {
   }
   color = max(color, 0.0) + page * (1.0 - min(scene.a, 1.0));
 
-  float height = at.y + mix(0.06, 0.27, wide) * pow(1.0 - at.x, 1.4);
-  gl_FragColor = vec4(mix(color, page, mist * smoothstep(0.46, mix(0.66, 0.78, wide), height)), 1.0);
+  float height = at.y + mistShape.x * pow(1.0 - at.x, 1.4);
+  gl_FragColor = vec4(mix(color, page, mist * smoothstep(mistShape.y, mistShape.z, height)), 1.0);
 }

@@ -26,7 +26,7 @@
 
 .picture {
   height: max(420px, 62vh);
-  background: url('../assets/street-day.webp') 50% 78% / cover;
+  background: url('../assets/street-day.webp') 50% 78% / cover no-repeat;
 }
 
 .journey canvas,
@@ -118,8 +118,7 @@
 
 /* 滚动的首屏 */
 :root[data-scripted]:not([data-street='failed']) {
-  --stage: max(100vh, 600px);
-  --stage: max(100svh, 600px);
+  --stage: max(100svh, 520px);
   --journey: calc(var(--stage) * 5.6);
 
   /* 页首停留在画面上，到首屏结束时与画面一起离开。 */
@@ -796,28 +795,28 @@
     word-break: normal;
   }
 
-  .picture {
-    background-image: url('../assets/street-day-narrow.webp');
-  }
-
   .copy h1 {
-    font-size: min(11.6vw, 56px);
+    font-size: min(11.6vw, 7.2svh, 56px);
   }
 
   .copy h2 {
-    font-size: min(9.4vw, 46px);
+    font-size: min(9.4vw, 5.8svh, 46px);
   }
 
   :lang(zh-CN) .copy h1 {
-    font-size: min(12.6vw, 60px);
+    font-size: min(12.6vw, 7.8svh, 60px);
   }
 
   :lang(zh-CN) .copy h2 {
-    font-size: min(10vw, 48px);
+    font-size: min(10vw, 6svh, 48px);
+  }
+
+  :lang(zh-CN) .copy.plan h2 {
+    font-size: min(7.9vw, 6svh, 48px);
   }
 
   .copy .lead {
-    font-size: 16px;
+    font-size: clamp(15px, 2.5svh, 16px);
   }
 
   .actions {
@@ -825,18 +824,19 @@
   }
 
   .actions a {
-    height: 48px;
+    height: clamp(42px, 7.5svh, 48px);
     padding-inline: 18px;
   }
 
+  /* 小屏手机上收紧间距，沙盘才放得下。 */
   :root[data-scripted]:not([data-street='failed']) {
     .copy.model {
-      top: 86px;
-      gap: 14px;
+      top: clamp(68px, 12svh, 86px);
+      gap: clamp(8px, 2svh, 14px);
     }
 
     .copy.street {
-      top: 86px;
+      top: clamp(68px, 12svh, 86px);
       gap: 12px;
     }
 
@@ -853,7 +853,7 @@
   }
 
   .dock > [data-glass] {
-    height: 54px;
+    height: clamp(48px, 8.4svh, 54px);
   }
 
   .views button {
@@ -869,14 +869,92 @@
   .controls input {
     width: 130px;
   }
+}
 
-  .readout {
+/* 手机横放等高度不足的窗口：文字在左，画面在右。与 street/view.ts 中的 LOW 相同。 */
+@media (max-height: 599.98px) and (min-width: 560px) {
+  :lang(zh-CN) .lead .phrase {
+    display: inline;
+    word-break: normal;
+  }
+
+  :root[data-scripted]:not([data-street='failed']) {
+    --stage: max(100svh, 300px);
+
+    .picture {
+      --picture: min(64vw, 135svh);
+
+      background-position: calc(73vw - 0.8 * var(--picture)) calc(50svh - 0.65 * var(--picture));
+      background-size: auto var(--picture);
+    }
+
+    .copy:is(.model, .street) {
+      inset: clamp(58px, 18.8svh, 116px) auto auto var(--side);
+      gap: clamp(8px, 2.6svh, 16px);
+      justify-items: start;
+      width: 45%;
+      max-width: none;
+      text-align: left;
+    }
+
+    .copy.model .actions {
+      flex-wrap: nowrap;
+      justify-content: start;
+      gap: 8px;
+      margin-top: 2px;
+      white-space: nowrap;
+    }
+
+    .copy h1 {
+      font-size: min(4.9vw, 11.4svh);
+    }
+
+    .copy h2 {
+      font-size: min(4.2vw, 9.4svh);
+    }
+
+    .copy .lead {
+      font-size: clamp(13.5px, 3.4svh, 17px);
+      line-height: 1.5;
+    }
+  }
+
+  .actions {
+    font-size: 14px;
+  }
+
+  .actions a {
+    height: clamp(40px, 11svh, 50px);
+    padding-inline: clamp(14px, 2.2vw, 26px);
+  }
+
+  .dock {
+    flex-direction: row;
+    bottom: clamp(10px, 3svh, 20px);
+  }
+
+  .dock > [data-glass] {
+    height: clamp(46px, 12svh, 60px);
+  }
+
+  .views button {
+    height: calc(100% - 10px);
+    padding-inline: clamp(12px, 2.4vw, 22px);
+  }
+}
+
+@media (max-width: 760px), (max-height: 599.98px) {
+  .readout[data-glass] {
     padding: 14px 18px 15px;
     border-radius: 22px;
   }
 
   .readout .speed {
     font-size: 30px;
+  }
+
+  .readout[data-compact] dl {
+    display: none;
   }
 
   .readout dl {
@@ -886,14 +964,18 @@
   }
 }
 
-@media (max-width: 760px) and (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .picture {
+@media (max-width: 760px) and (orientation: portrait) {
+  .picture {
+    background-image: url('../assets/street-day-narrow.webp');
+  }
+
+  :root[data-theme='dark'] .picture {
     background-image: url('../assets/street-night-narrow.webp');
   }
 }
 
-@media (max-width: 760px) {
-  :root[data-theme='dark'] .picture {
+@media (max-width: 760px) and (orientation: portrait) and (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .picture {
     background-image: url('../assets/street-night-narrow.webp');
   }
 }
