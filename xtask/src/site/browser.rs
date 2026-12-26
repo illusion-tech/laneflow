@@ -46,6 +46,15 @@ const CONTROLS: [&str; 6] = [
     "[data-part=\"rate\"]",
 ];
 const PAUSED: &str = "data-paused";
+/// 首屏三个视角的文字。
+const COPIES: [&str; 3] = [
+    "[data-part=\"model-copy\"]",
+    "[data-part=\"street-copy\"]",
+    "[data-part=\"plan-copy\"]",
+];
+/// 首页用到的两个脚本文件的名称开头：在页首同步载入的，与运行演示的。
+const EARLY_SCRIPT: &str = "early-";
+const HOME_SCRIPT: &str = "Home.astro";
 /// 演示推进到的步数。旧首页写在控件旁的文字里。
 const TICK: &str = "data-tick";
 const PROGRESS: &str = "[data-part=\"progress\"]";
@@ -78,9 +87,10 @@ const RESUMED: Duration = Duration::from_millis(100);
 
 /// 核对 `dist` 中由 `commit` 构建的页面。
 pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
-    let gate = Arc::new(Mutex::new(()));
+    let faults = Arc::new(Faults::default());
+    let gate = &faults.gate;
     let port =
-        serve(dist.to_owned(), &gate).map_err(|error| format!("无法提供网站文件: {error}"))?;
+        serve(dist.to_owned(), &faults).map_err(|error| format!("无法提供网站文件: {error}"))?;
     let driver = Driver::start()?;
     let (width, height) = WINDOW;
     let window = format!("--window-size={width},{height}");
@@ -109,21 +119,22 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
     };
     let result = PAGES
         .iter()
-        .try_for_each(|page| check_page(&browser, &gate, port, page))
+        .try_for_each(|page| check_page(&browser, gate, port, page))
         .and_then(|()| check_clock(&browser))
         .and_then(|()| {
             GUIDES
                 .iter()
                 .try_for_each(|page| check_guide(&browser, port, page))
         })
-        .and_then(|()| check_navigation(&browser, &gate, port))
+        .and_then(|()| check_navigation(&browser, gate, port))
         .and_then(|()| {
             if browser.is_old {
-                println!("这是已经发布的旧首页，不核对换主题、就地换语言与控件的位置");
+                println!("这是已经发布的旧首页，不核对换主题、就地换语言、脚本缺失与控件的位置");
                 return Ok(());
             }
             check_theme(&browser, port)?;
-            check_live_language(&browser, &gate, port)?;
+            check_live_language(&browser, gate, port)?;
+            check_missing_scripts(&browser, &faults.missing, port)?;
             check_controls(&browser, port)
         });
     // 关闭会话才会结束浏览器进程。
@@ -185,6 +196,54 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
     }
     println!("`{page}`：复制按钮已显示，没有脚本错误");
     Ok(())
+}
+
+/// 首页的一个脚本文件没有下载到时，文字仍须可读。
+fn check_missing_scripts(
+    browser: &Browser<'_>,
+    missing: &Mutex<Option<&'static str>>,
+    port: u16,
+) -> Result<(), String> {
+    let open_without = |script| -> Result<String, String> {
+        *missing.lock().map_err(|error| error.to_string())? = Some(script);
+        browser.open(&format!("http://127.0.0.1:{port}/"))?;
+        browser.find(HERO)
+    };
+    let hero = open_without(EARLY_SCRIPT)?;
+    if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
+        return Err("页首的脚本没有下载到时，演示没有开始播放".to_owned());
+    }
+    // 画面没有显示时，只有它能带出的后两段文字也看不到。
+    let play = browser.find(PLAY)?;
+    if !browser.is_displayed(&play)? {
+        return Err("页首的脚本没有下载到时，演示在播放，控件却没有显示".to_owned());
+    }
+    confirm_missing(browser, EARLY_SCRIPT)?;
+    let hero = open_without(HOME_SCRIPT)?;
+    let play = browser.find(PLAY)?;
+    if browser.state(&hero)? != "still" || browser.is_displayed(&play)? {
+        return Err("首页的脚本没有下载到时，应显示静态画面，不显示控件".to_owned());
+    }
+    for name in COPIES {
+        let copy = browser.find(name)?;
+        let opacity = browser.command("GET", &format!("{copy}/css/opacity"), &json!({}))?;
+        if opacity != "1" || !browser.is_displayed(&copy)? {
+            return Err(format!("首页的脚本没有下载到时，文字 `{name}` 没有显示"));
+        }
+    }
+    confirm_missing(browser, HOME_SCRIPT)?;
+    *missing.lock().map_err(|error| error.to_string())? = None;
+    println!("页首的脚本或首页的脚本没有下载到时，文字仍可阅读");
+    Ok(())
+}
+
+/// 确认浏览器请求过这个脚本并得到 404。文件改名后不再被挡下，上面的核对会失去意义。
+fn confirm_missing(browser: &Browser<'_>, script: &str) -> Result<(), String> {
+    let errors = browser.errors()?;
+    if errors.contains(script) && errors.contains("404") {
+        return Ok(());
+    }
+    Err(format!("没有挡下名称以 `{script}` 开头的脚本: {errors}"))
 }
 
 /// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。
@@ -505,6 +564,11 @@ impl Browser<'_> {
         Ok(text.as_str().unwrap_or_default().to_owned())
     }
 
+    fn is_displayed(&self, element: &str) -> Result<bool, String> {
+        let shown = self.command("GET", &format!("{element}/displayed"), &json!({}))?;
+        Ok(shown == true)
+    }
+
     fn open(&self, url: &str) -> Result<(), String> {
         self.command("POST", "/url", &json!({ "url": url }))
             .map(|_| ())
@@ -627,23 +691,32 @@ impl Browser<'_> {
     }
 }
 
+/// 检查期间让服务器表现出的故障。
+#[derive(Default)]
+struct Faults {
+    /// 被占用时，`.wasm` 的请求一直等待。
+    gate: Mutex<()>,
+    /// 地址含有这段文字的文件视为不存在。
+    missing: Mutex<Option<&'static str>>,
+}
+
 /// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分，不存在的地址与
-/// GitHub Pages 一样返回 `404.html`。`gate` 被占用时，`.wasm` 的请求一直等待。
-fn serve(dist: PathBuf, gate: &Arc<Mutex<()>>) -> io::Result<u16> {
+/// GitHub Pages 一样返回 `404.html`。
+fn serve(dist: PathBuf, faults: &Arc<Faults>) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
-    let gate = Arc::clone(gate);
+    let faults = Arc::clone(faults);
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (dist, gate) = (dist.clone(), Arc::clone(&gate));
+            let (dist, faults) = (dist.clone(), Arc::clone(&faults));
             // 浏览器会预先打开暂时不用的连接，每个连接单独处理。
-            thread::spawn(move || respond(&stream, &dist, &gate));
+            thread::spawn(move || respond(&stream, &dist, &faults));
         }
     });
     Ok(port)
 }
 
-fn respond(mut stream: &TcpStream, dist: &Path, gate: &Mutex<()>) -> io::Result<()> {
+fn respond(mut stream: &TcpStream, dist: &Path, faults: &Faults) -> io::Result<()> {
     let mut lines = BufReader::new(stream).lines();
     let request = lines.next().unwrap_or_else(|| Ok(String::new()))?;
     for line in lines {
@@ -656,9 +729,11 @@ fn respond(mut stream: &TcpStream, dist: &Path, gate: &Mutex<()>) -> io::Result<
     if path.ends_with('/') {
         file.push("index.html");
     }
+    let missing = faults.missing.lock().map_or(None, |script| *script);
+    let is_missing = missing.is_some_and(|script| path.contains(script));
     let (status, content) = match fs::read(&file) {
-        Ok(content) => ("200 OK", content),
-        Err(_) => {
+        Ok(content) if !is_missing => ("200 OK", content),
+        _ => {
             file = dist.join("404.html");
             ("404 Not Found", fs::read(&file)?)
         }
@@ -670,7 +745,7 @@ fn respond(mut stream: &TcpStream, dist: &Path, gate: &Mutex<()>) -> io::Result<
         Some("js") => "text/javascript",
         Some("svg") => "image/svg+xml",
         Some("wasm") => {
-            drop(gate.lock());
+            drop(faults.gate.lock());
             "application/wasm"
         }
         Some("webp") => "image/webp",

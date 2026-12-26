@@ -16,6 +16,8 @@ async function start(): Promise<void> {
   }
 }
 
-// 首页的脚本已经执行，见 scripts/early.ts。
-document.documentElement.dataset['street'] = 'loading';
+// 首页的脚本已经执行。脚本可用原由 scripts/early.ts 标明，它没有下载到时在这里补上，首屏才会换成滚动的排版。
+const { dataset } = document.documentElement;
+dataset['scripted'] = '';
+dataset['street'] = 'loading';
 void start();
