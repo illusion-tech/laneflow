@@ -53,6 +53,21 @@ pub(super) struct Embedded {
     pub(super) digest: String,
     /// 核对结论：内嵌了哪些第三方内容，许可证是什么。
     pub(super) contents: String,
+    /// 保留在制品中、取自他处的代码。组件自己的许可证说明已经列出的不重复登记。
+    #[serde(default)]
+    pub(super) fragments: Vec<Fragment>,
+}
+
+/// 组件内嵌的一处第三方代码，在第三方声明中单独列出。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Fragment {
+    pub(super) name: String,
+    pub(super) license: String,
+    /// 许可证原文在仓库中的路径，含版权声明。
+    pub(super) text: String,
+    /// 组件注明的出处。
+    pub(super) sources: Vec<String>,
 }
 
 #[derive(Deserialize)]
