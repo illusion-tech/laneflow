@@ -85,12 +85,12 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   `convert` 的输出目录不可用，或制品没有完整写入时，类别是
   `LF-LUST-OUTPUT-TRANSACTION`；`assess-groups` 不写输出目录，不会得到这个类别。
 - 重新生成的路口连接有五个类别。`LF-LUST-CONNECTION-WEAVE` 表示可用路面内的候选来回拐都
-  超过 10°，`LF-LUST-CONNECTION-NEAR-LANE` 表示连接与路口外的其他车道新靠近到 2.5 m 以内，
-  找不到可用的候选、又不全是前两种原因的记为 `LF-LUST-CONNECTION-MISSING`。读回制品时才
-  发现新靠近的，收齐这一轮全部新靠近的车道，按它们在制品中的中心线重选连接，至多两轮，
-  仍然新靠近才拒绝。两条连接的中心线近于 2.5 m、来源没有给出先后时须加占用互斥：两侧
-  可能同时受来源信号保护、互斥不能成立的记为 `LF-LUST-OCCUPANCY-AT-SIGNAL`，读回制品时仍
-  没有保护的记为 `LF-LUST-CONNECTION-UNPROTECTED`。
+  超过 10°，放宽到 20° 也没有补上，`LF-LUST-CONNECTION-NEAR-LANE` 表示连接与路口外的其他车道
+  新靠近到 2.5 m 以内，找不到可用的候选、又不全是前两种原因的记为
+  `LF-LUST-CONNECTION-MISSING`。读回制品时才发现新靠近的，收齐这一轮全部新靠近的车道，按
+  它们在制品中的中心线重选连接，至多两轮，仍然新靠近才拒绝。两条连接的中心线近于 2.5 m、
+  来源没有给出先后时须加占用互斥：两侧可能同时受来源信号保护、互斥不能成立的记为
+  `LF-LUST-OCCUPANCY-AT-SIGNAL`，读回制品时仍没有保护的记为 `LF-LUST-CONNECTION-UNPROTECTED`。
 - 来源让行的编制规则见[设计][lust-source-yield]，信号路口另见[信号路口的编制][lust-signal-yield]，
   不成立时有四个类别。`LF-LUST-INTERIOR-GATE`
   表示受信号控制的路口里，在路口内等候的机动在最早可能的接触之前既没有规范点，也不能在连接的
@@ -132,8 +132,9 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   的次数。取得连接的给出 `minRadiusMm` 和 `weaveMillidegrees`：前者是约 1 m 长度内的平均
   转弯半径的最小值，超过 1 km 时省略；后者是来回拐，即从入口车道驶到出口车道途中各处转角的
   绝对值之和，减去两条车道方向之差的绝对值，单位千分之一度。这两项在规划的中心线上计算，
-  不在发布的点列上复算。最小半径小于目标的机动照常转换，`belowTargetRadius` 按半径从小到大
-  列出它们和各自的目标 `targetRadiusMm`：转弯是 6 m，直行按道路限速定，不小于 6 m。
+  不在发布的点列上复算。来回拐超过 10° 的，是按 10° 取不到连接而放宽到 20° 的机动。最小半径
+  小于目标的机动照常转换，`belowTargetRadius` 按半径从小到大列出它们和各自的目标
+  `targetRadiusMm`：转弯是 6 m，直行按道路限速定，不小于 6 m。
   高速公路出入口的渐变段另给出 `taperLengthMm`，即渐变段连同路口内的部分按发布
   坐标量得的长度；`motorwayTapers` 是取得连接的这类机动数，短于 80 m 的照常转换，
   `belowTargetTaper` 按长度从小到大列出它们。渐变段只用于进出车道方向相差不到 0.17 rad

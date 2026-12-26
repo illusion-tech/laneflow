@@ -4,7 +4,8 @@
 //! 连接时，只为这些机动的车道另找接点；仍不成时，整个路口逐条机动另找接点。取得连接却没有
 //! 达到目标半径或 80 m 渐变段的机动，再逐条改选接点。一次改选给出整个路口的一份结果，
 //! 各机动都不比改选前差、整个路口更好时采用。最后，达到目标的转弯逐条改找占用更短、同样
-//! 达到目标的接点，各机动离目标都不更远、来回拐都不更大时采用。
+//! 达到目标的接点，各机动离目标都不更远、来回拐都不更大时采用。仍有机动取不到连接时，最后
+//! 单独为它们补，见 [`completion`]。
 //!
 //! 进出车道方向相差不到 0.17 rad 的机动按横移处理，适用渐变段的长度；其余按转弯处理。这个划分
 //! 在选接点和构造连接之前就定下。
@@ -12,10 +13,12 @@
 //! 最小半径的目标：方向相差不小于 30° 的转弯是 6 m，不到 30° 的直行按道路限速定。直行因此使别的
 //! 机动变差时，整个路口都以 6 m 为目标重新规划。
 
+mod completion;
 mod surveyed;
 
 use std::{
     cell::RefCell,
+    cmp::Ordering,
     collections::{BTreeMap, HashMap, HashSet},
     ops::ControlFlow,
 };
@@ -38,8 +41,9 @@ use crate::{
         geom::{
             junction_curve::{
                 Anchor, Connection, ConnectionShape, Corner, Curve, MOTORWAY_TAPER_METERS,
-                RadiusGoal, STRAIGHT_DEGREES, SingleCurveRejection, TARGET_RADIUS_METERS,
-                WEAVE_LIMIT_DEGREES, reaches_target, single_curve, single_turn,
+                RELAXED_WEAVE_LIMIT_DEGREES, RadiusGoal, STRAIGHT_DEGREES, SingleCurveRejection,
+                TARGET_RADIUS_METERS, WEAVE_LIMIT_DEGREES, reaches_target, single_curve,
+                single_turn,
             },
             junction_sweep::{SweepRejection, SweepSurface},
         },
@@ -160,9 +164,19 @@ impl<'p> JunctionPlan<'p> {
             .collect()
     }
 
-    /// 是否有机动的最小半径或渐变段长度比 `other` 里离转弯的目标、渐变段的目标更远。一项更近不能
-    /// 抵消另一项更远。
+    /// 没有取得连接的机动数，和来回拐放宽了的机动数。依次比较，小的更好。
+    fn unmet(&self) -> (usize, usize) {
+        let relaxed = (self.shapes.iter()).filter(|shape| !shape.curve.within_weave_limit(false));
+        (self.missing.len(), relaxed.count())
+    }
+
+    /// 是否不如 `other`。先按 [`Self::unmet`] 比较；相同时，有机动的最小半径或渐变段长度比 `other`
+    /// 里离转弯的目标、渐变段的目标更远，就不如它，一项更近不能抵消另一项更远。
     fn falls_behind(&self, other: &Self) -> bool {
+        let order = self.unmet().cmp(&other.unmet());
+        if order.is_ne() {
+            return order.is_gt();
+        }
         let gaps = self.turn_shortfalls();
         (other.turn_shortfalls().iter())
             .any(|(id, other)| gaps[id].iter().zip(other).any(|(gap, other)| gap > other))
@@ -250,6 +264,8 @@ struct Maneuver<'a, 'p> {
     taper_m: f64,
     /// 两条车道的方向相交出转角，不是近似直行。
     turns: bool,
+    /// 按通常的上限取不到连接，来回拐放宽到 [`RELAXED_WEAVE_LIMIT_DEGREES`]。
+    relaxed: bool,
 }
 
 pub(super) struct Planner<'a, 'p> {
@@ -354,6 +370,7 @@ impl<'a, 'p> Planner<'a, 'p> {
                 wanted: [0.0; 2],
                 taper_m: 0.0,
                 turns: false,
+                relaxed: false,
             });
         }
         for maneuver in &mut maneuvers {
@@ -435,31 +452,37 @@ impl<'a, 'p> Planner<'a, 'p> {
     }
 
     /// 直行按道路限速定的半径较大，可以多占进出车道，但不能使哪条机动因此取不到连接，或离转弯
-    /// 的目标、渐变段的目标更远。有这样的机动时，整个路口都按转弯的目标规划。
+    /// 的目标、渐变段的目标更远，也不能使来回拐须放宽的机动增多。有这样的情况时，整个路口都按转弯的
+    /// 目标规划。
     pub(super) fn plan(&self) -> JunctionPlan<'p> {
         self.plan_with_fallback().0
     }
 
     /// 规划的结果。为它另按转弯的目标规划过时，一并给出那一次的规划器和结果。
     fn plan_with_fallback(&self) -> (JunctionPlan<'p>, Option<(Self, JunctionPlan<'p>)>) {
-        let plan = self.select();
+        let best = self.select();
         let turn = RadiusGoal::turn();
-        if plan
+        if best
+            .plan
             .turn_shortfalls()
             .values()
             .all(|&gaps| gaps == [0.0; 2])
             || self.maneuvers.iter().all(|maneuver| maneuver.goal == turn)
         {
-            return (plan, None);
+            return (self.complete(best), None);
         }
         let settled = self.with_turn_targets();
         let other = settled.select();
+        // 补连接会挤占别的机动，所以补之前就定下采用哪一份，补过以后另一份缺得更少、放宽得更少时
+        // 才换。
+        let behind = best.plan.falls_behind(&other.plan);
+        let (plan, other) = (self.complete(best), settled.complete(other));
         (self.blocking.borrow_mut()).extend(settled.blocking.borrow().iter());
-        let chosen = if plan.falls_behind(&other) {
-            other.clone()
-        } else {
-            plan
+        let behind = match plan.unmet().cmp(&other.unmet()) {
+            Ordering::Equal => behind,
+            order => order.is_gt(),
         };
+        let chosen = if behind { other.clone() } else { plan };
         (chosen, Some((settled, other)))
     }
 
@@ -470,6 +493,11 @@ impl<'a, 'p> Planner<'a, 'p> {
             maneuver.goal = RadiusGoal::turn();
             maneuver.want_lengths(self.source, &self.ends);
         }
+        self.with_maneuvers(maneuvers)
+    }
+
+    /// 同一路口，机动换成 `maneuvers`。
+    fn with_maneuvers(&self, maneuvers: Vec<Maneuver<'a, 'p>>) -> Self {
         Self {
             source: self.source,
             assigned: Self::assign_stations(&self.ends, &maneuvers),
@@ -481,11 +509,11 @@ impl<'a, 'p> Planner<'a, 'p> {
         }
     }
 
-    fn select(&self) -> JunctionPlan<'p> {
+    fn select(&self) -> Attempt<'a, 'p> {
         let mut best = self.fill();
         self.improve(&mut best);
         self.shorten(&mut best);
-        best.plan
+        best
     }
 
     /// 依次放宽接点，取第一个为全部机动取得连接的结果；都不成时返回缺得最少的一个。
@@ -494,7 +522,7 @@ impl<'a, 'p> Planner<'a, 'p> {
         if best.plan.missing.is_empty() {
             return best;
         }
-        let kept = self.without_missing(&best, &[], &[]);
+        let kept = self.without_missing(&best, &Stations::new(), &[]);
         let searched_all = kept.is_empty() && self.maneuvers.len() == 1;
         let mut widen = |stations, preference| {
             let attempt = self.connect(stations, preference);
@@ -510,11 +538,11 @@ impl<'a, 'p> Planner<'a, 'p> {
         best
     }
 
-    /// 放开没有取得连接的机动的接点，`pinned` 上的接点和 `settled` 中的机动除外。
+    /// 放开没有取得连接的机动的接点，`pinned` 中的接点和 `settled` 中的机动除外。
     fn without_missing(
         &self,
         attempt: &Attempt<'a, 'p>,
-        pinned: &[EndKey<'a>],
+        pinned: &Stations<'a>,
         settled: &[&'p str],
     ) -> Stations<'a> {
         let mut stations = attempt.stations.clone();
@@ -524,7 +552,7 @@ impl<'a, 'p> Planner<'a, 'p> {
                 && !settled.contains(&maneuver.path_id)
             {
                 for key in maneuver.keys() {
-                    if !pinned.contains(&key) {
+                    if !pinned.contains_key(&key) {
                         stations.remove(&key);
                     }
                 }
@@ -568,7 +596,7 @@ impl<'a, 'p> Planner<'a, 'p> {
                     return ControlFlow::Continue(());
                 }
                 tried += 1;
-                let attempt = self.follow(&open, keys, pair, &[]);
+                let attempt = self.follow(&open, &stations_at(keys, pair), &[]);
                 let leading = better.as_ref().unwrap_or(best);
                 if attempt.keeps(&floor) && attempt.score() < leading.score() {
                     if attempt.keeps(&best.shortfalls) {
@@ -659,7 +687,7 @@ impl<'a, 'p> Planner<'a, 'p> {
                 {
                     continue;
                 }
-                let attempt = self.follow(&open, keys, pair, &settled);
+                let attempt = self.follow(&open, &stations_at(keys, pair), &settled);
                 if attempt.holds(best) && attempt.occupied_m < best.occupied_m {
                     *best = attempt;
                     break;
@@ -693,7 +721,7 @@ impl<'a, 'p> Planner<'a, 'p> {
             .map(|(key, _)| key)
             .collect();
         let mut stations = open.clone();
-        stations.extend(keys.into_iter().zip([pair.0, pair.1]));
+        stations.extend(stations_at(keys, pair));
         self.maneuvers.iter().enumerate().any(|(other, maneuver)| {
             let ends = maneuver.keys();
             if other == index || !ends.iter().any(|key| moved.contains(key)) {
@@ -721,20 +749,19 @@ impl<'a, 'p> Planner<'a, 'p> {
         })
     }
 
-    /// 一条机动改用 `pair` 后重算整个路口。其他机动因此取不到连接时放开它们的接点重选，
-    /// 并排的渐变段由此一起移到够长的位置。`keys` 上的接点不再改动；`settled` 中的机动
+    /// 改用 `fixed` 中的接点后重算整个路口。其他机动因此取不到连接时放开它们的接点重选，
+    /// 并排的渐变段由此一起移到够长的位置。`fixed` 中的接点不再改动；`settled` 中的机动
     /// 取不到连接时保持原样，不放开重选。
     fn follow(
         &self,
         open: &Stations<'a>,
-        keys: [EndKey<'a>; 2],
-        pair: Pair,
+        fixed: &Stations<'a>,
         settled: &[&'p str],
     ) -> Attempt<'a, 'p> {
         let mut stations = open.clone();
-        stations.extend(keys.into_iter().zip([pair.0, pair.1]));
+        stations.extend(fixed);
         let attempt = self.connect(stations, Preference::Assigned);
-        let widened = self.without_missing(&attempt, &keys, settled);
+        let widened = self.without_missing(&attempt, fixed, settled);
         if widened.len() == attempt.stations.len() {
             return attempt;
         }
@@ -879,6 +906,33 @@ impl<'a, 'p> Planner<'a, 'p> {
         })
     }
 
+    /// 须与 `maneuver` 的连接核对距离的路口外车道。已定接点的只取留给车道自身的部分。
+    fn lanes_beside(
+        &self,
+        maneuver: &Maneuver<'a, 'p>,
+        stations: &Stations<'a>,
+    ) -> Vec<NearbyLane<'a>> {
+        let related = &self.related[maneuver.input.path.id.as_str()];
+        (self.nearby.iter())
+            .filter(|lane| !related.contains(lane.id.as_str()))
+            .flat_map(|lane| {
+                let cut = [Side::Entry, Side::Exit].into_iter().find_map(|side| {
+                    let (key, &station) = stations.get_key_value(&(lane.id.as_str(), side))?;
+                    Some(self.ends[key].as_ref().ok()?.kept_points(station))
+                });
+                let source = cut.unwrap_or_else(|| lane.points.clone());
+                // 车道还没有发射，按来源折线预估；读回过的另按它在制品中的中心线核对。
+                let shapes = std::iter::once(published(&source)).chain(lane.published.clone());
+                shapes.map(move |published| NearbyLane {
+                    id: &lane.id,
+                    extent: Extent::of(&published),
+                    published,
+                    source: source.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// 可以尝试的两端接点，按 `preference` 的次序。`stations` 里已有的一端只取已定的接点；
     /// 未定的一端取各档位，以及它在 `previous` 各份里原有的接点。
     fn pairs(
@@ -958,6 +1012,11 @@ impl<'a, 'p> Planner<'a, 'p> {
         });
         pairs
     }
+}
+
+/// 一条机动两端的接点表。
+fn stations_at<'a>(keys: [EndKey<'a>; 2], pair: Pair) -> Stations<'a> {
+    keys.into_iter().zip([pair.0, pair.1]).collect()
 }
 
 /// 在一条机动可用的接点上逐个构造连接，交给 `take`，直到它不再要下一个。
@@ -1078,11 +1137,16 @@ impl Search<'_, '_> {
         for &pair in &*pairs {
             let (start, finish) = (ends[0].anchor(pair.0), ends[1].anchor(pair.1));
             judge.refill(start, finish);
+            let limit = if judge.relaxed {
+                RELAXED_WEAVE_LIMIT_DEGREES
+            } else {
+                WEAVE_LIMIT_DEGREES
+            };
             match single_curve(
                 start,
                 finish,
                 goal,
-                WEAVE_LIMIT_DEGREES.to_radians(),
+                limit.to_radians(),
                 *direction,
                 |curve, points, shape| {
                     judge.on_surface(curve, points)
@@ -1158,8 +1222,10 @@ struct Judge<'s, 'a> {
     counts: CandidateCounts,
     ends: [&'s LaneEnd<'a>; 2],
     internal: &'s [Point],
-    /// 须核对的路口外车道。已定接点的只取留给车道自身的部分。
+    /// 须核对的路口外车道。
     lanes: Vec<NearbyLane<'a>>,
+    /// 来回拐是否放宽。
+    relaxed: bool,
     blocking: &'s RefCell<HashSet<&'a str>>,
 }
 
@@ -1187,27 +1253,6 @@ impl<'s, 'a> Judge<'s, 'a> {
                 return Err(counts);
             }
         };
-        let related = &planner.related[maneuver.input.path.id.as_str()];
-        let lanes = planner
-            .nearby
-            .iter()
-            .filter(|lane| !related.contains(lane.id.as_str()))
-            .flat_map(|lane| {
-                let cut = [Side::Entry, Side::Exit].into_iter().find_map(|side| {
-                    let (key, &station) = stations.get_key_value(&(lane.id.as_str(), side))?;
-                    Some(planner.ends[key].as_ref().ok()?.kept_points(station))
-                });
-                let source = cut.unwrap_or_else(|| lane.points.clone());
-                // 车道还没有发射，按来源折线预估；读回过的另按它在制品中的中心线核对。
-                let shapes = std::iter::once(published(&source)).chain(lane.published.clone());
-                shapes.map(move |published| NearbyLane {
-                    id: &lane.id,
-                    extent: Extent::of(&published),
-                    published,
-                    source: source.clone(),
-                })
-            })
-            .collect();
         Ok(Self {
             surface,
             work,
@@ -1215,7 +1260,8 @@ impl<'s, 'a> Judge<'s, 'a> {
             counts,
             ends,
             internal: &maneuver.internal,
-            lanes,
+            lanes: planner.lanes_beside(maneuver, stations),
+            relaxed: maneuver.relaxed,
             blocking: &planner.blocking,
         })
     }
@@ -1248,36 +1294,48 @@ impl<'s, 'a> Judge<'s, 'a> {
     }
 
     fn within_weave(&mut self, shape: &ConnectionShape) -> bool {
-        let within = shape.weave_rad <= WEAVE_LIMIT_DEGREES.to_radians();
+        let within = shape.within_weave_limit(self.relaxed);
         self.counts.weave += usize::from(!within);
         within
     }
 
-    /// 来源里相距不小于车身接触距离的车道，连接不得比它更近。
-    fn clears_lanes(&mut self, (entry, exit): Pair, points: &[Point]) -> bool {
-        let points = published(points);
-        let extent = Extent::of(&points);
-        let mut source = None;
-        let nears = self.lanes.iter().find(|lane| {
-            extent.within(lane.extent, BODY_CONTACT_METERS)
-                && may_touch(&points, &lane.published)
-                && !sources_touch(
-                    source.get_or_insert_with(|| {
-                        let mut run = self.ends[0].replaced_points(entry);
-                        run.extend_from_slice(self.internal);
-                        run.extend(self.ends[1].replaced_points(exit));
-                        run.dedup();
-                        run
-                    }),
-                    &lane.source,
-                )
-        });
-        if let Some(lane) = nears {
-            self.blocking.borrow_mut().insert(lane.id);
+    fn clears_lanes(&mut self, pair: Pair, points: &[Point]) -> bool {
+        let near = nears(&self.lanes, self.ends, self.internal, pair, points);
+        if let Some(lane) = near {
+            self.blocking.borrow_mut().insert(lane);
             self.counts.near_lane += 1;
         }
-        nears.is_none()
+        near.is_none()
     }
+}
+
+/// 连接新靠近 `lanes` 中的哪一条车道，取先查到的一条。来源里相距不小于车身接触距离的车道，
+/// 连接不得比它更近。
+fn nears<'a>(
+    lanes: &[NearbyLane<'a>],
+    ends: [&LaneEnd<'_>; 2],
+    internal: &[Point],
+    (entry, exit): Pair,
+    points: &[Point],
+) -> Option<&'a str> {
+    let points = published(points);
+    let extent = Extent::of(&points);
+    let mut source = None;
+    let near = lanes.iter().find(|lane| {
+        extent.within(lane.extent, BODY_CONTACT_METERS)
+            && may_touch(&points, &lane.published)
+            && !sources_touch(
+                source.get_or_insert_with(|| {
+                    let mut run = ends[0].replaced_points(entry);
+                    run.extend_from_slice(internal);
+                    run.extend(ends[1].replaced_points(exit));
+                    run.dedup();
+                    run
+                }),
+                &lane.source,
+            )
+    });
+    near.map(|lane| lane.id)
 }
 
 impl CandidateCounts {
@@ -1730,6 +1788,17 @@ mod tests {
             assert!(!with(5.6, 40.0).falls_behind(&current));
             // 超过目标的部分不计。
             assert!(!with(6.0, 80.0).falls_behind(&with(9.0, 90.0)));
+            // 来回拐放宽了的不如没有放宽的，缺连接的又不如放宽了的，都不论离目标多远。
+            let mut relaxed = with(9.0, 90.0);
+            relaxed.shapes[0].curve.weave_rad = 15.0_f64.to_radians();
+            assert!(relaxed.falls_behind(&with(1.0, 1.0)));
+            assert!(!with(1.0, 1.0).falls_behind(&relaxed));
+            let mut missing = current.clone();
+            missing.replacements.clear();
+            missing.shapes.clear();
+            let reason = MissingConnection::Candidates(CandidateCounts::default());
+            missing.missing.push((planner.maneuvers[0].path_id, reason));
+            assert!(missing.falls_behind(&relaxed) && !relaxed.falls_behind(&missing));
         });
     }
 
@@ -1851,7 +1920,7 @@ mod tests {
         )
     }
 
-    fn outcome(plan: &JunctionPlan<'_>) -> String {
+    fn outcome_of(plan: &JunctionPlan<'_>) -> String {
         format!("{:?}", (&plan.replacements, &plan.shapes, &plan.missing))
     }
 
@@ -1868,12 +1937,12 @@ mod tests {
                 planner.blocking.borrow().iter().collect::<Vec<_>>(),
                 [&"N_0"]
             );
-            (surveyed, outcome(&plan))
+            (surveyed, outcome_of(&plan))
         });
         let reused = |lanes: &[&str]| {
             with_planner(&beside_the_strip(lanes), false, |planner| {
-                let reused = surveyed.plan_for(planner).map(|plan| outcome(&plan));
-                (reused, outcome(&planner.plan()))
+                let reused = surveyed.plan_for(planner).map(|plan| outcome_of(&plan));
+                (reused, outcome_of(&planner.plan()))
             })
         };
         assert_eq!(reused(&["N"]), (Some(expected.clone()), expected.clone()));
@@ -1891,8 +1960,8 @@ mod tests {
             let surveyed = with_planner(&network, false, |planner| SurveyedPlan::record(planner).0);
             let turn_targets = |input: &mut JunctionInput<'_>| input.use_turn_targets();
             with_input(&network, turn_targets, |planner| {
-                let reused = surveyed.plan_for(planner).map(|plan| outcome(&plan));
-                assert_eq!(reused, kept.then(|| outcome(&planner.plan())));
+                let reused = surveyed.plan_for(planner).map(|plan| outcome_of(&plan));
+                assert_eq!(reused, kept.then(|| outcome_of(&planner.plan())));
             });
         }
     }
@@ -2010,9 +2079,78 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_too_short_for_the_weave_limit_is_rejected() {
-        let (_, outcome) = plan(&offset_lanes(6.0, 3.0, "highway.secondary"));
+    fn a_shift_too_short_for_the_weave_limit_is_relaxed() {
+        // 进出车道都只有 6 m。横移 3 m 时来回拐做不到 10°，放宽后取得半径不小于 6 m 的连接；横移
+        // 5 m 时放宽后仍做不到，拒绝。
+        let network = offset_lanes(6.0, 3.0, "highway.secondary");
+        let (_, outcome) = plan(&network);
+        let (_, shape) = outcome.unwrap();
+        let weave = shape.weave_rad.to_degrees();
+        assert!(weave > WEAVE_LIMIT_DEGREES && shape.within_weave_limit(true));
+        // 核查留下的结果照样取用。
+        with_planner(&network, false, |planner| {
+            let (surveyed, plan) = SurveyedPlan::record(planner);
+            let reused = surveyed.plan_for(planner).map(|plan| outcome_of(&plan));
+            assert_eq!(reused, Some(outcome_of(&plan)));
+        });
+        let (_, outcome) = plan(&offset_lanes(6.0, 5.0, "highway.secondary"));
         assert_eq!(outcome.err(), Some(RejectionCode::ConnectionWeave));
+    }
+
+    /// 入口两条车道并排，相距 2.8 m：靠右的 `W_0` 横移 2 m 驶入只有 12 m 长的 `E_0`，靠左的 `W_1`
+    /// 左转驶入 `N_0`。
+    fn a_shift_beside_a_left_turn() -> SumoNetwork {
+        parse_sumo_network_xml(
+            r#"<net>
+              <location netOffset="0,0" convBoundary="-7000,-6000,7000,6000"/>
+              <edge id="W" from="w" to="J" type="highway.secondary">
+                <lane id="W_0" index="0" length="20" speed="5" shape="-25,0 -5,0"/>
+                <lane id="W_1" index="1" length="20" speed="5" shape="-25,2.8 -5,2.8"/>
+              </edge>
+              <edge id="E" from="J" to="e" type="highway.secondary"><lane id="E_0" index="0" length="12" speed="5" shape="5,2 17,2"/></edge>
+              <edge id="N" from="J" to="n" type="highway.secondary"><lane id="N_0" index="0" length="12" speed="5" shape="4,13 4,25"/></edge>
+              <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="10.20" speed="5" shape="-5,0 5,2"/></edge>
+              <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="15" speed="5" shape="-5,2.8 1,5 4,13"/></edge>
+              <junction id="w" type="dead_end" intLanes=""/>
+              <junction id="e" type="dead_end" intLanes=""/>
+              <junction id="n" type="dead_end" intLanes=""/>
+              <junction id="J" type="priority" intLanes=":J_0_0 :J_1_0" shape="-6,-3 6,-3 6,14 -6,14">
+                <request index="0" response="00" foes="00" cont="0"/>
+                <request index="1" response="00" foes="00" cont="0"/>
+              </junction>
+              <connection from="W" to="E" fromLane="0" toLane="0" via=":J_0_0"/>
+              <connection from="W" to="N" fromLane="1" toLane="0" via=":J_1_0"/>
+              <connection from=":J_0" to="E" fromLane="0" toLane="0"/>
+              <connection from=":J_1" to="N" fromLane="0" toLane="0"/>
+            </net>"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_lane_beside_a_missing_connection_moves_back_with_it() {
+        // 横移要从入口车道上较远处开始，途中离 `W_1` 不到 2.5 m。左转本来不必多占 `W_1`，横移
+        // 因此取不到连接；补连接时 `W_1` 的接点一起后移，两条都取得连接，不必放宽来回拐。
+        with_planner(&a_shift_beside_a_left_turn(), false, |planner| {
+            let before = planner.select();
+            let missing: Vec<_> = before.plan.missing.iter().map(|(id, _)| *id).collect();
+            assert_eq!(missing, ["sumo:J:W_0-to-E_0::J_0_0"]);
+            let end = planner.ends[&("W_1", Side::Entry)].as_ref().unwrap();
+            let from = before.stations[&("W_1", Side::Entry)];
+            let plan = planner.complete(before);
+            assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+            let (shift, turn) = (&plan.replacements[0], &plan.replacements[1]);
+            assert!(end.occupied_m(turn.entry) > end.occupied_m(from));
+            let touches = |station| {
+                let kept = published(&end.kept_points(station));
+                may_touch(&published(&shift.points), &kept)
+            };
+            assert!(touches(from) && !touches(turn.entry));
+            for shape in &plan.shapes {
+                assert!(shape.curve.within_weave_limit(false), "{shape:?}");
+                assert!(shape.curve.min_radius_m >= TARGET_RADIUS_METERS);
+            }
+        });
     }
 
     #[test]
@@ -2385,14 +2523,14 @@ mod tests {
         });
     }
 
-    /// 在 [`two_from_one_entry`] 的北面另加一条出口偏开 3 m 的机动，进出车道都只有 6 m。
-    fn two_from_one_entry_and_a_short_shift() -> SumoNetwork {
+    /// 在 [`two_from_one_entry`] 的北面另加一条出口偏开 `shift` 的机动，进出车道都只有 6 m。
+    fn two_from_one_entry_and_a_short_shift(shift: f64) -> SumoNetwork {
         let shapes = [
             "-38,0 -3,0",
             "0,2 0,4 17.68,21.68",
             "-12.73,-12.73 -26.87,-26.87",
             "-11,40 -5,40",
-            "5,43 11,43",
+            &format!("5,{0} 11,{0}", 40.0 + shift),
         ];
         let [entry, east, south, north, shifted] = shapes.map(shape_length);
         parse_sumo_network_xml(&format!(
@@ -2405,13 +2543,13 @@ mod tests {
               <edge id="H" from="J" to="h" type="highway.secondary"><lane id="H_0" index="0" length="{shifted}" speed="5" shape="{}"/></edge>
               <edge id=":J_0" function="internal"><lane id=":J_0_0" index="0" length="10" speed="5" shape="-3,0 -0.9,0.5 0,2"/></edge>
               <edge id=":J_1" function="internal"><lane id=":J_1_0" index="0" length="10" speed="5" shape="-3,0 -1.5,-1 -4,-5 -12.73,-12.73"/></edge>
-              <edge id=":J_2" function="internal"><lane id=":J_2_0" index="0" length="10" speed="5" shape="-5,40 5,43"/></edge>
+              <edge id=":J_2" function="internal"><lane id=":J_2_0" index="0" length="10" speed="5" shape="-5,40 5,{}"/></edge>
               <junction id="w" type="dead_end" intLanes=""/>
               <junction id="e" type="dead_end" intLanes=""/>
               <junction id="f" type="dead_end" intLanes=""/>
               <junction id="g" type="dead_end" intLanes=""/>
               <junction id="h" type="dead_end" intLanes=""/>
-              <junction id="J" type="priority" intLanes=":J_0_0 :J_1_0 :J_2_0" shape="-24,-22 7,-22 7,46 -24,46">
+              <junction id="J" type="priority" intLanes=":J_0_0 :J_1_0 :J_2_0" shape="-24,-22 7,-22 7,48 -24,48">
                 <request index="0" response="000" foes="000" cont="0"/>
                 <request index="1" response="000" foes="000" cont="0"/>
                 <request index="2" response="000" foes="000" cont="0"/>
@@ -2423,16 +2561,21 @@ mod tests {
               <connection from=":J_1" to="F" fromLane="0" toLane="0"/>
               <connection from=":J_2" to="H" fromLane="0" toLane="0"/>
             </net>"#,
-            shapes[0], shapes[1], shapes[2], shapes[3], shapes[4],
+            shapes[0],
+            shapes[1],
+            shapes[2],
+            shapes[3],
+            shapes[4],
+            40.0 + shift,
         ))
         .unwrap()
     }
 
     #[test]
     fn a_maneuver_already_missing_is_not_reopened_when_shortening() {
-        // 北面的机动来回拐超过上限，初配放宽和改选都取不到连接。缩短共用入口的两条机动时，
+        // 北面的机动来回拐超过放宽后的上限，始终取不到连接。缩短共用入口的两条机动时，
         // 每次重算后它仍取不到连接，不再放开它的接点重选；两条机动照常取得连接并缩短。
-        let network = two_from_one_entry_and_a_short_shift();
+        let network = two_from_one_entry_and_a_short_shift(5.0);
         with_planner(&network, false, |planner| {
             super::WIDENED_COUNT.with(|count| count.set(0));
             let plan = planner.plan();
@@ -2469,6 +2612,27 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn only_the_missing_maneuver_is_relaxed() {
+        // 北面的机动放宽后取得连接。另外两条机动的连接与没有它时相同，来回拐不放宽。
+        let rows = |network: &SumoNetwork| {
+            with_planner(network, false, |planner| {
+                let plan = planner.plan();
+                assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+                (plan.replacements.into_iter().zip(plan.shapes))
+                    .map(|(row, shape)| (row.path_id, (row.points, shape)))
+                    .collect::<BTreeMap<_, _>>()
+            })
+        };
+        let alone = rows(&two_from_one_entry());
+        let mut together = rows(&two_from_one_entry_and_a_short_shift(3.0));
+        let (_, relaxed) = together.remove("sumo:J:G_0-to-H_0::J_2_0").unwrap();
+        assert!(!relaxed.curve.within_weave_limit(false));
+        assert!(relaxed.curve.within_weave_limit(true));
+        assert_eq!(together, alone);
+        assert!((alone.values()).all(|(_, shape)| shape.curve.within_weave_limit(false)));
     }
 
     #[test]
