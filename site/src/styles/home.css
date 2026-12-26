@@ -741,10 +741,6 @@
   margin-top: 18px;
 }
 
-.comment {
-  color: var(--trace);
-}
-
 .start {
   display: grid;
   grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);

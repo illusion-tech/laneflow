@@ -108,17 +108,13 @@ impl Lockfile {
     fn owner(&self, source: &str) -> Option<&str> {
         let inside = source.strip_prefix("site/")?;
         let start = inside.rfind(NODE_MODULES)? + NODE_MODULES.len();
-        let segments = if inside[start..].starts_with('@') {
-            2
-        } else {
-            1
-        };
-        let length = inside[start..]
-            .split_inclusive('/')
-            .take(segments)
-            .map(str::len)
-            .sum::<usize>();
-        self.key(inside[..start + length].trim_end_matches('/'))
+        self.key(&inside[..start + package_length(&inside[start..])])
+    }
+
+    /// 没有打包进来的模块所属的包，例如 `shiki/langs` 属于 `shiki`。
+    fn external(&self, module: &str) -> Option<&str> {
+        let package = &module[..package_length(module)];
+        self.key(&format!("{NODE_MODULES}{package}"))
     }
 
     fn key(&self, directory: &str) -> Option<&str> {
@@ -147,6 +143,18 @@ fn package_name(directory: &str) -> &str {
     directory
         .rfind(NODE_MODULES)
         .map_or(directory, |start| &directory[start + NODE_MODULES.len()..])
+}
+
+/// 路径开头的包名 `name` 或 `@scope/name` 的长度。
+fn package_length(path: &str) -> usize {
+    let scope = if path.starts_with('@') {
+        path.find('/').map_or(0, |slash| slash + 1)
+    } else {
+        0
+    };
+    path[scope..]
+        .find('/')
+        .map_or(path.len(), |slash| scope + slash)
 }
 
 fn check_license(
@@ -204,7 +212,7 @@ pub(super) fn check(
                 continue;
             }
             let owner = match source.strip_prefix("external:") {
-                Some(name) => lockfile.key(&format!("{NODE_MODULES}{name}")),
+                Some(module) => lockfile.external(module),
                 None => lockfile.owner(source),
             };
             match owner {
@@ -361,7 +369,9 @@ mod tests {
                     "rust-toolchain.toml",
                     "target/site/demo/native-digests.json",
                     "site/node_modules/@scope/tool/dist/a.js",
-                    "external:plain",
+                    "external:plain/part/a",
+                    "external:@scope/tool",
+                    "external:@scope/tool/part",
                 ],
                 &registry(""),
             ),
@@ -382,6 +392,11 @@ mod tests {
                 &["virtual:vite/helper.js"][..],
             ),
             ("没有锁定的包", "index.html", &["external:missing"][..]),
+            (
+                "名称相近的包",
+                "index.html",
+                &["external:plain-other/part"][..],
+            ),
             (
                 "只允许构建时使用",
                 "index.html",
