@@ -883,27 +883,26 @@ pub(crate) fn revalidate_vehicle_on(
                 vehicle: handle.index(),
             });
         }
-        match candidate.check_active_conflict_capability(
+        let authorized_hop = candidate
+            .conflict_reservation(handle)
+            .map(|reservation| reservation.admission_gate_hop());
+        match candidate.check_active_conflict_capability_with_options(
             state.route,
             cursor,
             state.progress_mm,
             state.carry_um,
             state.length_mm,
+            crate::kernel::tables::ConflictCapabilityOptions {
+                authorized_hop,
+                defer_authority_required: false,
+            },
         ) {
             Ok(()) => {}
-            Err(crate::kernel::tables::ConflictCapabilityError::InvalidCursor) => {
-                return Err(CutoverError::VehicleRevalidationFailed {
-                    vehicle: handle.index(),
-                });
-            }
-            Err(crate::kernel::tables::ConflictCapabilityError::AuthorityRequired)
-                if candidate.conflict_reservation(handle).is_some()
-                    || candidate
-                        .committed
-                        .conflict_eligibility
-                        .get(handle.index() as usize)
-                        .is_some_and(Option::is_some) => {}
-            Err(crate::kernel::tables::ConflictCapabilityError::AuthorityRequired) => {
+            Err(
+                crate::kernel::tables::ConflictCapabilityError::InvalidCursor
+                | crate::kernel::tables::ConflictCapabilityError::AuthorityRequired
+                | crate::kernel::tables::ConflictCapabilityError::DownstreamClearance(_),
+            ) => {
                 return Err(CutoverError::VehicleRevalidationFailed {
                     vehicle: handle.index(),
                 });

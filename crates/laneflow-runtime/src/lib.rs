@@ -71,9 +71,9 @@ pub use kernel::conflict_tick::{
     ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, ConflictRouteAnchor,
 };
 pub use kernel::error::{
-    CommittedPoseSourceError, DepartureStateError, EntranceBodyError, ExecutionInitError,
-    ExecutionPlanError, InstallError, ParkingError, ReplaceError, RouteError, SpawnError,
-    StepError,
+    CommittedPoseSourceError, ConflictDownstreamClearanceError, DepartureStateError,
+    DownstreamClearanceLimit, EntranceBodyError, ExecutionInitError, ExecutionPlanError,
+    InstallError, ParkingError, ReplaceError, RouteError, SpawnError, StepError,
 };
 #[cfg(feature = "execution-evidence")]
 pub use kernel::execution_evidence::{

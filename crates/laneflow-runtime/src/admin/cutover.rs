@@ -15,7 +15,8 @@ use thiserror::Error;
 use crate::WorldInstallInput;
 use crate::facade::source::CommittedNetworkSource;
 use crate::kernel::tables::{
-    CompiledRoute, ConflictCapabilityError, check_conflict_capability, compile_route,
+    CompiledRoute, ConflictCapabilityError, ConflictCapabilityOptions,
+    check_conflict_capability_with_options, compile_route,
 };
 use crate::{
     ObservationStateSequence, RouteError, StepError, TrafficWorld, WorldGeneration, WorldId,
@@ -922,20 +923,10 @@ impl TrafficWorld {
                 .map_err(|_| CutoverError::VehicleRevalidationFailed {
                     vehicle: handle.index(),
                 })?;
-            if self.conflict_reservation(handle).is_some()
-                || self
-                    .state
-                    .committed
-                    .conflict_eligibility
-                    .get(handle.index() as usize)
-                    .is_some_and(Option::is_some)
-            {
-                // 已持有的 reservation 或 exact Gate eligibility 由下方
-                // conflict_state_valid 和上方 occurrence 等价证明承接；3A 只保护
-                // 没有既有 Conflict authority 的 Active。
-                continue;
-            }
-            match check_conflict_capability(
+            let authorized_hop = self
+                .conflict_reservation(handle)
+                .map(|reservation| reservation.admission_gate_hop());
+            match check_conflict_capability_with_options(
                 &staged[staged_index].1,
                 target_lengths,
                 usize::try_from(state.route_edge_index).map_err(|_| {
@@ -946,14 +937,17 @@ impl TrafficWorld {
                 state.progress_mm,
                 state.carry_um,
                 state.length_mm,
+                ConflictCapabilityOptions {
+                    authorized_hop,
+                    defer_authority_required: false,
+                },
             ) {
                 Ok(()) => {}
-                Err(ConflictCapabilityError::InvalidCursor) => {
-                    return Err(CutoverError::VehicleRevalidationFailed {
-                        vehicle: handle.index(),
-                    });
-                }
-                Err(ConflictCapabilityError::AuthorityRequired) => {
+                Err(
+                    ConflictCapabilityError::InvalidCursor
+                    | ConflictCapabilityError::AuthorityRequired
+                    | ConflictCapabilityError::DownstreamClearance(_),
+                ) => {
                     return Err(CutoverError::VehicleRevalidationFailed {
                         vehicle: handle.index(),
                     });

@@ -7,7 +7,7 @@ revised_date = "2026-12-26"
 summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/235", "https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903"]
 related = ["adr-0019", "design-parking-system", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-traffic-runtime-waiting-zone", "design-vehicle-following"]
 +++
 
@@ -761,11 +761,13 @@ K2 的前 1 m。G 从另一来路驶来，要停在 K2 上，它的声明从 K2 
   cell，不构成 §6.11 的截断源。
 
 route registration 只编译 profile-agnostic operands。spawn/replacement/leave/rebind 与
-restore/cutover 在 static access 之后，对实际 `(profile, route, cursor)` 的 pending
-resource occurrences 验证 empty storage 与 finite clearance；不相关长车型不能毒化整条
-route。steady tick 的 finite storage 不足是 normal no-grant；operand/identity/invariant
-损坏是 error。hot path 使用 route index/leader query，不扫描全 Route、全 vehicle 或全
-Conflict catalog。
+restore/cutover 在 static access 之后，对实际 `(profile, route, cursor)` 的全部剩余未通过冲突门
+按路线静态硬边界（下一道门、登记横移源边末端、路线终点）验证 empty storage 与 finite clearance
+（#1903）；不满足时由 `ConflictDownstreamClearance(ConflictDownstreamClearanceError)` 报告冲突门、
+最紧限制来源（`DownstreamClearanceLimit`）与长度差（`deficit_mm`）。已通过并清空的门与可取消的
+临时停车预约、临时排队不在此处静态拒绝；不相关长车型不能毒化整条 route。steady tick 的 finite
+storage 不足是 normal no-grant；operand/identity/invariant 损坏是 error。hot path 使用 route
+index/leader query，不扫描全 Route、全 vehicle 或全 Conflict catalog。
 
 ### 6.7 single-writer 组合 ledger
 

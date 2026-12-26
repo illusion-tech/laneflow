@@ -7,7 +7,7 @@ revised_date = "2026-12-26"
 summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/284", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1723", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903"]
 related = ["design-waiting-zone-conflict-right-of-way"]
 +++
 
@@ -705,7 +705,9 @@ bundle；frontier 使用静态 passage cell 的 top-two distinct owners，不随
 复制。normal denial 与 tick error 的边界、first-error 和事件总序继续沿用联合设计。
 
 安装、spawn、replacement、leave/rebind、restore/cutover 必须检查实际车型的空下游
-容纳性。存在正式仲裁能力不等于可以把车辆直接生成在冲突区里：没有已提交 reservation
+容纳性：对剩余路线上每道未通过的冲突门，核验最远清空点加实际车长是否不越过下一道门、
+登记横移源边末端或路线终点，且距该门在有限距离内；不足时以
+`ConflictDownstreamClearanceError` 报告门、限制来源与长度差（#1903）。存在正式仲裁能力不等于可以把车辆直接生成在冲突区里：没有已提交 reservation
 的 Active 候选必须在相关 coverage 的准入 Gate 之前，或全车身已经清空该 coverage。
 位于两者之间而需要补造 crossing/claim 历史时拒绝。正常 step crossing 是新 reservation
 的唯一创建路径；restore/rebind 只迁移可验证的既有 authority。

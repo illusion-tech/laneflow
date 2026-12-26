@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use laneflow_static_contract::NetworkRevisionId;
+use laneflow_static_contract::{ManeuverGateOrdinal, NetworkRevisionId};
 
 use crate::{RouteHandle, VehicleHandle, VehicleReplaceBlock};
 
@@ -270,6 +270,59 @@ pub enum EntranceBodyError {
     HandoffStraddled,
 }
 
+/// 冲突门下游空净空不足的最紧硬边界来源。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DownstreamClearanceLimit {
+    /// 受路线上下一道机动门限制（门位于该边末端）。
+    NextGate {
+        /// 下一道门所在的路线出现记录下标。
+        hop: u32,
+        /// 下一道机动门的静态序数。
+        gate: ManeuverGateOrdinal,
+    },
+    /// 受路线前方尚未完成的登记横向交接源边末端限制。
+    Handoff {
+        /// 登记横移源边所在的路线出现记录下标。
+        source_hop: u32,
+    },
+    /// 受路线终点限制。
+    RouteEnd,
+    /// 冲突门到“最远清空点加实际车长”的路线距离超出有限 `u32` 毫米范围。
+    BeyondFiniteDistance,
+}
+
+impl core::fmt::Display for DownstreamClearanceLimit {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {
+            Self::NextGate { hop, gate } => {
+                write!(f, "下一道门（hop={hop}, gate={}）", gate.raw())
+            }
+            Self::Handoff { source_hop } => {
+                write!(f, "登记横移源边末端（hop={source_hop}）")
+            }
+            Self::RouteEnd => f.write_str("路线终点"),
+            Self::BeyondFiniteDistance => f.write_str("有限距离上限"),
+        }
+    }
+}
+
+/// 绑定路线时，某个未通过冲突门的空下游净空不足以让整车清空其冲突通行段。
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
+#[error(
+    "冲突门（hop={gate_hop}, gate={}）下游空净空不足：受限于{limit}，长度差 {deficit_mm} mm",
+    gate.raw()
+)]
+pub struct ConflictDownstreamClearanceError {
+    /// 未通过的冲突门所在的路线出现记录下标（门位于该边末端）。
+    pub gate_hop: u32,
+    /// 未通过的冲突门的静态序数。
+    pub gate: ManeuverGateOrdinal,
+    /// 限制下游净空的最紧硬边界来源。
+    pub limit: DownstreamClearanceLimit,
+    /// 整车清空该门最远冲突通行段还缺少的毫米数（严格大于 0；受有限距离限制时为超出 `u32::MAX` mm 的毫米数）。
+    pub deficit_mm: u64,
+}
+
 /// `spawn_vehicle` 失败。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum SpawnError {
@@ -307,6 +360,10 @@ pub enum SpawnError {
     /// 创建没有既有 Conflict authority 的车辆。
     #[error("不能在冲突通行段内部创建无 Conflict authority 的车辆")]
     ConflictAuthorityRequired,
+    /// 剩余路线上某道未通过冲突门的空下游净空不足以让整车清空其最远冲突通行段。
+    /// 已提交世界不变，同一输入再试仍会失败，须更换路线或更短车型。
+    #[error("{0}")]
+    ConflictDownstreamClearance(ConflictDownstreamClearanceError),
     /// 当前必须停车的约束按紧急制动仍满足不了。已提交世界不变，调用方可稍后重试。
     #[error("新生成满足不了当前停车约束")]
     StopConstraintUnsatisfiable,
@@ -406,6 +463,10 @@ pub enum ReplaceError {
     /// 可继承的 Conflict authority。
     #[error("不能在冲突通行段内部创建无 Conflict authority 的车辆")]
     ConflictAuthorityRequired,
+    /// 剩余路线上某道未通过冲突门的空下游净空不足以让整车清空其最远冲突通行段。
+    /// 已提交世界不变，同一输入再试仍会失败，须更换路线或更短车型。
+    #[error("{0}")]
+    ConflictDownstreamClearance(ConflictDownstreamClearanceError),
     /// 当前必须停车的约束按紧急制动仍满足不了。已提交世界不变，调用方可稍后重试。
     #[error("新生成满足不了当前停车约束")]
     StopConstraintUnsatisfiable,
@@ -561,6 +622,10 @@ pub enum ParkingError {
     /// 需要既有 Conflict authority 才能建立该状态（leave/rebind 的裁决校验）。
     #[error("不能在冲突通行段内部恢复无 Conflict authority 的 Active 车辆")]
     ConflictAuthorityRequired,
+    /// 剩余路线上某道未通过冲突门的空下游净空不足以让整车清空其最远冲突通行段
+    /// （leave/rebind 的空下游净空校验）。
+    #[error("{0}")]
+    ConflictDownstreamClearance(ConflictDownstreamClearanceError),
     /// 车辆数量达到 world 容量（`spawn_parked_vehicle`）。
     #[error("车辆数量达到容量")]
     VehicleCapacityExceeded,

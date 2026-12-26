@@ -1442,6 +1442,57 @@ pub(crate) fn vehicle_rear_at_or_beyond(
 pub(crate) enum ConflictCapabilityError {
     InvalidCursor,
     AuthorityRequired,
+    DownstreamClearance(crate::ConflictDownstreamClearanceError),
+}
+
+/// 冷生命周期 Conflict 检查选项。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ConflictCapabilityOptions {
+    /// 已经由既有 Conflict reservation 授权的准入跳；仅该跳豁免 `AuthorityRequired`。
+    pub(crate) authorized_hop: Option<u32>,
+    /// 快照恢复在装载 Conflict aggregate 之前暂缓 `AuthorityRequired`，
+    /// 但仍完整校验后续未通过冲突门的空下游净空。
+    pub(crate) defer_authority_required: bool,
+}
+
+fn canonical_route_point(
+    edges: &[LaneEdgeOrdinal],
+    lengths: &[u32],
+    route_edge_index: usize,
+    progress_mm: u32,
+) -> Option<(usize, u32)> {
+    let edge = *edges.get(route_edge_index)?;
+    let edge_length = *lengths.get(edge.index())?;
+    if progress_mm > edge_length {
+        return None;
+    }
+    if progress_mm == edge_length && route_edge_index + 1 < edges.len() {
+        Some((route_edge_index + 1, 0))
+    } else {
+        Some((route_edge_index, progress_mm))
+    }
+}
+
+fn exact_route_distance_mm(
+    edges: &[LaneEdgeOrdinal],
+    lengths: &[u32],
+    from: (usize, u32),
+    to: (usize, u32),
+) -> Option<u64> {
+    if from > to {
+        return None;
+    }
+    if from.0 == to.0 {
+        return Some(u64::from(to.1 - from.1));
+    }
+    let first_edge = *edges.get(from.0)?;
+    let first_length = *lengths.get(first_edge.index())?;
+    let mut total = u64::from(first_length.checked_sub(from.1)?);
+    for edge in &edges[from.0 + 1..to.0] {
+        let edge_length = *lengths.get(edge.index())?;
+        total = total.checked_add(u64::from(edge_length))?;
+    }
+    total.checked_add(u64::from(to.1))
 }
 
 fn route_rear_position(
@@ -1484,11 +1535,14 @@ fn route_rear_position(
     Some(RouteRearPosition::Position(rear))
 }
 
-/// 冷生命周期的 Conflict authority 边界。
+/// 冷生命周期的 Conflict authority 与空下游净空边界。
 ///
-/// Gate 上游或精确停在线上可以由下一次 production tick 取得 grant；车辆前端已越过
-/// Gate、但车尾尚未清空该 Gate 完整 coverage 时，spawn/replace/rebind 不能凭空制造
-/// reservation。该入口只用于低频生命周期预检，允许按 route-local Gate range 扫描。
+/// Gate 上游或精确停在线上可以由下一次 production tick 取得 grant，但仍须证明剩余
+/// 路线上每道未通过冲突门的最远清空点加实际车长不越过下一道门、登记横移源边末端、
+/// 路线终点等硬边界且距该门处于有限距离内；车辆前端已越过 Gate、但车尾尚未清空该
+/// Gate 完整 coverage 时，spawn/replace/rebind 不能凭空制造 reservation。该入口只用于
+/// 低频生命周期预检，允许按 route-local Gate range 扫描。
+#[cfg(test)]
 pub(crate) fn check_conflict_capability(
     compiled: &CompiledRoute,
     lengths: &[u32],
@@ -1497,26 +1551,29 @@ pub(crate) fn check_conflict_capability(
     carry_um: u16,
     vehicle_length_mm: u32,
 ) -> Result<(), ConflictCapabilityError> {
-    check_conflict_capability_with_gate(
+    check_conflict_capability_with_options(
         compiled,
         lengths,
         route_edge_index,
         progress_mm,
         carry_um,
         vehicle_length_mm,
-        None,
+        ConflictCapabilityOptions::default(),
     )
 }
 
-/// 仅豁免已经重证的同一次普通准入，其他跨过但未清空的入口仍须拒绝。
-pub(crate) fn check_conflict_capability_with_gate(
+/// 带可选既有授权跳的 Conflict 能力与空下游净空检查。
+///
+/// 仅豁免已经重证的同一次普通准入，其他跨过但未清空的入口仍须拒绝；未通过的每道
+/// 冲突门均按剩余路线的静态硬边界核验整车清空所需的空下游净空。
+pub(crate) fn check_conflict_capability_with_options(
     compiled: &CompiledRoute,
     lengths: &[u32],
     route_edge_index: usize,
     progress_mm: u32,
     carry_um: u16,
     vehicle_length_mm: u32,
-    authorized_hop: Option<u32>,
+    options: ConflictCapabilityOptions,
 ) -> Result<(), ConflictCapabilityError> {
     if compiled.final_conflict_clearance.is_none() {
         return Ok(());
@@ -1553,10 +1610,26 @@ pub(crate) fn check_conflict_capability_with_gate(
         vehicle_length_mm,
     )
     .ok_or(ConflictCapabilityError::InvalidCursor)?;
+    let last_edge_index = compiled
+        .edges
+        .len()
+        .checked_sub(1)
+        .ok_or(ConflictCapabilityError::InvalidCursor)?;
+    let last_edge = *compiled
+        .edges
+        .get(last_edge_index)
+        .ok_or(ConflictCapabilityError::InvalidCursor)?;
+    let last_edge_length = *lengths
+        .get(last_edge.index())
+        .ok_or(ConflictCapabilityError::InvalidCursor)?;
+    let route_end = (last_edge_index, last_edge_length);
+
     for (gate_hop, range) in compiled.conflict_gate_ranges.iter().copied().enumerate() {
-        if range.len == 0 || authorized_hop.is_some_and(|hop| hop as usize == gate_hop) {
+        if range.len == 0 {
             continue;
         }
+        let gate_hop_u32 =
+            u32::try_from(gate_hop).map_err(|_| ConflictCapabilityError::InvalidCursor)?;
         let end = range
             .start
             .checked_add(range.len)
@@ -1569,13 +1642,6 @@ pub(crate) fn check_conflict_capability_with_gate(
             .iter()
             .max_by_key(|occurrence| occurrence.clearance)
             .ok_or(ConflictCapabilityError::InvalidCursor)?;
-        let cleared = match rear {
-            RouteRearPosition::BeforeRouteStart => false,
-            RouteRearPosition::Position(position) => position >= farthest.clearance,
-        };
-        if cleared {
-            continue;
-        }
         let gate_edge = *compiled
             .edges
             .get(gate_hop)
@@ -1590,16 +1656,130 @@ pub(crate) fn check_conflict_capability_with_gate(
                 0,
             )
         } else {
-            (
-                u32::try_from(gate_hop).map_err(|_| ConflictCapabilityError::InvalidCursor)?,
-                gate_progress,
-                0,
-            )
+            (gate_hop_u32, gate_progress, 0)
         };
-        if front <= gate_crossed_side {
-            return Ok(());
+        if front > gate_crossed_side {
+            if options.authorized_hop == Some(gate_hop_u32) {
+                continue;
+            }
+            let cleared = match rear {
+                RouteRearPosition::BeforeRouteStart => false,
+                RouteRearPosition::Position(position) => position >= farthest.clearance,
+            };
+            if cleared || options.defer_authority_required {
+                continue;
+            }
+            return Err(ConflictCapabilityError::AuthorityRequired);
         }
-        return Err(ConflictCapabilityError::AuthorityRequired);
+
+        // 未通过的冲突门：核验最远清空点加实际车长能否在不越过硬边界的前提下到达。
+        let gate = compiled
+            .hop_gate
+            .get(gate_hop)
+            .copied()
+            .flatten()
+            .ok_or(ConflictCapabilityError::InvalidCursor)?;
+        let gate_point = (
+            usize::try_from(gate_crossed_side.0)
+                .map_err(|_| ConflictCapabilityError::InvalidCursor)?,
+            gate_crossed_side.1,
+        );
+        let farthest_index = usize::try_from(farthest.clearance.route_edge_index)
+            .map_err(|_| ConflictCapabilityError::InvalidCursor)?;
+        let farthest_point = canonical_route_point(
+            &compiled.edges,
+            lengths,
+            farthest_index,
+            farthest.clearance.progress_mm,
+        )
+        .ok_or(ConflictCapabilityError::InvalidCursor)?;
+
+        let mut best_point = route_end;
+        let mut best_limit = crate::DownstreamClearanceLimit::RouteEnd;
+
+        let next_gate_pos = compiled
+            .gate_hops
+            .partition_point(|&hop| hop <= gate_hop_u32);
+        if let Some(&next_hop) = compiled.gate_hops.get(next_gate_pos) {
+            let next_edge_index = usize::try_from(next_hop)
+                .ok()
+                .and_then(|value| value.checked_add(1))
+                .filter(|&value| value < compiled.edges.len())
+                .ok_or(ConflictCapabilityError::InvalidCursor)?;
+            let next_gate = compiled
+                .hop_gate
+                .get(next_hop as usize)
+                .copied()
+                .flatten()
+                .ok_or(ConflictCapabilityError::InvalidCursor)?;
+            let point = (next_edge_index, 0);
+            if point < best_point {
+                best_point = point;
+                best_limit = crate::DownstreamClearanceLimit::NextGate {
+                    hop: next_hop,
+                    gate: next_gate,
+                };
+            }
+        }
+        if let Some(source_hop) = compiled.next_handoff_hop(gate_hop_u32) {
+            let next_edge_index = usize::try_from(source_hop)
+                .ok()
+                .and_then(|value| value.checked_add(1))
+                .filter(|&value| value < compiled.edges.len())
+                .ok_or(ConflictCapabilityError::InvalidCursor)?;
+            let point = (next_edge_index, 0);
+            if point < best_point {
+                best_point = point;
+                best_limit = crate::DownstreamClearanceLimit::Handoff { source_hop };
+            }
+        }
+
+        let required_mm = u64::from(vehicle_length_mm);
+        if farthest_point <= best_point {
+            let available_mm =
+                exact_route_distance_mm(&compiled.edges, lengths, farthest_point, best_point)
+                    .ok_or(ConflictCapabilityError::InvalidCursor)?;
+            if available_mm < required_mm {
+                return Err(ConflictCapabilityError::DownstreamClearance(
+                    crate::ConflictDownstreamClearanceError {
+                        gate_hop: gate_hop_u32,
+                        gate,
+                        limit: best_limit,
+                        deficit_mm: required_mm - available_mm,
+                    },
+                ));
+            }
+        } else {
+            let past_mm =
+                exact_route_distance_mm(&compiled.edges, lengths, best_point, farthest_point)
+                    .ok_or(ConflictCapabilityError::InvalidCursor)?;
+            let deficit_mm = past_mm
+                .checked_add(required_mm)
+                .ok_or(ConflictCapabilityError::InvalidCursor)?;
+            return Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: gate_hop_u32,
+                    gate,
+                    limit: best_limit,
+                    deficit_mm,
+                },
+            ));
+        }
+
+        let from_gate_mm =
+            exact_route_distance_mm(&compiled.edges, lengths, gate_point, farthest_point)
+                .and_then(|distance| distance.checked_add(required_mm))
+                .ok_or(ConflictCapabilityError::InvalidCursor)?;
+        if from_gate_mm > u64::from(u32::MAX) {
+            return Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: gate_hop_u32,
+                    gate,
+                    limit: crate::DownstreamClearanceLimit::BeyondFiniteDistance,
+                    deficit_mm: from_gate_mm - u64::from(u32::MAX),
+                },
+            ));
+        }
     }
     Ok(())
 }
@@ -2614,6 +2794,287 @@ pub(crate) mod compile_route_tests {
         assert_eq!(
             check_conflict_capability(&compiled, lengths, 1, previous_length, 1, 0),
             Err(ConflictCapabilityError::InvalidCursor),
+        );
+    }
+
+    #[test]
+    fn downstream_clearance_checks_exact_short_extra_repeated_passed_and_finite() {
+        let e0 = LaneEdgeOrdinal::from_raw(0);
+        let e1 = LaneEdgeOrdinal::from_raw(1);
+        let e2 = LaneEdgeOrdinal::from_raw(2);
+        let e3 = LaneEdgeOrdinal::from_raw(3);
+        let g0 = ManeuverGateOrdinal::from_raw(10);
+        let g1 = ManeuverGateOrdinal::from_raw(11);
+        let g2 = ManeuverGateOrdinal::from_raw(12);
+        let lengths = [13_000_u32, 13_000, 5_000, 1_000];
+        let base_route = |clearance_mm: u32, with_next_gate: bool| CompiledRoute {
+            edges: vec![e0, e1, e2, e3],
+            handoff_windows: Box::default(),
+            maneuvers: Vec::new(),
+            hop_gate: vec![Some(g0), with_next_gate.then_some(g1), None],
+            gate_hops: if with_next_gate { vec![0, 1] } else { vec![0] },
+            remaining_to_end: Vec::new(),
+            occurrence_segments: Box::default(),
+            occurrence_offsets: Box::default(),
+            segment_totals: Box::default(),
+            edge_occurrence_index: Box::default(),
+            next_controlled: Vec::new(),
+            speed_limit_drop: Vec::new(),
+            waiting: Vec::new(),
+            conflicts: vec![ConflictPassageOccurrence {
+                stream: ParticipantStreamOrdinal::from_raw(0),
+                passage_local_index: 0,
+                zone: ConflictZoneOrdinal::from_raw(0),
+                maneuver_index: 0,
+                admission_hop: 0,
+                entry: RoutePosition {
+                    route_edge_index: 1,
+                    progress_mm: 1_000,
+                },
+                clearance: RoutePosition {
+                    route_edge_index: 1,
+                    progress_mm: clearance_mm,
+                },
+            }],
+            conflict_gate_ranges: vec![
+                ConflictGateRange { start: 0, len: 1 },
+                ConflictGateRange::default(),
+                ConflictGateRange::default(),
+            ],
+            final_conflict_clearance: Some((
+                RoutePosition {
+                    route_edge_index: 1,
+                    progress_mm: clearance_mm,
+                },
+                0,
+            )),
+            nearest_motion_barriers: Vec::new(),
+            waiting_maneuver_bits: Box::default(),
+            hops: Vec::new(),
+            diverges: Default::default(),
+        };
+
+        // NextGate 边界：13_000 - 8_500 = 4_500（恰够）、4_501（差 1 mm）、4_499（多 1 mm）。
+        let next_gate_route = base_route(8_500, true);
+        assert_eq!(
+            check_conflict_capability(&next_gate_route, &lengths, 0, 0, 0, 4_500),
+            Ok(())
+        );
+        assert_eq!(
+            check_conflict_capability(&next_gate_route, &lengths, 0, 0, 0, 4_499),
+            Ok(())
+        );
+        assert_eq!(
+            check_conflict_capability(&next_gate_route, &lengths, 0, 0, 0, 4_501),
+            Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: 0,
+                    gate: g0,
+                    limit: crate::DownstreamClearanceLimit::NextGate { hop: 1, gate: g1 },
+                    deficit_mm: 1,
+                }
+            ))
+        );
+        // 清空点本身已越过下一道门时，长度差包含超出量与车长。
+        let mut past_next_gate = base_route(11_000, true);
+        past_next_gate.conflicts[0].clearance = RoutePosition {
+            route_edge_index: 2,
+            progress_mm: 200,
+        };
+        assert_eq!(
+            check_conflict_capability(&past_next_gate, &lengths, 0, 0, 0, 4_500),
+            Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: 0,
+                    gate: g0,
+                    limit: crate::DownstreamClearanceLimit::NextGate { hop: 1, gate: g1 },
+                    deficit_mm: 4_700,
+                }
+            ))
+        );
+
+        // RouteEnd 边界：13_000 - 11_000 + 5_000 + 1_000 = 8_000 mm。
+        let route_end_route = base_route(11_000, false);
+        assert_eq!(
+            check_conflict_capability(&route_end_route, &lengths, 0, 0, 0, 8_000),
+            Ok(())
+        );
+        assert_eq!(
+            check_conflict_capability(&route_end_route, &lengths, 0, 0, 0, 8_001),
+            Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: 0,
+                    gate: g0,
+                    limit: crate::DownstreamClearanceLimit::RouteEnd,
+                    deficit_mm: 1,
+                }
+            ))
+        );
+
+        // 已通过的门（车尾已清空）不拒绝；重复经过的第二道门仍会检出不足。
+        let short_first = base_route(11_000, true);
+        assert_eq!(
+            check_conflict_capability(&short_first, &lengths, 2, 4_500, 0, 4_500),
+            Ok(()),
+            "already cleared gate 0 is skipped"
+        );
+        let repeated = CompiledRoute {
+            edges: vec![e0, e1, e2, e0, e1],
+            handoff_windows: Box::default(),
+            maneuvers: Vec::new(),
+            hop_gate: vec![Some(g0), None, None, Some(g0)],
+            gate_hops: vec![0, 3],
+            remaining_to_end: Vec::new(),
+            occurrence_segments: Box::default(),
+            occurrence_offsets: Box::default(),
+            segment_totals: Box::default(),
+            edge_occurrence_index: Box::default(),
+            next_controlled: Vec::new(),
+            speed_limit_drop: Vec::new(),
+            waiting: Vec::new(),
+            conflicts: vec![
+                ConflictPassageOccurrence {
+                    stream: ParticipantStreamOrdinal::from_raw(0),
+                    passage_local_index: 0,
+                    zone: ConflictZoneOrdinal::from_raw(0),
+                    maneuver_index: 0,
+                    admission_hop: 0,
+                    entry: RoutePosition {
+                        route_edge_index: 1,
+                        progress_mm: 1_000,
+                    },
+                    clearance: RoutePosition {
+                        route_edge_index: 1,
+                        progress_mm: 11_000,
+                    },
+                },
+                ConflictPassageOccurrence {
+                    stream: ParticipantStreamOrdinal::from_raw(0),
+                    passage_local_index: 0,
+                    zone: ConflictZoneOrdinal::from_raw(0),
+                    maneuver_index: 1,
+                    admission_hop: 3,
+                    entry: RoutePosition {
+                        route_edge_index: 4,
+                        progress_mm: 1_000,
+                    },
+                    clearance: RoutePosition {
+                        route_edge_index: 4,
+                        progress_mm: 11_000,
+                    },
+                },
+            ],
+            conflict_gate_ranges: vec![
+                ConflictGateRange { start: 0, len: 1 },
+                ConflictGateRange::default(),
+                ConflictGateRange::default(),
+                ConflictGateRange { start: 1, len: 1 },
+            ],
+            final_conflict_clearance: Some((
+                RoutePosition {
+                    route_edge_index: 4,
+                    progress_mm: 11_000,
+                },
+                1,
+            )),
+            nearest_motion_barriers: Vec::new(),
+            waiting_maneuver_bits: Box::default(),
+            hops: Vec::new(),
+            diverges: Default::default(),
+        };
+        // 第 1 次经过 hop=0 净空 20_000 mm 充足，第 2 次经过 hop=3 距终点仅 2_000 mm。
+        assert_eq!(
+            check_conflict_capability(&repeated, &lengths, 0, 0, 0, 4_500),
+            Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: 3,
+                    gate: g0,
+                    limit: crate::DownstreamClearanceLimit::RouteEnd,
+                    deficit_mm: 2_500,
+                }
+            ))
+        );
+        // 即使已持有第 1 道门授权，仍须检出后续未通过的第 2 道门不足。
+        assert_eq!(
+            check_conflict_capability_with_options(
+                &repeated,
+                &lengths,
+                1,
+                1_000,
+                0,
+                4_500,
+                ConflictCapabilityOptions {
+                    authorized_hop: Some(0),
+                    defer_authority_required: false,
+                },
+            ),
+            Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: 3,
+                    gate: g0,
+                    limit: crate::DownstreamClearanceLimit::RouteEnd,
+                    deficit_mm: 2_500,
+                }
+            ))
+        );
+
+        // 有限距离上限：门到清空点加车长超出 u32::MAX mm。
+        let huge_lengths = [1_000_u32, u32::MAX, 10_000];
+        let huge = CompiledRoute {
+            edges: vec![e0, e1, e2],
+            handoff_windows: Box::default(),
+            maneuvers: Vec::new(),
+            hop_gate: vec![Some(g2), None],
+            gate_hops: vec![0],
+            remaining_to_end: Vec::new(),
+            occurrence_segments: Box::default(),
+            occurrence_offsets: Box::default(),
+            segment_totals: Box::default(),
+            edge_occurrence_index: Box::default(),
+            next_controlled: Vec::new(),
+            speed_limit_drop: Vec::new(),
+            waiting: Vec::new(),
+            conflicts: vec![ConflictPassageOccurrence {
+                stream: ParticipantStreamOrdinal::from_raw(0),
+                passage_local_index: 0,
+                zone: ConflictZoneOrdinal::from_raw(0),
+                maneuver_index: 0,
+                admission_hop: 0,
+                entry: RoutePosition {
+                    route_edge_index: 1,
+                    progress_mm: 1,
+                },
+                clearance: RoutePosition {
+                    route_edge_index: 1,
+                    progress_mm: u32::MAX,
+                },
+            }],
+            conflict_gate_ranges: vec![
+                ConflictGateRange { start: 0, len: 1 },
+                ConflictGateRange::default(),
+            ],
+            final_conflict_clearance: Some((
+                RoutePosition {
+                    route_edge_index: 1,
+                    progress_mm: u32::MAX,
+                },
+                0,
+            )),
+            nearest_motion_barriers: Vec::new(),
+            waiting_maneuver_bits: Box::default(),
+            hops: Vec::new(),
+            diverges: Default::default(),
+        };
+        assert_eq!(
+            check_conflict_capability(&huge, &huge_lengths, 0, 0, 0, 4_500),
+            Err(ConflictCapabilityError::DownstreamClearance(
+                crate::ConflictDownstreamClearanceError {
+                    gate_hop: 0,
+                    gate: g2,
+                    limit: crate::DownstreamClearanceLimit::BeyondFiniteDistance,
+                    deficit_mm: 4_500,
+                }
+            ))
         );
     }
 
