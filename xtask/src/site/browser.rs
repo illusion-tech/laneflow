@@ -19,33 +19,38 @@ const GUIDES: [&str; 2] = ["/get-started/", "/zh/get-started/"];
 /// 不存在的地址。
 const MISSING: &str = "/missing/";
 /// 切换语言的链接，以及从 `PAGES` 的两个首页依次到达的地址。
-const LANGUAGE: &str = "nav a[hreflang]";
+const LANGUAGE: &str = "header a[hreflang]";
 const TRANSLATED: [&str; 2] = ["/zh/", "/"];
 const NOT_FOUND: &str = "main.missing";
 const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
 const PLAY: &str = "[data-part=\"play\"]";
+/// 演示推进到的步数。2026-12-26 以前的制品没有这个属性，写在控件旁的文字里；回退到它们时也要核对。
+const TICK: &str = "data-tick";
 const PROGRESS: &str = "[data-part=\"progress\"]";
+/// 换主题的按钮，选择保存在浏览器中，由 `<head>` 中的脚本在显示页面之前应用。2026-12-26 以前的制品
+/// 没有这个按钮。
+const THEME: &str = "[data-part=\"theme\"]";
+const CHOSEN_THEME: &str = "data-theme";
 /// WebDriver 中的回车键。
 const ENTER: &str = "\u{e007}";
 /// 超过页面高度的滚动距离：正数到底部，演示移出屏幕；负数回到顶部。
 const WHOLE_PAGE: i32 = 20_000;
 /// 默认窗口的高度随 Chrome 版本与平台变化。图表须完整显示，核对才会一直运行。
 const WINDOW: (u32, u32) = (1280, 1200);
+/// 核对时钟时用较小的窗口，在处理器上绘制得快一些，量出的可见时间更准。
+const CLOCK_WINDOW: (u32, u32) = (500, 600);
 const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(200);
 /// 演示一拍的时长。
 const TICK_MS: u128 = 16;
-/// 隐藏标签页的次数。恢复时补算的拍数有上限，多次重复后才明显超出可见的时间。
-const HIDDEN_ROUNDS: u32 = 10;
-/// 每次隐藏的时长，超过一帧最多推进的 12 拍。
-const HIDDEN: Duration = Duration::from_millis(400);
+/// 隐藏标签页与移出屏幕的时长，远大于命令往返与一帧最多推进的 12 拍。
+const HIDDEN: Duration = Duration::from_secs(2);
 /// 恢复后留出的时间，让恢复后的第一帧发生。
 const RESUMED: Duration = Duration::from_millis(100);
-const OFFSCREEN: Duration = Duration::from_secs(2);
 /// 移出屏幕后，浏览器在随后的一两帧内才通知页面。
 const NOTICE_MS: u128 = 200;
 
@@ -56,7 +61,12 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
     let driver = Driver::start()?;
     let (width, height) = WINDOW;
     let window = format!("--window-size={width},{height}");
-    let options = json!({ "args": ["--headless=new", "--disable-gpu", "--no-sandbox", window] });
+    // 首页的画面需要 WebGL。核对环境没有显卡，由 SwiftShader 在处理器上绘制，因此把像素减少到四分之一；
+    // 页面的排版不变。
+    let options = json!({ "args": [
+        "--headless=new", "--disable-gpu", "--enable-unsafe-swiftshader",
+        "--force-device-scale-factor=0.5", "--no-sandbox", window,
+    ]});
     let created = driver.request(
         "POST",
         "/session",
@@ -82,6 +92,7 @@ pub(super) fn check(dist: &Path) -> Result<(), String> {
                 .iter()
                 .try_for_each(|page| check_guide(&browser, port, page))
         })
+        .and_then(|()| check_theme(&browser, port))
         .and_then(|()| check_navigation(&browser, port));
     // 关闭会话才会结束浏览器进程。
     let closed = browser.command("DELETE", "", &json!({}));
@@ -144,6 +155,29 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
     Ok(())
 }
 
+/// 选过的主题在重新打开页面后仍然有效。
+fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    let page = json!({ "url": format!("http://127.0.0.1:{port}{}", GUIDES[0]) });
+    browser.command("POST", "/url", &page)?;
+    let Ok(button) = browser.find(THEME) else {
+        println!("页面没有换主题的按钮，不核对主题");
+        return Ok(());
+    };
+    let chosen = |browser: &Browser<'_>| browser.attribute(&browser.find("html")?, CHOSEN_THEME);
+    let before = chosen(browser)?;
+    browser.press(&button)?;
+    let after = chosen(browser)?;
+    browser.command("POST", "/url", &page)?;
+    let reopened = chosen(browser)?;
+    if before.is_some() || after.is_none() || after != reopened {
+        return Err(format!(
+            "换主题后应保持选择：之前为 {before:?}，按下按钮后为 {after:?}，重新打开后为 {reopened:?}"
+        ));
+    }
+    println!("换主题后重新打开页面，仍是选过的主题");
+    Ok(())
+}
+
 /// 两个首页可以互相切换；不存在的地址显示 404 页面。
 fn check_navigation(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     let origin = format!("http://127.0.0.1:{port}");
@@ -174,16 +208,21 @@ fn check_navigation(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// 演示只按访客看得见的时间推进（docs/design/website.md §5.3）。暂停时页面显示准确的步数，
+/// 演示只按访客看得见的时间推进（docs/design/website.md §5.3）。暂停时页面写出准确的步数，
 /// 与从外部量得的可见时间比较；外部时间包含命令的往返，因此是推进量的上限。
+///
+/// 能发现补算整段隐藏时间的错误。页面每帧最多推进 12 拍，恢复时多出这一帧以内的偏差小于往返
+/// 时间，在这里看不出来。
 fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
+    browser.resize(CLOCK_WINDOW)?;
     browser.scroll(-WHOLE_PAGE)?;
     let play = browser.find(PLAY)?;
+    // 第一次按下使按钮获得焦点，之后只需发送按键。
     browser.press(&play)?;
     let paused = browser.step()?;
     browser.minimise()?;
     thread::sleep(HIDDEN);
-    browser.restore()?;
+    browser.resize(CLOCK_WINDOW)?;
     thread::sleep(RESUMED);
     let step = browser.step()?;
     if step != paused {
@@ -192,31 +231,28 @@ fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
         ));
     }
 
-    let mut visible = Duration::ZERO;
-    for _ in 0..HIDDEN_ROUNDS {
-        let start = Instant::now();
-        browser.press(&play)?;
-        browser.minimise()?;
-        visible += start.elapsed();
-        thread::sleep(HIDDEN);
-        let start = Instant::now();
-        browser.restore()?;
-        thread::sleep(RESUMED);
-        browser.press(&play)?;
-        visible += start.elapsed();
-    }
+    let start = Instant::now();
+    browser.strike()?;
+    browser.minimise()?;
+    let mut visible = start.elapsed();
+    thread::sleep(HIDDEN);
+    let start = Instant::now();
+    browser.resize(CLOCK_WINDOW)?;
+    thread::sleep(RESUMED);
+    browser.strike()?;
+    visible += start.elapsed();
     let hidden = browser.step()?;
     check_advance("隐藏标签页后恢复", hidden - step, visible.as_millis())?;
 
     let start = Instant::now();
-    browser.press(&play)?;
+    browser.strike()?;
     browser.scroll(WHOLE_PAGE)?;
     let mut visible = start.elapsed();
-    thread::sleep(OFFSCREEN);
+    thread::sleep(HIDDEN);
     let start = Instant::now();
     browser.scroll(-WHOLE_PAGE)?;
     thread::sleep(RESUMED);
-    browser.press(&play)?;
+    browser.strike()?;
     visible += start.elapsed();
     check_advance(
         "移出屏幕后移回",
@@ -239,7 +275,7 @@ fn check_advance(action: &str, ticks: u64, visible: u128) -> Result<(), String> 
     Ok(())
 }
 
-/// 进度文字中的第一个数，例如 `Step 1,625, 100 cars on the road`。
+/// 文字中的第一个数，例如 `1625` 或 `Step 1,625, 100 cars on the road`。
 fn first_number(text: &str) -> Option<u64> {
     let start = text.find(|character: char| character.is_ascii_digit())?;
     text[start..]
@@ -276,12 +312,13 @@ impl Browser<'_> {
 
     /// 页面脚本写在演示区域上的状态。
     fn state(&self, element: &str) -> Result<String, String> {
-        let state = self.command(
-            "GET",
-            &format!("{element}/attribute/data-state"),
-            &json!({}),
-        )?;
-        Ok(state.as_str().unwrap_or_default().to_owned())
+        let state = self.attribute(element, "data-state")?;
+        Ok(state.unwrap_or_default())
+    }
+
+    fn attribute(&self, element: &str, name: &str) -> Result<Option<String>, String> {
+        let value = self.command("GET", &format!("{element}/attribute/{name}"), &json!({}))?;
+        Ok(value.as_str().map(str::to_owned))
     }
 
     /// 元素上边缘在整个页面中的位置，与滚动无关。
@@ -319,6 +356,15 @@ impl Browser<'_> {
         .map(|_| ())
     }
 
+    /// 向已有焦点的元素发送回车键。`press` 要先确认按钮可以按下，与页面往返几十次，画面播放时每次都要
+    /// 等一帧。
+    fn strike(&self) -> Result<(), String> {
+        let keys = ["keyDown", "keyUp"].map(|kind| json!({ "type": kind, "value": ENTER }));
+        let keyboard = json!({ "type": "key", "id": "keyboard", "actions": keys });
+        self.command("POST", "/actions", &json!({ "actions": [keyboard] }))
+            .map(|_| ())
+    }
+
     fn scroll(&self, distance: i32) -> Result<(), String> {
         let scroll = json!({
             "type": "scroll", "origin": "viewport", "x": 1, "y": 1,
@@ -330,11 +376,16 @@ impl Browser<'_> {
     }
 
     fn step(&self) -> Result<u64, String> {
-        let progress = self.find(PROGRESS)?;
-        let text = self.command("GET", &format!("{progress}/text"), &json!({}))?;
-        text.as_str()
-            .and_then(first_number)
-            .ok_or_else(|| format!("读不出演示的步数: {text}"))
+        let hero = self.find(HERO)?;
+        let text = match self.attribute(&hero, TICK)? {
+            Some(tick) => tick,
+            None => {
+                let progress = self.find(PROGRESS)?;
+                let text = self.command("GET", &format!("{progress}/text"), &json!({}))?;
+                text.as_str().unwrap_or_default().to_owned()
+            }
+        };
+        first_number(&text).ok_or_else(|| format!("读不出演示的步数: {text}"))
     }
 
     /// 最小化的窗口与切到后台的标签页一样，`document.visibilityState` 为 `hidden`。
@@ -343,8 +394,8 @@ impl Browser<'_> {
             .map(|_| ())
     }
 
-    fn restore(&self) -> Result<(), String> {
-        let (width, height) = WINDOW;
+    /// 改变窗口大小；最小化的窗口随之恢复。
+    fn resize(&self, (width, height): (u32, u32)) -> Result<(), String> {
         self.command(
             "POST",
             "/window/rect",
@@ -401,6 +452,7 @@ fn respond(mut stream: &TcpStream, dist: &Path, gate: &Mutex<()>) -> io::Result<
             "application/wasm"
         }
         Some("webp") => "image/webp",
+        Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
     write!(
@@ -506,8 +558,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn step_is_read_from_the_progress_text() {
+    fn step_is_read_from_the_attribute_or_the_progress_text() {
         let step = Some(1_625);
+        assert_eq!(first_number("1625"), step);
         assert_eq!(first_number("Step 1,625, 100 cars on the road"), step);
         assert_eq!(first_number("第 1,625 步，路上 100 辆车"), step);
         assert_eq!(first_number(""), None);

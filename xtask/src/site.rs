@@ -4,6 +4,7 @@
 //! 的内容。回退到仍在保留期的旧制品时只核对，不重新构建。
 
 mod browser;
+mod fonts;
 mod identity;
 mod license;
 mod notices;
@@ -117,6 +118,7 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
         .map(String::as_str)
         .filter(|source| sources::is_own(source))
         .collect();
+    report(fonts::check(&root, &registry.fonts, &own))?;
     report(sources::check_copies(
         &root,
         &own,
@@ -131,6 +133,9 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     components.extend(notices::crates(&root, &distributed)?);
     components.extend(notices::standard_library(&root, &registry)?);
+    for font in &registry.fonts {
+        components.push(font.notice(&root)?);
+    }
     let generated = [
         (NOTICES, notices::render(&components)),
         (identity::FILE, identity.render()?),
@@ -147,13 +152,10 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
     }
 
     let files = relative_files(&dist)?;
+    let html = html_pages(&dist, &files)?;
     let mut problems = check_sizes(&dist, &files)?;
-    problems.extend(pages::check(
-        &html_pages(&dist, &files)?,
-        &files,
-        &root,
-        &identity,
-    ));
+    problems.extend(pages::check(&html, &files, &root, &identity));
+    problems.extend(fonts::check_characters(&root, &registry.fonts, &html)?);
     report(problems)?;
     browser::check(&dist)?;
     let digest = write_manifest(&root, &dist)?;
