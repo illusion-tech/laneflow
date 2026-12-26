@@ -1,6 +1,7 @@
 ---
-import markDark from '../../../assets/brand/laneflow-mark-dark.svg?url';
-import mark from '../../../assets/brand/laneflow-mark.svg?url';
+// 标记内联在页面中，首屏换主题时才能与画面一起变形。两种颜色都在，由样式选出一种。
+import dark from '../../../assets/brand/laneflow-mark-dark.svg?raw';
+import light from '../../../assets/brand/laneflow-mark.svg?raw';
 
 interface Props {
   href: string;
@@ -8,9 +9,7 @@ interface Props {
 ---
 
 <a class="brand" href={Astro.props.href}>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset={markDark} />
-    <img src={mark} width="32" height="32" alt="" />
-  </picture>
+  <span class="on-light" aria-hidden="true" set:html={light} />
+  <span class="on-dark" aria-hidden="true" set:html={dark} />
   LaneFlow
 </a>

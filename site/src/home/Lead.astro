@@ -1,0 +1,15 @@
+---
+// 正文。中文在标点之后折行，不把词组拆开；英文按词折行，不需要处理。
+import type { Language } from '../links';
+import Phrases from './Phrases.astro';
+
+interface Props {
+  language: Language;
+  text: string;
+  part?: string;
+}
+
+const { language, text, part } = Astro.props;
+---
+
+<p class="lead" data-part={part}>{language === 'zh' ? <Phrases phrases={text.split(/(?<=[，。：；])/u)} spaced={false} /> : text}</p>

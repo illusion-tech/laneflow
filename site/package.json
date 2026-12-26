@@ -12,10 +12,12 @@
   },
   "dependencies": {
     "@astrojs/starlight": "0.43.4",
-    "astro": "7.5.3"
+    "astro": "7.5.3",
+    "three": "0.188.0"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
+    "@types/three": "0.188.0",
     "typescript": "6.0.3"
   },
   "overrides": {

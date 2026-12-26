@@ -1,123 +1,557 @@
+@font-face {
+  font-family: 'LaneFlow Sans';
+  src: url('../fonts/noto-sans-sc.woff2') format('woff2');
+  font-weight: 400 800;
+  font-display: swap;
+  /* 弯引号等中英文共用的符号由拉丁字体显示，否则英文撇号会占一个汉字的宽度。 */
+  unicode-range: U+3000-303F, U+4E00-9FFF, U+FF00-FFEF;
+}
+
 .phrase {
   display: inline-block;
 }
 
-section {
-  padding-block: clamp(56px, 8vw, 96px);
+:lang(zh-CN) .phrase {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
-.note {
-  max-width: 46rem;
-  margin-top: 12px;
-  color: var(--soft);
-  font-size: 14.5px;
-}
-
-/* 首屏 */
-.hero {
-  padding: 0;
-  background: var(--field);
-  color: #ffffff;
-}
-
-.street {
+/*
+ * 首屏。默认的排版不需要脚本：静态画面在上，三段文字依次在下。脚本可用且演示没有失败时，
+ * 画面停留在窗口中，滚动推动镜头，三段文字先后出现。
+ */
+.journey {
   position: relative;
-  height: max(560px, min(calc(100vh - 210px), 820px));
-  overflow: hidden;
 }
 
-.street canvas,
-.still img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+.picture {
+  height: max(420px, 62vh);
+  background: url('../assets/street-day.webp') 50% 78% / cover;
 }
 
-.street canvas {
-  touch-action: pan-y;
-  cursor: grab;
-}
-
-.street canvas:focus-visible {
-  outline-color: #ffffff;
-  outline-offset: -4px;
-}
-
-.still img {
-  object-fit: cover;
-  object-position: 70% 66%;
-}
-
-.hero:not([data-state='live']) canvas,
-.hero[data-state='failed'] :is(.controls, #scene-help),
-.hero[data-state='live'] .still {
+.journey canvas,
+.journey :is(.hint, .dock, .tag, .readout) {
   display: none;
 }
 
-/* 演示就绪前先留出控件的位置，控件出现时不会推开下面的内容。 */
-.hero[data-state='still'] .controls {
-  visibility: hidden;
+.interface {
+  display: grid;
+  gap: clamp(48px, 8vw, 88px);
+  padding: clamp(28px, 5vw, 56px) var(--side) 0;
 }
 
-/* 没有脚本时演示不会出现，不留位置。 */
-@media (scripting: none) {
-  .hero[data-state='still'] :is(.controls, #scene-help) {
-    display: none;
-  }
+.copy {
+  display: grid;
+  gap: 18px;
+  max-width: 41em;
 }
 
-.words {
-  position: relative;
-  padding-top: clamp(28px, 8vh, 76px);
-  pointer-events: none;
+.copy :is(h1, h2) {
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.02;
 }
 
-.words > * {
-  max-width: 33rem;
+.copy h1 {
+  font-size: clamp(38px, 6.1vw, 88px);
 }
 
-.words h1 {
-  font-size: clamp(33px, 4.4vw, 52px);
-  font-weight: 800;
+.copy h2 {
+  font-size: clamp(34px, 4.7vw, 68px);
 }
 
-.words p {
-  margin-top: 16px;
-  font-size: 17px;
+.copy .lead {
+  text-wrap: balance;
+}
+
+:lang(zh-CN) .copy h1 {
+  font-size: clamp(38px, 5.5vw, 80px);
+  letter-spacing: -0.045em;
+  line-height: 1.12;
+}
+
+:lang(zh-CN) .copy h2 {
+  font-size: clamp(34px, 4.3vw, 62px);
+  letter-spacing: -0.04em;
+  line-height: 1.16;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
+  margin-top: 6px;
+  font-size: 15px;
+  font-weight: 600;
 }
 
-.actions .button {
-  pointer-events: auto;
-}
-
-.button.solid {
-  border-color: #ffffff;
-  background: #ffffff;
-  color: #0b4f47;
-}
-
-.panel {
-  background: var(--slate);
-}
-
-.panel .wrap {
+.actions a {
   display: grid;
-  gap: 6px;
-  padding-block: 10px 14px;
+  place-items: center;
+  height: 50px;
+  padding-inline: 26px;
+  text-decoration: none;
+}
+
+.status {
+  padding: 28px var(--side) 0;
+  color: var(--soft);
+  font-size: 14px;
+}
+
+.scenery {
+  padding: 26px var(--side) 0;
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .picture {
+    background-image: url('../assets/street-night.webp');
+  }
+}
+
+:root[data-theme='dark'] .picture {
+  background-image: url('../assets/street-night.webp');
+}
+
+/* 滚动的首屏 */
+:root[data-scripted]:not([data-street='failed']) {
+  --stage: max(100vh, 600px);
+  --stage: max(100svh, 600px);
+  --journey: calc(var(--stage) * 5.6);
+
+  /* 页首停留在画面上，到首屏结束时与画面一起离开。 */
+  .rail {
+    position: absolute;
+    inset: 0 0 auto;
+    height: calc(var(--journey) - var(--stage) + 76px);
+    pointer-events: none;
+  }
+
+  .top {
+    position: sticky;
+    top: 0;
+  }
+
+  .top :is(a, button, nav) {
+    pointer-events: auto;
+  }
+
+  .journey {
+    height: var(--journey);
+  }
+
+  .stage {
+    position: sticky;
+    top: 0;
+    height: var(--stage);
+    overflow: clip;
+  }
+
+  .picture,
+  .journey canvas,
+  .interface {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+  }
+
+  .picture {
+    background-position: 50% 100%;
+    background-size: auto 100%;
+  }
+
+  /* 画面准备好之后盖住静态图。 */
+  .journey canvas {
+    opacity: 0;
+    touch-action: pan-y;
+    transition: opacity 0.9s;
+  }
+
+  .interface {
+    pointer-events: none;
+  }
+
+  .interface :is(a, button, input, label) {
+    pointer-events: auto;
+  }
+
+  .copy {
+    position: absolute;
+    z-index: 2;
+    max-width: none;
+    will-change: opacity, transform;
+  }
+
+  .copy.model {
+    inset: clamp(100px, 14.6vh, 142px) 20px auto;
+    justify-items: center;
+    text-align: center;
+  }
+
+  .copy.model .lead {
+    max-width: 41em;
+  }
+
+  .copy.model .actions {
+    justify-content: center;
+  }
+
+  .copy.street {
+    top: clamp(104px, 16vh, 160px);
+    left: var(--side);
+    justify-items: start;
+    max-width: min(640px, calc(100vw - 48px));
+    opacity: 0;
+  }
+
+  .copy.street .lead {
+    max-width: 33em;
+  }
+
+  /* 三块文字由脚本放在路网图路口的四角。 */
+  .copy.plan {
+    inset: 0;
+    display: block;
+    opacity: 0;
+  }
+
+  .copy.plan > * {
+    position: absolute;
+  }
+
+  .copy.plan h2 {
+    display: grid;
+    align-content: end;
+  }
+
+  /* 淡出的文字仍供读屏软件阅读，但不再接受点击。 */
+  .copy[data-faded] a {
+    pointer-events: none;
+  }
+
+  .status {
+    position: absolute;
+    bottom: 26px;
+    left: 50%;
+    padding: 0;
+    font-size: 13px;
+    transform: translateX(-50%);
+  }
+}
+
+:root[data-scripted][data-street='live'] {
+  .journey canvas {
+    opacity: 1;
+  }
+
+  .journey :is(.hint, .tag) {
+    display: block;
+  }
+
+  .journey .dock {
+    display: flex;
+  }
+
+  .journey .readout {
+    display: grid;
+  }
+
+  /* 玻璃由画面绘制。 */
+  .rail [data-glass],
+  .interface [data-glass] {
+    background: none;
+    box-shadow: none;
+    backdrop-filter: none;
+  }
+}
+
+/* 换主题期间，文字与控件由画面代替。 */
+:root[data-turning] {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+
+  .rail,
+  .interface {
+    opacity: 0;
+  }
+}
+
+.tag {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  color: var(--soft);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+  opacity: 0;
+  will-change: transform;
+}
+
+.tag i {
+  position: absolute;
+  bottom: 0;
+  left: -0.75px;
+  width: 1.5px;
+  height: 56px;
+  background: linear-gradient(transparent, currentColor 40%);
+  color: var(--accent);
+}
+
+.tag div {
+  position: absolute;
+  bottom: 56px;
+  left: -22px;
+  padding: 8px 16px 9px;
+  border-radius: 18px;
+}
+
+.tag b {
+  display: block;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.readout[data-glass] {
+  gap: 2px;
+  padding: 22px 26px 24px;
+  border-radius: 28px;
+  font-variant-numeric: tabular-nums;
+}
+
+.readout .speed {
+  font-size: clamp(36px, 3.4vw, 50px);
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.readout small {
+  margin-left: 7px;
+  color: var(--soft);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.readout dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 18px;
+  margin: 14px 0 0;
+  font-size: 14px;
+}
+
+.readout dt {
+  color: var(--soft);
+}
+
+.readout dd {
+  margin: 0;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.hint {
+  position: absolute;
+  z-index: 3;
+  right: var(--side);
+  bottom: clamp(34px, 5.4vh, 52px);
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.dock {
+  position: absolute;
+  z-index: 4;
+  inset: auto 0 clamp(18px, 3.6vh, 34px);
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.dock > [data-glass] {
+  display: flex;
+  align-items: center;
+  height: 60px;
+}
+
+.dock button {
+  padding: 0;
+  border: 0;
+  border-radius: 99px;
+  background: none;
+}
+
+.views {
+  padding-inline: 6px;
+}
+
+.views button {
+  height: 48px;
+  padding-inline: 22px;
+  color: var(--soft);
+  font-weight: 600;
+  transition: color 0.25s;
+}
+
+.views button[aria-pressed='true'] {
+  color: var(--ink);
 }
 
 .controls {
+  gap: 16px;
+  padding-inline: 8px 24px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.play {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+}
+
+.play svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+
+.play:not([data-paused]) .resume,
+.play[data-paused] .pause {
+  display: none;
+}
+
+.controls label {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--soft);
+}
+
+.controls output {
+  min-width: 3ch;
+  color: var(--ink);
+  font-weight: 600;
+  text-align: right;
+}
+
+.controls .rate {
+  height: 44px;
+  padding-inline: 4px;
+  color: var(--soft);
+  font-weight: 600;
+}
+
+.rate[aria-pressed='true'] {
+  color: var(--ink);
+}
+
+/* 轨道与滑块由画面绘制，这里只留出可以按住的范围。 */
+.controls input {
+  appearance: none;
+  width: 140px;
+  height: 44px;
+  margin: 0;
+  border-radius: 99px;
+  background: none;
+  cursor: grab;
+  touch-action: none;
+}
+
+.controls input:active {
+  cursor: grabbing;
+}
+
+.controls input::-webkit-slider-runnable-track {
+  height: 4px;
+}
+
+.controls input::-webkit-slider-thumb {
+  appearance: none;
+  width: 34px;
+  height: 24px;
+  margin-top: -10px;
+  background: transparent;
+}
+
+.controls input::-moz-range-thumb {
+  width: 34px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+}
+
+/* 用鼠标或手指可以直接点选车辆；这个按钮给键盘使用，移到它时才显示。 */
+.dock .next {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  padding: 12px 20px;
+  background: var(--ink);
+  color: var(--page);
+  font-weight: 600;
+}
+
+.dock .next:not(:focus-visible) {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
+/* 首屏以下的各段 */
+.band {
+  padding: clamp(80px, 13vh, 150px) var(--side) 0;
+}
+
+.band.start {
+  padding-bottom: clamp(80px, 13vh, 150px);
+}
+
+.intro {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 64px;
+  align-items: end;
+}
+
+.intro .more {
+  grid-column: 2;
+}
+
+.panel {
+  margin-top: clamp(32px, 5vw, 56px);
+  padding: clamp(18px, 2.4vw, 32px);
+  border-radius: 28px;
+  background: var(--panel);
+}
+
+.panel + .note {
+  max-width: 62em;
+  margin-top: 20px;
+}
+
+/* 哈希核对 */
+.seeds {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 22px;
+  justify-content: space-between;
+  gap: 12px 24px;
 }
 
 .choice {
@@ -126,74 +560,29 @@ section {
   gap: 6px;
 }
 
-.controls button,
-.controls input {
-  min-height: 44px;
-  padding-inline: 12px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: none;
-  cursor: pointer;
-}
-
-.controls button:hover:not([aria-pressed='true']) {
-  background: #ffffff22;
-}
-
-.controls button[aria-pressed='true'] {
-  background: #ffffff;
-  color: #17212b;
-  font-weight: 600;
-}
-
-.controls > button {
-  border-color: #ffffff66;
-}
-
-.controls .play {
-  min-width: 76px;
-  background: #ffffff1f;
-}
-
-.controls input {
-  width: 8.5em;
-  border-color: #ffffff66;
-  cursor: text;
-}
-
-.status {
+.choice span {
+  margin-right: 8px;
+  color: var(--soft);
   font-size: 15px;
+}
+
+.choice button {
+  min-width: 46px;
+  min-height: 44px;
+  border: 1px solid transparent;
+  border-radius: 99px;
+  background: none;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
-.fine {
-  color: #c9d3dc;
-  font-size: 14px;
+.choice button:hover {
+  border-color: var(--line);
 }
 
-/* 哈希核对 */
-.seeds {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 24px;
-  margin-top: 26px;
-}
-
-.seeds .choice button {
-  min-width: 46px;
-  min-height: 44px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: none;
-  cursor: pointer;
-}
-
-.seeds .choice button[aria-pressed='true'] {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--background);
-  font-weight: 600;
+.choice button[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--page);
 }
 
 .plot {
@@ -207,12 +596,16 @@ section {
   height: clamp(300px, 38vw, 430px);
 }
 
+.plot + .note {
+  margin-top: 12px;
+}
+
 .tooltip {
   position: absolute;
-  padding: 6px 10px;
-  border-radius: 6px;
+  padding: 6px 12px;
+  border-radius: 12px;
   background: var(--ink);
-  color: var(--background);
+  color: var(--page);
   font-size: 14px;
   line-height: 1.45;
   white-space: nowrap;
@@ -226,81 +619,56 @@ section {
 
 .hashes {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: baseline;
-  gap: 4px 20px;
-  margin: 20px 0 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 16px 48px;
+  margin: 26px 0 0;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+
+.hashes dt {
+  color: var(--soft);
+  font-size: 14px;
 }
 
 .hashes dd {
-  margin: 0;
-  font-size: clamp(19px, 2.8vw, 30px);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  margin: 4px 0 0;
+  font: 600 clamp(17px, 2vw, 26px) / 1.4 var(--code);
   overflow-wrap: anywhere;
 }
 
 .result {
-  min-height: 1.7em;
-  margin-top: 8px;
-  font-size: 20px;
+  min-height: 1.65em;
+  margin-top: 14px;
+  font-size: 18px;
   font-weight: 600;
 }
 
 [data-state='match'] .result {
-  color: var(--accent);
+  color: var(--trace);
 }
 
 [data-state='mismatch'] .result {
   color: var(--stop);
 }
 
-/* 分工、现状与上手 */
-.field {
-  background: var(--field);
-  color: #ffffff;
-}
-
-.field .lead {
-  color: #dcefec;
-}
-
-.quiet {
-  background: var(--quiet);
-}
-
+/* 分工与现状 */
 .columns {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
-  gap: 32px 56px;
-  margin-top: 34px;
+  gap: 40px 64px;
+  margin-top: clamp(36px, 5vw, 60px);
 }
 
 .lines {
-  margin: 8px 0 0;
+  margin: 14px 0 0;
   padding: 0;
   list-style: none;
 }
 
 .lines li {
-  padding-block: 11px;
+  padding-block: 14px;
   border-top: 1px solid var(--line);
-}
-
-.field .lines li {
-  border-color: #ffffff40;
-}
-
-.comment {
-  color: #8fd3c8;
-}
-
-.caption {
-  margin-top: 44px;
-}
-
-.caption + .code {
-  margin-top: 14px;
 }
 
 /* 组成关系：从左到右，窄屏时从上到下 */
@@ -308,7 +676,7 @@ section {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 34px;
-  margin: 34px 0 0;
+  margin: clamp(36px, 5vw, 60px) 0 0;
   padding: 0;
   list-style: none;
 }
@@ -321,19 +689,19 @@ section {
   content: '';
   position: absolute;
   top: 50%;
-  left: -25px;
-  width: 11px;
-  height: 11px;
-  border: solid var(--accent);
-  border-width: 3px 3px 0 0;
+  left: -23px;
+  width: 9px;
+  height: 9px;
+  border: solid var(--soft);
+  border-width: 2px 2px 0 0;
   transform: translateY(-50%) rotate(45deg);
 }
 
 .step {
   align-content: center;
-  padding: 18px 20px;
-  border: 2px solid var(--accent);
-  border-radius: 8px;
+  padding: 20px 22px;
+  border-radius: 22px;
+  background: var(--panel);
 }
 
 .step h3 {
@@ -348,60 +716,188 @@ section {
 }
 
 .step.optional {
-  border-style: dashed;
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--line);
 }
 
 .flow .split {
   display: grid;
-  gap: 16px;
+  gap: 14px;
+}
+
+.example {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  gap: 24px 64px;
+  align-items: center;
+  margin-top: clamp(40px, 6vw, 72px);
+}
+
+.example .note {
+  margin-top: 12px;
+}
+
+.example .more {
+  margin-top: 18px;
+}
+
+.comment {
+  color: var(--trace);
+}
+
+.start {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+  gap: 32px 64px;
+  align-items: center;
+}
+
+.start .intro {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.start .intro .more {
+  grid-column: auto;
 }
 
 @media (min-width: 761px) {
-  /* 镜头离开路口后，标题会盖住街景，因此先收起。 */
-  .words {
-    transition: opacity 0.25s;
-  }
-
-  .hero[data-state='live'][data-away] .words {
-    opacity: 0;
-    visibility: hidden;
+  :lang(en) .copy.plan h2 {
+    font-size: clamp(34px, 4.1vw, 59px);
   }
 }
 
 @media (max-width: 1000px) {
+  .hint,
+  .controls label span {
+    display: none !important;
+  }
+
+  .intro,
+  .example,
+  .start {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .intro .more {
+    grid-column: auto;
+  }
+
   .flow {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .flow > li + li::before {
-    top: -24px;
+    top: -23px;
     left: 50%;
     transform: translateX(-50%) rotate(135deg);
   }
 }
 
 @media (max-width: 760px) {
-  .street {
-    display: flex;
-    flex-direction: column-reverse;
-    height: auto;
+  /* 一行放不下几个短语时，按短语折行会留下大片空白。 */
+  :lang(zh-CN) .lead .phrase {
+    display: inline;
+    word-break: normal;
   }
 
-  .street canvas,
-  .still img {
-    position: static;
-    display: block;
-    height: 400px;
-    margin-top: 26px;
+  .picture {
+    background-image: url('../assets/street-day-narrow.webp');
   }
 
-  .still img {
-    object-position: 60% 52%;
+  .copy h1 {
+    font-size: min(11.6vw, 56px);
+  }
+
+  .copy h2 {
+    font-size: min(9.4vw, 46px);
+  }
+
+  :lang(zh-CN) .copy h1 {
+    font-size: min(12.6vw, 60px);
+  }
+
+  :lang(zh-CN) .copy h2 {
+    font-size: min(10vw, 48px);
+  }
+
+  .copy .lead {
+    font-size: 16px;
+  }
+
+  .actions {
+    font-size: 14px;
+  }
+
+  .actions a {
+    height: 48px;
+    padding-inline: 18px;
+  }
+
+  :root[data-scripted]:not([data-street='failed']) {
+    .copy.model {
+      top: 86px;
+      gap: 14px;
+    }
+
+    .copy.street {
+      top: 86px;
+      gap: 12px;
+    }
+
+    .copy.plan .lead {
+      font-size: 15px;
+      line-height: 1.5;
+    }
+  }
+
+  .dock {
+    flex-direction: column;
+    gap: 10px;
+    bottom: 14px;
+  }
+
+  .dock > [data-glass] {
+    height: 54px;
+  }
+
+  .views button {
+    height: 42px;
+    padding-inline: 24px;
+  }
+
+  .controls {
+    gap: 12px;
+    padding-inline: 6px 20px;
+  }
+
+  .controls input {
+    width: 130px;
+  }
+
+  .readout {
+    padding: 14px 18px 15px;
+    border-radius: 22px;
+  }
+
+  .readout .speed {
+    font-size: 30px;
+  }
+
+  .readout dl {
+    gap: 2px 12px;
+    margin-top: 8px;
+    font-size: 13px;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .words {
-    transition: none;
+@media (max-width: 760px) and (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .picture {
+    background-image: url('../assets/street-night-narrow.webp');
+  }
+}
+
+@media (max-width: 760px) {
+  :root[data-theme='dark'] .picture {
+    background-image: url('../assets/street-night-narrow.webp');
   }
 }

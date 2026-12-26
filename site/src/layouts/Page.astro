@@ -5,6 +5,7 @@ import { repository, type Language } from '../links';
 import Base from './Base.astro';
 import Brand from './Brand.astro';
 import { frame } from './frame';
+import ThemeButton from './ThemeButton.astro';
 
 interface Props {
   language: Language;
@@ -38,19 +39,24 @@ const other =
   image={image}
 >
   <a class="skip" href="#content">{text.skip}</a>
-  <header class="top">
-    <nav class="wrap" aria-label={text.label}>
+  <div class="rail">
+    <header class="top" data-part="header">
       <Brand href={text.home} />
-      {
-        text.nav.map((item) => (
-          <a href={item.href} aria-current={item.href === paths[language] ? 'page' : undefined}>
-            {item.text}
-          </a>
-        ))
-      }
-      <a href={other.href} hreflang={other.lang} lang={other.lang}>{other.text}</a>
-    </nav>
-  </header>
+      <nav aria-label={text.label} data-glass="bar">
+        {
+          text.nav.map((item) => (
+            <a href={item.href} aria-current={item.href === paths[language] ? 'page' : undefined}>
+              {item.text}
+            </a>
+          ))
+        }
+      </nav>
+      <div class="side">
+        <ThemeButton label={text.theme} />
+        <a class="language" data-glass="bar" href={other.href} hreflang={other.lang} lang={other.lang}>{other.text}</a>
+      </div>
+    </header>
+  </div>
   <main id="content" tabindex="-1">
     <slot />
   </main>

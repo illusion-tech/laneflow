@@ -62,11 +62,21 @@ export function provenance(): AstroIntegration {
     },
   };
 
+  // 用 `?worker&url` 引入的脚本另行打包，主打包过程只看到它的结果。
+  const workerPlugin: Plugin = {
+    name: 'laneflow:provenance-worker',
+    generateBundle(_, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type === 'chunk') add(files, output.fileName, output.moduleIds);
+      }
+    },
+  };
+
   return {
     name: 'laneflow:provenance',
     hooks: {
       'astro:config:setup': ({ updateConfig }) => {
-        updateConfig({ vite: { plugins: [plugin] } });
+        updateConfig({ vite: { plugins: [plugin], worker: { plugins: () => [workerPlugin] } } });
       },
       'astro:routes:resolved': ({ routes }) => {
         entrypoints.clear();

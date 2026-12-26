@@ -1,15 +1,14 @@
 ---
-import posterDark from '../assets/hero-dark.webp';
-import posterDarkNarrow from '../assets/hero-dark-narrow.webp';
-import poster from '../assets/hero.webp';
-import posterNarrow from '../assets/hero-narrow.webp';
 import native from '../../../target/site/demo/native-digests.json';
+import social from '../assets/social.webp';
 import { windowed } from '../commands';
 import Commands from '../layouts/Commands.astro';
 import Page from '../layouts/Page.astro';
 import type { Language } from '../links';
 import '../styles/home.css';
 import { copy } from './copy';
+import Journey from './Journey.astro';
+import Lead from './Lead.astro';
 import Phrases from './Phrases.astro';
 
 interface Props {
@@ -20,132 +19,17 @@ const { language } = Astro.props;
 const text = copy[language];
 const spaced = language === 'en';
 const seeds = native.runs.map((run) => run.seed);
-const { controls } = text.hero;
 ---
 
-<Page language={language} title={text.title} description={text.description} path="/" image={poster}>
-  <section class="hero" data-demo="hero" data-state="still">
-    <div class="street">
-      <picture class="still">
-        <source
-          media="(max-width: 760px) and (prefers-color-scheme: dark)"
-          srcset={posterDarkNarrow.src}
-        />
-        <source media="(max-width: 760px)" srcset={posterNarrow.src} />
-        <source media="(prefers-color-scheme: dark)" srcset={posterDark.src} />
-        <img src={poster.src} width={poster.width} height={poster.height} alt={text.hero.scene} />
-      </picture>
-      <canvas
-        tabindex="0"
-        role="img"
-        aria-label={text.hero.scene}
-        aria-describedby="scene-help"></canvas>
-      <div class="wrap words">
-        <h1><Phrases phrases={text.hero.heading} spaced={spaced} /></h1>
-        <p>{text.hero.text}</p>
-        <p class="actions">
-          <a class="button solid" href="#start">{text.hero.start}</a>
-          <a class="button" href="#same">{text.hero.verify}</a>
-        </p>
-      </div>
+<Page language={language} title={text.title} description={text.description} path="/" image={social}>
+  <Journey language={language} text={text.hero} />
+
+  <section id="same" class="band" data-demo="check">
+    <div class="intro">
+      <h2><Phrases phrases={text.same.heading} spaced={spaced} /></h2>
+      <Lead language={language} text={text.same.text} />
     </div>
     <div class="panel">
-      <div class="wrap">
-        <div class="controls" role="group" aria-label={controls.label}>
-          <button type="button" class="play" data-part="play"></button>
-          <div class="choice" role="group" aria-labelledby="speed-label" data-part="speed">
-            <span id="speed-label">{controls.speed}</span>
-            {
-              [1, 4].map((value) => (
-                <button type="button" data-value={value} aria-pressed={value === 1}>
-                  {value}×
-                </button>
-              ))
-            }
-          </div>
-          <div class="choice" role="group" aria-labelledby="vehicles-label" data-part="vehicles">
-            <span id="vehicles-label">{controls.vehicles}</span>
-            {
-              [50, 100, 200].map((value) => (
-                <button type="button" data-value={value} aria-pressed={value === 100}>
-                  {value}
-                </button>
-              ))
-            }
-          </div>
-          <label class="choice">
-            <span>{controls.seed}</span>
-            <input type="number" min="0" max="4294967295" value="0" inputmode="numeric" data-part="seed" />
-          </label>
-          <button type="button" data-part="follow">{controls.follow}</button>
-          <button type="button" data-part="home" hidden>{controls.home}</button>
-        </div>
-        {/* 读屏软件只播报加载与失败，不播报不断变化的步数。 */}
-        <p class="status"><span role="status" data-part="status">{text.hero.still}</span><span data-part="progress"></span></p>
-        <p class="fine"><span id="scene-help">{text.hero.sceneHelp}</span> {text.hero.scenery}</p>
-      </div>
-    </div>
-  </section>
-
-  <section id="roles">
-    <div class="wrap">
-      <h2><Phrases phrases={text.roles.heading} spaced={spaced} /></h2>
-      <p class="lead">{text.roles.text}</p>
-      <div class="columns">
-        {
-          [text.roles.ours, text.roles.yours].map((role) => (
-            <div>
-              <h3>{role.title}</h3>
-              <ul class="lines">
-                {role.items.map((item) => (
-                  <li>{item}</li>
-                ))}
-              </ul>
-            </div>
-          ))
-        }
-      </div>
-    </div>
-  </section>
-
-  <section id="parts" class="quiet">
-    <div class="wrap">
-      <h2><Phrases phrases={text.parts.heading} spaced={spaced} /></h2>
-      <p class="lead">{text.parts.text}</p>
-      <ol class="flow">
-        <li class="step"><h3>{text.parts.roads.title}</h3><p>{text.parts.roads.text}</p></li>
-        <li class="step"><h3>{text.parts.artifact.title}</h3><p>{text.parts.artifact.text}</p></li>
-        <li class="step"><h3>{text.parts.revision.title}</h3><p>{text.parts.revision.text}</p></li>
-        <li class="split">
-          <div class="step"><h3>{text.parts.world.title}</h3><p>{text.parts.world.text}</p></div>
-          <div class="step optional"><h3>{text.parts.spatial.title}</h3><p>{text.parts.spatial.text}</p></div>
-        </li>
-        <li class="step"><h3>{text.parts.host.title}</h3><p>{text.parts.host.text}</p></li>
-      </ol>
-      <h3 id="frame" class="caption">{text.parts.frame}</h3>
-      <pre class="code" tabindex="0" role="region" aria-labelledby="frame"><code><span class="comment">{text.parts.stepComment}</span>
-{`world.step(TickInput::new(16))?;
-
-`}<span class="comment">{text.parts.poseComment}</span>
-{`cars.clear();
-inputs.clear();
-for (index, (car, source)) in world.committed_pose_sources().enumerate() {
-    cars.push(car);
-    inputs.push(PoseInput::from_source(PoseRecordId::new(index as u32), source));
-}
-spatial.extract_pose_batch(token, &inputs, &mut poses)?;
-for (car, record) in cars.iter().zip(poses.records()) {
-    place(car, record.pose());
-}`}</code></pre>
-      <p class="note">{text.parts.frameNote}</p>
-      <p class="more"><a href={text.parts.more.href}>{text.parts.more.text}</a></p>
-    </div>
-  </section>
-
-  <section id="same" data-demo="check">
-    <div class="wrap">
-      <h2><Phrases phrases={text.same.heading} spaced={spaced} /></h2>
-      <p class="lead">{text.same.text}</p>
       <div class="seeds" data-part="controls" hidden>
         <div class="choice" role="group" aria-labelledby="check-seed-label" data-part="seeds">
           <span id="check-seed-label">{text.same.seed}</span>
@@ -165,45 +49,108 @@ for (car, record) in cars.iter().zip(poses.records()) {
       </div>
       <p class="note">{text.same.plotNote}</p>
       <dl class="hashes">
-        <dt>{text.same.browser}</dt>
-        <dd data-part="browser">{text.same.idle}</dd>
-        <dt>{text.same.native}</dt>
-        <dd data-part="native">{native.runs[0]?.digest.slice(0, 16)}</dd>
+        <div>
+          <dt>{text.same.browser}</dt>
+          <dd data-part="browser">{text.same.idle}</dd>
+        </div>
+        <div>
+          <dt>{text.same.native}</dt>
+          <dd data-part="native">{native.runs[0]?.digest.slice(0, 16)}</dd>
+        </div>
       </dl>
       <p class="result" role="status" data-part="result"></p>
-      <p class="note">{text.same.limits}</p>
+    </div>
+    <p class="note">{text.same.limits}</p>
+  </section>
+
+  <section id="roles" class="band">
+    <div class="intro">
+      <h2><Phrases phrases={text.roles.heading} spaced={spaced} /></h2>
+      <Lead language={language} text={text.roles.text} />
+    </div>
+    <div class="columns">
+      {
+        [text.roles.ours, text.roles.yours].map((role) => (
+          <div>
+            <h3>{role.title}</h3>
+            <ul class="lines">
+              {role.items.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
     </div>
   </section>
 
-  <section id="status" class="quiet">
-    <div class="wrap">
-      <h2><Phrases phrases={text.status.heading} spaced={spaced} /></h2>
-      <p class="lead">{text.status.text}</p>
-      <div class="columns">
-        {
-          [text.status.now, text.status.notYet].map((column) => (
-            <div>
-              <h3>{column.title}</h3>
-              <ul class="lines">
-                {column.items.map((item) => (
-                  <li>{item}</li>
-                ))}
-              </ul>
-            </div>
-          ))
-        }
+  <section id="parts" class="band">
+    <div class="intro">
+      <h2><Phrases phrases={text.parts.heading} spaced={spaced} /></h2>
+      <Lead language={language} text={text.parts.text} />
+    </div>
+    <ol class="flow">
+      <li class="step"><h3>{text.parts.roads.title}</h3><p>{text.parts.roads.text}</p></li>
+      <li class="step"><h3>{text.parts.artifact.title}</h3><p>{text.parts.artifact.text}</p></li>
+      <li class="step"><h3>{text.parts.revision.title}</h3><p>{text.parts.revision.text}</p></li>
+      <li class="split">
+        <div class="step"><h3>{text.parts.world.title}</h3><p>{text.parts.world.text}</p></div>
+        <div class="step optional"><h3>{text.parts.spatial.title}</h3><p>{text.parts.spatial.text}</p></div>
+      </li>
+      <li class="step"><h3>{text.parts.host.title}</h3><p>{text.parts.host.text}</p></li>
+    </ol>
+    <div class="example">
+      <div>
+        <h3 id="frame">{text.parts.frame}</h3>
+        <p class="note">{text.parts.frameNote}</p>
+        <p class="more"><a href={text.parts.more.href}>{text.parts.more.text}</a></p>
       </div>
+      <pre class="code" tabindex="0" role="region" aria-labelledby="frame"><code><span class="comment">{text.parts.stepComment}</span>
+{`world.step(TickInput::new(16))?;
+
+`}<span class="comment">{text.parts.poseComment}</span>
+{`cars.clear();
+inputs.clear();
+for (index, (car, source)) in world.committed_pose_sources().enumerate() {
+    cars.push(car);
+    inputs.push(PoseInput::from_source(PoseRecordId::new(index as u32), source));
+}
+spatial.extract_pose_batch(token, &inputs, &mut poses)?;
+for (car, record) in cars.iter().zip(poses.records()) {
+    place(car, record.pose());
+}`}</code></pre>
+    </div>
+  </section>
+
+  <section id="status" class="band">
+    <div class="intro">
+      <h2><Phrases phrases={text.status.heading} spaced={spaced} /></h2>
+      <Lead language={language} text={text.status.text} />
       <p class="more"><a href={text.status.more.href}>{text.status.more.text}</a></p>
     </div>
+    <div class="columns">
+      {
+        [text.status.now, text.status.notYet].map((column) => (
+          <div>
+            <h3>{column.title}</h3>
+            <ul class="lines">
+              {column.items.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          </div>
+        ))
+      }
+    </div>
   </section>
 
-  <section id="start" class="field">
-    <div class="wrap">
+  <section id="start" class="band start">
+    <div class="intro">
       <h2><Phrases phrases={text.start.heading} spaced={spaced} /></h2>
-      <p class="lead">{text.start.text}</p>
-      <Commands language={language} label={text.start.codeLabel} text={windowed} />
+      <Lead language={language} text={text.start.text} />
       <p class="more"><a href={text.start.more.href}>{text.start.more.text}</a></p>
     </div>
+    <Commands language={language} label={text.start.codeLabel} text={windowed} />
   </section>
   <script>
     import '../demo/home';

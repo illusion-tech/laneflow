@@ -4,7 +4,7 @@ interface DemoStrings {
   readonly failed: string;
   readonly pause: string;
   readonly play: string;
-  readonly progress: (tick: number, cars: number) => string;
+  readonly heading: string;
   readonly running: string;
   readonly match: string;
   readonly mismatch: (seed: number) => string;
@@ -16,11 +16,11 @@ interface DemoStrings {
 }
 
 const en: DemoStrings = {
-  loading: 'Loading LaneFlow',
-  failed: 'The live demo is not running. This is a still image.',
+  loading: 'Loading the simulation',
+  failed: 'The live simulation is unavailable. This is a still image.',
   pause: 'Pause',
   play: 'Play',
-  progress: (tick, cars) => `Step ${tick.toLocaleString('en')}, ${cars} cars on the road`,
+  heading: 'Heading',
   running: 'Running',
   match: '6,000 steps done. The hashes match.',
   mismatch: (seed) => `6,000 steps done. The hashes do not match for seed ${seed}.`,
@@ -32,15 +32,15 @@ const en: DemoStrings = {
 };
 
 const zh: DemoStrings = {
-  loading: '正在加载 LaneFlow',
-  failed: '实时演示无法运行，当前是静态图。',
+  loading: '正在加载模拟',
+  failed: '实时模拟无法运行，当前是静态画面。',
   pause: '暂停',
   play: '播放',
-  progress: (tick, cars) => `第 ${tick.toLocaleString('zh-CN')} 步，路上 ${cars} 辆车`,
+  heading: '朝向',
   running: '正在运行',
-  match: '6000 步跑完，哈希完全一致。',
-  mismatch: (seed) => `6000 步跑完，种子 ${seed} 的哈希不一致。`,
-  checkFailed: '验证没能完成。',
+  match: '6000 步完成，哈希一致。',
+  mismatch: (seed) => `6000 步完成，种子 ${seed} 的哈希不一致。`,
+  checkFailed: '验证未能完成。',
   metres: (value) => `${value} 米`,
   seconds: (value) => `${value} 秒`,
   redLight: (junction) => (junction === 0 ? '第一个路口红灯' : '第二个路口红灯'),

@@ -1,0 +1,191 @@
+/** 把页面上标有 `data-glass` 的元素逐帧交给玻璃着色器，并计算两片会移动的小透镜。 */
+import { Color } from 'three';
+import { clamp, mix } from './camera';
+import { MAX_PANES, type Screen } from './screen';
+import { Spring } from './spring';
+import type { Stage } from './stage';
+
+/** 白天与夜晚的着色程度、磨砂程度，由 `data-glass` 的取值选择。 */
+const LOOKS = {
+  bar: { day: 0.5, night: 0.62, frost: 0.95 },
+  clear: { day: 0.3, night: 0.4, frost: 0.7 },
+  ink: { day: 0.985, night: 0.95, frost: 0.5 },
+  card: { day: 0.52, night: 0.62, frost: 0.95 },
+} as const;
+type Look = (typeof LOOKS)[keyof typeof LOOKS];
+
+const DAY_TINT = new Color('#fbfbfc');
+const NIGHT_TINT = new Color(0.022, 0.025, 0.031);
+const DAY_INK = new Color().setScalar(0.006);
+const NIGHT_INK = new Color().setScalar(0.9);
+
+/** 滑块的大小，与样式中的 `::-webkit-slider-thumb` 相同。 */
+const THUMB = { width: 34, height: 24, grown: 1.42 } as const;
+
+interface Pane {
+  readonly element: HTMLElement;
+  readonly look: Look;
+  readonly isInk: boolean;
+  /** 所属的文字段落；不属于任何一段时为 `undefined`。 */
+  readonly copy: number | undefined;
+  readonly isTag: boolean;
+  /** 按下时略微缩小。 */
+  readonly press: Spring;
+}
+
+export interface PaneState {
+  /** 三段文字各自的不透明度。 */
+  readonly copies: readonly number[];
+  readonly tag: number;
+  /** 当前的视角。 */
+  readonly view: number;
+  readonly isNight: boolean;
+  /** 换主题的波浪还没有经过的地方是否为夜晚。 */
+  readonly wasNight: boolean;
+}
+
+export class Panes {
+  readonly #stage: Stage;
+  readonly #screen: Screen;
+  readonly #panes: readonly Pane[];
+  readonly #marker = { x: new Spring(0, 210, 21), width: new Spring(0, 210, 23) };
+  readonly #thumb = { x: new Spring(0, 700, 40), size: new Spring(1, 300, 17) };
+  #isPlaced = false;
+
+  constructor(stage: Stage, screen: Screen) {
+    this.#stage = stage;
+    this.#screen = screen;
+    const elements = [stage.header, stage.interface].flatMap((root) => [
+      ...root.querySelectorAll<HTMLElement>('[data-glass]'),
+    ]);
+    this.#panes = elements.map((element) => {
+      const name = element.dataset['glass'] ?? '';
+      const copy = stage.copies.findIndex((item) => item.contains(element));
+      return {
+        element,
+        look: LOOKS[isLook(name) ? name : 'bar'],
+        isInk: name === 'ink',
+        copy: copy < 0 ? undefined : copy,
+        isTag: stage.tag.root.contains(element),
+        press: new Spring(1, 420, 20),
+      };
+    });
+    for (const { element, press } of this.#panes) {
+      if (!element.matches('a, button')) continue;
+      element.addEventListener('pointerdown', () => (press.target = 0.95));
+      for (const end of ['pointerup', 'pointerleave', 'pointercancel']) {
+        element.addEventListener(end, () => (press.target = 1));
+      }
+    }
+    stage.vehicles.addEventListener('pointerdown', () => (this.#thumb.size.target = THUMB.grown));
+    for (const end of ['pointerup', 'pointercancel', 'blur']) {
+      stage.vehicles.addEventListener(end, () => (this.#thumb.size.target = 1));
+    }
+  }
+
+  /** 画面大小改变后，小透镜直接到位，不从旧位置滑过来。 */
+  settle(): void {
+    this.#isPlaced = false;
+  }
+
+  /** 返回小透镜与按下的玻璃是否仍在移动。 */
+  update(seconds: number, state: PaneState): boolean {
+    const origin = this.#stage.stage.getBoundingClientRect();
+    this.#updatePanes(seconds, state, origin);
+    this.#updateMarker(seconds, state, origin);
+    this.#updateThumb(seconds, state, origin);
+    this.#isPlaced = true;
+    const springs = [this.#marker.x, this.#marker.width, this.#thumb.x, this.#thumb.size];
+    return [...springs, ...this.#panes.map(({ press }) => press)].some(
+      ({ value, target, velocity }) => Math.abs(target - value) > 1e-3 || Math.abs(velocity) > 1e-2,
+    );
+  }
+
+  #updatePanes(seconds: number, state: PaneState, origin: DOMRect): void {
+    const { uniforms } = this.#screen.glass;
+    const { ratio } = this.#screen;
+    let count = 0;
+    for (const { element, look, isInk, copy, isTag, press } of this.#panes) {
+      const scale = press.step(seconds);
+      const alpha = isTag ? state.tag : copy === undefined ? 1 : (state.copies[copy] ?? 0);
+      if (alpha < 0.01 || !element.offsetWidth || count >= MAX_PANES) continue;
+      const box = uniforms.paneBox.value[count];
+      const appearance = uniforms.paneLook.value[count];
+      if (!box || !appearance) continue;
+      const { left, top, width, height } = element.getBoundingClientRect();
+      const radius = Math.min(Number.parseFloat(getComputedStyle(element).borderTopLeftRadius) || 99, height / 2);
+      this.#screen.box(box, left - origin.left, top - origin.top, width, height, scale);
+      const amount = (isNight: boolean): number => (isNight ? look.night : look.day);
+      appearance.set(radius * ratio * scale, alpha, amount(state.wasNight), look.frost);
+      uniforms.paneNextAmount.value[count] = amount(state.isNight);
+      uniforms.paneTint.value[count]?.copy(tint(isInk, state.wasNight));
+      uniforms.paneNextTint.value[count]?.copy(tint(isInk, state.isNight));
+      count += 1;
+    }
+    uniforms.paneCount.value = count;
+  }
+
+  /** 标出当前视角的水滴，移动得越快拉得越长。 */
+  #updateMarker(seconds: number, { view, isNight }: PaneState, origin: DOMRect): void {
+    const { lensBox, lensLook } = this.#screen.glass.uniforms;
+    const button = this.#stage.views[view];
+    if (!button) return;
+    const { left, top, width, height } = button.getBoundingClientRect();
+    const { x, width: wide } = this.#marker;
+    x.target = left + width / 2 - origin.left;
+    wide.target = width;
+    if (!this.#isPlaced) {
+      x.jump(x.target);
+      wide.jump(width);
+    }
+    const centre = x.step(seconds);
+    const stretch = Math.min(0.34, Math.abs(x.velocity) / 1_500);
+    const markerWidth = wide.step(seconds) * (1 + stretch);
+    const markerHeight = height * (1 - stretch * 0.45);
+    const markerTop = top - origin.top + (height - markerHeight) / 2;
+    this.#screen.box(lensBox.value[0], centre - markerWidth / 2, markerTop, markerWidth, markerHeight);
+    lensLook.value[0].set((markerHeight / 2) * this.#screen.ratio, 1, isNight ? 0.22 : 0.5, 0);
+  }
+
+  /** 滑块平时是一粒不透明的按钮，按住后放大成透明的水滴。 */
+  #updateThumb(seconds: number, { isNight }: PaneState, origin: DOMRect): void {
+    const { lensBox, lensLook, track, trackFill } = this.#screen.glass.uniforms;
+    const { ratio, height: screenHeight } = this.#screen;
+    const input = this.#stage.vehicles;
+    const { left, top, width, height } = input.getBoundingClientRect();
+    const [low, high] = [Number(input.min), Number(input.max)];
+    const share = (Number(input.value) - low) / (high - low);
+    const { x, size } = this.#thumb;
+    x.target = left - origin.left + THUMB.width / 2 + share * (width - THUMB.width);
+    if (!this.#isPlaced) x.jump(x.target);
+    const centre = x.step(seconds);
+    const scale = size.step(seconds);
+    const middle = top - origin.top + height / 2;
+    this.#screen.box(
+      lensBox.value[1],
+      centre - THUMB.width / 2,
+      middle - THUMB.height / 2,
+      THUMB.width,
+      THUMB.height,
+      scale,
+    );
+    const solid = mix(isNight ? 0.82 : 0.94, 0, clamp((scale - 1) / 0.36));
+    lensLook.value[1].set((THUMB.height / 2) * scale * ratio, 1, solid, scale);
+    track.value.set(
+      (left - origin.left + 4) * ratio,
+      (left + width - origin.left - 4) * ratio,
+      (screenHeight - middle) * ratio,
+      1,
+    );
+    trackFill.value = centre * ratio;
+  }
+}
+
+function isLook(name: string): name is keyof typeof LOOKS {
+  return name in LOOKS;
+}
+
+function tint(isInk: boolean, isNight: boolean): Color {
+  if (isInk) return isNight ? NIGHT_INK : DAY_INK;
+  return isNight ? NIGHT_TINT : DAY_TINT;
+}

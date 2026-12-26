@@ -4,6 +4,7 @@
   "capabilities": "docs/reference/capabilities.md",
   "crosslangWriters": "tools/lfre-crosslang-writer/README.md",
   "cullingExtraction": "crates/laneflow-bevy/examples/culling_extraction.rs",
+  "documentation": "docs/README.md",
   "headless": "crates/laneflow-runtime/examples/headless.rs",
   "junctionDebug": "crates/laneflow-bevy/examples/junction_debug.rs",
   "parkingLifecycle": "crates/laneflow-bevy/examples/parking_lifecycle.rs",

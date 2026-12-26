@@ -33,3 +33,54 @@ contents = """
 都写入第三方声明。标准库另外链接 addr2line、adler2、miniz_oxide 与 object，说明没有列出它们；
 它们只用于解析回溯，这个目标不支持回溯。保留符号名构建演示后核对，模块中没有这四个 crate 的函数。
 """
+
+[[embedded]]
+component = "three"
+version = "0.188.0"
+# npm 包的 integrity。
+digest = "sha512-GaivmqgAanchd5Jcw3qV2BY6HwWjkJsYDIuG7MHFNAiVFqrJJjgUtZR+wfCNNIfoWb7pFGcI5nywzfeyvCamYg=="
+contents = """
+打包 build/three.core.js、build/three.module.js 与 examples/jsm/utils/BufferGeometryUtils.js。前两个文件中
+取自他处的代码逐项核对如下：
+
+- 已由 site/build/three.ts 在构建时删去，对应的功能都没有使用：面光源与 ACES 色调映射（selfshadow/ltc_code，
+  BSD-2-Clause 另加引用要求）、射线到线段的距离（GeometricTools，BSL-1.0）、抖动（Shadertoy，没有写明
+  许可证），以及散列透明度、凹凸与法线贴图、薄膜干涉、透射的着色器片段；
+- earcut（ISC）只被 ShapeGeometry 等几何体使用。网站不使用它们，打包时已去掉；
+- 保留的环境反射、材质参数与 BRDF 片段改写自 google/filament（Apache-2.0），四阶矩阵求逆改写自
+  toji/gl-matrix（MIT），都在允许范围内；
+- 其余注明出处的片段按公开的论文与讲义编写，由 three.js 的作者以 MIT 发布。
+"""
+
+# 随网站分发的字体子集。OFL-1.1 只允许用于字体，不加入 deny.toml。生成方法见 site/README.md。
+[[fonts]]
+path = "site/src/fonts/overpass.woff2"
+name = "Overpass"
+version = "4.000"
+digest = "71d2d7ddc751b790341e3e9727bacbaa7b400d6655318a2c25396febd1ec542a"
+license = "site/src/fonts/overpass-LICENSE.txt"
+origin = """
+google/fonts 的 ofl/overpass/Overpass[wght].ttf，取自 RedHatOfficial/Overpass 的提交 c580d28b，SHA-256 为
+970717df17a7f9911dee45f60695d05bfa9d745fa0a11fc5c348371fa21f0073。只保留拉丁字母、数字、标点与箭头。
+"""
+
+[[fonts]]
+path = "site/src/fonts/noto-sans-sc.woff2"
+name = "Noto Sans SC"
+version = "2.004"
+digest = "b080d4e9e9bdd70e2e5a31825f0010cc954026e5c91fe7f9504c5e001b90f144"
+license = "site/src/fonts/noto-sans-sc-LICENSE.txt"
+origin = """
+google/fonts 的 ofl/notosanssc/NotoSansSC[wght].ttf，取自 notofonts/noto-cjk 的提交 523d033d，SHA-256 为
+a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da。字重限为 400 至 700，只保留首页用到的字。
+"""
+characters = """\
+、。一三上下不与世东个中为主义之也了二于些交享亲人从他代令以份但位体何你使例供依保信修倍停光入全\
+共关其具内再写冲决出分切划创初到制前力加动包区即原去参反发取受变口句另只可台号各同后向命品哈哪器\
+四回固图在地场型境声复多头始姿子存它完官定实宿对导尚就属嵌工已布希带帧平并序库应度建开式引当录形\
+待快态恢成或房所手打执把拟择括持按换据排接控推描提播擎支放散数文断新方无时明是景暂更有朝木未本机\
+权条来构析果架柄染查树格档检楼模次止正步段每比毫水求沙没法流浅浏消涵深渲源滚演灯点照版状环现理生\
+用由画界留的盖盘目直相看码确示离种秒移程空突窗站第等算管米红约线组绑结绘给统绿编网置考能自致航色\
+行街表被要规视览角解计订认让许证译说读负责赖走起跑距跟路跳车轨载辆辑输过运返这进述迹适选逐通速遇\
+道部都配采里重镜长问间队限除随隐需静面页预题馈首驰驶验默（），：；\
+"""

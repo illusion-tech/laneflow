@@ -2,6 +2,7 @@
 import type { ImageMetadata } from 'astro';
 import markDark from '../../../assets/brand/laneflow-mark-dark.svg?url';
 import mark from '../../../assets/brand/laneflow-mark.svg?url';
+import early from '../scripts/early.ts?worker&url';
 import '../styles/site.css';
 
 interface Props {
@@ -23,6 +24,7 @@ const policy = [
   "script-src 'self' 'wasm-unsafe-eval'",
   "style-src 'self'",
   "img-src 'self'",
+  "font-src 'self'",
   "connect-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -34,6 +36,7 @@ const policy = [
   <head>
     {import.meta.env.PROD && <meta http-equiv="content-security-policy" content={policy} />}
     <meta charset="utf-8" />
+    <script is:inline src={early}></script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
     <meta name="description" content={description} />

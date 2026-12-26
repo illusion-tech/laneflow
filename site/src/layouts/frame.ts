@@ -1,5 +1,5 @@
 /** 每个页面共用的导航与页脚文字。 */
-import { repository, type Language } from '../links';
+import { repository, source, type Language } from '../links';
 
 interface Link {
   readonly text: string;
@@ -11,6 +11,7 @@ interface Frame {
   readonly home: string;
   readonly skip: string;
   readonly label: string;
+  readonly theme: string;
   readonly nav: readonly Link[];
   readonly license: string;
   readonly links: readonly Link[];
@@ -24,18 +25,19 @@ export const frame: Readonly<Record<Language, Frame>> = {
     home: '/',
     skip: 'Skip to content',
     label: 'Main',
+    theme: 'Switch between light and dark',
     nav: [
-      { text: 'Integration', href: '/#roles' },
-      { text: 'Determinism', href: '/#same' },
-      { text: 'Status', href: '/#status' },
       { text: 'Get started', href: '/get-started/' },
+      { text: 'Docs', href: source('documentation') },
       { text: 'GitHub', href: repository },
     ],
     license: 'Licensed under Apache-2.0',
     links: [
-      { text: 'Third-party notices', href: '/third-party-notices.txt' },
+      { text: 'Get started', href: '/get-started/' },
+      { text: 'Docs (Chinese only)', href: source('documentation') },
       { text: 'Source code', href: repository },
       { text: 'Report an issue', href: `${repository}/issues` },
+      { text: 'Third-party notices', href: '/third-party-notices.txt' },
     ],
     built: (commit) => `Built from ${commit}`,
   },
@@ -44,18 +46,19 @@ export const frame: Readonly<Record<Language, Frame>> = {
     home: '/zh/',
     skip: '跳到正文',
     label: '主导航',
+    theme: '切换深色与浅色',
     nav: [
-      { text: '接入方式', href: '/zh/#roles' },
-      { text: '确定性', href: '/zh/#same' },
-      { text: '现状', href: '/zh/#status' },
       { text: '上手', href: '/zh/get-started/' },
+      { text: '文档', href: source('documentation') },
       { text: 'GitHub', href: repository },
     ],
     license: '采用 Apache-2.0 许可证',
     links: [
-      { text: '第三方声明', href: '/third-party-notices.txt' },
+      { text: '上手', href: '/zh/get-started/' },
+      { text: '文档', href: source('documentation') },
       { text: '源代码', href: repository },
       { text: '反馈问题', href: `${repository}/issues` },
+      { text: '第三方声明', href: '/third-party-notices.txt' },
     ],
     built: (commit) => `构建自 ${commit}`,
   },
