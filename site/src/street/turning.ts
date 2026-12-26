@@ -1,6 +1,7 @@
-/** 换主题的波浪：从按钮扩散开来，经过之处街景、玻璃与文字都被它的引力弯折。 */
+/** 换主题或语言的波浪：从按钮扩散开来，经过之处街景、玻璃与文字都被它的引力弯折。 */
 import { CanvasTexture, LinearFilter } from 'three';
 import { mix, smooth } from './camera';
+import { LIVE_LABELS } from './stage';
 import { print, type PrintOptions } from './print';
 import type { Screen } from './screen';
 import type { Stage } from './stage';
@@ -19,10 +20,11 @@ export interface TurnOptions {
   /** 波浪的圆心，单位为 CSS 像素，相对画面左上角。 */
   readonly x: number;
   readonly y: number;
-  readonly toDark: boolean;
+  /** 换主题时，是否换成深色；换语言时没有。 */
+  readonly toDark?: boolean;
   /** 旅程的阶段；期间离开这里较远时加快结束。 */
   readonly stage: number;
-  /** 换掉页面的主题。 */
+  /** 换掉页面的主题或语言。 */
   readonly apply: () => void;
 }
 
@@ -32,14 +34,17 @@ export interface LiveLabel {
   readonly alpha: number;
 }
 
-export class ThemeTurn {
-  readonly toDark: boolean;
+export class PageTurn {
+  /** 换语言时为 `undefined`。 */
+  readonly toDark: boolean | undefined;
   readonly #stage: Stage;
   readonly #screen: Screen;
   readonly #before = sheet();
   readonly #after = sheet();
   readonly #label = sheet();
   readonly #tones: Tones;
+  /** 换语言时，两张标签在换之前的样子，留在页面上原来的位置，看不见。 */
+  readonly #replicas: ReadonlyMap<Element, HTMLElement>;
   readonly #ratio: number;
   readonly #x: number;
   readonly #y: number;
@@ -62,10 +67,11 @@ export class ThemeTurn {
     this.#farthest = Math.hypot(Math.max(x, width - x), Math.max(y, height - y));
     this.#band = Math.max(260, height * 0.62);
 
-    // 先按旧主题把文字画一遍，换主题，再按新主题画一遍；此后页面上的文字由画面代替。
+    // 先把文字画一遍，换主题或语言，再画一遍；此后页面上的文字由画面代替。
     document.documentElement.setAttribute(TURNING, '');
     const old = readTones(stage.stage);
     this.#printPage(this.#before);
+    this.#replicas = new Map(toDark === undefined ? replicate(stage.interface) : []);
     apply();
     this.#tones = new Map(readTones(stage.stage).map((color, index) => [color, old[index] ?? color]));
     this.#printPage(this.#after);
@@ -73,8 +79,15 @@ export class ThemeTurn {
     wordsBefore.value = this.#before;
     wordsAfter.value = this.#after;
     label.value = this.#label;
-    screen.merge.uniforms.dusk.value = Number(toDark);
-    screen.glass.uniforms.nights.value.set(Number(!toDark), Number(toDark));
+    const { nights } = screen.glass.uniforms;
+    if (toDark !== undefined) nights.value.set(Number(!toDark), Number(toDark));
+    screen.merge.uniforms.isClear.value = Number(toDark === undefined);
+    screen.merge.uniforms.dusk.value = nights.value.y;
+  }
+
+  /** 已经过去的时间在整个过程中的比例。 */
+  get progress(): number {
+    return this.#progress;
   }
 
   /** 前进一帧，返回是否已经结束。 */
@@ -105,8 +118,9 @@ export class ThemeTurn {
       texture.image.width = 0;
     }
     this.#screen.wave.value.w = 0;
-    this.#screen.glass.uniforms.nights.value.setScalar(Number(this.toDark));
+    if (this.toDark !== undefined) this.#screen.glass.uniforms.nights.value.setScalar(Number(this.toDark));
     this.#screen.releaseTurning();
+    for (const replica of this.#replicas.values()) replica.remove();
     document.documentElement.removeAttribute(TURNING);
   }
 
@@ -119,7 +133,7 @@ export class ThemeTurn {
       origin: { x: left, y: top },
       ratio: this.#ratio,
       // 前两处的数字还在变化，由 #printLabel 另外绘制；最后一个按钮平时看不见。
-      skip: '[data-part="tag"], [data-part="readout"], [data-part="next"]',
+      skip: `${LIVE_LABELS}, [data-part="next"]`,
     };
     print(image, this.#stage.header, options);
     print(image, this.#stage.interface, options);
@@ -158,10 +172,33 @@ export class ThemeTurn {
       this.#label.dispose();
     }
     const options: PrintOptions = { origin: box, ratio: this.#ratio };
-    print(image, element, { ...options, tone: (color) => this.#tones.get(color) ?? color });
+    const replica = this.#replicas.get(element);
+    if (replica) follow(replica, element);
+    print(image, replica ?? element, { ...options, tone: (color) => this.#tones.get(color) ?? color });
     print(image, element, { ...options, shift: width });
     this.#label.needsUpdate = true;
   }
+}
+
+/** 为每张标签留一份复制品。放在末尾，页面原有的元素次序不变，才能逐一换语言。 */
+function replicate(parent: HTMLElement): [HTMLElement, HTMLElement][] {
+  return [...parent.querySelectorAll<HTMLElement>(LIVE_LABELS)].map((label) => {
+    const replica = label.cloneNode(true) as HTMLElement;
+    label.parentElement?.append(replica);
+    return [label, replica];
+  });
+}
+
+/** 让复制品上的数字与位置跟随原来的标签。 */
+function follow(replica: HTMLElement, label: HTMLElement): void {
+  replica.style.transform = label.style.transform;
+  const parts = replica.querySelectorAll<HTMLElement>('[data-part]');
+  label.querySelectorAll<HTMLElement>('[data-part]').forEach((part, index) => {
+    const copy = parts[index];
+    if (!copy) return;
+    copy.style.left = part.style.left;
+    if (!part.childElementCount) copy.textContent = part.textContent;
+  });
 }
 
 function sheet(): CanvasTexture<HTMLCanvasElement> {

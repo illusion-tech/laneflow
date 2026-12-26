@@ -3,15 +3,15 @@
  * 玻璃、阴影与换主题的过渡由这里绘制。
  */
 import { NoToneMapping, PCFShadowMap, WebGLRenderer } from 'three';
-import { clamp, JourneyCamera, type Pose, type Poses, smooth, stageAt, VIEW_SPOTS } from './camera';
+import { clamp, JourneyCamera, mix, type Pose, type Poses, smooth, stageAt, VIEW_SPOTS } from './camera';
 import { City, type CityShape, studio } from './city';
 import { hash } from './hash';
-import { Panes } from './panes';
+import { type FrozenGlass, Panes } from './panes';
 import { Screen } from './screen';
 import type { Stage } from './stage';
 import { JUNCTION_X } from './layout';
 import type { CarView, Traffic } from './traffic';
-import { type LiveLabel, ThemeTurn } from './turning';
+import { type LiveLabel, PageTurn } from './turning';
 import type { VehicleModels } from './vehicle-models';
 
 /** 画面像素占屏幕像素的比例与阴影贴图的边长。设备跟不上时逐级下降。 */
@@ -35,10 +35,6 @@ const TAG = { height: 104, width: 112, inset: 22 };
 /** 不超过这个宽度时按手机排版，与样式中的断点相同。 */
 const PHONE = 760;
 
-export interface ViewLabels {
-  readonly heading: string;
-}
-
 interface Drag {
   readonly x: number;
   readonly y: number;
@@ -54,7 +50,6 @@ interface Travel {
 
 export class StreetView {
   readonly #stage: Stage;
-  readonly #labels: ViewLabels;
   readonly #prefersStill: MediaQueryList;
   readonly #renderer: WebGLRenderer;
   readonly #screen: Screen;
@@ -89,7 +84,9 @@ export class StreetView {
   #drag: Drag | undefined;
 
   #isNight: boolean;
-  #turn: ThemeTurn | undefined;
+  #turn: PageTurn | undefined;
+  /** 换语言之前的机位与玻璃，波浪结束后不再需要。 */
+  #before: { readonly poses: Poses; readonly glass: FrozenGlass } | undefined;
   #shape: CityShape | undefined;
   #chosen: CarView | undefined;
   #chosenId: number | undefined;
@@ -105,11 +102,10 @@ export class StreetView {
     stage: Stage,
     models: VehicleModels,
     traffic: Traffic,
-    options: { isNight: boolean; prefersStill: MediaQueryList; labels: ViewLabels },
+    options: { isNight: boolean; prefersStill: MediaQueryList },
   ) {
     this.#stage = stage;
     this.#traffic = traffic;
-    this.#labels = options.labels;
     this.#prefersStill = options.prefersStill;
     this.#isNight = options.isNight;
     this.#renderer = new WebGLRenderer({
@@ -175,17 +171,39 @@ export class StreetView {
   /** 让波浪从 `button` 扩散开来，经过之处换成新的主题。正在换时返回假。 */
   turnTheme(toDark: boolean, button: HTMLElement, apply: () => void): boolean {
     if (this.#turn || this.#prefersStill.matches) return false;
-    const { left, top, width, height } = button.getBoundingClientRect();
+    this.#turn = this.#turnFrom(button, apply, toDark);
+    this.#isNight = toDark;
+    return true;
+  }
+
+  /** 让波浪从 `link` 扩散开来，经过之处换成另一种语言。减少动态效果时直接换。 */
+  turnLanguage(link: HTMLElement, apply: () => void): void {
+    this.#finishTurn();
+    const change = (): void => {
+      apply();
+      // 文字的行数可能不同，沙盘随之移动。
+      this.#poses = this.#compose();
+    };
+    if (this.#prefersStill.matches) {
+      change();
+      this.#panes.settle();
+      this.frame(0, 0);
+      return;
+    }
+    this.#before = { poses: this.#poses, glass: this.#panes.freeze() };
+    this.#turn = this.#turnFrom(link, change);
+  }
+
+  #turnFrom(source: HTMLElement, apply: () => void, toDark?: boolean): PageTurn {
+    const { left, top, width, height } = source.getBoundingClientRect();
     const origin = this.#stage.stage.getBoundingClientRect();
-    this.#turn = new ThemeTurn(this.#stage, this.#screen, {
+    return new PageTurn(this.#stage, this.#screen, {
       x: left + width / 2 - origin.left,
       y: top + height / 2 - origin.top,
       toDark,
       stage: this.#at,
       apply,
     });
-    this.#isNight = toDark;
-    return true;
   }
 
   /** 画一帧。`rate` 是模拟的播放速度，暂停为 0。 */
@@ -193,7 +211,7 @@ export class StreetView {
     if (this.#pixelRatio !== devicePixelRatio) this.#resize();
     this.#traffic.step(seconds, rate);
     this.#moveScroll(seconds);
-    this.#shape = this.#camera.move(this.#poses, this.#at, {
+    this.#shape = this.#camera.move(this.#currentPoses, this.#at, {
       ...this.#sway,
       spin: this.#spin,
     });
@@ -207,7 +225,7 @@ export class StreetView {
       tag: this.#tagAlpha,
       view: this.#view,
       isNight: this.#isNight,
-      wasNight: this.#turn ? !this.#isNight : this.#isNight,
+      wasNight: this.#wasNight,
     });
     if (this.#turn) this.#drawTurn();
     else if (rate > 0 || isMoving || this.#hasChanged()) this.#draw();
@@ -227,6 +245,17 @@ export class StreetView {
 
   get #isPhone(): boolean {
     return this.#width <= PHONE;
+  }
+
+  /** 换主题的波浪还没有经过的地方是否为夜晚。 */
+  get #wasNight(): boolean {
+    return this.#turn?.toDark === undefined ? this.#isNight : !this.#isNight;
+  }
+
+  /** 换语言期间，机位平稳地移到新的位置。 */
+  get #currentPoses(): Poses {
+    if (!this.#before || !this.#turn) return this.#poses;
+    return between(this.#before.poses, this.#poses, smooth(0, 1, this.#turn.progress));
   }
 
   /** 当前最接近的视角。 */
@@ -249,22 +278,26 @@ export class StreetView {
     this.frame(0, 0);
   }
 
-  /** 按窗口大小与文字的位置安排三个机位。 */
   #layOut(): Poses {
-    const { stage, dock, copies } = this.#stage;
+    const { stage } = this.#stage;
     const [w, h] = [stage.clientWidth, stage.clientHeight];
     this.#width = w;
     this.#height = h;
     this.#pixelRatio = devicePixelRatio;
-    const isPhone = this.#isPhone;
     const { share, shadow } = QUALITY[this.#quality] ?? QUALITY[0];
     const ratio = Math.max(0.5, Math.min(devicePixelRatio, 2) * share);
     this.#renderer.setPixelRatio(ratio);
     this.#renderer.setSize(w, h, false);
     this.#screen.resize(w, h, ratio);
     this.#camera.resize(w, h);
-    this.#city.shadowSize = isPhone ? Math.min(shadow, 2_048) : shadow;
+    this.#city.shadowSize = this.#isPhone ? Math.min(shadow, 2_048) : shadow;
+    return this.#compose();
+  }
 
+  /** 按窗口大小与文字的位置安排三个机位。 */
+  #compose(): Poses {
+    const { dock, copies } = this.#stage;
+    const [w, h, isPhone] = [this.#width, this.#height, this.#isPhone];
     // 沙盘放在首屏文字与底部控件之间。
     const bottomOf = (element: HTMLElement): number => element.offsetTop + element.offsetHeight;
     const copyBottom = bottomOf(copies[0]);
@@ -507,7 +540,7 @@ export class StreetView {
     // 正北为 0°，顺时针增加。
     const heading = `${Math.round((Math.atan2(car.course.dx, -car.course.dz) * 180) / Math.PI + 360) % 360}°`;
     write(tag.speed, `${speed} km/h`);
-    write(tag.heading, `${this.#labels.heading} ${heading}`);
+    write(tag.heading, heading);
     write(readout.speed, speed);
     write(readout.vehicle, `#${car.id}`);
     write(readout.position, `${(car.x + JUNCTION_X).toFixed(1)}, ${car.z.toFixed(1)}`);
@@ -534,6 +567,10 @@ export class StreetView {
   }
 
   #drawTurn(): void {
+    if (this.#before) {
+      this.#drawRelaid(this.#before.glass);
+      return;
+    }
     this.#prepareShadows();
     const { shadowMap } = this.#renderer;
     const { autoUpdate } = shadowMap;
@@ -548,6 +585,14 @@ export class StreetView {
     shadowMap.autoUpdate = autoUpdate;
   }
 
+  #drawRelaid(before: FrozenGlass): void {
+    this.#prepareShadows();
+    this.#populate();
+    if (this.#isNight) this.#city.night.draw(this.#renderer);
+    this.#panes.moveTag(before);
+    this.#screen.drawRelaid(this.#city.scene, this.#camera.camera, before.layout);
+  }
+
   #liveLabel(): LiveLabel {
     return this.#at > 1.82
       ? { element: this.#stage.plan.readout, alpha: 1 }
@@ -558,6 +603,7 @@ export class StreetView {
     const turn = this.#turn;
     if (!turn) return;
     this.#turn = undefined;
+    this.#before = undefined;
     turn.finish();
     this.#wear(this.#isNight);
     this.#drawn = '';
@@ -614,6 +660,15 @@ export class StreetView {
     this.#pace = 0;
     this.#refit();
   }
+}
+
+/** 两组机位之间的过渡。 */
+function between([a, b, c]: Poses, [x, y, z]: Poses, share: number): Poses {
+  const pose = (from: Pose, to: Pose): Pose => {
+    const keys = Object.keys(to) as (keyof Pose)[];
+    return Object.fromEntries(keys.map((key) => [key, mix(from[key], to[key], share)])) as unknown as Pose;
+  };
+  return [pose(a, x), pose(b, y), pose(c, z)];
 }
 
 /** 以指数方式接近目标；`amount` 越大越快。足够近时直接到达，画面才能停下来。 */

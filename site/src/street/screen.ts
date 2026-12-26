@@ -1,4 +1,4 @@
-/** 街景画好之后的各道工序：色调与光晕、玻璃、深浅色的波浪与随之而来的变形。 */
+/** 街景画好之后的各道工序：色调与光晕、玻璃、换主题或语言的波浪与随之而来的变形。 */
 import {
   type Camera,
   Color,
@@ -66,6 +66,24 @@ function pass<Uniforms extends Record<string, IUniform>>(
 
 const texture = (from?: Target): IUniform<Texture | null> => ({ value: from?.texture ?? null });
 
+/** 全部玻璃的位置与样子，即 `Screen.glass` 中随排版变化的参数。 */
+function glassLayout() {
+  return {
+    paneCount: { value: 0 },
+    paneBox: { value: list(MAX_PANES, () => new Vector4()) },
+    paneLook: { value: list(MAX_PANES, () => new Vector4()) },
+    paneTint: { value: list(MAX_PANES, () => new Color()) },
+    paneNextTint: { value: list(MAX_PANES, () => new Color()) },
+    paneNextAmount: { value: list(MAX_PANES, () => 0) },
+    lensBox: { value: [new Vector4(), new Vector4()] as const },
+    lensLook: { value: [new Vector4(), new Vector4()] as const },
+    track: { value: new Vector4() },
+    trackFill: { value: 0 },
+  };
+}
+
+export type GlassLayout = ReturnType<typeof glassLayout>;
+
 export class Screen {
   /** 每个 CSS 像素对应的画面像素。 */
   ratio = 1;
@@ -89,6 +107,8 @@ export class Screen {
   /** 波前的圆心、半径与宽度；宽度为 0 时没有波浪。 */
   readonly wave = { value: new Vector4() };
   readonly beat = { value: 0 };
+  /** 玻璃此刻的排版，每一帧由 panes.ts 写入。 */
+  readonly layout = glassLayout();
 
   readonly develop = pass(
     {
@@ -112,16 +132,7 @@ export class Screen {
       nights: { value: new Vector2() },
       wave: this.wave,
       beat: this.beat,
-      paneCount: { value: 0 },
-      paneBox: { value: list(MAX_PANES, () => new Vector4()) },
-      paneLook: { value: list(MAX_PANES, () => new Vector4()) },
-      paneTint: { value: list(MAX_PANES, () => new Color()) },
-      paneNextTint: { value: list(MAX_PANES, () => new Color()) },
-      paneNextAmount: { value: list(MAX_PANES, () => 0) },
-      lensBox: { value: [new Vector4(), new Vector4()] as const },
-      lensLook: { value: [new Vector4(), new Vector4()] as const },
-      track: { value: new Vector4() },
-      trackFill: { value: 0 },
+      ...this.layout,
     },
     glsl(front, glass),
     { PANES: String(MAX_PANES) },
@@ -134,6 +145,7 @@ export class Screen {
       wave: this.wave,
       beat: this.beat,
       dusk: { value: 1 },
+      isClear: { value: 0 },
     },
     glsl(front, merge),
   );
@@ -200,8 +212,7 @@ export class Screen {
 
   /** 换主题时，同一帧先后按两种主题画一遍；`dress` 在每一遍之前换好布景。 */
   drawTurning(scene: Scene, camera: Camera, dress: (after: boolean) => void): void {
-    const { width, height } = this.#street;
-    for (const item of [this.#before, this.#after, this.#page]) item.setSize(width, height);
+    this.#prepareTurning();
     dress(false);
     this.#shoot(scene, camera, this.#before);
     dress(true);
@@ -211,12 +222,29 @@ export class Screen {
     this.#run(this.bend, null);
   }
 
-  /** 换完主题，释放只在这期间使用的画面。 */
+  /** 换语言时街景不变，只把玻璃按换之前的排版 `before` 与现在的排版各画一遍。 */
+  drawRelaid(scene: Scene, camera: Camera, before: GlassLayout): void {
+    this.#prepareTurning();
+    this.#shoot(scene, camera, this.#street);
+    Object.assign(this.glass.uniforms, before);
+    this.#drawGlass(this.#before);
+    Object.assign(this.glass.uniforms, this.layout);
+    this.#run(this.glass, this.#after);
+    this.#run(this.merge, this.#page);
+    this.#run(this.bend, null);
+  }
+
+  /** 波浪结束，释放只在这期间使用的画面。 */
   releaseTurning(): void {
     for (const item of [this.#before, this.#after, this.#page]) {
       item.dispose();
       item.setSize(4, 4);
     }
+  }
+
+  #prepareTurning(): void {
+    const { width, height } = this.#street;
+    for (const item of [this.#before, this.#after, this.#page]) item.setSize(width, height);
   }
 
   #shoot(scene: Scene, camera: Camera, to: Target): void {

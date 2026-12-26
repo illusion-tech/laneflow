@@ -133,7 +133,7 @@ export class Plot {
     if (!this.#hover) return undefined;
     const { time, x: position, speed } = this.#hover.sample;
     return {
-      text: strings.sample(time, Math.round(position - LANE_START), Math.round(speed * 3.6)),
+      text: strings().sample(time, Math.round(position - LANE_START), Math.round(speed * 3.6)),
       left: this.#left(time),
       top: this.#top(position),
     };
@@ -166,13 +166,13 @@ export class Plot {
       context.moveTo(MARGIN.left, y);
       context.lineTo(this.#width - MARGIN.right, y);
       context.stroke();
-      context.fillText(strings.metres(metres), MARGIN.left - 10, y);
+      context.fillText(strings().metres(metres), MARGIN.left - 10, y);
     }
     context.textBaseline = 'top';
     const step = this.#width < 560 ? 24 : 12;
     for (let seconds = 0; seconds <= this.#seconds; seconds += step) {
       context.textAlign = seconds === 0 ? 'left' : seconds === this.#seconds ? 'right' : 'center';
-      context.fillText(strings.seconds(seconds), this.#left(seconds), this.#height - MARGIN.bottom + 12);
+      context.fillText(strings().seconds(seconds), this.#left(seconds), this.#height - MARGIN.bottom + 12);
     }
   }
 
@@ -202,7 +202,7 @@ export class Plot {
     context.stroke();
     const labelled = reds.find(({ from, to }) => to - from > LABELLED_RED_SECONDS);
     if (!labelled) return;
-    const text = strings.redLight(junction);
+    const text = strings().redLight(junction);
     const left = this.#left(labelled.from);
     context.textAlign = 'left';
     context.textBaseline = 'bottom';

@@ -4,6 +4,7 @@ import markDark from '../../../assets/brand/laneflow-mark-dark.svg?url';
 import mark from '../../../assets/brand/laneflow-mark.svg?url';
 import early from '../scripts/early.ts?worker&url';
 import '../styles/site.css';
+import transitions from '../styles/transitions.css?url';
 
 interface Props {
   lang: 'en' | 'zh-CN';
@@ -36,6 +37,7 @@ const policy = [
   <head>
     {import.meta.env.PROD && <meta http-equiv="content-security-policy" content={policy} />}
     <meta charset="utf-8" />
+    <link rel="stylesheet" href={transitions} />
     <script is:inline src={early}></script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>

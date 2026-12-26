@@ -2,6 +2,7 @@
 import { findStage, type Stage } from '../street/stage';
 import type { Traffic } from '../street/traffic';
 import type { StreetView } from '../street/view';
+import { connectLanguageLink, onLanguageChange } from '../scripts/language';
 import { isDark, onThemeChange, setThemeTransition } from '../scripts/theme';
 import { FrameClock } from './clock';
 import { element, nextFrame, onVisibility, prefersStill } from './page';
@@ -54,7 +55,7 @@ export class Hero {
   }
 
   async start(): Promise<void> {
-    this.#status.textContent = strings.loading;
+    this.#status.textContent = strings().loading;
     // three.js 与车辆模型较大，首屏显示之后才下载。
     const [{ StreetView }, { Traffic }, { loadVehicleModels }] = await Promise.all([
       import('../street/view'),
@@ -71,7 +72,6 @@ export class Hero {
     this.#view = new StreetView(this.#stage, models, traffic, {
       isNight: isDark(),
       prefersStill,
-      labels: { heading: strings.heading },
     });
     this.#connect(toTraffic);
     this.#view.frame(0, 0);
@@ -91,7 +91,7 @@ export class Hero {
     this.#view = undefined;
     this.#traffic?.dispose();
     this.#traffic = undefined;
-    this.#keepPlace(() => this.#show('failed', strings.failed));
+    this.#keepPlace(() => this.#show('failed', strings().failed));
   }
 
   #show(state: State, status: string): void {
@@ -171,6 +171,13 @@ export class Hero {
       const isShown = this.#isVisible && this.#view !== undefined;
       return isShown && (this.#view?.turnTheme(toDark, button, apply) ?? false);
     });
+    onLanguageChange(() => this.#namePlay());
+    const link = element(this.#stage.header, 'a[hreflang]', HTMLAnchorElement);
+    connectLanguageLink(link, (apply) => {
+      if (!this.#isVisible || !this.#view) return false;
+      this.#view.turnLanguage(link, apply);
+      return true;
+    });
   }
 
   #replace(traffic: Traffic): void {
@@ -186,9 +193,13 @@ export class Hero {
 
   #setPlaying(isPlaying: boolean): void {
     this.#isPlaying = isPlaying;
-    this.#play.setAttribute('aria-label', isPlaying ? strings.pause : strings.play);
+    this.#namePlay();
     this.#play.toggleAttribute('data-paused', !isPlaying);
     this.#mark();
+  }
+
+  #namePlay(): void {
+    this.#play.setAttribute('aria-label', this.#isPlaying ? strings().pause : strings().play);
   }
 
   #runClock(): void {

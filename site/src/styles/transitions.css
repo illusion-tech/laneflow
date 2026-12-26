@@ -1,0 +1,40 @@
+/*
+ * 站内的页面之间淡入淡出。同一页的另一种语言从语言按钮处向外展开，与首页的波浪方向一致；
+ * 首页的演示正在运行时就地换语言，不经过这里。
+ *
+ * 这个文件排在其他样式之前：浏览器每应用一份样式都会检查页面是否允许过渡，先应用别的样式时，过渡
+ * 会被取消。
+ */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+}
+
+@property --unveiled {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+@keyframes unveil {
+  to {
+    --unveiled: 150vmax;
+  }
+}
+
+:root:active-view-transition-type(language) {
+  &::view-transition-old(root) {
+    animation: none;
+  }
+
+  &::view-transition-new(root) {
+    animation: unveil 0.9s cubic-bezier(0.5, 0, 0.3, 1) forwards;
+    mask: radial-gradient(
+      circle at calc(100% - var(--side) - 40px) 38px,
+      #000 calc(var(--unveiled) - 260px),
+      transparent var(--unveiled)
+    );
+    mix-blend-mode: normal;
+  }
+}
