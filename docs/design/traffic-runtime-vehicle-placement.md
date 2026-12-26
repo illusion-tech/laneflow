@@ -8,7 +8,7 @@ summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/742", "https://github.com/illusion-tech/laneflow/issues/861", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1903", "https://github.com/illusion-tech/laneflow/issues/1904"]
-related = ["adr-0021", "adr-0036", "design-adapter-api", "design-parking-system", "design-participant-profile-set", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
+related = ["adr-0021", "adr-0036", "design-adapter-api", "design-borrowed-lane-turns", "design-parking-system", "design-participant-profile-set", "design-traffic-runtime-contender-frontier", "design-traffic-runtime-near-gate-frontier", "design-traffic-runtime-shared-consumption", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 新生成的运动安全准入
@@ -21,6 +21,10 @@ related = ["adr-0021", "adr-0036", "design-adapter-api", "design-parking-system"
 按任一车型取值的搜索距离，由 [#1904][issue-1904] 接受规定为只作保守的搜索上界、不得改变结果（[ADR 0036][adr-0036]），
 尚未实现。届时它按世界绑定的参与者配置集取值。绑定路线时另做车体尺寸检查，包括直接生成停放车辆，见
 [参与者配置集与设计车辆][participant-profile-set] §5.3 和 §5.7。在此之前，本文仍指当前生产合同。
+
+[借道转弯设计][borrowed-lane-turns] §4.3 的纵向净距要求尚未实现。启用后，放入或替换影响到
+借道跟车时，须对受影响的前后车检查正净距下界和跟车可行性，含后车即将进入约束范围的
+制动前视。只预演第一拍不重叠仍可能在下一拍相切。
 
 关联文档：
 
@@ -419,3 +423,4 @@ Bevy 适配器只把当前停车约束、前车和后车映射成可重试。这
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
+[borrowed-lane-turns]: borrowed-lane-turns.md
