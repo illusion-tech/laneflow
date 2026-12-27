@@ -806,51 +806,93 @@ fn shared_exit_holds_the_approach_until_the_conflict_reservation_is_released() {
 }
 
 #[test]
+fn stopped_before_a_gate_can_change_path_to_the_same_parking_entry() {
+    const OTHER: Route = &["entry-p", "other", "exit"];
+    for direct in [false, true] {
+        let mut network = shared_exit(2550);
+        network.paths = vec![path("p-path", P, &[0]), path("q-path", OTHER, &[0])];
+        if direct {
+            network.turns.clear();
+            for key in ["shared", "other"] {
+                network.roads.push((key, 0., 10.));
+                network.links.extend([("entry-p", key), (key, "exit")]);
+            }
+            network.paths[0].edges = &["entry-p", "shared"];
+            network.paths[1].edges = &["entry-p", "other"];
+        } else {
+            network.turns.push(("other", 0., 10.));
+        }
+        let revision = compile_module(module(network));
+        for front in [19_999, 20_000, 20_001] {
+            let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
+            scene.place((P, 0, front, 0));
+            scene.reserve(0, P, "exit");
+            assert!(!scene.holds(0));
+            let result = scene.rebind(0, OTHER, "exit");
+            if front <= 20_000 {
+                result.unwrap();
+            } else {
+                // rebind_on 同时核对被拒时整个快照不变。
+                assert_eq!(result, Err(ParkingError::RebindCurrentOccurrenceMismatch));
+            }
+            let _ = reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();
+        }
+    }
+}
+
+#[test]
 fn entry_end_and_first_internal_zero_retain_the_same_occurrence() {
     const B: Route = &["entry-p", "shared", "other"];
-    let mut network = shared_exit(2550);
-    network.roads.push(("other", 10., 90.));
-    network.paths[1] = path("q-path", B, &[]);
-    network.curves.push(("other", Curve::turn(10., 10.)));
-    network.parking.push(("other", 65.));
-    let revision = compile_module(module(network));
-    for (i, progress, allowed) in [
-        (0, 19_999, true),
-        (0, 20_000, false),
-        (1, 0, false),
-        (1, 1, false),
-    ] {
-        let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
-        let (input, stations) = scene.input_on(P, 0, 1, 0);
-        let vehicle = scene
-            .world
-            .spawn_vehicle(VehicleSpawnInput::new(
-                input.profile(),
-                input.route(),
-                i,
-                progress,
-                0,
-            ))
-            .unwrap();
-        scene.cars.push(Placed { vehicle, stations });
-        scene.reserve(0, P, "exit");
-        let result = scene.rebind(0, B, "other");
-        if allowed {
-            result.unwrap()
-        } else {
-            assert!(matches!(
-                result,
-                Err(ParkingError::VehicleDesign(
-                    crate::VehicleDesignError::ChangedOccurrence(
-                        crate::VehicleDesignTarget::Path {
-                            entry: 0,
-                            exit: 2,
-                            ..
-                        }
-                    )
-                ))
-            ));
+    for gated in [false, true] {
+        let mut network = shared_exit(2550);
+        network.roads.push(("other", 10., 90.));
+        network.paths[1] = path("q-path", B, &[]);
+        if gated {
+            for path in &mut network.paths {
+                path.gates = &[0];
+            }
         }
-        let _ = reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();
+        network.curves.push(("other", Curve::turn(10., 10.)));
+        network.parking.push(("other", 65.));
+        let revision = compile_module(module(network));
+        for (i, progress, allowed) in [
+            (0, 19_999, true),
+            (0, 20_000, gated),
+            (1, 0, false),
+            (1, 1, false),
+        ] {
+            let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
+            let (input, stations) = scene.input_on(P, 0, 1, 0);
+            let vehicle = scene
+                .world
+                .spawn_vehicle(VehicleSpawnInput::new(
+                    input.profile(),
+                    input.route(),
+                    i,
+                    progress,
+                    0,
+                ))
+                .unwrap();
+            scene.cars.push(Placed { vehicle, stations });
+            scene.reserve(0, P, "exit");
+            let result = scene.rebind(0, B, "other");
+            if allowed {
+                result.unwrap()
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(ParkingError::VehicleDesign(
+                        crate::VehicleDesignError::ChangedOccurrence(
+                            crate::VehicleDesignTarget::Path {
+                                entry: 0,
+                                exit: 2,
+                                ..
+                            }
+                        )
+                    ))
+                ));
+            }
+            let _ = reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();
+        }
     }
 }

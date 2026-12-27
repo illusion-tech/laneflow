@@ -1760,8 +1760,7 @@ fn explicit_junction_internal_set_must_equal_the_path_internal_union() {
     )));
 }
 
-#[test]
-fn explicit_junction_internal_edge_cannot_be_section_derived() {
+fn section_with_implicit_internal_edge() -> CompilationUnit {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let mut builder = SyntheticModuleBuilder::new(header("city/junction-role"), &limits).unwrap();
     builder
@@ -1828,7 +1827,69 @@ fn explicit_junction_internal_edge_cannot_be_section_derived() {
             exit_edge: LaneEdgeReference::local("exit"),
         })
         .unwrap();
-    let mut unit = unit([builder.finish().unwrap()]);
+    unit([builder.finish().unwrap()])
+}
+
+#[test]
+fn implicit_section_internal_design_survives_shared_network_build() {
+    use laneflow_format::{FormatLimits, check_canonical_network_input};
+    use laneflow_static_contract::{DesignVehicle, LaneEdgeOrdinal};
+    use laneflow_static_network::{
+        SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+        build_shared_network_revision,
+    };
+    let mut unit = section_with_implicit_internal_edge();
+    let section = DesignVehicle {
+        width_mm: 2550,
+        ..unit.modules[0].vehicle_design.default_vehicle
+    };
+    let path = DesignVehicle {
+        width_mm: 2549,
+        ..section
+    };
+    for row in unit.modules[0].declarations.iter_mut() {
+        match row {
+            TypedAstDeclaration::RoadSection(value) => value.design_vehicle = Some(section),
+            TypedAstDeclaration::ManeuverPath(value) => value.design_vehicle = Some(path),
+            _ => {}
+        }
+    }
+    let output = crate::Compiler::new().compile(unit).unwrap();
+    let candidate = crate::emit_portable_candidate(
+        &output,
+        &crate::PortableEmissionProvenance::try_new("internal-design").unwrap(),
+        FormatLimits::HARD,
+        crate::PortableDiffBase::Genesis,
+    )
+    .unwrap();
+    let checked =
+        check_canonical_network_input(candidate.canonical_artifact().bytes(), FormatLimits::HARD)
+            .unwrap();
+    let root = build_shared_network_revision(
+        checked,
+        SharedNetworkBuildOptions::new(
+            SpatialBuildOption::Omit,
+            SharedNetworkBuildLimits::new(64 << 20, 16 << 20),
+        ),
+    )
+    .unwrap();
+    let traffic = root.traffic();
+    let mut internal = 0;
+    for edge in (0..3).map(LaneEdgeOrdinal::from_raw) {
+        let expected = if traffic.relations().lane_edge_junction(edge).is_some() {
+            internal += 1;
+            path
+        } else {
+            section
+        };
+        assert_eq!(traffic.lane_design(edge), Some(expected));
+    }
+    assert_eq!(internal, 1);
+}
+
+#[test]
+fn explicit_junction_internal_edge_cannot_be_section_derived() {
+    let mut unit = section_with_implicit_internal_edge();
     let junction = unit.modules[0]
         .declarations
         .iter_mut()
@@ -2675,6 +2736,54 @@ fn network_vehicle_declarations_must_be_present_and_identical() {
     let error = build_hir(&u).unwrap_err();
     assert!(error.diagnostics()[0].primary_location().is_some());
     assert_eq!(error.diagnostics()[0].related_spans().count(), 1);
+}
+
+#[test]
+fn equal_design_override_changes_the_source_but_not_the_network_revision() {
+    use laneflow_format::{FormatLimits, preflight_object_values};
+    use laneflow_static_contract::PortableObjectKind;
+    let compile = |explicit: bool| {
+        // 故意先加入依赖方。两模块声明相同，规范首模块是被导入的 city/base。
+        let mut input = unit([
+            module("city/local", &["city/base"], &[("edge", &[])]),
+            module("city/base", &[], &[]),
+        ]);
+        if explicit {
+            let design = input.modules[1].vehicle_design.default_vehicle;
+            let TypedAstDeclaration::LaneEdge(edge) = &mut input.modules[1].declarations[0] else {
+                unreachable!()
+            };
+            edge.design_vehicle = Some(design);
+        }
+        let output = crate::Compiler::new().compile(input).unwrap();
+        let candidate = crate::emit_portable_candidate(
+            &output,
+            &crate::PortableEmissionProvenance::try_new("equal-design").unwrap(),
+            FormatLimits::HARD,
+            crate::PortableDiffBase::Genesis,
+        )
+        .unwrap();
+        let view = preflight_object_values(
+            candidate.source_map().bytes(),
+            PortableObjectKind::SourceMap,
+            FormatLimits::HARD,
+        )
+        .unwrap()
+        .registry_view();
+        let header = view.section(1).unwrap().table(0).unwrap().row(0).unwrap();
+        assert_eq!(header.field_by_tag(2).unwrap().value_bytes(), b"city/base");
+        let row = view.section(2).unwrap().table(0).unwrap().row(0).unwrap();
+        let default = header.field_by_tag(13).unwrap().value_bytes();
+        let own = row.field_by_tag(4).unwrap().value_bytes();
+        assert_ne!(default, own);
+        let expected = if explicit { own } else { default };
+        assert_eq!(
+            &row.field_by_tag(6).unwrap().value_bytes()[4..],
+            expected.repeat(4)
+        );
+        candidate.network_revision()
+    };
+    assert_eq!(compile(false), compile(true));
 }
 
 #[test]

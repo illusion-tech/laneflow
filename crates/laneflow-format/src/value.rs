@@ -189,6 +189,7 @@ enum SemanticDiffBaseKind {
 
 #[derive(Default)]
 struct DirectBindings {
+    lfsm_locations: u32,
     lfca_spatial_present: Option<u8>,
     lfca_direction_profile: Option<u8>,
     lfca_has_canonical_frame: bool,
@@ -380,6 +381,13 @@ fn validate_table_values(
                     row,
                     limits.max_identity_ascii_bytes(),
                 )?;
+                if section_kind == 3
+                    && table_schema.kind == 1
+                    && let Some(indices) = row.field(6)
+                    && ordinals(indices)?.any(|index| index >= bindings.lfsm_locations)
+                {
+                    return Err(row_binding_mismatch());
+                }
             }
             PortableObjectKind::SemanticDiff => {
                 validate_lfsd_row(section_kind, table_schema.kind, row, bindings)?;
@@ -493,6 +501,7 @@ fn record_table_bindings(
     bindings: &mut DirectBindings,
 ) -> Result<(), FormatError> {
     match (object_kind, section_kind, table_kind) {
+        (PortableObjectKind::SourceMap, 2, 3) => bindings.lfsm_locations = row_count,
         (PortableObjectKind::CanonicalArtifact, 4, 6) => {
             bindings.lfca_has_diverging_branch = row_count != 0;
         }
@@ -1433,6 +1442,12 @@ fn validate_lfsm_row(
         (2, 3) => validate_source_location(row, max_identity_ascii_bytes)?,
         (3, 1) => {
             let kind = require_entity_kind(row.required(1)?)?;
+            if row.has(6) != matches!(kind, EntityKind::LaneEdge | EntityKind::ManeuverPath)
+                || (row.has(6)
+                    && vector_count(row.required(6)?, FormatStructure::OrdinalVector)? != 4)
+            {
+                return Err(row_binding_mismatch());
+            }
             if !matches!(kind, EntityKind::RightOfWayPolicySet | EntityKind::Movement)
                 && read_u32(row.required(5)?.value, 0, FormatStructure::OrdinalVector)? != 0
             {
@@ -4095,6 +4110,40 @@ mod tests {
         )
         .unwrap();
         validate_object_bindings(PortableObjectKind::CanonicalArtifact, &bindings).unwrap();
+    }
+
+    #[test]
+    fn only_edges_and_paths_require_four_ordered_design_locations() {
+        let validate = |kind: EntityKind, locations: Option<&[u32]>| {
+            use PortableFieldType::{OrdinalVectorU32, StableId128, U16, U32};
+            let mut fields = vec![
+                field_bytes(1, U16, &kind.code().to_le_bytes()),
+                field_bytes(2, StableId128, &[1; 16]),
+                field_bytes(3, U32, &0_u32.to_le_bytes()),
+                field_bytes(4, U32, &0_u32.to_le_bytes()),
+                field_bytes(5, OrdinalVectorU32, &ordinal_value(&[])),
+            ];
+            if let Some(items) = locations {
+                fields.push(field_bytes(6, OrdinalVectorU32, &ordinal_value(items)));
+            }
+            validate_lfsm_row(
+                3,
+                1,
+                parse_test_row(&row_bytes(&fields)),
+                FORMAT_HARD_MAX_IDENTITY_ASCII_BYTES,
+            )
+        };
+        for kind in [EntityKind::LaneEdge, EntityKind::ManeuverPath] {
+            validate(kind, Some(&[2, 0, 2, 1])).unwrap();
+            for invalid in [None, Some(&[0; 3][..]), Some(&[0; 5][..])] {
+                assert_eq!(validate(kind, invalid), Err(row_binding_mismatch()));
+            }
+        }
+        validate(EntityKind::RoadSection, None).unwrap();
+        assert_eq!(
+            validate(EntityKind::RoadSection, Some(&[0; 4])),
+            Err(row_binding_mismatch())
+        );
     }
 
     #[test]

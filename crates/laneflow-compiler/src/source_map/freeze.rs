@@ -167,6 +167,7 @@ pub(crate) fn freeze_source_map_in(
         .saturating_add(
             u64::try_from(mir.access_rule_participant_classes.len()).unwrap_or(u64::MAX),
         );
+    let design_count = lane_edge_count.saturating_add(mir.maneuver_paths.len() as u64);
     let source_map_fixed_logical_bytes = unit
         .modules
         .iter()
@@ -185,6 +186,8 @@ pub(crate) fn freeze_source_map_in(
             )
         })
         .saturating_add(lane_edge_count.saturating_mul(LANE_EDGE_SOURCE_FIXED_LOGICAL_BYTES))
+        // 每项一个来源种类和一个规范序号。来源位置复用原有主位置。
+        .saturating_add(design_count.saturating_mul(4 * (1 + 4)))
         .saturating_add(
             successor_count.saturating_mul(LANE_EDGE_SUCCESSOR_SOURCE_FIXED_LOGICAL_BYTES),
         )
@@ -245,6 +248,7 @@ pub(crate) fn freeze_source_map_in(
             .array::<SourceLocationRecord>(cap(module_count))
             .array::<SourceDocumentDescriptor>(cap(source_document_count))
             .array::<LaneEdgeSourceRecord>(cap(lane_edge_count))
+            .array::<[DesignSource; 4]>(cap(design_count))
             .array::<LaneEdgeSuccessorSourceRecord>(cap(successor_count))
             .array::<StableEntitySourceRecord<RoadCorridorOrdinal, RoadCorridorId>>(cap(mir
                 .road_corridors
@@ -441,6 +445,8 @@ pub(crate) fn freeze_source_map_in(
         .map_err(|_| output_overflow(&unit, primary_span.clone()))?;
     let successor_capacity = usize::try_from(successor_count)
         .map_err(|_| output_overflow(&unit, primary_span.clone()))?;
+    let mut design_sources = filled(&pass, cap(design_count), [DesignSource::Network; 4])?;
+    bind_design_sources(&mut design_sources, mir, frozen_lir);
     let mut lane_edge_sources = pass.vec(edge_capacity)?;
     let mut lane_edge_successor_sources = pass.vec(successor_capacity)?;
     for mir_key in frozen_lir
@@ -1627,6 +1633,7 @@ pub(crate) fn freeze_source_map_in(
         source_module_declaration_sources: source_module_declaration_sources.freeze()?,
         source_documents,
         lane_edge_sources: lane_edge_sources.freeze()?,
+        design_sources: design_sources.freeze()?,
         lane_edge_successor_sources: lane_edge_successor_sources.freeze()?,
         road_corridor_sources: road_corridor_sources.freeze()?,
         road_section_sources: road_section_sources.freeze()?,
@@ -1714,6 +1721,75 @@ impl PolicySourceCounts {
             members!(&source.gate_rules);
         }
         counts
+    }
+}
+
+/// 从已解析值选择逐项见证。显式声明即使与继承值相等也拥有自己的来源。
+/// 先追溯普通边，再追溯路径，最后把每项取到最大值的路径来源传给内部边。
+fn bind_design_sources(rows: &mut [[DesignSource; 4]], mir: &MirUnit, frozen: &LirFreezeOutput) {
+    let lir = &*frozen.lir;
+    let (edges, paths) = rows.split_at_mut(lir.lane_edges.len());
+    for (index, key) in frozen
+        .lane_edges
+        .stage_keys_in_lir_order()
+        .iter()
+        .enumerate()
+    {
+        if mir.lane_edges[key.index()].design_declared {
+            edges[index] = [DesignSource::Edge(lir.lane_edges[index].ordinal); 4];
+        }
+    }
+    for lane in &lir.authoring_lanes {
+        let section = lane.road_section;
+        let corridor = lir.road_sections[section.index()].road_corridor;
+        let s = frozen.road_sections.stage_key_at_lir_index(section.index());
+        let c = frozen
+            .road_corridors
+            .stage_key_at_lir_index(corridor.index());
+        let source = if mir.road_sections[s.index()].design_declared {
+            DesignSource::Section(section)
+        } else if mir.road_corridors[c.index()].design_declared {
+            DesignSource::Corridor(corridor)
+        } else {
+            DesignSource::Network
+        };
+        for edge in &lir.authoring_lane_edges[lane.edge_chain.as_usize_range()] {
+            edges[edge.index()] = [source; 4];
+        }
+    }
+    let dimensions = |v: laneflow_static_contract::DesignVehicle| {
+        [v.width_mm, v.front_mm, v.rear_mm, v.length_mm]
+    };
+    // 逆规范序写入，同值时保留最小的规范路径序号，独立于编制顺序。
+    for path in lir.maneuver_paths.iter().rev() {
+        let index = path.ordinal.index();
+        let key = frozen.maneuver_paths.stage_key_at_lir_index(index);
+        let members = &lir.maneuver_path_edges[path.edges.as_usize_range()];
+        let [entry, inner @ .., exit] = members else {
+            unreachable!("validated maneuver")
+        };
+        let values = dimensions(path.design_vehicle);
+        let source = if mir.maneuver_paths[key.index()].design_declared {
+            [DesignSource::Path(path.ordinal); 4]
+        } else {
+            let first = dimensions(lir.lane_edges[entry.index()].design_vehicle);
+            std::array::from_fn(|i| {
+                if first[i] == values[i] {
+                    edges[entry.index()][i]
+                } else {
+                    edges[exit.index()][i]
+                }
+            })
+        };
+        paths[index] = source;
+        for edge in inner {
+            let upper = dimensions(lir.lane_edges[edge.index()].design_vehicle);
+            for i in 0..4 {
+                if upper[i] == values[i] {
+                    edges[edge.index()][i] = source[i];
+                }
+            }
+        }
     }
 }
 

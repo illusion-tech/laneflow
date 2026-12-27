@@ -105,6 +105,7 @@ pub(crate) struct MirLaneEdgeConnection {
 
 /// 已冻结模块归属和连续连接区间的车道图边 MIR 记录。
 pub(crate) struct MirLaneEdge {
+    pub(crate) design_declared: bool,
     pub(crate) design_vehicle: laneflow_static_contract::DesignVehicle,
     /// 拥有声明的 MIR 模块；不能用原始值当作 HIR 模块键。
     pub(crate) module: MirModuleKey,
@@ -134,6 +135,7 @@ pub(crate) enum MirCorridorElement {
 }
 
 pub(crate) struct MirRoadCorridor {
+    pub(crate) design_declared: bool,
     pub(crate) cross_section:
         Option<std::sync::Arc<crate::road_editing::boundary::PublishedCrossSection>>,
     pub(crate) module: MirModuleKey,
@@ -145,6 +147,7 @@ pub(crate) struct MirRoadCorridor {
 }
 
 pub(crate) struct MirRoadSection {
+    pub(crate) design_declared: bool,
     pub(crate) module: MirModuleKey,
     pub(crate) stable_key: Arc<str>,
     pub(crate) stable_id: RoadSectionId,
@@ -228,6 +231,7 @@ pub(crate) struct MirManeuverPathEdge {
 }
 
 pub(crate) struct MirManeuverPath {
+    pub(crate) design_declared: bool,
     pub(crate) design_vehicle: laneflow_static_contract::DesignVehicle,
     pub(crate) module: MirModuleKey,
     pub(crate) stable_key: Arc<str>,
@@ -1082,6 +1086,7 @@ pub(crate) fn lower_to_mir_in(
                 arena_overflow(overflow, &unit.limits, Some(edge.source_span.clone()))
             })?;
             lane_edges.push(MirLaneEdge {
+                design_declared: edge.design_declared,
                 design_vehicle: edge
                     .design_vehicle
                     .expect("HIR resolves all design vehicles"),
@@ -1125,6 +1130,7 @@ pub(crate) fn lower_to_mir_in(
         let mut road_corridors = pass.vec(hir.road_corridors.len())?;
         for corridor in &hir.road_corridors {
             road_corridors.push(MirRoadCorridor {
+                design_declared: corridor.design_vehicle.is_some(),
                 cross_section: corridor.cross_section.clone(),
                 module: hir_module_to_mir[corridor.module.index()],
                 stable_key: Arc::clone(&corridor.stable_key),
@@ -1154,6 +1160,7 @@ pub(crate) fn lower_to_mir_in(
         let road_sections =
             pass.try_collect::<_, DiagnosticBundle>(hir.road_sections.iter().map(|section| {
                 Ok(MirRoadSection {
+                    design_declared: section.design_vehicle.is_some(),
                     module: hir_module_to_mir[section.module.index()],
                     stable_key: Arc::clone(&section.stable_key),
                     stable_id: section.stable_id,
@@ -1261,6 +1268,7 @@ pub(crate) fn lower_to_mir_in(
         let maneuver_paths =
             pass.try_collect::<_, DiagnosticBundle>(hir.maneuver_paths.iter().map(|path| {
                 Ok(MirManeuverPath {
+                    design_declared: path.design_declared,
                     design_vehicle: path
                         .design_vehicle
                         .expect("HIR resolves all design vehicles"),

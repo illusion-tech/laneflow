@@ -387,6 +387,7 @@ pub(crate) fn policy_topology_phases<'a>(
 
 #[derive(Default)]
 struct ProofCase {
+    trace_designs: bool,
     proof: Option<editing::PassageProof>,
     tool: bool,
     wider: bool,
@@ -489,6 +490,25 @@ fn proof_topology<'a>(
         let corridor_key = format!("conflict-corridor-{suffix}");
         let section_key = format!("conflict-section-{suffix}");
         let lane_key = format!("conflict-lane-{suffix}");
+        let declare = |mut input: editing::RoadCorridorInput| {
+            if case.trace_designs && matches!(edge_key, ENTRY_A | EXIT_A) {
+                input = input.with_design_vehicle(editing::DesignVehicle {
+                    width_mm: 1900,
+                    ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
+                });
+            }
+            input
+        };
+        let override_section = |input: editing::RoadSectionInput| {
+            if case.trace_designs && edge_key == EXIT_A {
+                input.with_design_vehicle(editing::DesignVehicle {
+                    front_mm: 3800,
+                    ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
+                })
+            } else {
+                input
+            }
+        };
         let corridor = editing::RoadCorridorReference::local(&corridor_key).unwrap();
         let section =
             editing::RoadSectionReference::owner_scoped(vec![corridor_key.clone()], &section_key)
@@ -508,7 +528,7 @@ fn proof_topology<'a>(
                 .unwrap(),
             )
             .unwrap()
-            .add_declaration(editing::RoadEditingDeclaration::RoadCorridor(
+            .add_declaration(editing::RoadEditingDeclaration::RoadCorridor(declare(
                 editing::RoadCorridorInput::try_new(
                     &corridor_key,
                     editing::RoadAlignmentReference::try_new(&alignment_key).unwrap(),
@@ -521,16 +541,18 @@ fn proof_topology<'a>(
                     )],
                 )
                 .unwrap(),
-            ))
+            )))
             .unwrap()
             .add_declaration(editing::RoadEditingDeclaration::RoadSection(
-                editing::RoadSectionInput::try_new(
-                    &section_key,
-                    "motorLane",
-                    vec![lane.clone()],
-                    corridor,
-                )
-                .unwrap(),
+                override_section(
+                    editing::RoadSectionInput::try_new(
+                        &section_key,
+                        "motorLane",
+                        vec![lane.clone()],
+                        corridor,
+                    )
+                    .unwrap(),
+                ),
             ))
             .unwrap()
             .add_declaration(editing::RoadEditingDeclaration::AuthoringLane(
@@ -560,6 +582,11 @@ fn proof_topology<'a>(
         (INTERNAL_B, Some(curve(10.0, 18.0, false))),
         (EXIT_B, None),
     ];
+    if case.trace_designs {
+        paths[1].2 = INTERNAL_A;
+        interior.pop();
+        lanes.retain(|(key, _)| *key != INTERNAL_B);
+    }
     if case.unprotected_x.is_some() {
         boundary.extend([edge(ENTRY_C), edge(EXIT_C)]);
         interior.push(edge(INTERNAL_C));
@@ -650,6 +677,12 @@ fn proof_topology<'a>(
                 )
                 .unwrap();
                 match suffix {
+                    "b" if case.trace_designs => path.with_design_vehicle(editing::DesignVehicle {
+                        width_mm: 1800,
+                        front_mm: 3950,
+                        length_mm: 4900,
+                        ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
+                    }),
                     "c" => match case.parallel_c {
                         Some(design) => path.with_design_vehicle(design),
                         None => path,
@@ -1503,6 +1536,113 @@ fn compile_proof_case(
     )?;
     Compiler::new().compile(builder.build()?)
 }
+#[test]
+fn emitted_design_locations_trace_inherited_minima_and_shared_internal_maxima() {
+    use laneflow_format::{FormatLimits, RegistryCheckedRowView, preflight_object_values};
+    use laneflow_static_contract::{EntityKind, PortableObjectKind};
+    let output = compile_proof_case(ProofCase {
+        trace_designs: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let candidate = crate::emit_portable_candidate(
+        &output,
+        &crate::PortableEmissionProvenance::try_new("design-sources").unwrap(),
+        FormatLimits::HARD,
+        crate::PortableDiffBase::Genesis,
+    )
+    .unwrap();
+    let bytes = candidate.source_map().bytes();
+    let view = preflight_object_values(bytes, PortableObjectKind::SourceMap, FormatLimits::HARD)
+        .unwrap()
+        .registry_view();
+    let modules = view.section(1).unwrap().table(0).unwrap();
+    let locations = view.section(1).unwrap().table(2).unwrap();
+    let stable = view.section(2).unwrap().table(0).unwrap();
+    let number = |row: RegistryCheckedRowView<'_>, tag| {
+        u32::from_le_bytes(
+            row.field_by_tag(tag)
+                .unwrap()
+                .value_bytes()
+                .try_into()
+                .unwrap(),
+        )
+    };
+    let record = |kind: EntityKind, key: &str| {
+        stable
+            .rows()
+            .find(|row| {
+                if row.field_by_tag(1).unwrap().value_bytes() != kind.code().to_le_bytes() {
+                    return false;
+                }
+                let primary = locations.row(number(*row, 4)).unwrap();
+                let tag = if kind == EntityKind::ManeuverPath {
+                    13
+                } else {
+                    15
+                };
+                primary.field_by_tag(tag).unwrap().value_bytes() == key.as_bytes()
+            })
+            .unwrap_or_else(|| panic!("missing {kind:?} {key}"))
+    };
+    let check = |row: RegistryCheckedRowView<'_>, expected: [u32; 4]| {
+        let list = row.field_by_tag(6).unwrap().value_bytes();
+        assert_eq!(list.len(), 20);
+        let actual: [u32; 4] = std::array::from_fn(|i| {
+            u32::from_le_bytes(list[4 + 4 * i..8 + 4 * i].try_into().unwrap())
+        });
+        assert_eq!(actual, expected);
+    };
+    let default = number(modules.row(0).unwrap(), 13);
+    let corridor = number(
+        record(EntityKind::RoadCorridor, "conflict-corridor-entry-a"),
+        4,
+    );
+    let section = number(
+        record(EntityKind::RoadSection, "conflict-section-exit-a"),
+        4,
+    );
+    let a = record(EntityKind::ManeuverPath, "conflict-movement-a");
+    let b = record(EntityKind::ManeuverPath, "conflict-movement-b");
+    let explicit = number(b, 4);
+    check(
+        record(EntityKind::LaneEdge, "conflict-entry-b"),
+        [default; 4],
+    );
+    check(
+        record(EntityKind::LaneEdge, "conflict-entry-a"),
+        [corridor; 4],
+    );
+    check(
+        record(EntityKind::LaneEdge, "conflict-exit-a"),
+        [section; 4],
+    );
+    check(a, [corridor, section, corridor, corridor]);
+    check(b, [explicit; 4]);
+    let rear = if number(a, 3) < number(b, 3) {
+        corridor
+    } else {
+        explicit
+    };
+    let shared = record(EntityKind::LaneEdge, "conflict-internal-a");
+    check(shared, [corridor, explicit, rear, corridor]);
+    let mut invalid = bytes.to_vec();
+    let start =
+        shared.field_by_tag(6).unwrap().value_bytes().as_ptr() as usize - bytes.as_ptr() as usize;
+    invalid[start + 4..start + 8].copy_from_slice(&locations.row_count().to_le_bytes());
+    refresh_portable_chunk_digest_containing(&mut invalid, PortableObjectKind::SourceMap, start);
+    laneflow_format::preflight_object_registry(
+        &invalid,
+        PortableObjectKind::SourceMap,
+        FormatLimits::HARD,
+    )
+    .unwrap();
+    assert!(
+        preflight_object_values(&invalid, PortableObjectKind::SourceMap, FormatLimits::HARD)
+            .is_err()
+    );
+}
+
 #[test]
 fn conflict_gate_clearance_accepts_equality_and_reports_a_one_millimetre_shortfall() {
     let case = |mm| ProofCase {

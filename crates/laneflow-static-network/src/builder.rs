@@ -2355,10 +2355,8 @@ fn read_design(
     Ok(design)
 }
 
-/// 路径逐项受两端和每条内部边约束。若每一项均被至少一条使用路径取到，
-/// 则内部边恰为逐项最大值。四个位分别记录见证，另一个位区分无人使用的边。
-// 横移轨迹可能越过未列在路线上的同区段切点。只有验证了整个区段的继承关系，
-// 才能由交接两侧的登记边推出这些边也允许同样的车体。无普通机动也必须验证。
+/// 区段的非内部边继承同一上限。合成来源在区段内推导出的内部边由使用路径决定，
+/// 其角色已经由关系闭包逐条对照路径验证。
 fn validate_section_designs(
     lanes: &[laneflow_static_contract::DesignVehicle],
     relations: &crate::SharedRelationClosure,
@@ -2369,7 +2367,12 @@ fn validate_section_designs(
             .slice(&relations.section_lanes)
             .iter()
             .map(|&lane| relations.authoring_edge_chain(lane));
-        validate_section_design(lanes, chains, options)?;
+        validate_section_design(
+            lanes,
+            chains,
+            |edge| relations.lane_edge_junction(edge).is_some(),
+            options,
+        )?;
     }
     Ok(())
 }
@@ -2377,6 +2380,7 @@ fn validate_section_designs(
 fn validate_section_design<'a>(
     lanes: &[laneflow_static_contract::DesignVehicle],
     chains: impl Iterator<Item = Option<&'a [LaneEdgeOrdinal]>>,
+    internal: impl Fn(LaneEdgeOrdinal) -> bool,
     options: SharedNetworkBuildOptions<'_>,
 ) -> Result<(), BuildError> {
     let invalid = BuildError::InputInvariant {
@@ -2387,6 +2391,9 @@ fn validate_section_design<'a>(
         for edge in chain.ok_or(invalid)? {
             poll_cancelled(options, edge.raw())?;
             let actual = lanes.get(edge.index()).ok_or(invalid)?;
+            if internal(*edge) {
+                continue;
+            }
             if section.is_some_and(|expected| expected != actual) {
                 return Err(invalid);
             }
@@ -2396,6 +2403,8 @@ fn validate_section_design<'a>(
     Ok(())
 }
 
+/// 路径逐项受两端和每条内部边约束。若每一项均被至少一条使用路径取到，
+/// 则内部边恰为逐项最大值。四个位分别记录见证，另一个位区分无人使用的边。
 fn validate_designs(
     min: laneflow_static_contract::VehicleMinimums,
     lanes: &[laneflow_static_contract::DesignVehicle],
@@ -4011,6 +4020,7 @@ mod tests {
             validate_section_design(
                 lanes,
                 [Some(source.as_slice()), Some(target.as_slice())].into_iter(),
+                |_| false,
                 TEST_OPTIONS,
             )
         };

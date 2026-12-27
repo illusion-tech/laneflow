@@ -8,13 +8,13 @@ nominal_individuals = 10000
 fixed_step_ms = 16
 compile_limits = "LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES"
 format_limits = "FormatLimits::HARD"
-network_revision = "669d24691b2ff19a627837222fd9265e23c4218e8bd8cb932990c2ff5828c8aa"
+network_revision = "a42460e59dc1b4587256baf2acce66fb46b6e29a966abac689720b02e00cbaa5"
 source_import_edges = ["workload/lf-cn-urban/v2 -> workload/lf-cn-urban/common/v2"]
 lir_logical_records = 426532
 compiler_output_logical_bytes = 11302774
-compiler_controlled_peak_bytes = 170686248
-shared_headless_retained_bytes = 3632168
-shared_spatial_retained_bytes = 9684936
+compiler_controlled_peak_bytes = 172721528
+shared_headless_retained_bytes = 4301008
+shared_spatial_retained_bytes = 10353776
 resolved_policy_gate_rows = 2640
 resolved_policy_stream_rows = 2580
 hir_mir_counts = "unmeasured: private IR; accepted under the unchanged compiler profile"
@@ -40,32 +40,32 @@ max_retained_bytes = 2147483648
 max_scratch_bytes = 2147483648
 
 [files."common.lfre"]
-bytes = 1312
-sha256 = "d5723c87aa794463364c6e166b1c9f4e5e96f9244cf10cf68a79f7879b17771d"
+bytes = 1344
+sha256 = "4b6a76f7cac360cd92072730e3bd441125de9c25c385f192b2695c55cbabdd35"
 
 [files."config.toml"]
 bytes = 1970
 sha256 = "e1ac2e880fe6335e6322741ee4bbcf4e2cb52e0067e2fa0bd873de0a6e022566"
 
 [files."genesis.lfsd"]
-bytes = 48209298
-sha256 = "a4958334608c98cc434b1e75e36e81d4b9ad6e1fa68f42c906963e6331e03ff1"
+bytes = 50849002
+sha256 = "36782d3fd3dd1118457a87b17e4fb8478346bfddc03eefe19a5a2e9f5e6a09b8"
 
 [files."network.lfca"]
-bytes = 44892387
-sha256 = "af1a5510f7c83b014df88a46dc1ec53b884a006c064f0893836a2116737e0c44"
+bytes = 47532059
+sha256 = "39dc7defe6bc3772e1189b0f50600bef9bc9d5aa4f0a78ff377305355c47b1a7"
 
 [files."routes.toml"]
 bytes = 1914691
-sha256 = "50f8d1c917c13f87dfb077a49656f15ed879ff21aa923b88332fc16fcf8b3b61"
+sha256 = "fb10517e0a98857c70a72bd29a9294addc19fed183284a1ecf39d440d507e58b"
 
 [files."source-map.lfsm"]
-bytes = 62566213
-sha256 = "554671ff41991cfbc2f27573eede05f58d7955cdebf8b43194572edcff929a2f"
+bytes = 62794053
+sha256 = "ea8d0fa56a7b75e6ace18ace188808194b2a9c778f2be19b517f1f211d3f3a74"
 
 [files."topology.lfre"]
-bytes = 8383632
-sha256 = "4cefddf5b163d41ae5f4fd4929762fc689f962ecb242daed58ef9eed129ab948"
+bytes = 8938568
+sha256 = "825271b2c4366234fbc2c6996ae4bb97f37497d82e4a9139853067be6e00937f"
 
 [source_declarations]
 canonical-frame = 1
@@ -149,7 +149,7 @@ table = "ContractVersions"
 rows = 1
 chunks = 1
 max_chunk_rows = 1
-max_chunk_bytes = 116
+max_chunk_bytes = 148
 
 [lfca_tables.nested_rows]
 
@@ -201,7 +201,7 @@ table = "LaneEdge"
 rows = 4520
 chunks = 1
 max_chunk_rows = 4520
-max_chunk_bytes = 491296
+max_chunk_bytes = 780576
 
 [lfca_tables.nested_rows]
 
@@ -231,7 +231,7 @@ table = "ManeuverPath"
 rows = 2600
 chunks = 1
 max_chunk_rows = 2600
-max_chunk_bytes = 364336
+max_chunk_bytes = 564536
 
 [lfca_tables.nested_rows]
 
@@ -396,7 +396,7 @@ table = "ParticipantStream"
 rows = 2580
 chunks = 1
 max_chunk_rows = 2580
-max_chunk_bytes = 2359456
+max_chunk_bytes = 4509616
 
 [lfca_tables.nested_rows]
 passages = 23120
@@ -725,7 +725,7 @@ table = "StableEntitySource"
 rows = 32546
 chunks = 1
 max_chunk_rows = 32546
-max_chunk_bytes = 3460304
+max_chunk_bytes = 3688144
 
 [lfsm_tables.nested_rows]
 

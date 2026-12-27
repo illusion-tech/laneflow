@@ -2021,7 +2021,16 @@ impl crate::kernel::state::WorldState {
         let (Some(before), Some(after)) = (read.body_of(&old), read.body_of(&new)) else {
             return Err(ParkingError::InvariantViolation);
         };
-        let kept = read.branch_relations_kept(before, after, 0);
+        // 两条路线都在同一门线上等候时，当前分流点尚未驶过。
+        // 仍核对更早的分流点，并在下方按新分支检查本车作为后车的间距。
+        let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
+        let waiting = before
+            .route
+            .at_gate_line(before.cursor, before.progress_mm, lengths)
+            && after
+                .route
+                .at_gate_line(after.cursor, after.progress_mm, lengths);
+        let kept = read.branch_relations_kept(before, after, (!waiting).then_some(0));
         let records = after.open_points().count();
         if !kept
             || read

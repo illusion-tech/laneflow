@@ -1138,12 +1138,25 @@ fn emit_lfsm(
         t.table_with(1, || {
             for source in &sources.stable {
                 let primary = location_ordinal(locations, &source.primary)?;
+                let design = if let Some(items) =
+                    source_map.design_locations(source.entity_kind, source.typed_ordinal)
+                {
+                    let mut indices = [0; 4];
+                    for (index, item) in indices.iter_mut().zip(items) {
+                        let value = location_value(item, &sources.document_ordinals)?;
+                        *index = location_ordinal(locations, &value)?;
+                    }
+                    Some(field(6, t.ordinals(indices)))
+                } else {
+                    None
+                };
                 t.row([
-                    field(1, Value::U16(source.entity_kind.code())),
-                    field(2, Value::StableId128(source.stable_id)),
-                    field(3, Value::U32(source.typed_ordinal)),
-                    field(4, Value::U32(primary)),
-                    field(5, set(source.set)),
+                    Some(field(1, Value::U16(source.entity_kind.code()))),
+                    Some(field(2, Value::StableId128(source.stable_id))),
+                    Some(field(3, Value::U32(source.typed_ordinal))),
+                    Some(field(4, Value::U32(primary))),
+                    Some(field(5, set(source.set))),
+                    design,
                 ]);
             }
             Ok::<_, PortableEmissionError>(())

@@ -452,8 +452,8 @@ impl<'a> HandoffRouteRef<'a> {
             .vehicle_profile(profile_ordinal)
             .ok_or(RouteHandoffTrialError::UnknownProfile)?;
         let window = boundary.window();
-        if matches!(admission, Admission::WholeRoute) {
-            if route_access_denied(
+        if matches!(admission, Admission::WholeRoute)
+            && route_access_denied(
                 traffic,
                 profile.class(),
                 self.edges,
@@ -461,10 +461,12 @@ impl<'a> HandoffRouteRef<'a> {
                 self.maneuvers
                     .iter()
                     .map(|m| (m.path, m.exit_route_edge_index)),
-            ) {
-                return Err(RouteHandoffTrialError::AccessDenied);
-            }
-            let design = super::design_vehicle::BodyBinding::new(revision, profile)?;
+            )
+        {
+            return Err(RouteHandoffTrialError::AccessDenied);
+        }
+        let design = super::design_vehicle::BodyBinding::new(revision, profile)?;
+        if matches!(admission, Admission::WholeRoute) {
             design.check_route(
                 self.edges,
                 self.maneuvers,
@@ -473,7 +475,6 @@ impl<'a> HandoffRouteRef<'a> {
         } else {
             // 车辆已经绑定。单独复核本次交接两侧，尤其是恢复时前杠可能已离开源侧。
             // 使用登记的出现下标，不能在重复经过时按边身份反查第一次出现。
-            let design = super::design_vehicle::BodyBinding::new(revision, profile)?;
             let [source, target] = window.edges;
             design.edge(source_index, source)?;
             design.edge(
@@ -544,14 +545,13 @@ impl<'a> HandoffRouteRef<'a> {
                 ) else {
                     return Err(unproven(edge));
                 };
-                // 外部制品构建也已核实同一区段各边尺寸上限相等。窗口内的额外边
-                // 与对应侧登记边共用尺寸上限，但类别仍须逐边核对。
+                // 窗口还可能覆盖路线未列出的内部边，不能从登记边推断其尺寸上限。
                 if hits.addresses().any(|address| {
                     access_cell_denied(
                         traffic
                             .relations()
                             .edge_access(address.edge, profile.class()),
-                    )
+                    ) || !design.allows_edge(address.edge)
                 }) {
                     return Err(unproven(edge));
                 }

@@ -22,6 +22,68 @@ const EXIT_MM: u32 = 80_000;
 const CHANGER: VehicleHandle = VehicleHandle::new(31, 0);
 const CROSS: Route = &["cross-in", "cross-turn", "cross-out"];
 
+#[test]
+fn clearance_follows_a_direct_maneuver_but_keeps_an_ordinary_branch() {
+    let compile = |millimetres: u32, branch: bool| {
+        let mut network = Network {
+            roads: vec![
+                ("a", -20., 0.),
+                ("b", 0., 3.),
+                ("c", 3., 3. + f64::from(millimetres) / 1000.),
+                ("exit", 3. + f64::from(millimetres) / 1000., 30.),
+                ("x", -20., 0.),
+                ("y", 0., 30.),
+            ],
+            links: vec![("a", "b"), ("b", "c"), ("c", "exit"), ("x", "y")],
+            turns: vec![],
+            paths: vec![
+                path("g-path", &["a", "b"], &[0]),
+                Path {
+                    length_mm: Some(3000),
+                    ..path("p-path", &["b", "c"], &[])
+                },
+                path("h-path", &["c", "exit"], &[0]),
+                path("x-path", &["x", "y"], &[0]),
+            ],
+            streams: vec![
+                stream("g", "g-path", "joint", ((1, 0.5), (1, 1.)), &[]),
+                stream("x", "x-path", "joint", ((1, 0.5), (1, 1.)), &["g"]),
+            ],
+            gap_ms: (8000, 500),
+            profiles: vec![Profile {
+                length_m: 5.,
+                ..CAR
+            }],
+            parking: vec![],
+            curves: vec![],
+        };
+        if branch {
+            network.roads.push(("d", 3., 4.));
+            network.links.extend([("b", "d"), ("d", "exit")]);
+            network.paths.push(path("d-path", &["d", "exit"], &[0]));
+        }
+        let limits = CompileProfile::single_network_10k_stable_entities();
+        let source = lfre::RoadEditingSourceWriter::new(&limits)
+            .write(module(network))
+            .unwrap();
+        let input =
+            lfre::RoadEditingModuleInput::try_new("held-approach.lfre", source.as_bytes(), None)
+                .unwrap();
+        let mut unit = CompilationUnitBuilder::new(limits);
+        unit.add_road_editing_module(input).unwrap();
+        Compiler::new().compile(unit.build().unwrap()).map(|_| ())
+    };
+    // G 到 H 净距 4000 = 清空 1000 + P 限长 3000。普通分支仍允许 5000。
+    compile(1000, false).unwrap();
+    for (mm, branch, missing) in [(999, false, 1), (1000, true, 2000)] {
+        let error = compile(mm, branch).unwrap_err();
+        assert!(
+            format!("{error:?}").contains(&format!("missing={missing} mm")),
+            "{error:?}"
+        );
+    }
+}
+
 pub(super) fn bench(network: Network, delta_ms: u64, workers: u32, cars: &[Run]) -> Bench {
     let mut scene = Scene::install(compile_module(module(network)), (), delta_ms, workers);
     for &car in cars {
