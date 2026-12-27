@@ -144,6 +144,8 @@ enum DesignSource {
     Section(RoadSectionOrdinal),
     Edge(LaneEdgeOrdinal),
     Path(ManeuverPathOrdinal),
+    /// 总长由这条路径的前伸、后悬共同决定。内部边不能改用自身的分量来源。
+    JointLength(ManeuverPathOrdinal),
 }
 
 struct LaneEdgeSourceRecord {
@@ -979,24 +981,33 @@ impl ValidatedSourceMapInput {
             })
     }
 
-    /// 顺序为全宽、前伸、后悬、总长。模块已按依赖优先的规范顺序排列且声明一致。
+    /// 前三项为全宽、前伸、后悬。总长使用一个直接声明，或依次使用前伸与后悬的声明。
     pub(crate) fn design_locations(
         &self,
         kind: EntityKind,
         ordinal: u32,
-    ) -> Option<[SourceLocationView<'_>; 4]> {
+    ) -> Option<impl Iterator<Item = SourceLocationView<'_>>> {
         let index = match kind {
             EntityKind::LaneEdge => ordinal as usize,
             EntityKind::ManeuverPath => self.lane_edge_sources.len() + ordinal as usize,
             _ => return None,
         };
-        Some(self.design_sources[index].map(|source| {
+        let mut sources = self.design_sources[index];
+        let mut length_rear = None;
+        if let DesignSource::JointLength(path) = sources[3] {
+            let [_, front, rear, _] =
+                self.design_sources[self.lane_edge_sources.len() + path.index()];
+            sources[3] = front;
+            length_rear = Some(rear);
+        }
+        Some(sources.into_iter().chain(length_rear).map(|source| {
             self.location(match source {
                 DesignSource::Network => &self.source_module_declaration_sources[0],
                 DesignSource::Corridor(k) => &self.road_corridor_sources[k.index()].primary,
                 DesignSource::Section(k) => &self.road_section_sources[k.index()].primary,
                 DesignSource::Edge(k) => &self.lane_edge_sources[k.index()].primary,
                 DesignSource::Path(k) => &self.maneuver_path_sources[k.index()].primary,
+                DesignSource::JointLength(_) => unreachable!("only length can be derived"),
             })
         }))
     }

@@ -1773,11 +1773,16 @@ fn bind_design_sources(rows: &mut [[DesignSource; 4]], mir: &MirUnit, frozen: &L
             [DesignSource::Path(path.ordinal); 4]
         } else {
             let first = dimensions(lir.lane_edges[entry.index()].design_vehicle);
+            let last = dimensions(lir.lane_edges[exit.index()].design_vehicle);
             std::array::from_fn(|i| {
                 if first[i] == values[i] {
                     edges[entry.index()][i]
-                } else {
+                } else if last[i] == values[i] {
                     edges[exit.index()][i]
+                } else {
+                    // 只有总长可能严格小于两端上限。取等时上面的直接声明优先。
+                    debug_assert_eq!(i, 3);
+                    DesignSource::JointLength(path.ordinal)
                 }
             })
         };
