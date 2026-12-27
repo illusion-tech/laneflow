@@ -252,6 +252,22 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
                 assert_eq!(emitted, arrivals.positions);
             }
             let revision = checked_revision(&artifact.network_lfca).unwrap();
+            // 到达切点前后均须核对整份车型表，不能只核对参与让行的路径。
+            let check = |input: &TrafficPackage| {
+                super::super::verify_published_sizes(&revision, input, cuts.count())
+            };
+            let mut changed = traffic.clone();
+            changed.vehicle_profiles.reverse();
+            check(&changed).unwrap();
+            // 即使长宽与前后悬都不变，跟车交接也依赖最终制品里的最小车距。
+            let original_gap = changed.vehicle_profiles[0].min_gap;
+            changed.vehicle_profiles[0].min_gap += 0.001;
+            assert!(check(&changed).is_err());
+            changed.vehicle_profiles[0].min_gap = original_gap;
+            changed.vehicle_profiles[0].length += 0.001;
+            assert!(check(&changed).is_err());
+            changed.vehicle_profiles.pop();
+            assert!(check(&changed).is_err());
             let windows = read(&revision, &cuts, &lanes, profiles).unwrap();
             assert_eq!(windows.len(), profiles.len() * 2);
             for (pair, coverage) in windows {

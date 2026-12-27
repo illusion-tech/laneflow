@@ -2120,7 +2120,7 @@ mod tests {
         assert_eq!(
             rejected(&report),
             expected([
-                (RejectionCode::ConflictPassage, 205),
+                (RejectionCode::ConflictPassage, 203),
                 (RejectionCode::LaneNotEmittable, 108),
                 (RejectionCode::SourceRequestAsymmetric, 52),
                 (RejectionCode::LaneChangeWindowChanged, 47),
@@ -2129,7 +2129,7 @@ mod tests {
                 (RejectionCode::CompilerRejected, 11),
                 (RejectionCode::InteractionNewOverlap, 10),
                 (RejectionCode::InteriorGate, 10),
-                (RejectionCode::GateStorage, 9),
+                (RejectionCode::GateStorage, 11),
                 (RejectionCode::InteractionUnproven, 9),
                 (RejectionCode::SourceContinuation, 3),
                 (RejectionCode::ConnectionNearLane, 2),
@@ -2152,6 +2152,44 @@ mod tests {
             .collect();
         assert_eq!(setbacks.len(), 59);
         assert!(setbacks.iter().all(|&&setback| setback <= MAX_SETBACK_MM));
+        // 按尺寸范围重算后，以下四组的停止线需要额外后移。共用入口的各条机动取值相同。
+        let outcome = |id: &str| {
+            &report
+                .groups
+                .iter()
+                .find(|group| group.junctions.iter().any(|key| key == id))
+                .expect("fixed source junction")
+                .result
+        };
+        for (id, expected) in [
+            ("sumo:-12622", &[2_439][..]),
+            ("sumo:-20892", &[1_145, 1_145]),
+            ("sumo:-32798-AddedOnRampNode", &[2_582]),
+            ("sumo:-9646", &[1_384, 1_384, 1_532, 1_532]),
+        ] {
+            let GroupResult::Converted {
+                stop_line_setbacks_mm,
+                ..
+            } = outcome(id)
+            else {
+                panic!("expected a converted group at {id}")
+            };
+            let mut actual: Vec<_> = stop_line_setbacks_mm.values().copied().collect();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{id}");
+        }
+        for id in ["sumo:-20782", "sumo:-26782"] {
+            assert!(
+                matches!(
+                    outcome(id),
+                    GroupResult::Rejected {
+                        code: RejectionCode::GateStorage,
+                        ..
+                    }
+                ),
+                "{id}"
+            );
+        }
         // 各有一条机动改在停止线等候的来源组。
         let waits: Vec<_> = report
             .groups

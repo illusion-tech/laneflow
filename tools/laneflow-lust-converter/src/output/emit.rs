@@ -459,6 +459,7 @@ fn compile_graph(
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
+    junction_regeneration::verify_published_sizes(&revision, traffic, cuts.count())?;
     check_approved_curves(geometry, traffic, &output, &revision, &cuts, arrivals)?;
     if let Some(plan) = geometry.arrival_programs {
         plan.verify_strict_readback(traffic, &cuts, &revision, arrivals, geometry)?;

@@ -28,6 +28,7 @@ use crate::{
         TopologyArtifacts,
         emit::{edge_key, junction_regeneration::JunctionSplice},
         geom::ReportSource,
+        model::VehicleProfile,
     },
     sumo::{SumoNetwork, parse_sumo_network_xml},
 };
@@ -387,6 +388,14 @@ fn convert_vehicle(
     .rows()[..1]
         .to_vec();
     profiles[0].geometry = Some(vehicle.into());
+    convert_profiles(network, gap, &profiles)
+}
+
+fn convert_profiles(
+    network: &SumoNetwork,
+    gap: Option<GapAcceptance>,
+    profiles: &[VehicleProfile],
+) -> Result<Converted> {
     let options = TopologyConvertOptions {
         direction_profile: GeometryDirectionProfile::Compact5Deg,
         gap_acceptance: gap,
@@ -396,7 +405,7 @@ fn convert_vehicle(
     let (artifacts, _, splice) = convert_network_packages_with_splice(
         network,
         &network.tl_logics,
-        &profiles,
+        profiles,
         &options,
         ReportSource::unverified_unknown(),
         &Arrivals::default(),
@@ -720,7 +729,7 @@ fn a_maneuver_that_only_waits_for_others_to_clear_still_waits_inside() {
 const MERGE: [Turn; 2] = [turn("Si", "Eo", &[1]), turn("Wi", "Eo", &[])];
 
 #[test]
-fn passages_into_a_shared_exit_lane_end_where_the_lane_begins() {
+fn ordinary_merge_hands_off_to_following_at_the_exit_start() {
     let converted = convert(&standard(&["Si", "Eo", "Wi"], &MERGE)).unwrap();
     assert_eq!(converted.zone_count(), 1);
     let conflict = converted.revision.conflict();
@@ -733,6 +742,67 @@ fn passages_into_a_shared_exit_lane_end_where_the_lane_begins() {
             ConflictPathAnchor::EdgeBoundary(2)
         );
     }
+}
+
+#[test]
+fn shared_exit_returning_across_the_junction_keeps_the_second_contact_protected() {
+    // 从东出口绕回，在 (-4.5, -1.75) 与西向东的直行连接相交。前车与后车后轴
+    // 可以重合，此时沿路线仍相距 200 m 以上，跟车约束排除不了这次接触。
+    let mut east = lane("Eo");
+    let radius = 30.;
+    let x = 50.;
+    east.shape = vec![[HALF, -LANE], [x, -LANE]];
+    for i in 1..=60 {
+        let t = (f64::from(i) * 3.).to_radians();
+        east.shape.push([
+            x + radius * libm::sin(t),
+            -LANE + radius * (1. - libm::cos(t)),
+        ]);
+    }
+    east.shape.push([radius - 4.5, 2. * radius - LANE]);
+    for i in 1..=30 {
+        let t = (f64::from(i) * 3.).to_radians();
+        east.shape.push([
+            radius * (1. - libm::sin(t)) - 4.5,
+            radius - LANE + radius * libm::cos(t),
+        ]);
+    }
+    east.shape.push([-4.5, -20.]);
+    let profiles = VehicleProfiles::engineered_fixture().unwrap();
+    let converted = convert_profiles(
+        &network(&[lane("Si"), east, lane("Wi")], &MERGE),
+        Some(GapAcceptance::UrbanConservativeV1),
+        profiles.rows(),
+    )
+    .unwrap();
+    let route = converted.route("Si", "Eo");
+    let traffic = converted.revision.traffic();
+    let exit_length = traffic.lane_lengths_millimetres()[route[2].index()];
+    // 交点在末端之前 18.25 m，取 passenger5 后悬。车尾恰到通行段终点即已清空。
+    let rear_at_contact = exit_length - 18_250 - 2_015;
+    assert!(rear_at_contact > 200_000);
+    let conflict = converted.revision.conflict();
+    let zone = conflict
+        .conflict_zone(ConflictZoneOrdinal::from_raw(0))
+        .unwrap();
+    assert_eq!(converted.zone_count(), 1);
+    let stream = zone
+        .participant_streams()
+        .iter()
+        .map(|&s| conflict.participant_stream(s).unwrap())
+        .find(|s| {
+            traffic
+                .maneuvers()
+                .maneuver_path(s.maneuver_path())
+                .unwrap()
+                .edges()
+                == route
+        })
+        .unwrap();
+    assert!(matches!(stream.passages()[0].exit(),
+        ConflictPathAnchor::Interior { path_edge_index: 2, progress_millimetres }
+        if progress_millimetres > rear_at_contact
+    ));
 }
 
 /// 同一入口车道的左转在路口内等候，右转在入口让行。
@@ -833,6 +903,43 @@ fn contact_only_outside_the_junction_is_not_removed() {
     let (code, subjects) = error.rejection();
     assert_eq!(code, RejectionCode::ConflictPassage);
     assert_eq!(subjects.len(), 2);
+}
+
+#[test]
+fn gate_storage_accepts_a_vehicle_exactly_between_the_lane_start_and_the_gate() {
+    let turns = [turn("Wi", "Eo", &[1]), turn("Ni", "So", &[])];
+    let profiles = VehicleProfiles::engineered_fixture().unwrap();
+    for (count, length, signal) in [(1, 5_000_u32, false), (6, 7_000, false), (6, 7_000, true)] {
+        for available in [length - 1, length, length + 1] {
+            let mut lanes = [lane("Wi"), lane("Eo"), lane("Ni"), lane("So")];
+            let far = HALF + f64::from(available) / 1_000.;
+            let (junction, index) = if signal {
+                // 分相放行只保留占用互斥。原本无需等候的被让方也要核对储车。
+                lanes[2].shape[0] = [-LANE, far];
+                let phases = [(20, "Gr"), (3, "yr"), (20, "rG"), (3, "ry")];
+                (signalled_network(&lanes, &turns, &phases), 1)
+            } else {
+                lanes[0].shape[0] = [-far, -LANE];
+                (network(&lanes, &turns), 0)
+            };
+            let result = convert_profiles(
+                &junction,
+                Some(GapAcceptance::UrbanConservativeV1),
+                &profiles.rows()[..count],
+            );
+            if available < length {
+                let error = result.err().expect("short storage");
+                assert_eq!(error.rejection().0, RejectionCode::GateStorage, "{error}");
+            } else {
+                let converted = result.unwrap();
+                let edge = converted.route(turns[index].from, turns[index].to)[0];
+                assert_eq!(
+                    converted.revision.traffic().lane_lengths_millimetres()[edge.index()],
+                    available
+                );
+            }
+        }
+    }
 }
 
 #[test]
