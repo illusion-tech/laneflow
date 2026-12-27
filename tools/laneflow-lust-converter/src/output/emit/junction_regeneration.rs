@@ -1999,20 +1999,19 @@ fn canonical_vehicle_bodies(
     traffic: &TrafficPackage,
 ) -> Result<Vec<super::junction_passages::PassageVehicle>> {
     use super::junction_passages::PassageVehicle;
+    use laneflow_static_contract::millimetres_from_si;
 
     traffic
         .vehicle_profiles
         .iter()
         .map(|profile| {
-            let length = (profile.length * 1_000.0).round();
-            if !(1.0..=f64::from(u32::MAX)).contains(&length) {
-                return Err(invalid(
-                    ModelFault::VehicleBodyInvalid,
-                    &profile.id,
-                    "invalid vehicle length",
-                ));
-            }
-            let length_mm = length as u32;
+            let invalid_field =
+                |reason| invalid(ModelFault::VehicleBodyInvalid, &profile.id, reason);
+            let length_mm = millimetres_from_si(profile.length)
+                .filter(|&length| length > 0)
+                .ok_or_else(|| invalid_field("invalid vehicle length"))?;
+            let min_gap_mm = millimetres_from_si(profile.min_gap)
+                .ok_or_else(|| invalid_field("invalid vehicle minimum gap"))?;
             let body = profile.geometry.ok_or_else(|| {
                 invalid(
                     ModelFault::VehicleBodyInvalid,
@@ -2030,9 +2029,114 @@ fn canonical_vehicle_bodies(
             Ok(PassageVehicle {
                 geometry,
                 length_mm,
+                min_gap_mm,
             })
         })
         .collect()
+}
+
+/// 不能直接用准备发射的配置代替实际车体。按稳定标识从 LFCA 逐款读回，
+/// 保留来源顺序，供车身扫掠和按来源车型出具的报告共同使用。
+fn published_vehicle_bodies(
+    revision: &laneflow_static_network::SharedNetworkRevision,
+    traffic: &TrafficPackage,
+) -> Result<Vec<super::junction_passages::PassageVehicle>> {
+    use super::junction_passages::{PassageVehicle, SizeRange};
+    use crate::convert::routes::compiled::profile_view;
+    use laneflow_static_contract::EntityKind;
+
+    let source = canonical_vehicle_bodies(traffic)?;
+    if revision
+        .traffic()
+        .entity_counts()
+        .count(EntityKind::VehicleProfile) as usize
+        != source.len()
+    {
+        return Err(invalid(
+            ModelFault::PublishedReadbackIncomplete,
+            "vehicle profiles",
+            "LFCA vehicle count differs from the source",
+        ));
+    }
+    let range = SizeRange::from_profiles("vehicle profiles", &source)?;
+    let mut vehicles = Vec::with_capacity(source.len());
+    for (profile, expected) in traffic.vehicle_profiles.iter().zip(source) {
+        let view = profile_view(revision, &profile.id).ok_or_else(|| {
+            invalid(
+                ModelFault::PublishedReadbackIncomplete,
+                &profile.id,
+                "missing LFCA vehicle profile",
+            )
+        })?;
+        let actual = PassageVehicle {
+            geometry: view.geometry(),
+            length_mm: view.length_mm(),
+            min_gap_mm: view.min_gap_mm(),
+        };
+        if !range.admits(&actual)
+            || actual.length_mm != expected.length_mm
+            || actual.geometry != expected.geometry
+            || actual.min_gap_mm != expected.min_gap_mm
+        {
+            return Err(invalid(
+                ModelFault::VehicleBodyInvalid,
+                &profile.id,
+                "LFCA vehicle or minimum gap differs from the canonical source or exceeds the size range",
+            ));
+        }
+        vehicles.push(actual);
+    }
+    Ok(vehicles)
+}
+
+/// 这一步没有局部收紧。所有车型对所有边和机动共用同一判定，逐款检查一次，
+/// 再遍历制品中的全部边和机动（含不参与冲突的路径），不只检查当前人口经过的路段。
+pub(super) fn verify_published_sizes(
+    revision: &laneflow_static_network::SharedNetworkRevision,
+    traffic: &TrafficPackage,
+    extra_edges: u64,
+) -> Result<()> {
+    use laneflow_static_contract::{EntityKind, ManeuverPathOrdinal};
+
+    let road = revision.traffic();
+    let counts = road.entity_counts();
+    if traffic.vehicle_profiles.is_empty() && counts.count(EntityKind::VehicleProfile) == 0 {
+        return Ok(());
+    }
+    published_vehicle_bodies(revision, traffic)?;
+    let lengths = road.lane_lengths_millimetres();
+    if lengths.len() as u64 != traffic.lane_graph.edges.len() as u64 + extra_edges
+        || lengths.contains(&0)
+    {
+        return Err(invalid(
+            ModelFault::PublishedReadbackIncomplete,
+            "lanes",
+            "missing LFCA lane lengths",
+        ));
+    }
+    let path_count = counts.count(EntityKind::ManeuverPath);
+    if path_count as usize != traffic.maneuver_paths.len() {
+        return Err(invalid(
+            ModelFault::PublishedReadbackIncomplete,
+            "maneuvers",
+            "LFCA maneuver count differs from the source",
+        ));
+    }
+    for index in 0..path_count {
+        let path = road
+            .maneuvers()
+            .maneuver_path(ManeuverPathOrdinal::from_raw(index));
+        if path.is_none_or(|p| {
+            p.edges().is_empty() || p.edges().iter().any(|edge| edge.index() >= lengths.len())
+        }) {
+            return Err(invalid(
+                ModelFault::PublishedReadbackIncomplete,
+                &index.to_string(),
+                "incomplete LFCA maneuver path",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// 一条机动的连接在读回时取得的记录。
@@ -2092,7 +2196,7 @@ fn verify_published_connectors(
                 "missing LFCA lane geometry",
             )
         })?;
-    let vehicles = canonical_vehicle_bodies(traffic)?;
+    let vehicles = published_vehicle_bodies(&revision, traffic)?;
     for (path, rings, curves) in surfaces {
         let mut preparation = 1_000_000;
         let surface = SweepSurface::prepare(rings, &mut preparation).map_err(|rejection| {
@@ -2595,7 +2699,8 @@ fn read_conflict_passages<'a>(
         &artifacts.network_lfca,
         SpatialBuildOption::RetainAvailable,
     )?;
-    let vehicles = canonical_vehicle_bodies(traffic)?;
+    let vehicles = published_vehicle_bodies(&revision, traffic)?;
+    let range = super::junction_passages::SizeRange::from_profiles("gate storage", &vehicles)?;
     let paths = read_published_paths(&revision, cuts, traffic, pairs)?;
     let mut gates = HashMap::<&str, Vec<u32>>::new();
     for gate in &traffic.signals.maneuver_gates {
@@ -2661,10 +2766,8 @@ fn read_conflict_passages<'a>(
         })?;
         if needs_storage {
             let available: u64 = buffer.iter().map(|edge| u64::from(edge.length_mm)).sum();
-            if vehicles
-                .iter()
-                .any(|vehicle| u64::from(vehicle.length_mm) >= available)
-            {
+            // 车头可停在门上，此时车尾恰到本段起点也停得下。
+            if u64::from(range.length) > available {
                 return Err(invalid(
                     ModelFault::GateStorageShort,
                     id,

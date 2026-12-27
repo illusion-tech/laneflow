@@ -95,7 +95,10 @@ pub(crate) fn profile_class(
     profile_view(revision, source).map(VehicleProfileView::class)
 }
 
-fn profile_view(revision: &SharedNetworkRevision, source: &str) -> Option<VehicleProfileView> {
+pub(crate) fn profile_view(
+    revision: &SharedNetworkRevision,
+    source: &str,
+) -> Option<VehicleProfileView> {
     let id =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, LUST_NAMESPACE, &id_key(source))
             .ok()?;

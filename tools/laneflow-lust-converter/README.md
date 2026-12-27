@@ -32,6 +32,10 @@ UTF-8 ID 次键。转换报告为 `formatVersion=0.3`，明确携带 `population
 [`lust-v2-passenger-geometry-v1` 工程材料][lust-vehicle-geometry]。原文件提供车长和动力学，
 材料给出轴距、轮距、车身包络和转向上限。成功交付时，转换报告在
 `normalization.vehicleGeometryDerivationId` 记录材料版本。道路诊断可以直接消费原始车型。
+
+编制来源让行时，转换器用六款车型的规范毫米值求全网统一的尺寸范围。冲突通行段覆盖前伸、后悬
+和车宽的组合，门前储车与出口净空按实际最大车长检查。发射后重新读取 LFCA 中的车型、机动路径、
+门和通行段，核对保护范围。详见[来源让行的编制][lust-source-yield]。这一步不改变制品格式。
 独立夹具通过 `laneflow.geometry.*` 显式提供几何，其参数仅描述该夹具。
 
 ## 用法

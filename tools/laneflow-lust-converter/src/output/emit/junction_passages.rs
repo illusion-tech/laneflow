@@ -1,7 +1,5 @@
 //! 将已编译平面机动上的连续车身接触范围转换为冲突通道站位。
 
-use std::collections::HashSet;
-
 use crate::{CheckFault, Error, Result};
 use laneflow_compiler::road_editing as re;
 use laneflow_static_contract::{LaneEdgeOrdinal, RoadVehicleGeometry};
@@ -24,6 +22,8 @@ pub(super) struct PassageEdge<'a> {
 pub(super) struct PassageVehicle {
     pub geometry: RoadVehicleGeometry,
     pub length_mm: u32,
+    /// 仅用于共用出口的跟车交接，不参与车体尺寸判定。
+    pub min_gap_mm: u32,
 }
 
 pub(super) struct PassagePath<'a, 'geometry> {
@@ -90,6 +90,10 @@ pub(super) struct ContactProof<'a> {
 pub(super) struct BumperStations {
     pub first_front_mm: u64,
     pub last_rear_mm: u64,
+    /// 同一几何上，实际车型首次接触所需的非空段起点。
+    source_front_mm: u64,
+    /// 本侧车尾到达共用出口后，剩余接触是否都被对侧的跟车约束排除。
+    following: bool,
 }
 
 impl<'a> ContactProof<'a> {
@@ -193,7 +197,7 @@ pub(super) fn stop_line_setbacks(
     let [a, b] = paths;
     let mut paths = [Prepared::new(a, &mut work)?, Prepared::new(b, &mut work)?];
     // 门在最早可能的接触之后的一侧，和两者的距离。
-    let mut first_short = |paths: &[Prepared<'_>; 2]| -> Result<Option<(usize, u64)>> {
+    let mut first_short = |paths: &[Prepared<'_, '_>; 2]| -> Result<Option<(usize, u64)>> {
         *work.remaining = sweep_work;
         let range = sweep_contact(paths, ContactScope::InsideJunction, &mut work)?;
         Ok(range.and_then(|range| {
@@ -240,7 +244,7 @@ pub(super) fn stop_line_setbacks(
     Ok(Some(paths.map(|path| path.stations.setback_mm)))
 }
 
-/// 在规范折线的逐弦恒定姿态下，用全部适用车身证明接触范围。
+/// 在规范折线的逐弦恒定姿态下，证明双方整个车体尺寸范围内的接触。
 fn prove_contact<'a>(
     yielding: PassageGeometry<'a, '_>,
     priority: PassageGeometry<'a, '_>,
@@ -328,7 +332,7 @@ struct ContactRange {
 }
 
 fn sweep_contact(
-    paths: &[Prepared<'_>; 2],
+    paths: &[Prepared<'_, '_>; 2],
     scope: ContactScope,
     work: &mut Work<'_>,
 ) -> Result<Option<ContactRange>> {
@@ -336,11 +340,10 @@ fn sweep_contact(
     let mut first_front = [None; 2];
     let mut last_rear = [None; 2];
     let mut zone: Option<Bounds> = None;
-    let vehicle_pairs = paths[0]
-        .bodies
-        .len()
-        .checked_mul(paths[1].bodies.len())
-        .ok_or_else(|| budget(&work.paths))?;
+    let mut source_front = [f64::INFINITY; 2];
+    let shared = scope == ContactScope::InsideJunction && paths[0].same_exit(&paths[1]);
+    let mut following = [shared; 2];
+    let actual_envelope = paths.iter().all(|p| p.envelope_present);
     for a in &paths[0].chords {
         for b in &paths[1].chords {
             work.spend(1)?;
@@ -349,65 +352,75 @@ fn sweep_contact(
             {
                 continue;
             }
-            work.spend(vehicle_pairs)?;
-            for body_a in &paths[0].bodies {
-                let left = Sweep::new(&a.chord, body_a);
-                let left_bounds = left.bounds(WHOLE_CHORD);
-                for body_b in &paths[1].bodies {
-                    let right = Sweep::new(&b.chord, body_b);
-                    if left_bounds
-                        .intersection(right.bounds(WHOLE_CHORD))
-                        .is_none()
-                    {
-                        continue;
+            let left = Sweep::new(&a.chord, &paths[0].body);
+            let right = Sweep::new(&b.chord, &paths[1].body);
+            let sweeps = [left, right];
+            let considered = match scope {
+                ContactScope::WholePath => [Some([WHOLE_CHORD; 2]), None],
+                ContactScope::InsideJunction => paired_domains([
+                    paths[0].stations.inside(left),
+                    paths[1].stations.inside(right),
+                ]),
+            };
+            let mut checked_sources = false;
+            for within in considered.into_iter().flatten() {
+                work.spend(1)?;
+                let Some(domains) = contact_domains(left, right, within) else {
+                    continue;
+                };
+                if !actual_envelope
+                    && !shared
+                    && !checked_sources
+                    && scope == ContactScope::InsideJunction
+                {
+                    retain_source_fronts(paths, [&a.chord, &b.chord], &mut source_front, work)?;
+                    checked_sources = true;
+                }
+                let witness = || {
+                    [
+                        SweepWitness::new(left, domains[0]),
+                        SweepWitness::new(right, domains[1]),
+                    ]
+                };
+                for (i, sweep) in sweeps.into_iter().enumerate() {
+                    let [start, end] = sweep.bumper_bounds(
+                        sweeps[1 - i],
+                        domains[i],
+                        [within[i], within[1 - i]],
+                        work,
+                    )?;
+                    if actual_envelope {
+                        // 最大矩形本身是一款实际车型。其首次接触不会早于全部实际配对的最早值。
+                        source_front[i] = source_front[i].min(sweep.front_lower(domains[i][0]));
                     }
-                    let sweeps = [left, right];
-                    let considered = match scope {
-                        ContactScope::WholePath => [Some([WHOLE_CHORD; 2]), None],
-                        ContactScope::InsideJunction => paired_domains([
-                            paths[0].stations.inside(left),
-                            paths[1].stations.inside(right),
-                        ]),
-                    };
-                    for domains in considered
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|within| contact_domains(left, right, within))
-                    {
-                        for (i, sweep) in sweeps.into_iter().enumerate() {
-                            let [first, last] = domains[i];
-                            let start = sweep.chord.station(first) + sweep.body.front_mm
-                                - sweep.chord.station_pad_mm;
-                            let end = sweep.chord.station(last) - sweep.body.rear_mm
-                                + sweep.chord.station_pad_mm;
-                            let witness = || {
-                                [
-                                    SweepWitness::new(sweeps[0], domains[0]),
-                                    SweepWitness::new(sweeps[1], domains[1]),
-                                ]
-                            };
-                            if start < bumpers[i][0] {
-                                first_front[i] = Some(witness());
-                                bumpers[i][0] = start;
-                            }
-                            if end > bumpers[i][1] {
-                                last_rear[i] = Some(witness());
-                                bumpers[i][1] = end;
-                            }
-                        }
-                        let overlap = left
-                            .bounds(domains[0])
-                            .intersection(right.bounds(domains[1]))
-                            .ok_or_else(|| {
-                                invalid(
-                                    CheckFault::PassageGeometryInvalid,
-                                    paths[0].stations.id,
-                                    "contact region did not bound the projection",
-                                )
-                            })?;
-                        zone = Some(zone.map_or(overlap, |bounds| bounds.union(overlap)));
+                    if following[i] {
+                        following[i] = following_excludes_contact(
+                            [&paths[i], &paths[1 - i]],
+                            [sweep, sweeps[1 - i]],
+                            [domains[i], domains[1 - i]],
+                            work,
+                        )?;
+                    }
+                    if start < bumpers[i][0] {
+                        first_front[i] = Some(witness());
+                        bumpers[i][0] = start;
+                    }
+                    if end > bumpers[i][1] {
+                        last_rear[i] = Some(witness());
+                        bumpers[i][1] = end;
                     }
                 }
+                let overlap = left
+                    .bounds(domains[0])
+                    .intersection(right.bounds(domains[1]))
+                    .ok_or_else(|| {
+                        invalid(
+                            CheckFault::PassageGeometryInvalid,
+                            paths[0].stations.id,
+                            "contact region did not bound the projection",
+                        )
+                    })?;
+                zone = Some(zone.map_or(overlap, |bounds| bounds.union(overlap)));
             }
         }
     }
@@ -415,15 +428,97 @@ fn sweep_contact(
         return Ok(None);
     };
     Ok(Some(ContactRange {
-        bumpers: bumpers.map(|[front, rear]| BumperStations {
-            first_front_mm: lower_station_mm(front),
-            last_rear_mm: upper_station_mm(rear),
+        bumpers: std::array::from_fn(|i| BumperStations {
+            first_front_mm: lower_station_mm(bumpers[i][0]),
+            last_rear_mm: upper_station_mm(bumpers[i][1]),
+            source_front_mm: lower_station_mm(if source_front[i].is_finite() {
+                source_front[i]
+            } else {
+                bumpers[i][0]
+            }),
+            following: following[i],
         }),
         witnesses: std::array::from_fn(|i| PassageWitnesses {
             first_front: first_front[i].expect("bounded contact has two front projections"),
             last_rear: last_rear[i].expect("bounded contact has two rear projections"),
         }),
         region,
+    }))
+}
+
+/// 当极值分属多款车型时，最大矩形可能比所有实际车辆都更早擦到。只在包络已经
+/// 命中的弦对上补算实际首次接触，保留同几何下非空通行段的末端。全范围证明仍独立成立。
+fn retain_source_fronts(
+    [a, b]: &[Prepared<'_, '_>; 2],
+    [left, right]: [&Chord; 2],
+    first: &mut [f64; 2],
+    work: &mut Work<'_>,
+) -> Result<()> {
+    for x in a.vehicles {
+        let body = Body::single(x);
+        let l = Sweep::new(left, &body);
+        let bounds = l.bounds(WHOLE_CHORD);
+        for y in b.vehicles {
+            work.spend(1)?;
+            let body = Body::single(y);
+            let r = Sweep::new(right, &body);
+            if bounds.intersection(r.bounds(WHOLE_CHORD)).is_none() {
+                continue;
+            }
+            let inside = [a.stations.inside(l), b.stations.inside(r)];
+            for within in paired_domains(inside).into_iter().flatten() {
+                work.spend(1)?;
+                if let Some([u, v]) = contact_domains(l, r, within) {
+                    first[0] = first[0].min(l.front_lower(u[0]));
+                    first[1] = first[1].min(r.front_lower(v[0]));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 前车车尾已到出口、后车仍在路口内。后车越门前须取得清空净空（路权 §6.6），
+/// 覆盖至出口起点加自身车长，前车尾须再留出后车最小间距。此后直至后车清空，
+/// 沿共同续行的前车尾与后车头至少相隔该间距。不能从一般的纵向不重叠推出这一点。
+///
+/// 在同一个接触多边形上求两者相对出口的站位差上界。前车齐尾、后车齐头，
+/// 所有实际接触都映射到两最大矩形的接触。站位差为仿射函数，检查全部顶点即可。
+fn following_excludes_contact(
+    [leader, follower]: [&Prepared<'_, '_>; 2],
+    [front, back]: [Sweep<'_>; 2],
+    [mut a, mut b]: [[f64; 2]; 2],
+    work: &mut Work<'_>,
+) -> Result<bool> {
+    let exit = |p: &Prepared<'_, '_>| p.stations.boundaries[p.stations.connector[1]] as f64;
+    let [lead_exit, follow_exit] = [exit(leader), exit(follower)];
+    let Some([lo, hi]) = follower.stations.inside(back) else {
+        return Ok(true);
+    };
+    b = [b[0].max(lo), b[1].min(hi)];
+    if b[0] > b[1] {
+        return Ok(true);
+    }
+    let rear_shift = front.body.rear_mm - f64::from(front.body.range.rear[0]);
+    let nose_shift = back.body.front_mm - f64::from(back.body.range.front[0]);
+    a[1] += rear_shift / front.chord.span_mm;
+    b[0] -= nose_shift / back.chord.span_mm;
+    let tail =
+        |u| front.chord.station(u) - front.body.rear_mm + front.chord.station_pad_mm - lead_exit;
+    let nose = |v| back.front_lower(v) - follow_exit;
+    if tail(a[1]) < 0.0 {
+        return Ok(true);
+    }
+    if follower.min_gap_mm == 0 {
+        return Ok(false);
+    }
+    work.spend(1)?;
+    let polygon = contact_polygon(front.aligned(rear_shift), back.aligned(nose_shift), [a, b]);
+    Ok(polygon.is_none_or(|p| {
+        p.vertices().iter().all(|&[u, v]| {
+            // 双方各向外留 1 mm。取等仍可能相切，须保留保护。
+            tail(u) - nose(v) + 2.0 < f64::from(follower.min_gap_mm)
+        })
     }))
 }
 
@@ -486,14 +581,18 @@ impl Work<'_> {
     }
 }
 
-struct Prepared<'a> {
+struct Prepared<'a, 'geometry> {
     stations: PathStations<'a>,
     chords: Vec<SweptChord>,
-    bodies: Vec<Body>,
+    body: Body,
+    vehicles: &'geometry [PassageVehicle],
+    exit: &'geometry [PassageEdge<'geometry>],
+    envelope_present: bool,
+    min_gap_mm: u32,
 }
 
-impl<'a> Prepared<'a> {
-    fn new(path: PassageGeometry<'a, '_>, work: &mut Work<'_>) -> Result<Self> {
+impl<'a, 'geometry> Prepared<'a, 'geometry> {
+    fn new(path: PassageGeometry<'a, 'geometry>, work: &mut Work<'_>) -> Result<Self> {
         let [entry, exit] = path.connector;
         if path.edges.is_empty()
             || path.vehicles.is_empty()
@@ -508,20 +607,7 @@ impl<'a> Prepared<'a> {
         }
         work.spend(path.edges.len())?;
         work.spend(path.vehicles.len())?;
-        let mut rectangles = HashSet::with_capacity(path.vehicles.len());
-        let mut bodies = Vec::new();
-        for (profile, vehicle) in path.vehicles.iter().enumerate() {
-            let body = Body::new(path.id, profile, vehicle)?;
-            // 同样的车长、后悬和车宽给出完全相同的平面支持函数与车头、车尾位置。
-            let dimensions = (
-                vehicle.length_mm,
-                vehicle.geometry.rear_overhang_mm,
-                vehicle.geometry.width_mm,
-            );
-            if rectangles.insert(dimensions) {
-                bodies.push(body);
-            }
-        }
+        let body = Body::envelope(SizeRange::from_profiles(path.id, path.vehicles)?);
         let mut boundaries = vec![0_u64];
         let mut chords = Vec::new();
         let mut total_mm = 0_u64;
@@ -606,12 +692,8 @@ impl<'a> Prepared<'a> {
                     pose_pad_m,
                     station_pad_mm,
                 };
-                work.spend(bodies.len())?;
-                let bounds = bodies
-                    .iter()
-                    .map(|body| Sweep::new(&chord, body).bounds(WHOLE_CHORD))
-                    .reduce(Bounds::union)
-                    .expect("validated nonempty body set");
+                work.spend(1)?;
+                let bounds = Sweep::new(&chord, &body).bounds(WHOLE_CHORD);
                 chords.push(SweptChord {
                     chord,
                     bounds,
@@ -630,16 +712,34 @@ impl<'a> Prepared<'a> {
             boundaries,
             connector: path.connector,
             setback_mm: 0,
-            overhang_mm: [|body: &Body| body.front_mm, |body: &Body| body.rear_mm]
-                .map(|reach| bodies.iter().map(reach).fold(0.0, f64::max)),
+            overhang_mm: [body.front_mm, body.rear_mm],
+            length_mm: body.range.length,
         };
         let mut path = Self {
             stations,
             chords,
-            bodies,
+            vehicles: path.vehicles,
+            exit: &path.edges[exit..],
+            envelope_present: path.vehicles.iter().any(|v| body.matches(v)),
+            min_gap_mm: path
+                .vehicles
+                .iter()
+                .map(|v| v.min_gap_mm)
+                .min()
+                .unwrap_or(0),
+            body,
         };
         path.mark_inside();
         Ok(path)
+    }
+
+    /// 出口被到达切点拆开时，必须核对整段续行，才可用相对同一起点的里程作跟车证明。
+    fn same_exit(&self, other: &Self) -> bool {
+        !self.exit.is_empty()
+            && self.exit.len() == other.exit.len()
+            && self.exit.iter().zip(other.exit).all(|(a, b)| {
+                a.ordinal.is_some() && a.ordinal == b.ordinal && a.length_mm == b.length_mm
+            })
     }
 
     /// 停止线改从入口车道末端向上游后移 `setback_mm`，路口内的范围随之变大。超出车道起点时
@@ -656,8 +756,10 @@ impl<'a> Prepared<'a> {
 
     fn mark_inside(&mut self) {
         for swept in &mut self.chords {
-            swept.inside = (self.bodies.iter())
-                .any(|body| (self.stations.inside(Sweep::new(&swept.chord, body))).is_some());
+            swept.inside = self
+                .stations
+                .inside(Sweep::new(&swept.chord, &self.body))
+                .is_some();
         }
     }
 }
@@ -671,6 +773,7 @@ struct PathStations<'a> {
     setback_mm: u64,
     /// 全部车身从后轴到车头、到车尾的最大距离。
     overhang_mm: [f64; 2],
+    length_mm: u32,
 }
 
 impl<'a> PathStations<'a> {
@@ -779,9 +882,9 @@ impl<'a> PathStations<'a> {
                 ),
             )
         };
-        let end = if shared_exit {
-            // 前车车尾越过出口车道起点后，两车在同一条车道上前后行驶，按跟车处理。
-            self.boundaries[stage.connector[1]]
+        let exit = self.boundaries[stage.connector[1]];
+        let end = if shared_exit && bumpers.following {
+            exit
         } else {
             if bumpers.last_rear_mm >= swept_end {
                 return Err(unbounded());
@@ -796,28 +899,21 @@ impl<'a> PathStations<'a> {
                     ),
                 ));
             }
-            // 擦边接触的行程短于车长时，最晚的车尾位置不晚于最早的车头位置。此时取 1 mm 的
-            // 通行段：车头越过它起、车尾驶离它止，仍覆盖全部可能接触的位置。
-            bumpers
-                .last_rear_mm
-                .max((bumpers.first_front_mm + 1).min(maneuver_end))
+            // 实际车型的擦边接触至少占 1 mm。仅限制补足的长度，不能截短清空点。
+            // 共用出口无法交接时，仍须保留到出口起点，并覆盖其后的接触。
+            let required = if shared_exit {
+                exit
+            } else {
+                bumpers.source_front_mm.saturating_add(1).min(maneuver_end)
+            };
+            bumpers.last_rear_mm.max(required)
         };
-        let entry = bumpers.first_front_mm.min(end - 1);
+        let entry_limit = if shared_exit { exit } else { end };
+        let entry = bumpers.first_front_mm.min(entry_limit - 1);
         if entry <= gate_mm {
             return Err(unbounded());
         }
-        let longest = stage
-            .vehicles
-            .iter()
-            .map(|body| u64::from(body.length_mm))
-            .max()
-            .ok_or_else(|| {
-                invalid(
-                    CheckFault::PassageInputIncomplete,
-                    self.id,
-                    "missing vehicle evidence",
-                )
-            })?;
+        let longest = u64::from(self.length_mm);
         // 驶过通行段的车辆须能在出口车道上完整停下，否则运行时一直不能放行。
         if end.saturating_add(longest) > swept_end {
             return Err(invalid(
@@ -872,7 +968,7 @@ impl<'a> PathStations<'a> {
 
 struct SweptChord {
     chord: Chord,
-    // 取每个不同车身的现有保守区间之并，只用于排除，不参与通过判定。
+    // 最大矩形在整条弦上的包围盒，只用于排除。
     bounds: Bounds,
     /// 有车身能在这条弦上处于路口内。
     inside: bool,
@@ -898,8 +994,66 @@ impl Chord {
     }
 }
 
+/// 同一份制品的所有边和机动共用这些整数毫米界。总长只用于准入、储车和净空，
+/// 接触证明须覆盖前伸和后悬的整个直积，不能用总长裁掉两个上限的组合。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct SizeRange {
+    front: [u32; 2],
+    rear: [u32; 2],
+    width: u32,
+    pub(super) length: u32,
+}
+
+impl SizeRange {
+    pub(super) fn from_profiles(id: &str, vehicles: &[PassageVehicle]) -> Result<Self> {
+        if vehicles.is_empty() {
+            return Err(invalid(
+                CheckFault::PassageInputIncomplete,
+                id,
+                "missing vehicle evidence",
+            ));
+        }
+        let mut range = Self {
+            front: [u32::MAX, 0],
+            rear: [u32::MAX, 0],
+            width: 0,
+            length: 0,
+        };
+        for vehicle in vehicles {
+            let body = vehicle.geometry;
+            body.validate(vehicle.length_mm).map_err(|field| {
+                invalid(
+                    CheckFault::PassageVehicleInvalid,
+                    id,
+                    &format!("invalid canonical vehicle evidence: {field:?}"),
+                )
+            })?;
+            let rear = body.rear_overhang_mm;
+            let front = vehicle.length_mm - rear;
+            range.front = [range.front[0].min(front), range.front[1].max(front)];
+            range.rear = [range.rear[0].min(rear), range.rear[1].max(rear)];
+            range.width = range.width.max(body.width_mm);
+            range.length = range.length.max(vehicle.length_mm);
+        }
+        Ok(range)
+    }
+
+    pub(super) fn admits(self, vehicle: &PassageVehicle) -> bool {
+        let rear = vehicle.geometry.rear_overhang_mm;
+        let Some(front) = vehicle.length_mm.checked_sub(rear) else {
+            return false;
+        };
+        (1..=self.width).contains(&vehicle.geometry.width_mm)
+            && (self.front[0]..=self.front[1]).contains(&front)
+            && (self.rear[0]..=self.rear[1]).contains(&rear)
+            && vehicle.length_mm <= self.length
+    }
+}
+
+/// 在同一后轴位置、同一朝向，矩形随三个尺寸单调扩大。最大矩形用于找出
+/// 全部可能接触的后轴位置；由它推回保险杠站位时还要处理两项下限。
 struct Body {
-    profile_index: usize,
+    range: SizeRange,
     front_mm: f64,
     rear_mm: f64,
     half_length: f64,
@@ -908,27 +1062,34 @@ struct Body {
 }
 
 impl Body {
-    fn new(id: &str, profile_index: usize, vehicle: &PassageVehicle) -> Result<Self> {
-        vehicle
-            .geometry
-            .validate(vehicle.length_mm)
-            .map_err(|field| {
-                invalid(
-                    CheckFault::PassageVehicleInvalid,
-                    id,
-                    &format!("invalid canonical vehicle evidence: {field:?}"),
-                )
-            })?;
-        let rear_mm = f64::from(vehicle.geometry.rear_overhang_mm);
-        let front_mm = f64::from(vehicle.length_mm) - rear_mm;
-        Ok(Self {
-            profile_index,
+    fn matches(&self, vehicle: &PassageVehicle) -> bool {
+        let rear = vehicle.geometry.rear_overhang_mm;
+        self.range.width == vehicle.geometry.width_mm
+            && self.range.rear[1] == rear
+            && self.range.front[1] == vehicle.length_mm - rear
+    }
+
+    fn single(vehicle: &PassageVehicle) -> Self {
+        let rear = vehicle.geometry.rear_overhang_mm;
+        Self::envelope(SizeRange {
+            front: [vehicle.length_mm - rear; 2],
+            rear: [rear; 2],
+            width: vehicle.geometry.width_mm,
+            length: vehicle.length_mm,
+        })
+    }
+
+    fn envelope(range: SizeRange) -> Self {
+        let front_mm = f64::from(range.front[1]);
+        let rear_mm = f64::from(range.rear[1]);
+        Self {
+            range,
             front_mm,
             rear_mm,
-            half_length: f64::from(vehicle.length_mm) / 2_000.0,
-            half_width: f64::from(vehicle.geometry.width_mm) / 2_000.0,
+            half_length: (front_mm + rear_mm) / 2_000.0,
+            half_width: f64::from(range.width) / 2_000.0,
             offset: (front_mm - rear_mm) / 2_000.0,
-        })
+        }
     }
 }
 
@@ -950,6 +1111,59 @@ impl<'a> Sweep<'a> {
         }
     }
 
+    fn front_lower(self, fraction: f64) -> f64 {
+        self.chord.station(fraction) + self.body.front_mm - self.chord.station_pad_mm
+    }
+
+    /// 虚拟参数可以落在弦外，仍用本弦的姿态。规范站位与平面弦长不一定相等，
+    /// 按每毫米平移向量的差补足支持函数。
+    fn aligned(mut self, shift_mm: f64) -> Self {
+        let drift = sub(
+            scale(self.chord.delta, self.chord.span_mm.recip()),
+            scale(self.chord.tangent, 0.001),
+        );
+        self.pad += shift_mm * libm::hypot(drift[0], drift[1]);
+        self
+    }
+
+    /// 最大矩形包含任意较小车体，但直接沿用它的保险杠会漏保。固定一侧，
+    /// 对方始终取最大矩形。对这一侧先用后轴接触区间加最小前伸、减最小后悬。
+    /// 再把最大矩形在本弦上平移，使其车头（车尾）与实际车体对齐，此时另一端
+    /// 只会更远。这样得到的第二组界与第一组取交，避免把直行相交也多算一段。
+    fn bumper_bounds(
+        self,
+        other: Self,
+        [first, last]: [f64; 2],
+        [mut axle, opposing]: [[f64; 2]; 2],
+        work: &mut Work<'_>,
+    ) -> Result<[f64; 2]> {
+        let chord = self.chord;
+        let body = self.body;
+        let front_min = f64::from(body.range.front[0]);
+        let rear_min = f64::from(body.range.rear[0]);
+        let earlier = body.front_mm - front_min;
+        let later = body.rear_mm - rear_min;
+        let mut lo = chord.station(first) + front_min;
+        let mut hi = chord.station(last) - rear_min;
+        if earlier > 0.0 || later > 0.0 {
+            work.spend(1)?;
+            let aligned = self.aligned(earlier.max(later));
+            axle[0] -= earlier / chord.span_mm;
+            axle[1] += later / chord.span_mm;
+            let [[start, end], _] =
+                contact_domains(aligned, other, [axle, opposing]).ok_or_else(|| {
+                    invalid(
+                        CheckFault::PassageGeometryInvalid,
+                        work.paths[0],
+                        "aligned envelope lost an established contact",
+                    )
+                })?;
+            lo = lo.max(chord.station(start) + body.front_mm);
+            hi = hi.min(chord.station(end) - body.rear_mm);
+        }
+        Ok([lo - chord.station_pad_mm, hi + chord.station_pad_mm])
+    }
+
     fn support(self, axis: Point) -> f64 {
         dot(self.chord.tangent, axis).abs() * self.body.half_length
             + dot(self.chord.normal, axis).abs() * self.body.half_width
@@ -967,13 +1181,36 @@ impl<'a> Sweep<'a> {
     }
 }
 
+fn contact_domains(a: Sweep<'_>, b: Sweep<'_>, within: [[f64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
+    let polygon = contact_polygon(a, b, within)?;
+    let mut spans = within.map(|[lo, hi]| [hi, lo]);
+    for point in polygon.vertices() {
+        for (span, &value) in spans.iter_mut().zip(point) {
+            span[0] = span[0].min(value);
+            span[1] = span[1].max(value);
+        }
+    }
+    Some(spans)
+}
+
+struct ContactPolygon {
+    points: [Point; 12],
+    len: usize,
+}
+
+impl ContactPolygon {
+    fn vertices(&self) -> &[Point] {
+        &self.points[..self.len]
+    }
+}
+
 /// 分离轴在两条弦的四个局部方向上把接触条件写成线性不等式。
-/// 从 `within` 给出的参数范围起依次裁剪，求可能接触集合在两轴上的闭区间投影。
-fn contact_domains(
+/// 从 `within` 给出的参数范围起依次裁剪，保留双方同时接触的参数对。
+fn contact_polygon(
     a: Sweep<'_>,
     b: Sweep<'_>,
     [[a0, a1], [b0, b1]]: [[f64; 2]; 2],
-) -> Option<[[f64; 2]; 2]> {
+) -> Option<ContactPolygon> {
     let mut polygon = [[0.0, 0.0]; 12];
     polygon[..4].copy_from_slice(&[[a0, b0], [a1, b0], [a1, b1], [a0, b1]]);
     let mut len = 4;
@@ -1016,14 +1253,10 @@ fn contact_domains(
             len = count;
         }
     }
-    let mut spans = [[1.0_f64, 0.0_f64]; 2];
-    for point in &polygon[..len] {
-        for (span, &value) in spans.iter_mut().zip(point) {
-            span[0] = span[0].min(value).clamp(0.0, 1.0);
-            span[1] = span[1].max(value).clamp(0.0, 1.0);
-        }
-    }
-    Some(spans)
+    Some(ContactPolygon {
+        points: polygon,
+        len,
+    })
 }
 
 #[derive(Debug)]
@@ -1050,10 +1283,7 @@ struct SweepWitness {
     ordinal: Option<LaneEdgeOrdinal>,
     edge: usize,
     chord: usize,
-    profile: usize,
-    length_mm: f64,
-    width_mm: f64,
-    rear_mm: f64,
+    range: SizeRange,
     domain: [f64; 2],
 }
 
@@ -1063,10 +1293,7 @@ impl SweepWitness {
             ordinal: sweep.chord.edge_ordinal,
             edge: sweep.chord.edge_index,
             chord: sweep.chord.chord_index,
-            profile: sweep.body.profile_index,
-            length_mm: sweep.body.front_mm + sweep.body.rear_mm,
-            width_mm: 2_000.0 * sweep.body.half_width,
-            rear_mm: sweep.body.rear_mm,
+            range: sweep.body.range,
             domain,
         }
     }
@@ -1077,9 +1304,15 @@ impl SweepWitness {
             .ordinal
             .map(|ordinal| format!(" on LFCA lane {}", ordinal.index()))
             .unwrap_or_default();
+        let SizeRange {
+            front,
+            rear,
+            width,
+            length,
+        } = self.range;
         format!(
-            "path {path:?} edge {} chord {} profile {} ({:.0} mm long, {:.0} mm wide, {:.0} mm rear overhang) at chord fractions [{first:.6}, {last:.6}]{lane_id}",
-            self.edge, self.chord, self.profile, self.length_mm, self.width_mm, self.rear_mm
+            "path {path:?} edge {} chord {} size range (front {front:?}, rear overhang {rear:?}, width up to {width}, length up to {length} mm) at chord fractions [{first:.6}, {last:.6}]{lane_id}",
+            self.edge, self.chord
         )
     }
 }
@@ -1184,6 +1417,7 @@ mod tests {
 
     const CAR: PassageVehicle = PassageVehicle {
         length_mm: 5_000,
+        min_gap_mm: 1_000,
         geometry: RoadVehicleGeometry {
             wheelbase_mm: 2_700,
             track_width_mm: 1_500,
@@ -1440,11 +1674,11 @@ mod tests {
         let error = error.to_string();
         assert!(error.contains("at 14500 mm"), "{error}");
         assert!(
-            error.contains("path \"left\" edge 1 chord 0 profile 0"),
+            error.contains("path \"left\" edge 1 chord 0 size range"),
             "{error}"
         );
         assert!(
-            error.contains("path \"through\" edge 1 chord 0 profile 0"),
+            error.contains("path \"through\" edge 1 chord 0 size range"),
             "{error}"
         );
         assert!(error.contains("rear overhang"), "{error}");
@@ -1680,7 +1914,7 @@ mod tests {
     }
 
     #[test]
-    fn changes_in_the_planar_support_and_bumper_offsets_remain_distinct() {
+    fn size_extrema_are_order_independent_and_charge_both_aligned_projections() {
         let mut vehicles = [
             CAR,
             PassageVehicle {
@@ -1704,11 +1938,319 @@ mod tests {
         ];
         let mut expected_work = 256;
         let expected = crossing_with_vehicles(-7.0, &vehicles, &mut expected_work).unwrap();
-        assert_eq!(256 - expected_work, 56);
+        // 两侧各多核对三款车型，接触的弦对每侧多一次对齐投影。极值分属不同车型，
+        // 还须为该对弦的 4 × 4 个实际配对各计一次准备和一次接触裁剪。
+        let required = 23 + 2 * 3 + 2 + 4 * 4 * 2;
+        assert_eq!(256 - expected_work, required);
+        let error = crossing_with_vehicles(-7.0, &vehicles, &mut (required - 1)).unwrap_err();
+        assert_eq!(error.check_fault().unwrap().0, CheckFault::PassageBudget);
         vehicles.reverse();
         let mut actual_work = 256;
         let actual = crossing_with_vehicles(-7.0, &vehicles, &mut actual_work).unwrap();
         assert_eq!(actual, expected);
         assert_eq!(actual_work, expected_work);
+    }
+
+    fn vehicle(front: u32, rear: u32, width: u32) -> PassageVehicle {
+        PassageVehicle {
+            length_mm: front + rear,
+            min_gap_mm: 1_000,
+            geometry: RoadVehicleGeometry {
+                rear_overhang_mm: rear,
+                width_mm: width,
+                ..CAR.geometry
+            },
+        }
+    }
+
+    #[test]
+    fn independent_extrema_bound_the_sweep_but_not_the_storage_length() {
+        let profiles = [vehicle(4_500, 800, 1_801), vehicle(3_500, 1_500, 2_001)];
+        let range = SizeRange::from_profiles("road", &profiles).unwrap();
+        assert_eq!(range.length, 5_300);
+        assert_eq!(range.front, [3_500, 4_500]);
+        assert_eq!(range.rear, [800, 1_500]);
+        assert!(profiles.iter().all(|v| range.admits(v)));
+        assert!(range.admits(&vehicle(3_800, 1_500, 2_001)));
+        for outside in [
+            vehicle(3_499, 800, 1_801),
+            vehicle(4_501, 800, 1_801),
+            vehicle(3_500, 799, 1_801),
+            vehicle(3_500, 1_501, 1_801),
+            vehicle(3_500, 800, 2_002),
+            vehicle(3_801, 1_500, 2_001),
+            vehicle(4_500, 1_500, 2_001),
+        ] {
+            assert!(!range.admits(&outside));
+        }
+        let envelope = Body::envelope(range);
+        assert_eq!(envelope.half_length, 3.0);
+        assert_eq!(envelope.half_width, 1.0005);
+        let mut malformed = vehicle(3_500, 800, 1_801);
+        malformed.length_mm = 799;
+        assert!(!range.admits(&malformed));
+        assert!(SizeRange::from_profiles("road", &[malformed]).is_err());
+    }
+
+    #[test]
+    fn straight_crossing_uses_width_without_adding_both_overhang_spans() {
+        let profiles = [vehicle(4_985, 2_015, 2_474), vehicle(3_602, 898, 1_988)];
+        let whole = crossing_with_vehicles(-7.0, &profiles, &mut 64).unwrap();
+        let largest = crossing_with_vehicles(-7.0, &profiles[..1], &mut 64).unwrap();
+        assert_eq!(whole, largest);
+        // 末次相切即使落在整数毫米也不能在该点释放。
+        for (last, earliest_end) in [(11_999.8, 12_000), (12_000.0, 12_001), (12_000.1, 12_001)] {
+            assert!(upper_station_mm(last) >= earliest_end);
+        }
+    }
+
+    #[test]
+    fn clearance_uses_the_actual_longest_vehicle_and_rejects_one_millimetre_short() {
+        let profiles = [vehicle(4_500, 800, 1_801), vehicle(3_500, 1_500, 2_001)];
+        let horiz = [
+            FixtureEdge::new([-15., 0.], [-7., 0.]),
+            FixtureEdge::new([-7., 0.], [7., 0.]),
+            FixtureEdge::new([7., 0.], [18., 0.]),
+        ];
+        let vert = [
+            FixtureEdge::new([0., -15.], [0., -7.]),
+            FixtureEdge::new([0., -7.], [0., 15.]),
+        ];
+        let a = horiz.each_ref().map(FixtureEdge::view);
+        let b = vert.each_ref().map(FixtureEdge::view);
+        let left = PassagePath {
+            vehicles: &profiles,
+            ..path("left", &a)
+        };
+        let right = PassagePath {
+            vehicles: &profiles,
+            ..path("through", &b)
+        };
+        let mut proof = prove_contact(left.geometry(), right.geometry(), &mut 128).unwrap();
+        // 固定几何，只把已证清空点向后推。下一道门在 22 m，出口车道末端在 33 m。
+        for (next, end, fault) in [
+            (Some(2), 22_000, CheckFault::PassageBlocksNextGate),
+            (None, 33_000, CheckFault::PassageExitRoomShort),
+        ] {
+            proof.bumpers[0].last_rear_mm = end - 5_300;
+            proof.certify([&left, &right], [next, None]).unwrap();
+            proof.bumpers[0].last_rear_mm += 1;
+            let error = proof.certify([&left, &right], [next, None]).unwrap_err();
+            assert_eq!(error.check_fault().unwrap().0, fault);
+        }
+    }
+
+    #[test]
+    fn a_short_wide_vehicle_can_touch_at_the_bend_before_either_source_profile() {
+        // 转弯前两车纵向相隔，转弯后两条中心线相距 2.45 m。只有宽车能碰到对方，
+        // 但宽车可以用短车的前伸。刚转过弯时，车头比来源中的长车早 1,383 mm。
+        let turn = [
+            FixtureEdge::new([-20., 0.], [-10., 0.]),
+            FixtureEdge::new([-10., 0.], [0., 0.]),
+            FixtureEdge::new([0., 0.], [0., 8.]),
+            FixtureEdge::new([0., 8.], [0., 20.]),
+        ];
+        let adjacent = [
+            FixtureEdge::new([2.45, 5.], [2.45, 14.]),
+            FixtureEdge::new([2.45, 14.], [2.45, 26.]),
+            FixtureEdge::new([2.45, 26.], [2.45, 34.]),
+        ];
+        let a = turn.each_ref().map(FixtureEdge::view);
+        let b = adjacent.each_ref().map(FixtureEdge::view);
+        let profiles = [vehicle(4_985, 2_015, 2_474), vehicle(3_602, 898, 1_988)];
+        let observe = |vehicles: &[PassageVehicle]| {
+            classify_contact(
+                PassageGeometry {
+                    vehicles,
+                    connector: [1, 3],
+                    ..path("turn", &a).geometry()
+                },
+                PassageGeometry {
+                    vehicles: &profiles[..1],
+                    connector: [1, 2],
+                    ..path("adjacent", &b).geometry()
+                },
+                &mut 128,
+            )
+            .unwrap()
+        };
+        let first = |vehicles: &[PassageVehicle]| match observe(vehicles) {
+            Contact::InsideJunction(proof) => proof.bumper_stations_mm()[0].first_front_mm,
+            other => panic!("expected contact, got {other:?}"),
+        };
+        assert!(matches!(observe(&profiles[1..]), Contact::Separated { .. }));
+        let wide_short = vehicle(3_602, 898, 2_474);
+        let onset = first(&[wide_short]);
+        assert_eq!(first(&profiles[..1]) - onset, 1_383);
+        assert_eq!(first(&profiles), onset);
+    }
+
+    #[test]
+    fn split_extrema_keep_the_actual_grazing_passage_on_unchanged_geometry() {
+        let bend = [
+            [-20., 2.621],
+            [-7., 2.543],
+            [0., 2.501],
+            [10., 2.561],
+            [20., 2.621],
+        ];
+        let straight = [[-20., 0.], [-7., 0.], [10., 0.], [20., 0.]];
+        let lane = |points: &[[f32; 2]]| {
+            points
+                .windows(2)
+                .map(|p| FixtureEdge::new(p[0], p[1]))
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (lane(&bend), lane(&straight));
+        let left = a.iter().map(FixtureEdge::view).collect::<Vec<_>>();
+        let right = b.iter().map(FixtureEdge::view).collect::<Vec<_>>();
+        // passenger5 收窄 6 mm，最宽的变为 passenger4。两个路径使用同一份车型。
+        let profiles = [
+            vehicle(3_859, 1_141, 2_090),
+            vehicle(3_602, 898, 1_988),
+            vehicle(3_602, 898, 1_988),
+            vehicle(4_640, 1_360, 2_090),
+            vehicle(4_300, 1_200, 2_474),
+            vehicle(4_985, 2_015, 2_468),
+        ];
+        let [a, b] = [path("bend", &left), path("straight", &right)].map(|p| PassagePath {
+            connector: [1, p.edges.len() - 1],
+            vehicles: &profiles,
+            ..p
+        });
+        let passage = plan_conflict(a, b, &mut 1_024).unwrap().first;
+        // 逐实际车型的通行段为 [24983,24984) mm，弯折点在 20000 mm。
+        let position = |anchor| match anchor {
+            re::PathAnchorInput::Interior {
+                path_edge_index: 2,
+                progress_meters,
+            } => 20_000 + (progress_meters * 1_000.).round() as u64,
+            other => panic!("unexpected grazing anchor {other:?}"),
+        };
+        assert!(position(passage.entry) <= 24_983);
+        assert!(position(passage.exit) >= 24_984);
+    }
+
+    #[test]
+    fn a_common_exit_hands_protection_to_following_at_its_actual_boundary() {
+        let branch = |z| {
+            [
+                FixtureEdge::new([-35., z], [-24., z]),
+                FixtureEdge::new([-24., z], [0., 0.]),
+                FixtureEdge::new([0., 0.], [20., 0.]),
+            ]
+        };
+        let a = branch(-6.);
+        let b = branch(6.);
+        let mut left = a.each_ref().map(FixtureEdge::view);
+        let mut right = b.each_ref().map(FixtureEdge::view);
+        left[2].ordinal = Some(LaneEdgeOrdinal::from_raw(12));
+        right[2].ordinal = left[2].ordinal;
+        let mut profiles = [vehicle(4_985, 2_015, 2_474), vehicle(3_602, 898, 1_988)];
+        let plan = |profiles: &[PassageVehicle], work: &mut usize| {
+            let [yielding, priority] =
+                [path("a", &left), path("b", &right)].map(|path| PassagePath {
+                    connector: [1, 2],
+                    vehicles: profiles,
+                    ..path
+                });
+            plan_conflict(yielding, priority, work)
+        };
+        let mut remaining = 128;
+        let pair = plan(&profiles, &mut remaining).unwrap();
+        for side in [pair.first, pair.second] {
+            assert_eq!(side.exit, re::PathAnchorInput::edge_boundary(2));
+        }
+        let error = plan(&profiles, &mut (128 - remaining - 1)).unwrap_err();
+        assert_eq!(error.check_fault().unwrap().0, CheckFault::PassageBudget);
+
+        // 只收紧短车能保证的间距。取零时连相切也不能排除，1 mm 也不足以吸收转角外摆。
+        for gap in [0, 1] {
+            profiles[1].min_gap_mm = gap;
+            let pair = plan(&profiles, &mut 128).unwrap();
+            for side in [pair.first, pair.second] {
+                assert!(matches!(side.exit, re::PathAnchorInput::Interior {
+                    path_edge_index: 2, progress_meters
+                } if progress_meters > 0.));
+            }
+        }
+    }
+
+    #[test]
+    fn a_shared_exit_cannot_hide_a_clearance_deficit_when_following_is_insufficient() {
+        // 出口长 8 m，若只保护至出口起点，最长车能停下。没有最小车距保证时，
+        // 交接后仍可能相切，完整清空点之后已放不下整车。
+        let branch = |z| {
+            [
+                FixtureEdge::new([-35., z], [-24., z]),
+                FixtureEdge::new([-24., z], [0., 0.]),
+                FixtureEdge::new([0., 0.], [8., 0.]),
+            ]
+        };
+        let (a, b) = (branch(-6.), branch(6.));
+        let mut left = a.each_ref().map(FixtureEdge::view);
+        let mut right = b.each_ref().map(FixtureEdge::view);
+        left[2].ordinal = Some(LaneEdgeOrdinal::from_raw(12));
+        right[2].ordinal = left[2].ordinal;
+        let mut profiles = [vehicle(4_985, 2_015, 2_474)];
+        profiles[0].min_gap_mm = 0;
+        let [yielding, priority] = [path("a", &left), path("b", &right)].map(|p| PassagePath {
+            connector: [1, 2],
+            vehicles: &profiles,
+            ..p
+        });
+        let error = plan_conflict(yielding, priority, &mut 128).unwrap_err();
+        assert_eq!(
+            error.check_fault().unwrap().0,
+            CheckFault::PassageExitRoomShort
+        );
+    }
+
+    #[test]
+    fn swept_range_covers_every_millimetre_combination_on_both_sides_of_a_bend() {
+        // 两个上限来自不同车型。对照逐侧枚举所有毫米组合，含超过实际总长上限的角点。
+        let profiles = [vehicle(3_998, 1_002, 1_799), vehicle(4_002, 998, 1_801)];
+        let samples: Vec<_> = (3_998..=4_002)
+            .flat_map(|front| (998..=1_002).map(move |rear| vehicle(front, rear, 1_801)))
+            .collect();
+        let turn = [
+            FixtureEdge::new([-20., 0.], [-9., 0.]),
+            FixtureEdge::new([-9., 0.], [0., 0.]),
+            FixtureEdge::new([0., 0.], [0., 9.]),
+            FixtureEdge::new([0., 9.], [0., 20.]),
+        ];
+        let diagonal = [
+            FixtureEdge::new([-14., 14.], [-6., 6.]),
+            FixtureEdge::new([-6., 6.], [0.000_2, -0.000_2]),
+            FixtureEdge::new([0.000_2, -0.000_2], [8., -8.]),
+            FixtureEdge::new([8., -8.], [14., -14.]),
+        ];
+        let a = turn.each_ref().map(FixtureEdge::view);
+        let b = diagonal.each_ref().map(FixtureEdge::view);
+        let proof = |x: &[PassageVehicle], y: &[PassageVehicle]| {
+            let left = PassageGeometry {
+                vehicles: x,
+                connector: [1, 3],
+                ..path("turn", &a).geometry()
+            };
+            let right = PassageGeometry {
+                vehicles: y,
+                connector: [1, 3],
+                ..path("diagonal", &b).geometry()
+            };
+            prove_contact(left, right, &mut 256)
+                .unwrap()
+                .bumper_stations_mm()
+        };
+        let bounds = proof(&profiles, &profiles);
+        for x in &samples {
+            for y in &samples {
+                let actual = proof(std::slice::from_ref(x), std::slice::from_ref(y));
+                for (covered, contact) in bounds.iter().zip(actual) {
+                    assert!(covered.first_front_mm <= contact.first_front_mm);
+                    assert!(covered.last_rear_mm >= contact.last_rear_mm);
+                }
+            }
+        }
     }
 }
