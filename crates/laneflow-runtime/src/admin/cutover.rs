@@ -447,6 +447,14 @@ impl NetworkRevisionCutoverDescriptor {
 /// 继续：旧根对象、旧动态状态、旧来源、旧占用与信号语义不变。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum CutoverError {
+    /// 迁移后路线超出设计车辆限制或改变了尚未清空的机动。
+    #[error("车辆 {vehicle} 迁移未通过道路尺寸核对，{source}")]
+    VehicleDesign {
+        /// 车辆槽位。
+        vehicle: u32,
+        /// 具体冲突的路线出现。
+        source: crate::VehicleDesignError,
+    },
     /// 首次换根前，目标执行计划准备失败；旧根对象和资源保持。
     #[error("执行计划准备失败: {0}")]
     ExecutionPlan(crate::ExecutionPlanError),

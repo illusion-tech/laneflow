@@ -72,6 +72,7 @@ impl HirPathAnchor {
 /// 一个参与者流穿越一个冲突区的规范 owner-local 行。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HirConflictPassage {
+    pub(crate) coverage: laneflow_static_contract::PassageCoverage,
     pub(crate) conflict_zone: HirConflictZoneKey,
     pub(crate) entry: HirPathAnchor,
     pub(crate) exit: HirPathAnchor,
@@ -546,6 +547,7 @@ pub(crate) fn build_conflict_hir(
                 continue;
             }
             passages.push(HirConflictPassage {
+                coverage: source_passage.coverage,
                 conflict_zone: zone,
                 entry,
                 exit,

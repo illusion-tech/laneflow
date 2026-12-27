@@ -52,6 +52,8 @@ internal static class Program
         ModuleHeader.AddSourceDocumentKey(builder, documentKey);
         ModuleHeader.AddImports(builder, imports);
         ModuleHeader.AddProvenance(builder, provenance);
+        ModuleHeader.AddDefaultVehicle(builder, DesignVehicle.CreateDesignVehicle(builder, 2450, 6800, 2200, 8400));
+        ModuleHeader.AddMinimums(builder, VehicleMinimums.CreateVehicleMinimums(builder, 1600, 350));
         var header = ModuleHeader.EndModuleHeader(builder);
 
         var frameKey = builder.CreateString("frame");
@@ -94,6 +96,48 @@ internal static class Program
         var sectionRef = builder.CreateString("road>section");
         var outerSection = reverse ? builder.CreateString("road>opposite") : sectionRef;
         var edges = new System.Collections.Generic.List<Offset<LaneEdge>>();
+        // 可选设计车辆是内联结构体，使用逐字段写入以保留未声明状态。
+        Offset<LaneEdge> AddLaneEdge(StringOffset key, double speed, VectorOffset successors)
+        {
+            LaneEdge.StartLaneEdge(builder);
+            LaneEdge.AddLaneEdgeKey(builder, key);
+            LaneEdge.AddSpeedLimitMetersPerSecond(builder, speed);
+            LaneEdge.AddSuccessors(builder, successors);
+            return LaneEdge.EndLaneEdge(builder);
+        }
+
+        Offset<RoadSection> AddRoadSection(StringOffset key, StringOffset kind, VectorOffset lanes,
+            StringOffset road, VectorOffset extents, VectorOffset gaps)
+        {
+            RoadSection.StartRoadSection(builder);
+            RoadSection.AddRoadSectionKey(builder, key);
+            RoadSection.AddKindId(builder, kind);
+            RoadSection.AddAuthoringLanes(builder, lanes);
+            RoadSection.AddRoadCorridor(builder, road);
+            RoadSection.AddBoundaryExtents(builder, extents);
+            RoadSection.AddLaneGaps(builder, gaps);
+            return RoadSection.EndRoadSection(builder);
+        }
+
+        Offset<RoadCorridor> AddRoadCorridor(StringOffset key, StringOffset alignment, double start,
+            StationEndKind endKind, double end, StringOffset section, StringOffset lane, VectorOffset elements,
+            CrossSectionCoverage coverage, VectorOffset extents, VectorOffset gaps)
+        {
+            RoadCorridor.StartRoadCorridor(builder);
+            RoadCorridor.AddRoadCorridorKey(builder, key);
+            RoadCorridor.AddRoadAlignmentKey(builder, alignment);
+            RoadCorridor.AddStartStationMeters(builder, start);
+            RoadCorridor.AddEndStationKind(builder, endKind);
+            RoadCorridor.AddEndStationMeters(builder, end);
+            RoadCorridor.AddReferenceSection(builder, section);
+            RoadCorridor.AddReferenceLane(builder, lane);
+            RoadCorridor.AddElements(builder, elements);
+            RoadCorridor.AddCrossSectionCoverage(builder, coverage);
+            RoadCorridor.AddBoundaryExtents(builder, extents);
+            RoadCorridor.AddLaneGaps(builder, gaps);
+            return RoadCorridor.EndRoadCorridor(builder);
+        }
+
         Offset<AuthoringLane> AddLane(string key, double[] cuts, bool backward)
         {
             if (backward) Array.Reverse(cuts);
@@ -106,7 +150,7 @@ internal static class Program
                     ? new[] { builder.CreateString($"{key}-{(backward ? edgeIndex - 1 : edgeIndex + 1)}") }
                     : Array.Empty<StringOffset>();
                 var successors = LaneEdge.CreateSuccessorsVector(builder, next);
-                edges.Add(LaneEdge.CreateLaneEdge(builder, chain[i], 10.0, successors));
+                edges.Add(AddLaneEdge(chain[i], 10.0, successors));
             }
             var edgeChain = AuthoringLane.CreateEdgeChainVector(builder, chain);
             var stations = cuts.Length == 0 ? default : AuthoringLane.CreateInteriorCutStationsMetersVector(builder,
@@ -130,9 +174,8 @@ internal static class Program
         var elements = RoadCorridor.CreateElementsVector(builder, members);
         var emptyExtents = EmptyVector<BoundaryExtent>(builder);
         var emptyGaps = EmptyVector<LaneGap>(builder);
-        var corridor = RoadCorridor.CreateRoadCorridor(builder, roadKey, alignmentKey, complete ? 53.0 * 401 / 399 : 0.0,
-            complete ? StationEndKind.Finite : StationEndKind.AlignmentEnd, complete ? 63.5 * 401 / 399 : 0.0, sectionRef, laneRef, elements,
-            default, complete ? CrossSectionCoverage.Complete : CrossSectionCoverage.None, emptyExtents, emptyGaps);
+        var corridor = AddRoadCorridor(roadKey, alignmentKey, complete ? 53.0 * 401 / 399 : 0.0,
+            complete ? StationEndKind.Finite : StationEndKind.AlignmentEnd, complete ? 63.5 * 401 / 399 : 0.0, sectionRef, laneRef, elements, complete ? CrossSectionCoverage.Complete : CrossSectionCoverage.None, emptyExtents, emptyGaps);
         var extents = emptyExtents;
         var gaps = emptyGaps;
         if (complete)
@@ -175,14 +218,14 @@ internal static class Program
             extents = RoadSection.CreateBoundaryExtentsVector(builder, new[] {mark, rail, curb});
         }
         var laneRefs = RoadSection.CreateAuthoringLanesVector(builder, reverse ? new[] { laneRef } : new[] { laneRef, builder.CreateString("road>section>B") });
-        var section = RoadSection.CreateRoadSection(builder, builder.CreateString("section"),
-            builder.CreateString("motorLane"), laneRefs, default, roadKey, extents, gaps);
+        var section = AddRoadSection(builder.CreateString("section"),
+            builder.CreateString("motorLane"), laneRefs, roadKey, extents, gaps);
 
         var sections = new System.Collections.Generic.List<Offset<RoadSection>> { section };
         if (reverse) {
             var outerLane = RoadSection.CreateAuthoringLanesVector(builder, new[] { builder.CreateString("road>opposite>B") });
-            sections.Add(RoadSection.CreateRoadSection(builder, builder.CreateString("opposite"),
-                builder.CreateString("motorLane"), outerLane, default, roadKey, emptyExtents, emptyGaps));
+            sections.Add(AddRoadSection(builder.CreateString("opposite"),
+                builder.CreateString("motorLane"), outerLane, roadKey, emptyExtents, emptyGaps));
         }
 
         var corridors = new System.Collections.Generic.List<Offset<RoadCorridor>> { corridor };
@@ -195,7 +238,7 @@ internal static class Program
                 var laneKey = builder.CreateString(key + ">section>through");
                 var edgeKey = builder.CreateString(key + "-edge");
                 var noSuccessors = LaneEdge.CreateSuccessorsVector(builder, Array.Empty<StringOffset>());
-                edges.Add(LaneEdge.CreateLaneEdge(builder, edgeKey, 10.0, noSuccessors));
+                edges.Add(AddLaneEdge(edgeKey, 10.0, noSuccessors));
                 var edgeChain = AuthoringLane.CreateEdgeChainVector(builder, new[] { edgeKey });
                 var name = builder.CreateString("through");
                 AuthoringLane.StartAuthoringLane(builder);
@@ -206,12 +249,12 @@ internal static class Program
                 AuthoringLane.AddDirection(builder, LaneDirection.Forward);
                 allLanes.Add(AuthoringLane.EndAuthoringLane(builder));
                 var members = RoadSection.CreateAuthoringLanesVector(builder, new[] { laneKey });
-                sections.Add(RoadSection.CreateRoadSection(builder, builder.CreateString("section"),
-                    builder.CreateString("motorLane"), members, default, road, emptyExtents, emptyGaps));
+                sections.Add(AddRoadSection(builder.CreateString("section"),
+                    builder.CreateString("motorLane"), members, road, emptyExtents, emptyGaps));
                 var sectionElement = CorridorElement.CreateCorridorElement(builder, CorridorElementKind.RoadSection, sectionKey);
                 var corridorElements = RoadCorridor.CreateElementsVector(builder, new[] { sectionElement });
-                corridors.Add(RoadCorridor.CreateRoadCorridor(builder, road, alignmentKey, start, endKind, end,
-                    sectionKey, laneKey, corridorElements, default, CrossSectionCoverage.None, emptyExtents, emptyGaps));
+                corridors.Add(AddRoadCorridor(road, alignmentKey, start, endKind, end,
+                    sectionKey, laneKey, corridorElements, CrossSectionCoverage.None, emptyExtents, emptyGaps));
             }
             AddApproach("before", 0, StationEndKind.Finite, 53.0 * 401 / 399);
             AddApproach("after", 63.5 * 401 / 399, StationEndKind.AlignmentEnd, 0);
@@ -250,7 +293,7 @@ internal static class Program
         var rightOfWayPolicySets = EmptyVector<RightOfWayPolicySet>(builder);
 
         RoadEditingSource.StartRoadEditingSource(builder);
-        RoadEditingSource.AddFormatVersion(builder, 10u);
+        RoadEditingSource.AddFormatVersion(builder, 11u);
         RoadEditingSource.AddModuleHeader(builder, header);
         RoadEditingSource.AddGeometryAccuracyProfile(builder, GeometryAccuracyProfile.Fine2Cm);
         RoadEditingSource.AddGeometryDirectionProfile(builder, GeometryDirectionProfile.Smooth1Deg);

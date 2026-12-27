@@ -852,6 +852,7 @@ mod tests {
             .with_test_single_string_limit(17);
         let error = crate::SourceModuleHeader::new(
             crate::SourceModuleHeaderInput {
+                vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: &namespace,
                 source_document_key: "document",
                 generator_build_id: "test",

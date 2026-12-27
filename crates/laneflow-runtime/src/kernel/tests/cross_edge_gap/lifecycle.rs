@@ -436,3 +436,421 @@ fn a_vehicle_from_the_other_approach_counts_from_the_merge() {
     });
     assert!(finishes);
 }
+
+// P 与 Q 共用内部边和出口，前缀边不属于任一机动。
+const PREFIXED_P: Route = &["before", "entry-p", "shared", "exit"];
+const P: Route = &["entry-p", "shared", "exit"];
+const Q: Route = &["entry-q", "shared", "exit"];
+
+fn shared_exit(width_mm: u32) -> Network {
+    let mut p = path("p-path", P, &[]);
+    p.width_mm = Some(width_mm);
+    Network {
+        roads: vec![
+            ("before", -40., -20.),
+            ("entry-p", -20., 0.),
+            ("entry-q", -20., 0.),
+            ("exit", 10., 90.),
+        ],
+        links: vec![("before", "entry-p")],
+        turns: vec![("shared", 0., 10.)],
+        paths: vec![p, path("q-path", Q, &[])],
+        streams: Vec::new(),
+        gap_ms: (8000, 500),
+        profiles: vec![Profile {
+            width_m: 2.55,
+            ..CAR
+        }],
+        parking: vec![("exit", 65.)],
+        curves: Vec::new(),
+    }
+}
+
+fn shared_exit_scene(rear_from_exit: i32, width_mm: u32) -> (Bench, Revision) {
+    let front = (50_000 + 4_500 + rear_from_exit) as u32;
+    let (mut scene, revision) = revise(
+        shared_exit(2550),
+        shared_exit(width_mm),
+        &[(PREFIXED_P, 0, front, 0)],
+    );
+    scene.reserve(0, PREFIXED_P, "exit");
+    (scene, revision)
+}
+
+fn trim_or_change(scene: &mut Bench, route: Route) -> Result<(), ParkingError> {
+    change_on(scene, route, 2)
+}
+
+fn change_on(scene: &mut Bench, route: Route, cursor: u32) -> Result<(), ParkingError> {
+    let (input, _) = scene.input_on(route, 0, 1, 0);
+    let (new_entry_anchor, _) = scene.entry(route, "exit");
+    let new_entry_route_occurrence = route.iter().rposition(|key| *key == "exit").unwrap() as u32;
+    let before = scene.world.capture_snapshot().unwrap();
+    let result = scene.world.rebind_parking_route(
+        scene.cars[0].vehicle,
+        RebindParkingTarget::VirtualPool {
+            facility: FACILITY,
+            new_route: input.route(),
+            new_current_route_occurrence: cursor,
+            new_entry_anchor,
+            new_entry_route_occurrence,
+        },
+    );
+    if result.is_err() {
+        assert_eq!(scene.world.capture_snapshot().unwrap(), before);
+    }
+    result.map(|_| ())
+}
+
+#[test]
+fn shared_exit_retains_the_actual_path_through_prefix_trimming_and_cold_restore() {
+    let (mut scene, revision) = shared_exit_scene(-1, 2100);
+    assert!(matches!(
+        trim_or_change(&mut scene, Q),
+        Err(ParkingError::VehicleDesign(
+            crate::VehicleDesignError::ChangedOccurrence(_)
+        ))
+    ));
+    trim_or_change(&mut scene, P).unwrap();
+    let before = scene.world.capture_snapshot().unwrap();
+    let restored = reload(&scene, &before).unwrap();
+    for mut state in [scene, restored] {
+        let error = state.prepare(&revision).err().unwrap();
+        assert!(
+            matches!(
+                error,
+                CutoverError::VehicleDesign {
+                    vehicle: 0,
+                    source: crate::VehicleDesignError::Outside {
+                        target: crate::VehicleDesignTarget::Path {
+                            entry: 0,
+                            exit: 2,
+                            ..
+                        },
+                        violation: laneflow_static_contract::DimensionError {
+                            actual_mm: 2550,
+                            bound_mm: 2100,
+                            ..
+                        }
+                    }
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(state.world.capture_snapshot().unwrap(), before);
+    }
+}
+
+#[test]
+fn shared_exit_rebind_after_clearance_matches_direct_delta_and_quiescent_cutover() {
+    let mut reference = None;
+    for mode in 0..3 {
+        let (mut scene, revision) = shared_exit_scene(0, 2100);
+        let prepared = if mode == 0 {
+            None
+        } else {
+            Some(scene.prepare(&revision).unwrap())
+        };
+        trim_or_change(&mut scene, Q).unwrap();
+        let mut transaction = prepared.unwrap_or_else(|| scene.prepare(&revision).unwrap());
+        if mode == 1 {
+            let _ = transaction.pump(&mut scene.world).unwrap();
+        }
+        let _ = transaction.commit(&mut scene.world).unwrap();
+        let snapshot = scene.world.capture_snapshot().unwrap();
+        let mut restored = reload(&scene, &snapshot).unwrap();
+        let digest = crate::deterministic_state_digest(&snapshot).unwrap();
+        assert_eq!(*reference.get_or_insert(digest), digest);
+        for _ in 0..300 {
+            scene.step();
+            restored.step();
+            let a = scene.world.capture_snapshot().unwrap();
+            let b = restored.world.capture_snapshot().unwrap();
+            assert_eq!(
+                crate::deterministic_state_digest(&a).unwrap(),
+                crate::deterministic_state_digest(&b).unwrap()
+            );
+            let target = crate::ParkingTarget::VirtualPool(FACILITY);
+            if scene.world.parking_arrived(scene.cars[0].vehicle, target) {
+                for world in [&mut scene.world, &mut restored.world] {
+                    let vehicle = world.live_vehicles()[0];
+                    assert!(world.parking_arrived(vehicle, target));
+                    world.park_vehicle(vehicle, target).unwrap();
+                }
+                assert_eq!(
+                    scene.world.capture_snapshot().unwrap(),
+                    restored.world.capture_snapshot().unwrap()
+                );
+                break;
+            }
+        }
+        assert_eq!(
+            scene.world.vehicle(scene.cars[0].vehicle).unwrap().status(),
+            crate::VehicleStatus::Parked
+        );
+    }
+}
+
+#[test]
+fn parked_and_completed_keep_their_route_constraints_without_road_occupancy() {
+    for width in [2549, 2550, 2551] {
+        // 取等也要跨修订，故从稍宽的源路网收紧到车宽。
+        let base_width = if width == 2550 { 2551 } else { 2550 };
+        let (base, target, diff, binding) = compile_conflict_modules(
+            "held-approach.lfre",
+            module_for_width(shared_exit(base_width), Some(base_width)),
+            module_for_width(shared_exit(width), Some(width)),
+        );
+        let revision = Revision {
+            target,
+            diff,
+            binding,
+        };
+        let park = |scene: &mut Bench| {
+            let (input, _) = scene.input_on(P, 0, 1, 0);
+            let before = scene.world.capture_snapshot().unwrap();
+            let result = scene.world.spawn_parked_vehicle(
+                crate::ParkedVehicleSpawnInput::new(input.profile(), input.route(), 0, 0),
+                crate::ParkingTarget::VirtualPool(FACILITY),
+            );
+            if result.is_err() {
+                assert_eq!(scene.world.capture_snapshot().unwrap(), before);
+            }
+            result
+        };
+        let mut direct = Scene::install(Arc::clone(&revision.target), (), 100, 1);
+        let result = park(&mut direct);
+        if width < 2550 {
+            assert!(matches!(
+                result,
+                Err(ParkingError::VehicleDesign(
+                    crate::VehicleDesignError::Outside { .. }
+                ))
+            ));
+        } else {
+            result.unwrap();
+        }
+        for parked in [true, false] {
+            let mut scene = Scene::install(Arc::clone(&base), (), 100, 1);
+            if parked {
+                park(&mut scene).unwrap();
+            } else {
+                scene.place((P, 0, 108_000, 0));
+                assert!(scene.finishes());
+            }
+            let before = scene.world.capture_snapshot().unwrap();
+            let mut cold = reload(&scene, &before).unwrap();
+            let transaction = cold.prepare(&revision);
+            if width < 2550 {
+                let error = transaction.err().unwrap();
+                let CutoverError::VehicleDesign {
+                    source:
+                        crate::VehicleDesignError::Outside {
+                            target: crate::VehicleDesignTarget::Edge { index, .. },
+                            ..
+                        },
+                    ..
+                } = error
+                else {
+                    panic!("{error:?}");
+                };
+                assert_eq!(index, if parked { 0 } else { 2 });
+                assert_eq!(cold.world.capture_snapshot().unwrap(), before);
+            } else {
+                let _ = transaction.unwrap().commit(&mut cold.world).unwrap();
+                let saved = cold.world.capture_snapshot().unwrap();
+                let mut restored = reload(&cold, &saved).unwrap();
+                cold.step();
+                restored.step();
+                assert_eq!(
+                    cold.world.capture_snapshot().unwrap(),
+                    restored.world.capture_snapshot().unwrap()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_internal_edge_and_an_earlier_cycle_do_not_prove_occurrence_identity() {
+    // 车身完整落在共用内部边上，或车头恰到出口，均仍有同一次机动。
+    for delta in [-10_000, -4_500] {
+        let (mut scene, _) = shared_exit_scene(delta, 2100);
+        assert!(matches!(
+            change_on(&mut scene, Q, 1),
+            Err(ParkingError::VehicleDesign(
+                crate::VehicleDesignError::ChangedOccurrence(_)
+            ))
+        ));
+        change_on(&mut scene, P, 1).unwrap();
+    }
+
+    // 仍然含有 P 的循环路线，最后一次经过却从 Q 而来。
+    let mut network = shared_exit(2550);
+    network.roads.retain(|(key, _, _)| *key != "before");
+    network.links = vec![("exit", "entry-q")];
+    let lap_m = 110.0;
+    let ring = Curve {
+        pivot: -20.0,
+        origin: [0., 0.],
+        heading: 0.,
+        arcs: vec![(lap_m, lap_m / std::f64::consts::TAU)],
+    };
+    network.curves = ["entry-p", "entry-q", "shared", "exit"]
+        .map(|key| (key, ring.clone()))
+        .to_vec();
+    let mut scene = Scene::install(compile_module(module(network)), (), 100, 1);
+    // 以实测的出口起点为基准，曲线长度不依赖名义里程。
+    let (input, stations) = scene.input_on(P, 0, 1, 0);
+    let vehicle = scene
+        .world
+        .spawn_vehicle(VehicleSpawnInput::new(
+            input.profile(),
+            input.route(),
+            2,
+            4_499,
+            0,
+        ))
+        .unwrap();
+    scene.cars.push(Placed { vehicle, stations });
+    scene.reserve(0, P, "exit");
+    const PQ: Route = &["entry-p", "shared", "exit", "entry-q", "shared", "exit"];
+    assert!(matches!(
+        change_on(&mut scene, PQ, 5),
+        Err(ParkingError::VehicleDesign(
+            crate::VehicleDesignError::ChangedOccurrence(_)
+        ))
+    ));
+}
+
+#[test]
+fn prefix_trim_during_catch_up_preserves_the_occupied_path_and_continuation() {
+    let mut reference = None;
+    for mode in 0..3 {
+        let (base, target, diff, binding) = compile_conflict_modules(
+            "held-approach.lfre",
+            module(shared_exit(2550)),
+            module_for_width(shared_exit(2550), Some(2551)),
+        );
+        let revision = Revision {
+            target,
+            diff,
+            binding,
+        };
+        let mut scene = Scene::install(base, (), 100, 1);
+        scene.place((PREFIXED_P, 0, 54_499, 0));
+        scene.reserve(0, PREFIXED_P, "exit");
+        let prepared = (mode != 0).then(|| scene.prepare(&revision).unwrap());
+        trim_or_change(&mut scene, P).unwrap();
+        let mut tx = prepared.unwrap_or_else(|| scene.prepare(&revision).unwrap());
+        if mode == 1 {
+            let _ = tx.pump(&mut scene.world).unwrap();
+        }
+        let _ = tx.commit(&mut scene.world).unwrap();
+        let snapshot = scene.world.capture_snapshot().unwrap();
+        let mut cold = reload(&scene, &snapshot).unwrap();
+        let digest = crate::deterministic_state_digest(&snapshot).unwrap();
+        assert_eq!(*reference.get_or_insert(digest), digest);
+        for _ in 0..30 {
+            cold.step();
+            scene.step();
+            assert_eq!(
+                cold.world.capture_snapshot().unwrap(),
+                scene.world.capture_snapshot().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn shared_exit_holds_the_approach_until_the_conflict_reservation_is_released() {
+    let mut network = shared_exit(2550);
+    for path in &mut network.paths {
+        path.gates = &[0];
+    }
+    network.streams = vec![
+        stream("p", "p-path", "joint", ((1, 2.), (2, 5.)), &[]),
+        stream("q", "q-path", "joint", ((1, 2.), (2, 5.)), &["p"]),
+    ];
+    let mut scene = Scene::install(compile_module(module(network)), (), 100, 1);
+    scene.place((P, 0, 20_000, 0));
+    scene.reserve(0, P, "exit");
+    assert!(scene.until(20_000, |s| s.front_mm(0) >= 34_500).is_some());
+    assert!(scene.holds(0));
+    // 从合法在途快照取整到出口边车尾零点，保留仍延至出口后 5 m 的冲突预约。
+    let mut snapshot = scene.world.capture_snapshot().unwrap();
+    assert_eq!(snapshot.vehicles[0].route_edge_index, 2);
+    snapshot.vehicles[0].progress_mm = 4500;
+    snapshot.vehicles[0].carry_um = 0;
+    let mut cold = reload(&scene, &snapshot).unwrap();
+    cold.cars.push(Placed {
+        vehicle: cold.world.live_vehicles()[0],
+        stations: scene.cars[0].stations.clone(),
+    });
+    assert_eq!(cold.front_mm(0), 34_500);
+    assert!(cold.holds(0));
+    assert!(matches!(
+        trim_or_change(&mut cold, Q),
+        Err(ParkingError::VehicleDesign(
+            crate::VehicleDesignError::ChangedOccurrence(crate::VehicleDesignTarget::Path {
+                entry: 0,
+                exit: 2,
+                ..
+            })
+        ))
+    ));
+    assert!(cold.holds(0));
+    assert!(cold.until(10_000, |s| !s.holds(0)).is_some());
+    trim_or_change(&mut cold, Q).unwrap();
+    let _ = reload(&cold, &cold.world.capture_snapshot().unwrap()).unwrap();
+}
+
+#[test]
+fn entry_end_and_first_internal_zero_retain_the_same_occurrence() {
+    const B: Route = &["entry-p", "shared", "other"];
+    let mut network = shared_exit(2550);
+    network.roads.push(("other", 10., 90.));
+    network.paths[1] = path("q-path", B, &[]);
+    network.curves.push(("other", Curve::turn(10., 10.)));
+    network.parking.push(("other", 65.));
+    let revision = compile_module(module(network));
+    for (i, progress, allowed) in [
+        (0, 19_999, true),
+        (0, 20_000, false),
+        (1, 0, false),
+        (1, 1, false),
+    ] {
+        let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
+        let (input, stations) = scene.input_on(P, 0, 1, 0);
+        let vehicle = scene
+            .world
+            .spawn_vehicle(VehicleSpawnInput::new(
+                input.profile(),
+                input.route(),
+                i,
+                progress,
+                0,
+            ))
+            .unwrap();
+        scene.cars.push(Placed { vehicle, stations });
+        scene.reserve(0, P, "exit");
+        let result = scene.rebind(0, B, "other");
+        if allowed {
+            result.unwrap()
+        } else {
+            assert!(matches!(
+                result,
+                Err(ParkingError::VehicleDesign(
+                    crate::VehicleDesignError::ChangedOccurrence(
+                        crate::VehicleDesignTarget::Path {
+                            entry: 0,
+                            exit: 2,
+                            ..
+                        }
+                    )
+                ))
+            ));
+        }
+        let _ = reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();
+    }
+}

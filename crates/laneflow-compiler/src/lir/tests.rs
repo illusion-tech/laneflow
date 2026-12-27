@@ -16,6 +16,7 @@ fn module(
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key,
             generator_build_id: "git:0123456789abcdef",

@@ -35,6 +35,7 @@ pub fn build_revision(count: usize) -> Arc<SharedNetworkRevision> {
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: NS,
             source_document_key: "waiting-scale.document",
             generator_build_id: "git:0123456789abcdef",

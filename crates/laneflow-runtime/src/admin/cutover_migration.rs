@@ -684,6 +684,7 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
     let conflict_finalization =
         migrate_conflict_state(world, &mut candidate, rebinding, world.committed.time_ms)?;
     revalidate_migrated_vehicles(&mut candidate)?;
+    preserve_active_paths(world, &candidate)?;
     if !candidate
         .conflict_read()
         .committed_reservations()
@@ -701,6 +702,35 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
 
 /// 重绑即重验证：对候选内每个 live 车辆按其生命周期状态复核 target
 /// 不变量（切换合同 §3 原则 2，等价重执行 spawn 检查）。
+pub(crate) fn preserve_active_paths(
+    source: &WorldState,
+    candidate: &WorldState,
+) -> Result<(), CutoverError> {
+    for &handle in &candidate.committed.live_order {
+        let old = source
+            .vehicle_state(handle)
+            .ok_or(CutoverError::VehicleRevalidationFailed {
+                vehicle: handle.index(),
+            })?;
+        let new =
+            candidate
+                .vehicle_state(handle)
+                .ok_or(CutoverError::VehicleRevalidationFailed {
+                    vehicle: handle.index(),
+                })?;
+        let held = candidate
+            .conflict_reservation(handle)
+            .map(|r| r.maneuver_occurrence_index());
+        source
+            .preserve_active_paths(old, candidate, new, held)
+            .map_err(|source| CutoverError::VehicleDesign {
+                vehicle: handle.index(),
+                source,
+            })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn revalidate_migrated_vehicles(candidate: &mut WorldState) -> Result<(), CutoverError> {
     if !candidate.waiting_state_valid() || !candidate.waiting_snapshot_storage_valid() {
         return Err(CutoverError::WaitingRevalidationFailed);
@@ -858,6 +888,15 @@ pub(crate) fn revalidate_vehicle_on(
     }
     // Completed 恰在末边末端：与恢复侧 InvalidCompletedState 同判据
     //（目标加长末边时，旧端点不再在末端，属不可映射）。
+    let held = candidate
+        .conflict_reservation(handle)
+        .map(|r| r.maneuver_occurrence_index());
+    candidate
+        .check_state_design(state, held)
+        .map_err(|source| CutoverError::VehicleDesign {
+            vehicle: handle.index(),
+            source,
+        })?;
     if state.status == VehicleStatus::Completed
         && (cursor + 1 != edges.len() || state.progress_mm != lengths[edge.index()])
     {

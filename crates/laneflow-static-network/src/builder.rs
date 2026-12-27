@@ -624,6 +624,9 @@ fn check_retained_budget(
     retained = add_retained::<StableId128>(retained, counts.entity_count_total)?;
     // 各种类按 StableId 排列的 typed ordinal，每个稳定实体 4 B。
     retained = add_retained::<u32>(retained, counts.identity_count)?;
+    retained = add_retained::<laneflow_static_contract::DesignVehicle>(retained, lane_count)?;
+    retained =
+        add_retained::<laneflow_static_contract::DesignVehicle>(retained, maneuver_path_count)?;
     retained = add_retained::<u32>(
         retained,
         lane_count
@@ -887,7 +890,11 @@ fn check_scratch_budget(
     } else {
         0
     };
-    let scratch = scratch.max(spatial_join_scratch);
+    // 设计车辆闭包在拓扑暂存释放后独占一张逐边位图。
+    let scratch = scratch.max(spatial_join_scratch).max(structure_bytes::<u8>(
+        lane_count,
+        BuildStructure::BuilderScratch,
+    )?);
     let scratch = scratch.max(relation_scratch_bytes(
         &counts.entity_counts,
         counts.relation_payloads,
@@ -2330,6 +2337,122 @@ fn fill_identity(
     Ok(())
 }
 
+fn read_design(
+    row: RegistryCheckedRowView<'_>,
+    tag: u16,
+    min: laneflow_static_contract::VehicleMinimums,
+    structure: BuildStructure,
+) -> Result<laneflow_static_contract::DesignVehicle, BuildError> {
+    let design = laneflow_static_contract::DesignVehicle {
+        width_mm: checked_u32(row, tag, structure)?,
+        front_mm: checked_u32(row, tag + 1, structure)?,
+        rear_mm: checked_u32(row, tag + 2, structure)?,
+        length_mm: checked_u32(row, tag + 3, structure)?,
+    };
+    design
+        .validate(min)
+        .map_err(|_| BuildError::InputInvariant { structure })?;
+    Ok(design)
+}
+
+/// 路径逐项受两端和每条内部边约束。若每一项均被至少一条使用路径取到，
+/// 则内部边恰为逐项最大值。四个位分别记录见证，另一个位区分无人使用的边。
+// 横移轨迹可能越过未列在路线上的同区段切点。只有验证了整个区段的继承关系，
+// 才能由交接两侧的登记边推出这些边也允许同样的车体。无普通机动也必须验证。
+fn validate_section_designs(
+    lanes: &[laneflow_static_contract::DesignVehicle],
+    relations: &crate::SharedRelationClosure,
+    options: SharedNetworkBuildOptions<'_>,
+) -> Result<(), BuildError> {
+    for range in &relations.section_lane_ranges {
+        let chains = range
+            .slice(&relations.section_lanes)
+            .iter()
+            .map(|&lane| relations.authoring_edge_chain(lane));
+        validate_section_design(lanes, chains, options)?;
+    }
+    Ok(())
+}
+
+fn validate_section_design<'a>(
+    lanes: &[laneflow_static_contract::DesignVehicle],
+    chains: impl Iterator<Item = Option<&'a [LaneEdgeOrdinal]>>,
+    options: SharedNetworkBuildOptions<'_>,
+) -> Result<(), BuildError> {
+    let invalid = BuildError::InputInvariant {
+        structure: BuildStructure::RelationClosure,
+    };
+    let mut section = None;
+    for chain in chains {
+        for edge in chain.ok_or(invalid)? {
+            poll_cancelled(options, edge.raw())?;
+            let actual = lanes.get(edge.index()).ok_or(invalid)?;
+            if section.is_some_and(|expected| expected != actual) {
+                return Err(invalid);
+            }
+            section = Some(actual);
+        }
+    }
+    Ok(())
+}
+
+fn validate_designs(
+    min: laneflow_static_contract::VehicleMinimums,
+    lanes: &[laneflow_static_contract::DesignVehicle],
+    paths: &[laneflow_static_contract::DesignVehicle],
+    maneuvers: &SharedManeuverNetwork,
+    options: SharedNetworkBuildOptions<'_>,
+) -> Result<(), BuildError> {
+    let structure = BuildStructure::ManeuverCandidates;
+    if paths.len() != maneuvers.maneuver_path_count() as usize {
+        return Err(BuildError::InputInvariant { structure });
+    }
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut seen = allocate_vec(
+        u32::try_from(lanes.len()).map_err(|_| BuildError::ArithmeticOverflow { structure })?,
+        BuildStructure::BuilderScratch,
+    )?;
+    seen.resize(lanes.len(), 0u8);
+    for (index, &upper) in paths.iter().enumerate() {
+        let index =
+            u32::try_from(index).map_err(|_| BuildError::ArithmeticOverflow { structure })?;
+        poll_cancelled(options, index)?;
+        let view = maneuvers
+            .maneuver_path(ManeuverPathOrdinal::from_raw(index))
+            .ok_or(BuildError::InputInvariant { structure })?;
+        let [entry, inner @ .., exit] = view.edges() else {
+            return Err(BuildError::InputInvariant { structure });
+        };
+        let endpoint = |e: &LaneEdgeOrdinal| {
+            lanes
+                .get(e.index())
+                .copied()
+                .ok_or(BuildError::InputInvariant { structure })
+        };
+        endpoint(entry)?
+            .intersection(endpoint(exit)?)
+            .check_tightening(min, upper)
+            .map_err(|_| BuildError::InputInvariant { structure })?;
+        for edge in inner {
+            let actual = endpoint(edge)?;
+            actual
+                .check_tightening(min, upper)
+                .map_err(|_| BuildError::InputInvariant { structure })?;
+            seen[edge.index()] |= 16
+                | u8::from(actual.width_mm == upper.width_mm)
+                | (u8::from(actual.front_mm == upper.front_mm) << 1)
+                | (u8::from(actual.rear_mm == upper.rear_mm) << 2)
+                | (u8::from(actual.length_mm == upper.length_mm) << 3);
+        }
+    }
+    if seen.iter().any(|&mask| mask != 0 && mask != 31) {
+        return Err(BuildError::InputInvariant { structure });
+    }
+    Ok(())
+}
+
 fn build_traffic(
     view: ValueCheckedObjectView<'_>,
     counts: &BuildCounts,
@@ -2340,6 +2463,16 @@ fn build_traffic(
     let lane_count = counts.entity_counts.count(EntityKind::LaneEdge);
     let mut lane_lengths = allocate_vec(lane_count, BuildStructure::LaneEdge)?;
     let mut lane_speed_limits = allocate_vec(lane_count, BuildStructure::LaneEdge)?;
+    let row = singleton_row(view, 0, BuildStructure::ContractVersions)?;
+    let minimums = laneflow_static_contract::VehicleMinimums {
+        front_mm: checked_u32(row, 7, BuildStructure::ContractVersions)?,
+        rear_mm: checked_u32(row, 8, BuildStructure::ContractVersions)?,
+    };
+    let mut lane_designs = allocate_vec(lane_count, BuildStructure::LaneEdge)?;
+    let mut path_designs = allocate_vec(
+        counts.entity_counts.count(EntityKind::ManeuverPath),
+        BuildStructure::ManeuverCandidates,
+    )?;
 
     let entity_section = view
         .registry_view()
@@ -2384,6 +2517,7 @@ fn build_traffic(
             }
 
             if entity_kind == EntityKind::LaneEdge {
+                lane_designs.push(read_design(row, 6, minimums, BuildStructure::LaneEdge)?);
                 lane_lengths.push(u32_in_closed_range(
                     checked_u32(row, 3, BuildStructure::LaneEdge)?,
                     laneflow_static_contract::MIN_LANE_EDGE_LENGTH_MM,
@@ -2396,6 +2530,14 @@ fn build_traffic(
                     laneflow_static_contract::MAX_SPEED_MM_S,
                     BuildStructure::LaneEdge,
                 )?);
+            } else if entity_kind == EntityKind::ManeuverPath {
+                let structure = BuildStructure::ManeuverCandidates;
+                if checked_u8(row, 11, structure)? != 0
+                    || (12..=15).any(|tag| row.field_by_tag(tag).is_some())
+                {
+                    return Err(BuildError::InputInvariant { structure });
+                }
+                path_designs.push(read_design(row, 7, minimums, structure)?);
             }
         }
     }
@@ -2411,6 +2553,7 @@ fn build_traffic(
         build_predecessors(lane_count, &successor_ranges, &successors, options)?;
     let maneuvers =
         build_maneuver_network(counts, maneuver_paths, waiting_zones, candidates, options)?;
+    validate_designs(minimums, &lane_designs, &path_designs, &maneuvers, options)?;
     let relations = crate::relations_build::build_relations(
         view,
         &counts.entity_counts,
@@ -2420,11 +2563,11 @@ fn build_traffic(
         &maneuvers,
         options,
     )?;
+    validate_section_designs(&lane_designs, &relations, options)?;
     let diverging_branches = crate::diverging_branch::build(
         view,
         counts.diverging_branches,
-        counts.lane_geometry_count != 0
-            && counts.entity_counts.count(EntityKind::VehicleProfile) != 0,
+        counts.lane_geometry_count != 0,
         crate::diverging_branch::Connections {
             lane_lengths: &lane_lengths,
             successor_ranges: &successor_ranges,
@@ -2436,6 +2579,9 @@ fn build_traffic(
     )?;
     Ok(SharedTrafficNetwork::new(
         counts.entity_counts,
+        minimums,
+        lane_designs.into_boxed_slice(),
+        path_designs.into_boxed_slice(),
         lane_lengths.into_boxed_slice(),
         lane_speed_limits.into_boxed_slice(),
         successor_ranges.into_boxed_slice(),
@@ -3855,6 +4001,52 @@ mod tests {
         SpatialBuildOption::Omit,
         SharedNetworkBuildLimits::new(u64::MAX, u64::MAX),
     );
+
+    #[test]
+    fn section_design_covers_both_lanes_beyond_handoff_edges_without_maneuvers() {
+        let source = [0, 1, 2, 3].map(LaneEdgeOrdinal::from_raw);
+        let target = [4, 5, 6].map(LaneEdgeOrdinal::from_raw);
+        let upper = laneflow_static_contract::NetworkVehicleDesign::PASSENGER.default_vehicle;
+        let validate = |lanes: &[_]| {
+            validate_section_design(
+                lanes,
+                [Some(source.as_slice()), Some(target.as_slice())].into_iter(),
+                TEST_OPTIONS,
+            )
+        };
+        validate(&[upper; 7]).unwrap();
+        // 交接在源侧第三条和目标侧第二条。源侧后续边和目标侧前置边
+        // 均不在登记路线中，任一维度不同都不能再用登记边代替核对。
+        for index in [3, 4] {
+            for different in [
+                laneflow_static_contract::DesignVehicle {
+                    width_mm: 1800,
+                    ..upper
+                },
+                laneflow_static_contract::DesignVehicle {
+                    front_mm: 3999,
+                    ..upper
+                },
+                laneflow_static_contract::DesignVehicle {
+                    rear_mm: 1499,
+                    ..upper
+                },
+                laneflow_static_contract::DesignVehicle {
+                    length_mm: 4999,
+                    ..upper
+                },
+            ] {
+                let mut lanes = [upper; 7];
+                lanes[index] = different;
+                assert_eq!(
+                    validate(&lanes),
+                    Err(BuildError::InputInvariant {
+                        structure: BuildStructure::RelationClosure
+                    })
+                );
+            }
+        }
+    }
 
     fn maximum_canonical_conflict_ring() -> Vec<CanonicalPointXZ> {
         let side = i32::try_from(MAX_CONFLICT_ZONE_REGION_RING_POINTS / 4).unwrap();

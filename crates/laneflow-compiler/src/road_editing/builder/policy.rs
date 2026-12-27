@@ -110,6 +110,7 @@ mod tests {
         fn new_builder(limits: &CompileProfile) -> RoadEditingSourceModuleBuilder<'_> {
             let mut builder = RoadEditingSourceModuleBuilder::new(
                 RoadEditingModuleHeader::try_new(
+                    crate::road_editing::NetworkVehicleDesign::PASSENGER,
                     "city",
                     "directions",
                     vec![],
@@ -226,6 +227,7 @@ mod tests {
         let new_builder = |limits| {
             RoadEditingSourceModuleBuilder::new(
                 RoadEditingModuleHeader::try_new(
+                    crate::road_editing::NetworkVehicleDesign::PASSENGER,
                     "policy",
                     "policy.document",
                     vec!["city/portable-full-spatial-conflict".into()],
@@ -293,6 +295,7 @@ mod tests {
         let source_with = |limits: &CompileProfile| {
             let mut builder = RoadEditingSourceModuleBuilder::new(
                 RoadEditingModuleHeader::try_new(
+                    crate::road_editing::NetworkVehicleDesign::PASSENGER,
                     "policy",
                     "policies",
                     vec![],

@@ -1290,6 +1290,94 @@ impl<'a> ::flatbuffers::Verifiable for PathAnchorKind {
 
 impl ::flatbuffers::SimpleToVerifyInSlice for PathAnchorKind {}
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
+pub const ENUM_MIN_PASSAGE_ORIGIN: u8 = 0;
+#[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
+pub const ENUM_MAX_PASSAGE_ORIGIN: u8 = 2;
+#[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
+#[allow(non_camel_case_types)]
+pub const ENUM_VALUES_PASSAGE_ORIGIN: [PassageOrigin; 3] = [
+  PassageOrigin::Unspecified,
+  PassageOrigin::Author,
+  PassageOrigin::Tool,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[repr(transparent)]
+pub struct PassageOrigin(pub u8);
+#[allow(non_upper_case_globals)]
+impl PassageOrigin {
+  pub const Unspecified: Self = Self(0);
+  pub const Author: Self = Self(1);
+  pub const Tool: Self = Self(2);
+
+  pub const ENUM_MIN: u8 = 0;
+  pub const ENUM_MAX: u8 = 2;
+  pub const ENUM_VALUES: &'static [Self] = &[
+    Self::Unspecified,
+    Self::Author,
+    Self::Tool,
+  ];
+  /// Returns the variant's name or "" if unknown.
+  pub fn variant_name(self) -> Option<&'static str> {
+    match self {
+      Self::Unspecified => Some("Unspecified"),
+      Self::Author => Some("Author"),
+      Self::Tool => Some("Tool"),
+      _ => None,
+    }
+  }
+}
+impl ::core::fmt::Debug for PassageOrigin {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    if let Some(name) = self.variant_name() {
+      f.write_str(name)
+    } else {
+      f.write_fmt(format_args!("<UNKNOWN {:?}>", self.0))
+    }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for PassageOrigin {
+  type Inner = Self;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    let b = unsafe { ::flatbuffers::read_scalar_at::<u8>(buf, loc) };
+    Self(b)
+  }
+}
+
+impl ::flatbuffers::Push for PassageOrigin {
+    type Output = PassageOrigin;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        unsafe { ::flatbuffers::emplace_scalar::<u8>(dst, self.0) };
+    }
+}
+
+impl ::flatbuffers::EndianScalar for PassageOrigin {
+  type Scalar = u8;
+  #[inline]
+  fn to_little_endian(self) -> u8 {
+    self.0.to_le()
+  }
+  #[inline]
+  #[allow(clippy::wrong_self_convention)]
+  fn from_little_endian(v: u8) -> Self {
+    let b = u8::from_le(v);
+    Self(b)
+  }
+}
+
+impl<'a> ::flatbuffers::Verifiable for PassageOrigin {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    u8::run_verifier(v, pos)
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for PassageOrigin {}
+#[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MIN_CURVE_SEGMENT_GEOMETRY: u8 = 0;
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
 pub const ENUM_MAX_CURVE_SEGMENT_GEOMETRY: u8 = 4;
@@ -2431,6 +2519,771 @@ impl<'a> LinearWidthProfile {
 
 }
 
+/// 一个逻辑来源模块恰有一个该头；imports 顺序不进入语义。
+// struct DesignVehicle, aligned to 4
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct DesignVehicle(pub [u8; 16]);
+impl Default for DesignVehicle { 
+  fn default() -> Self { 
+    Self([0; 16])
+  }
+}
+impl ::core::fmt::Debug for DesignVehicle {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    f.debug_struct("DesignVehicle")
+      .field("width_mm", &self.width_mm())
+      .field("front_mm", &self.front_mm())
+      .field("rear_mm", &self.rear_mm())
+      .field("length_mm", &self.length_mm())
+      .finish()
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for DesignVehicle {}
+impl<'a> ::flatbuffers::Follow<'a> for DesignVehicle {
+  type Inner = &'a DesignVehicle;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { <&'a DesignVehicle>::follow(buf, loc) }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for &'a DesignVehicle {
+  type Inner = &'a DesignVehicle;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { ::flatbuffers::follow_cast_ref::<DesignVehicle>(buf, loc) }
+  }
+}
+impl<'b> ::flatbuffers::Push for DesignVehicle {
+    type Output = DesignVehicle;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        let src = unsafe { ::core::slice::from_raw_parts(self as *const DesignVehicle as *const u8, <Self as ::flatbuffers::Push>::size()) };
+        dst.copy_from_slice(src);
+    }
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(4)
+    }
+}
+
+impl<'a> ::flatbuffers::Verifiable for DesignVehicle {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.in_buffer::<Self>(pos)
+  }
+}
+
+impl<'a> DesignVehicle {
+  #[allow(clippy::too_many_arguments)]
+  pub fn new(
+    width_mm: u32,
+    front_mm: u32,
+    rear_mm: u32,
+    length_mm: u32,
+  ) -> Self {
+    let mut s = Self([0; 16]);
+    s.set_width_mm(width_mm);
+    s.set_front_mm(front_mm);
+    s.set_rear_mm(rear_mm);
+    s.set_length_mm(length_mm);
+    s
+  }
+
+  pub fn width_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[0..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_width_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[0..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn front_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[4..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_front_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[4..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn rear_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[8..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_rear_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[8..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn length_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[12..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_length_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[12..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+}
+
+// struct VehicleMinimums, aligned to 4
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct VehicleMinimums(pub [u8; 8]);
+impl Default for VehicleMinimums { 
+  fn default() -> Self { 
+    Self([0; 8])
+  }
+}
+impl ::core::fmt::Debug for VehicleMinimums {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    f.debug_struct("VehicleMinimums")
+      .field("front_mm", &self.front_mm())
+      .field("rear_mm", &self.rear_mm())
+      .finish()
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for VehicleMinimums {}
+impl<'a> ::flatbuffers::Follow<'a> for VehicleMinimums {
+  type Inner = &'a VehicleMinimums;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { <&'a VehicleMinimums>::follow(buf, loc) }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for &'a VehicleMinimums {
+  type Inner = &'a VehicleMinimums;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { ::flatbuffers::follow_cast_ref::<VehicleMinimums>(buf, loc) }
+  }
+}
+impl<'b> ::flatbuffers::Push for VehicleMinimums {
+    type Output = VehicleMinimums;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        let src = unsafe { ::core::slice::from_raw_parts(self as *const VehicleMinimums as *const u8, <Self as ::flatbuffers::Push>::size()) };
+        dst.copy_from_slice(src);
+    }
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(4)
+    }
+}
+
+impl<'a> ::flatbuffers::Verifiable for VehicleMinimums {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.in_buffer::<Self>(pos)
+  }
+}
+
+impl<'a> VehicleMinimums {
+  #[allow(clippy::too_many_arguments)]
+  pub fn new(
+    front_mm: u32,
+    rear_mm: u32,
+  ) -> Self {
+    let mut s = Self([0; 8]);
+    s.set_front_mm(front_mm);
+    s.set_rear_mm(rear_mm);
+    s
+  }
+
+  pub fn front_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[0..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_front_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[0..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn rear_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[4..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_rear_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[4..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+}
+
+// struct PassageCoverage, aligned to 4
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct PassageCoverage(pub [u8; 24]);
+impl Default for PassageCoverage { 
+  fn default() -> Self { 
+    Self([0; 24])
+  }
+}
+impl ::core::fmt::Debug for PassageCoverage {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    f.debug_struct("PassageCoverage")
+      .field("width_mm", &self.width_mm())
+      .field("min_front_mm", &self.min_front_mm())
+      .field("max_front_mm", &self.max_front_mm())
+      .field("min_rear_mm", &self.min_rear_mm())
+      .field("max_rear_mm", &self.max_rear_mm())
+      .field("origin", &self.origin())
+      .finish()
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for PassageCoverage {}
+impl<'a> ::flatbuffers::Follow<'a> for PassageCoverage {
+  type Inner = &'a PassageCoverage;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { <&'a PassageCoverage>::follow(buf, loc) }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for &'a PassageCoverage {
+  type Inner = &'a PassageCoverage;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { ::flatbuffers::follow_cast_ref::<PassageCoverage>(buf, loc) }
+  }
+}
+impl<'b> ::flatbuffers::Push for PassageCoverage {
+    type Output = PassageCoverage;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        let src = unsafe { ::core::slice::from_raw_parts(self as *const PassageCoverage as *const u8, <Self as ::flatbuffers::Push>::size()) };
+        dst.copy_from_slice(src);
+    }
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(4)
+    }
+}
+
+impl<'a> ::flatbuffers::Verifiable for PassageCoverage {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.in_buffer::<Self>(pos)
+  }
+}
+
+impl<'a> PassageCoverage {
+  #[allow(clippy::too_many_arguments)]
+  pub fn new(
+    width_mm: u32,
+    min_front_mm: u32,
+    max_front_mm: u32,
+    min_rear_mm: u32,
+    max_rear_mm: u32,
+    origin: PassageOrigin,
+  ) -> Self {
+    let mut s = Self([0; 24]);
+    s.set_width_mm(width_mm);
+    s.set_min_front_mm(min_front_mm);
+    s.set_max_front_mm(max_front_mm);
+    s.set_min_rear_mm(min_rear_mm);
+    s.set_max_rear_mm(max_rear_mm);
+    s.set_origin(origin);
+    s
+  }
+
+  pub fn width_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[0..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_width_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[0..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn min_front_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[4..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_min_front_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[4..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn max_front_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[8..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_max_front_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[8..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn min_rear_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[12..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_min_rear_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[12..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn max_rear_mm(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[16..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_max_rear_mm(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[16..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn origin(&self) -> PassageOrigin {
+    let mut mem = ::core::mem::MaybeUninit::<<PassageOrigin as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[20..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<PassageOrigin as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_origin(&mut self, x: PassageOrigin) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[20..].as_mut_ptr(),
+        ::core::mem::size_of::<<PassageOrigin as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+}
+
+// struct SteeringConditions, aligned to 8
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct SteeringConditions(pub [u8; 24]);
+impl Default for SteeringConditions { 
+  fn default() -> Self { 
+    Self([0; 24])
+  }
+}
+impl ::core::fmt::Debug for SteeringConditions {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    f.debug_struct("SteeringConditions")
+      .field("minimum_rear_radius_m", &self.minimum_rear_radius_m())
+      .field("maximum_curvature_rate_per_m2", &self.maximum_curvature_rate_per_m2())
+      .field("verified_speed_mm_s", &self.verified_speed_mm_s())
+      .field("straight", &self.straight())
+      .finish()
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for SteeringConditions {}
+impl<'a> ::flatbuffers::Follow<'a> for SteeringConditions {
+  type Inner = &'a SteeringConditions;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { <&'a SteeringConditions>::follow(buf, loc) }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for &'a SteeringConditions {
+  type Inner = &'a SteeringConditions;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { ::flatbuffers::follow_cast_ref::<SteeringConditions>(buf, loc) }
+  }
+}
+impl<'b> ::flatbuffers::Push for SteeringConditions {
+    type Output = SteeringConditions;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        let src = unsafe { ::core::slice::from_raw_parts(self as *const SteeringConditions as *const u8, <Self as ::flatbuffers::Push>::size()) };
+        dst.copy_from_slice(src);
+    }
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(8)
+    }
+}
+
+impl<'a> ::flatbuffers::Verifiable for SteeringConditions {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.in_buffer::<Self>(pos)
+  }
+}
+
+impl<'a> SteeringConditions {
+  #[allow(clippy::too_many_arguments)]
+  pub fn new(
+    minimum_rear_radius_m: f64,
+    maximum_curvature_rate_per_m2: f64,
+    verified_speed_mm_s: u32,
+    straight: bool,
+  ) -> Self {
+    let mut s = Self([0; 24]);
+    s.set_minimum_rear_radius_m(minimum_rear_radius_m);
+    s.set_maximum_curvature_rate_per_m2(maximum_curvature_rate_per_m2);
+    s.set_verified_speed_mm_s(verified_speed_mm_s);
+    s.set_straight(straight);
+    s
+  }
+
+  pub fn minimum_rear_radius_m(&self) -> f64 {
+    let mut mem = ::core::mem::MaybeUninit::<<f64 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[0..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<f64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_minimum_rear_radius_m(&mut self, x: f64) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[0..].as_mut_ptr(),
+        ::core::mem::size_of::<<f64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn maximum_curvature_rate_per_m2(&self) -> f64 {
+    let mut mem = ::core::mem::MaybeUninit::<<f64 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[8..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<f64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_maximum_curvature_rate_per_m2(&mut self, x: f64) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[8..].as_mut_ptr(),
+        ::core::mem::size_of::<<f64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn verified_speed_mm_s(&self) -> u32 {
+    let mut mem = ::core::mem::MaybeUninit::<<u32 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[16..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_verified_speed_mm_s(&mut self, x: u32) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[16..].as_mut_ptr(),
+        ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn straight(&self) -> bool {
+    let mut mem = ::core::mem::MaybeUninit::<<bool as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[20..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<bool as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_straight(&mut self, x: bool) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[20..].as_mut_ptr(),
+        ::core::mem::size_of::<<bool as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+}
+
 // struct BoundaryStation, aligned to 8
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq)]
@@ -2935,10 +3788,141 @@ impl ::core::fmt::Debug for Provenance<'_> {
       ds.finish()
   }
 }
+pub enum PassageProofOffset {}
+#[derive(Copy, Clone, PartialEq)]
+
+pub struct PassageProof<'a> {
+  pub _tab: ::flatbuffers::Table<'a>,
+}
+
+impl<'a> ::flatbuffers::Follow<'a> for PassageProof<'a> {
+  type Inner = PassageProof<'a>;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    Self { _tab: unsafe { ::flatbuffers::Table::new(buf, loc) } }
+  }
+}
+
+impl<'a> PassageProof<'a> {
+  pub const VT_TOOL_VERSION: ::flatbuffers::VOffsetT = 4;
+  pub const VT_RULE_VERSION: ::flatbuffers::VOffsetT = 6;
+  pub const VT_BINDING: ::flatbuffers::VOffsetT = 8;
+
+  #[inline]
+  pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
+    PassageProof { _tab: table }
+  }
+  #[allow(unused_mut)]
+  pub fn create<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: ::flatbuffers::Allocator + 'bldr>(
+    _fbb: &'mut_bldr mut ::flatbuffers::FlatBufferBuilder<'bldr, A>,
+    args: &'args PassageProofArgs<'args>
+  ) -> ::flatbuffers::WIPOffset<PassageProof<'bldr>> {
+    let mut builder = PassageProofBuilder::new(_fbb);
+    if let Some(x) = args.binding { builder.add_binding(x); }
+    builder.add_rule_version(args.rule_version);
+    if let Some(x) = args.tool_version { builder.add_tool_version(x); }
+    builder.finish()
+  }
+
+
+  #[inline]
+  pub fn tool_version(&self) -> &'a str {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(PassageProof::VT_TOOL_VERSION, None).unwrap()}
+  }
+  #[inline]
+  pub fn rule_version(&self) -> u32 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u32>(PassageProof::VT_RULE_VERSION, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn binding(&self) -> &'a Digest256 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<Digest256>(PassageProof::VT_BINDING, None).unwrap()}
+  }
+}
+
+impl ::flatbuffers::Verifiable for PassageProof<'_> {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.visit_table(pos)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("tool_version", Self::VT_TOOL_VERSION, true)?
+     .visit_field::<u32>("rule_version", Self::VT_RULE_VERSION, false)?
+     .visit_field::<Digest256>("binding", Self::VT_BINDING, true)?
+     .finish();
+    Ok(())
+  }
+}
+pub struct PassageProofArgs<'a> {
+    pub tool_version: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub rule_version: u32,
+    pub binding: Option<&'a Digest256>,
+}
+impl<'a> Default for PassageProofArgs<'a> {
+  #[inline]
+  fn default() -> Self {
+    PassageProofArgs {
+      tool_version: None, // required field
+      rule_version: 0,
+      binding: None, // required field
+    }
+  }
+}
+
+pub struct PassageProofBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> {
+  fbb_: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
+  start_: ::flatbuffers::WIPOffset<::flatbuffers::TableUnfinishedWIPOffset>,
+}
+impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> PassageProofBuilder<'a, 'b, A> {
+  #[inline]
+  pub fn add_tool_version(&mut self, tool_version: ::flatbuffers::WIPOffset<&'b  str>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(PassageProof::VT_TOOL_VERSION, tool_version);
+  }
+  #[inline]
+  pub fn add_rule_version(&mut self, rule_version: u32) {
+    self.fbb_.push_slot::<u32>(PassageProof::VT_RULE_VERSION, rule_version, 0);
+  }
+  #[inline]
+  pub fn add_binding(&mut self, binding: &Digest256) {
+    self.fbb_.push_slot_always::<&Digest256>(PassageProof::VT_BINDING, binding);
+  }
+  #[inline]
+  pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> PassageProofBuilder<'a, 'b, A> {
+    let start = _fbb.start_table();
+    PassageProofBuilder {
+      fbb_: _fbb,
+      start_: start,
+    }
+  }
+  #[inline]
+  pub fn finish(self) -> ::flatbuffers::WIPOffset<PassageProof<'a>> {
+    let o = self.fbb_.end_table(self.start_);
+    self.fbb_.required(o, PassageProof::VT_TOOL_VERSION,"tool_version");
+    self.fbb_.required(o, PassageProof::VT_BINDING,"binding");
+    ::flatbuffers::WIPOffset::new(o.value())
+  }
+}
+
+impl ::core::fmt::Debug for PassageProof<'_> {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+    let mut ds = f.debug_struct("PassageProof");
+      ds.field("tool_version", &self.tool_version());
+      ds.field("rule_version", &self.rule_version());
+      ds.field("binding", &self.binding());
+      ds.finish()
+  }
+}
 pub enum ModuleHeaderOffset {}
 #[derive(Copy, Clone, PartialEq)]
 
-/// 一个逻辑来源模块恰有一个该头；imports 顺序不进入语义。
 pub struct ModuleHeader<'a> {
   pub _tab: ::flatbuffers::Table<'a>,
 }
@@ -2956,6 +3940,9 @@ impl<'a> ModuleHeader<'a> {
   pub const VT_SOURCE_DOCUMENT_KEY: ::flatbuffers::VOffsetT = 6;
   pub const VT_IMPORTS: ::flatbuffers::VOffsetT = 8;
   pub const VT_PROVENANCE: ::flatbuffers::VOffsetT = 10;
+  pub const VT_DEFAULT_VEHICLE: ::flatbuffers::VOffsetT = 12;
+  pub const VT_MINIMUMS: ::flatbuffers::VOffsetT = 14;
+  pub const VT_PASSAGE_PROOF: ::flatbuffers::VOffsetT = 16;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -2967,6 +3954,9 @@ impl<'a> ModuleHeader<'a> {
     args: &'args ModuleHeaderArgs<'args>
   ) -> ::flatbuffers::WIPOffset<ModuleHeader<'bldr>> {
     let mut builder = ModuleHeaderBuilder::new(_fbb);
+    if let Some(x) = args.passage_proof { builder.add_passage_proof(x); }
+    if let Some(x) = args.minimums { builder.add_minimums(x); }
+    if let Some(x) = args.default_vehicle { builder.add_default_vehicle(x); }
     if let Some(x) = args.provenance { builder.add_provenance(x); }
     if let Some(x) = args.imports { builder.add_imports(x); }
     if let Some(x) = args.source_document_key { builder.add_source_document_key(x); }
@@ -3003,6 +3993,27 @@ impl<'a> ModuleHeader<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<Provenance>>(ModuleHeader::VT_PROVENANCE, None).unwrap()}
   }
+  #[inline]
+  pub fn default_vehicle(&self) -> &'a DesignVehicle {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<DesignVehicle>(ModuleHeader::VT_DEFAULT_VEHICLE, None).unwrap()}
+  }
+  #[inline]
+  pub fn minimums(&self) -> &'a VehicleMinimums {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<VehicleMinimums>(ModuleHeader::VT_MINIMUMS, None).unwrap()}
+  }
+  #[inline]
+  pub fn passage_proof(&self) -> Option<PassageProof<'a>> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<PassageProof>>(ModuleHeader::VT_PASSAGE_PROOF, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for ModuleHeader<'_> {
@@ -3015,6 +4026,9 @@ impl ::flatbuffers::Verifiable for ModuleHeader<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("source_document_key", Self::VT_SOURCE_DOCUMENT_KEY, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<&'_ str>>>>("imports", Self::VT_IMPORTS, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<Provenance>>("provenance", Self::VT_PROVENANCE, true)?
+     .visit_field::<DesignVehicle>("default_vehicle", Self::VT_DEFAULT_VEHICLE, true)?
+     .visit_field::<VehicleMinimums>("minimums", Self::VT_MINIMUMS, true)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<PassageProof>>("passage_proof", Self::VT_PASSAGE_PROOF, false)?
      .finish();
     Ok(())
   }
@@ -3024,6 +4038,9 @@ pub struct ModuleHeaderArgs<'a> {
     pub source_document_key: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub imports: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>,
     pub provenance: Option<::flatbuffers::WIPOffset<Provenance<'a>>>,
+    pub default_vehicle: Option<&'a DesignVehicle>,
+    pub minimums: Option<&'a VehicleMinimums>,
+    pub passage_proof: Option<::flatbuffers::WIPOffset<PassageProof<'a>>>,
 }
 impl<'a> Default for ModuleHeaderArgs<'a> {
   #[inline]
@@ -3033,6 +4050,9 @@ impl<'a> Default for ModuleHeaderArgs<'a> {
       source_document_key: None, // required field
       imports: None, // required field
       provenance: None, // required field
+      default_vehicle: None, // required field
+      minimums: None, // required field
+      passage_proof: None,
     }
   }
 }
@@ -3059,6 +4079,18 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ModuleHeaderBuilder<'a, 'b, A
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<Provenance>>(ModuleHeader::VT_PROVENANCE, provenance);
   }
   #[inline]
+  pub fn add_default_vehicle(&mut self, default_vehicle: &DesignVehicle) {
+    self.fbb_.push_slot_always::<&DesignVehicle>(ModuleHeader::VT_DEFAULT_VEHICLE, default_vehicle);
+  }
+  #[inline]
+  pub fn add_minimums(&mut self, minimums: &VehicleMinimums) {
+    self.fbb_.push_slot_always::<&VehicleMinimums>(ModuleHeader::VT_MINIMUMS, minimums);
+  }
+  #[inline]
+  pub fn add_passage_proof(&mut self, passage_proof: ::flatbuffers::WIPOffset<PassageProof<'b >>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<PassageProof>>(ModuleHeader::VT_PASSAGE_PROOF, passage_proof);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> ModuleHeaderBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     ModuleHeaderBuilder {
@@ -3073,6 +4105,8 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ModuleHeaderBuilder<'a, 'b, A
     self.fbb_.required(o, ModuleHeader::VT_SOURCE_DOCUMENT_KEY,"source_document_key");
     self.fbb_.required(o, ModuleHeader::VT_IMPORTS,"imports");
     self.fbb_.required(o, ModuleHeader::VT_PROVENANCE,"provenance");
+    self.fbb_.required(o, ModuleHeader::VT_DEFAULT_VEHICLE,"default_vehicle");
+    self.fbb_.required(o, ModuleHeader::VT_MINIMUMS,"minimums");
     ::flatbuffers::WIPOffset::new(o.value())
   }
 }
@@ -3084,6 +4118,9 @@ impl ::core::fmt::Debug for ModuleHeader<'_> {
       ds.field("source_document_key", &self.source_document_key());
       ds.field("imports", &self.imports());
       ds.field("provenance", &self.provenance());
+      ds.field("default_vehicle", &self.default_vehicle());
+      ds.field("minimums", &self.minimums());
+      ds.field("passage_proof", &self.passage_proof());
       ds.finish()
   }
 }
@@ -5437,6 +6474,7 @@ impl<'a> RoadCorridor<'a> {
   pub const VT_CROSS_SECTION_COVERAGE: ::flatbuffers::VOffsetT = 22;
   pub const VT_BOUNDARY_EXTENTS: ::flatbuffers::VOffsetT = 24;
   pub const VT_LANE_GAPS: ::flatbuffers::VOffsetT = 26;
+  pub const VT_DESIGN_VEHICLE: ::flatbuffers::VOffsetT = 28;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -5450,6 +6488,7 @@ impl<'a> RoadCorridor<'a> {
     let mut builder = RoadCorridorBuilder::new(_fbb);
     builder.add_end_station_meters(args.end_station_meters);
     builder.add_start_station_meters(args.start_station_meters);
+    if let Some(x) = args.design_vehicle { builder.add_design_vehicle(x); }
     if let Some(x) = args.lane_gaps { builder.add_lane_gaps(x); }
     if let Some(x) = args.boundary_extents { builder.add_boundary_extents(x); }
     if let Some(x) = args.canvas_selection { builder.add_canvas_selection(x); }
@@ -5548,6 +6587,13 @@ impl<'a> RoadCorridor<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap>>>>(RoadCorridor::VT_LANE_GAPS, None).unwrap()}
   }
+  #[inline]
+  pub fn design_vehicle(&self) -> Option<&'a DesignVehicle> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<DesignVehicle>(RoadCorridor::VT_DESIGN_VEHICLE, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for RoadCorridor<'_> {
@@ -5568,6 +6614,7 @@ impl ::flatbuffers::Verifiable for RoadCorridor<'_> {
      .visit_field::<CrossSectionCoverage>("cross_section_coverage", Self::VT_CROSS_SECTION_COVERAGE, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<BoundaryExtent>>>>("boundary_extents", Self::VT_BOUNDARY_EXTENTS, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<LaneGap>>>>("lane_gaps", Self::VT_LANE_GAPS, true)?
+     .visit_field::<DesignVehicle>("design_vehicle", Self::VT_DESIGN_VEHICLE, false)?
      .finish();
     Ok(())
   }
@@ -5585,6 +6632,7 @@ pub struct RoadCorridorArgs<'a> {
     pub cross_section_coverage: CrossSectionCoverage,
     pub boundary_extents: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<BoundaryExtent<'a>>>>>,
     pub lane_gaps: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap<'a>>>>>,
+    pub design_vehicle: Option<&'a DesignVehicle>,
 }
 impl<'a> Default for RoadCorridorArgs<'a> {
   #[inline]
@@ -5602,6 +6650,7 @@ impl<'a> Default for RoadCorridorArgs<'a> {
       cross_section_coverage: CrossSectionCoverage::None,
       boundary_extents: None, // required field
       lane_gaps: None, // required field
+      design_vehicle: None,
     }
   }
 }
@@ -5660,6 +6709,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadCorridorBuilder<'a, 'b, A
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadCorridor::VT_LANE_GAPS, lane_gaps);
   }
   #[inline]
+  pub fn add_design_vehicle(&mut self, design_vehicle: &DesignVehicle) {
+    self.fbb_.push_slot_always::<&DesignVehicle>(RoadCorridor::VT_DESIGN_VEHICLE, design_vehicle);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> RoadCorridorBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     RoadCorridorBuilder {
@@ -5696,6 +6749,7 @@ impl ::core::fmt::Debug for RoadCorridor<'_> {
       ds.field("cross_section_coverage", &self.cross_section_coverage());
       ds.field("boundary_extents", &self.boundary_extents());
       ds.field("lane_gaps", &self.lane_gaps());
+      ds.field("design_vehicle", &self.design_vehicle());
       ds.finish()
   }
 }
@@ -5722,6 +6776,7 @@ impl<'a> RoadSection<'a> {
   pub const VT_ROAD_CORRIDOR: ::flatbuffers::VOffsetT = 12;
   pub const VT_BOUNDARY_EXTENTS: ::flatbuffers::VOffsetT = 14;
   pub const VT_LANE_GAPS: ::flatbuffers::VOffsetT = 16;
+  pub const VT_DESIGN_VEHICLE: ::flatbuffers::VOffsetT = 18;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -5733,6 +6788,7 @@ impl<'a> RoadSection<'a> {
     args: &'args RoadSectionArgs<'args>
   ) -> ::flatbuffers::WIPOffset<RoadSection<'bldr>> {
     let mut builder = RoadSectionBuilder::new(_fbb);
+    if let Some(x) = args.design_vehicle { builder.add_design_vehicle(x); }
     if let Some(x) = args.lane_gaps { builder.add_lane_gaps(x); }
     if let Some(x) = args.boundary_extents { builder.add_boundary_extents(x); }
     if let Some(x) = args.road_corridor { builder.add_road_corridor(x); }
@@ -5793,6 +6849,13 @@ impl<'a> RoadSection<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap>>>>(RoadSection::VT_LANE_GAPS, None).unwrap()}
   }
+  #[inline]
+  pub fn design_vehicle(&self) -> Option<&'a DesignVehicle> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<DesignVehicle>(RoadSection::VT_DESIGN_VEHICLE, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for RoadSection<'_> {
@@ -5808,6 +6871,7 @@ impl ::flatbuffers::Verifiable for RoadSection<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("road_corridor", Self::VT_ROAD_CORRIDOR, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<BoundaryExtent>>>>("boundary_extents", Self::VT_BOUNDARY_EXTENTS, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<LaneGap>>>>("lane_gaps", Self::VT_LANE_GAPS, true)?
+     .visit_field::<DesignVehicle>("design_vehicle", Self::VT_DESIGN_VEHICLE, false)?
      .finish();
     Ok(())
   }
@@ -5820,6 +6884,7 @@ pub struct RoadSectionArgs<'a> {
     pub road_corridor: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub boundary_extents: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<BoundaryExtent<'a>>>>>,
     pub lane_gaps: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<LaneGap<'a>>>>>,
+    pub design_vehicle: Option<&'a DesignVehicle>,
 }
 impl<'a> Default for RoadSectionArgs<'a> {
   #[inline]
@@ -5832,6 +6897,7 @@ impl<'a> Default for RoadSectionArgs<'a> {
       road_corridor: None, // required field
       boundary_extents: None, // required field
       lane_gaps: None, // required field
+      design_vehicle: None,
     }
   }
 }
@@ -5870,6 +6936,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadSectionBuilder<'a, 'b, A>
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadSection::VT_LANE_GAPS, lane_gaps);
   }
   #[inline]
+  pub fn add_design_vehicle(&mut self, design_vehicle: &DesignVehicle) {
+    self.fbb_.push_slot_always::<&DesignVehicle>(RoadSection::VT_DESIGN_VEHICLE, design_vehicle);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> RoadSectionBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     RoadSectionBuilder {
@@ -5900,6 +6970,7 @@ impl ::core::fmt::Debug for RoadSection<'_> {
       ds.field("road_corridor", &self.road_corridor());
       ds.field("boundary_extents", &self.boundary_extents());
       ds.field("lane_gaps", &self.lane_gaps());
+      ds.field("design_vehicle", &self.design_vehicle());
       ds.finish()
   }
 }
@@ -6161,6 +7232,7 @@ impl<'a> LaneEdge<'a> {
   pub const VT_SUCCESSORS: ::flatbuffers::VOffsetT = 8;
   pub const VT_EXPLICIT_GEOMETRY: ::flatbuffers::VOffsetT = 10;
   pub const VT_CANVAS_SELECTION: ::flatbuffers::VOffsetT = 12;
+  pub const VT_DESIGN_VEHICLE: ::flatbuffers::VOffsetT = 14;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -6173,6 +7245,7 @@ impl<'a> LaneEdge<'a> {
   ) -> ::flatbuffers::WIPOffset<LaneEdge<'bldr>> {
     let mut builder = LaneEdgeBuilder::new(_fbb);
     builder.add_speed_limit_meters_per_second(args.speed_limit_meters_per_second);
+    if let Some(x) = args.design_vehicle { builder.add_design_vehicle(x); }
     if let Some(x) = args.canvas_selection { builder.add_canvas_selection(x); }
     if let Some(x) = args.explicit_geometry { builder.add_explicit_geometry(x); }
     if let Some(x) = args.successors { builder.add_successors(x); }
@@ -6216,6 +7289,13 @@ impl<'a> LaneEdge<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(LaneEdge::VT_CANVAS_SELECTION, None)}
   }
+  #[inline]
+  pub fn design_vehicle(&self) -> Option<&'a DesignVehicle> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<DesignVehicle>(LaneEdge::VT_DESIGN_VEHICLE, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for LaneEdge<'_> {
@@ -6229,6 +7309,7 @@ impl ::flatbuffers::Verifiable for LaneEdge<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<&'_ str>>>>("successors", Self::VT_SUCCESSORS, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<CurveProgram>>("explicit_geometry", Self::VT_EXPLICIT_GEOMETRY, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("canvas_selection", Self::VT_CANVAS_SELECTION, false)?
+     .visit_field::<DesignVehicle>("design_vehicle", Self::VT_DESIGN_VEHICLE, false)?
      .finish();
     Ok(())
   }
@@ -6239,6 +7320,7 @@ pub struct LaneEdgeArgs<'a> {
     pub successors: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>,
     pub explicit_geometry: Option<::flatbuffers::WIPOffset<CurveProgram<'a>>>,
     pub canvas_selection: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub design_vehicle: Option<&'a DesignVehicle>,
 }
 impl<'a> Default for LaneEdgeArgs<'a> {
   #[inline]
@@ -6249,6 +7331,7 @@ impl<'a> Default for LaneEdgeArgs<'a> {
       successors: None, // required field
       explicit_geometry: None,
       canvas_selection: None,
+      design_vehicle: None,
     }
   }
 }
@@ -6279,6 +7362,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> LaneEdgeBuilder<'a, 'b, A> {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(LaneEdge::VT_CANVAS_SELECTION, canvas_selection);
   }
   #[inline]
+  pub fn add_design_vehicle(&mut self, design_vehicle: &DesignVehicle) {
+    self.fbb_.push_slot_always::<&DesignVehicle>(LaneEdge::VT_DESIGN_VEHICLE, design_vehicle);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> LaneEdgeBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     LaneEdgeBuilder {
@@ -6303,6 +7390,7 @@ impl ::core::fmt::Debug for LaneEdge<'_> {
       ds.field("successors", &self.successors());
       ds.field("explicit_geometry", &self.explicit_geometry());
       ds.field("canvas_selection", &self.canvas_selection());
+      ds.field("design_vehicle", &self.design_vehicle());
       ds.finish()
   }
 }
@@ -6663,6 +7751,9 @@ impl<'a> ManeuverPath<'a> {
   pub const VT_INTERNAL_EDGES: ::flatbuffers::VOffsetT = 10;
   pub const VT_EXIT_EDGE: ::flatbuffers::VOffsetT = 12;
   pub const VT_CANVAS_SELECTION: ::flatbuffers::VOffsetT = 14;
+  pub const VT_DESIGN_VEHICLE: ::flatbuffers::VOffsetT = 16;
+  pub const VT_BORROWED: ::flatbuffers::VOffsetT = 18;
+  pub const VT_STEERING: ::flatbuffers::VOffsetT = 20;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -6674,12 +7765,15 @@ impl<'a> ManeuverPath<'a> {
     args: &'args ManeuverPathArgs<'args>
   ) -> ::flatbuffers::WIPOffset<ManeuverPath<'bldr>> {
     let mut builder = ManeuverPathBuilder::new(_fbb);
+    if let Some(x) = args.steering { builder.add_steering(x); }
+    if let Some(x) = args.design_vehicle { builder.add_design_vehicle(x); }
     if let Some(x) = args.canvas_selection { builder.add_canvas_selection(x); }
     if let Some(x) = args.exit_edge { builder.add_exit_edge(x); }
     if let Some(x) = args.internal_edges { builder.add_internal_edges(x); }
     if let Some(x) = args.entry_edge { builder.add_entry_edge(x); }
     if let Some(x) = args.movement { builder.add_movement(x); }
     if let Some(x) = args.maneuver_path_key { builder.add_maneuver_path_key(x); }
+    builder.add_borrowed(args.borrowed);
     builder.finish()
   }
 
@@ -6726,6 +7820,27 @@ impl<'a> ManeuverPath<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(ManeuverPath::VT_CANVAS_SELECTION, None)}
   }
+  #[inline]
+  pub fn design_vehicle(&self) -> Option<&'a DesignVehicle> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<DesignVehicle>(ManeuverPath::VT_DESIGN_VEHICLE, None)}
+  }
+  #[inline]
+  pub fn borrowed(&self) -> u8 {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<u8>(ManeuverPath::VT_BORROWED, Some(0)).unwrap()}
+  }
+  #[inline]
+  pub fn steering(&self) -> Option<&'a SteeringConditions> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<SteeringConditions>(ManeuverPath::VT_STEERING, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for ManeuverPath<'_> {
@@ -6740,6 +7855,9 @@ impl ::flatbuffers::Verifiable for ManeuverPath<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<&'_ str>>>>("internal_edges", Self::VT_INTERNAL_EDGES, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("exit_edge", Self::VT_EXIT_EDGE, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("canvas_selection", Self::VT_CANVAS_SELECTION, false)?
+     .visit_field::<DesignVehicle>("design_vehicle", Self::VT_DESIGN_VEHICLE, false)?
+     .visit_field::<u8>("borrowed", Self::VT_BORROWED, false)?
+     .visit_field::<SteeringConditions>("steering", Self::VT_STEERING, false)?
      .finish();
     Ok(())
   }
@@ -6751,6 +7869,9 @@ pub struct ManeuverPathArgs<'a> {
     pub internal_edges: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<&'a str>>>>,
     pub exit_edge: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub canvas_selection: Option<::flatbuffers::WIPOffset<&'a str>>,
+    pub design_vehicle: Option<&'a DesignVehicle>,
+    pub borrowed: u8,
+    pub steering: Option<&'a SteeringConditions>,
 }
 impl<'a> Default for ManeuverPathArgs<'a> {
   #[inline]
@@ -6762,6 +7883,9 @@ impl<'a> Default for ManeuverPathArgs<'a> {
       internal_edges: None, // required field
       exit_edge: None, // required field
       canvas_selection: None,
+      design_vehicle: None,
+      borrowed: 0,
+      steering: None,
     }
   }
 }
@@ -6796,6 +7920,18 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ManeuverPathBuilder<'a, 'b, A
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(ManeuverPath::VT_CANVAS_SELECTION, canvas_selection);
   }
   #[inline]
+  pub fn add_design_vehicle(&mut self, design_vehicle: &DesignVehicle) {
+    self.fbb_.push_slot_always::<&DesignVehicle>(ManeuverPath::VT_DESIGN_VEHICLE, design_vehicle);
+  }
+  #[inline]
+  pub fn add_borrowed(&mut self, borrowed: u8) {
+    self.fbb_.push_slot::<u8>(ManeuverPath::VT_BORROWED, borrowed, 0);
+  }
+  #[inline]
+  pub fn add_steering(&mut self, steering: &SteeringConditions) {
+    self.fbb_.push_slot_always::<&SteeringConditions>(ManeuverPath::VT_STEERING, steering);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> ManeuverPathBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     ManeuverPathBuilder {
@@ -6824,6 +7960,9 @@ impl ::core::fmt::Debug for ManeuverPath<'_> {
       ds.field("internal_edges", &self.internal_edges());
       ds.field("exit_edge", &self.exit_edge());
       ds.field("canvas_selection", &self.canvas_selection());
+      ds.field("design_vehicle", &self.design_vehicle());
+      ds.field("borrowed", &self.borrowed());
+      ds.field("steering", &self.steering());
       ds.finish()
   }
 }
@@ -10347,6 +11486,7 @@ impl<'a> ConflictPassage<'a> {
   pub const VT_CONFLICT_ZONE: ::flatbuffers::VOffsetT = 4;
   pub const VT_ENTRY: ::flatbuffers::VOffsetT = 6;
   pub const VT_EXIT: ::flatbuffers::VOffsetT = 8;
+  pub const VT_COVERAGE: ::flatbuffers::VOffsetT = 10;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -10358,6 +11498,7 @@ impl<'a> ConflictPassage<'a> {
     args: &'args ConflictPassageArgs<'args>
   ) -> ::flatbuffers::WIPOffset<ConflictPassage<'bldr>> {
     let mut builder = ConflictPassageBuilder::new(_fbb);
+    if let Some(x) = args.coverage { builder.add_coverage(x); }
     if let Some(x) = args.exit { builder.add_exit(x); }
     if let Some(x) = args.entry { builder.add_entry(x); }
     if let Some(x) = args.conflict_zone { builder.add_conflict_zone(x); }
@@ -10386,6 +11527,13 @@ impl<'a> ConflictPassage<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<PathAnchor>>(ConflictPassage::VT_EXIT, None).unwrap()}
   }
+  #[inline]
+  pub fn coverage(&self) -> &'a PassageCoverage {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<PassageCoverage>(ConflictPassage::VT_COVERAGE, None).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for ConflictPassage<'_> {
@@ -10397,6 +11545,7 @@ impl ::flatbuffers::Verifiable for ConflictPassage<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("conflict_zone", Self::VT_CONFLICT_ZONE, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<PathAnchor>>("entry", Self::VT_ENTRY, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<PathAnchor>>("exit", Self::VT_EXIT, true)?
+     .visit_field::<PassageCoverage>("coverage", Self::VT_COVERAGE, true)?
      .finish();
     Ok(())
   }
@@ -10405,6 +11554,7 @@ pub struct ConflictPassageArgs<'a> {
     pub conflict_zone: Option<::flatbuffers::WIPOffset<&'a str>>,
     pub entry: Option<::flatbuffers::WIPOffset<PathAnchor<'a>>>,
     pub exit: Option<::flatbuffers::WIPOffset<PathAnchor<'a>>>,
+    pub coverage: Option<&'a PassageCoverage>,
 }
 impl<'a> Default for ConflictPassageArgs<'a> {
   #[inline]
@@ -10413,6 +11563,7 @@ impl<'a> Default for ConflictPassageArgs<'a> {
       conflict_zone: None, // required field
       entry: None, // required field
       exit: None, // required field
+      coverage: None, // required field
     }
   }
 }
@@ -10435,6 +11586,10 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ConflictPassageBuilder<'a, 'b
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<PathAnchor>>(ConflictPassage::VT_EXIT, exit);
   }
   #[inline]
+  pub fn add_coverage(&mut self, coverage: &PassageCoverage) {
+    self.fbb_.push_slot_always::<&PassageCoverage>(ConflictPassage::VT_COVERAGE, coverage);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> ConflictPassageBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     ConflictPassageBuilder {
@@ -10448,6 +11603,7 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ConflictPassageBuilder<'a, 'b
     self.fbb_.required(o, ConflictPassage::VT_CONFLICT_ZONE,"conflict_zone");
     self.fbb_.required(o, ConflictPassage::VT_ENTRY,"entry");
     self.fbb_.required(o, ConflictPassage::VT_EXIT,"exit");
+    self.fbb_.required(o, ConflictPassage::VT_COVERAGE,"coverage");
     ::flatbuffers::WIPOffset::new(o.value())
   }
 }
@@ -10458,6 +11614,7 @@ impl ::core::fmt::Debug for ConflictPassage<'_> {
       ds.field("conflict_zone", &self.conflict_zone());
       ds.field("entry", &self.entry());
       ds.field("exit", &self.exit());
+      ds.field("coverage", &self.coverage());
       ds.finish()
   }
 }

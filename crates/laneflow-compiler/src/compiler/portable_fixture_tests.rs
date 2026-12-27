@@ -34,6 +34,7 @@ fn portable_fixture_builder(namespace: &str, document: &str) -> SyntheticModuleB
     let limits = fixture_profile();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key: document,
             generator_build_id: "git:0123456789abcdef",
@@ -381,6 +382,31 @@ pub(crate) fn policy_topology_phases<'a>(
     phases: Option<&[[SignalAspect; 2]]>,
     order: Option<&[usize]>,
 ) -> editing::RoadEditingSourceModuleBuilder<'a> {
+    proof_topology(limits, direction, phases, order, ProofCase::default())
+}
+
+#[derive(Default)]
+struct ProofCase {
+    proof: Option<editing::PassageProof>,
+    tool: bool,
+    wider: bool,
+    short_width: bool,
+    longer_exit: bool,
+    unprotected_x: Option<f64>,
+    parallel_c: Option<editing::DesignVehicle>,
+    tool_path_width: Option<u32>,
+    move_gate: bool,
+    earlier_clear: bool,
+    gate_clearance: Option<u32>,
+}
+
+fn proof_topology<'a>(
+    limits: &'a CompileProfile,
+    direction: Option<crate::ManeuverDirection>,
+    phases: Option<&[[SignalAspect; 2]]>,
+    order: Option<&[usize]>,
+    case: ProofCase,
+) -> editing::RoadEditingSourceModuleBuilder<'a> {
     let aspects = phases.map(|phases| phases[0]);
     const DOCUMENT_KEY: &str = "portable-full-spatial-conflict.document";
     const JUNCTION: &str = "conflict-junction";
@@ -392,14 +418,22 @@ pub(crate) fn policy_topology_phases<'a>(
     const ENTRY_B: &str = "conflict-entry-b";
     const INTERNAL_B: &str = "conflict-internal-b";
     const EXIT_B: &str = "conflict-exit-b";
+    const ENTRY_C: &str = "independent-entry";
+    const INTERNAL_C: &str = "independent-internal";
+    const EXIT_C: &str = "independent-exit";
 
     let header = editing::RoadEditingModuleHeader::try_new(
+        editing::NetworkVehicleDesign::PASSENGER,
         "city/portable-full-spatial-conflict",
         DOCUMENT_KEY,
         Vec::new(),
         editing::RoadEditingProvenance::direct("LFCA full-spatial conflict fixture").unwrap(),
     )
     .unwrap();
+    let header = match case.proof {
+        Some(proof) => header.with_passage_proof(proof),
+        None => header,
+    };
     let mut builder = editing::RoadEditingSourceModuleBuilder::new(
         header,
         GeometryAccuracyProfile::Balanced5Cm,
@@ -408,12 +442,20 @@ pub(crate) fn policy_topology_phases<'a>(
     )
     .unwrap();
     let edge = |key: &str| editing::LaneEdgeReference::local(key).unwrap();
-    let curve = |start_x: f64, end_x: f64| {
+    let curve = |start_x: f64, end_x: f64, cross: bool| {
+        let point = |s| {
+            if cross && case.parallel_c.is_some() {
+                editing::RoadEditingPoint3::try_new(s, 0.0, 1.90).unwrap()
+            } else if cross {
+                editing::RoadEditingPoint3::try_new(case.unprotected_x.unwrap(), 0.0, s - 14.0)
+                    .unwrap()
+            } else {
+                editing::RoadEditingPoint3::try_new(s, 0.0, 0.0).unwrap()
+            }
+        };
         editing::RoadEditingCurveProgram::try_new(
-            editing::RoadEditingPoint3::try_new(start_x, 0.0, 0.0).unwrap(),
-            vec![editing::RoadEditingCurveSegment::line(
-                editing::RoadEditingPoint3::try_new(end_x, 0.0, 0.0).unwrap(),
-            )],
+            point(start_x),
+            vec![editing::RoadEditingCurveSegment::line(point(end_x))],
         )
         .unwrap()
     };
@@ -430,8 +472,19 @@ pub(crate) fn policy_topology_phases<'a>(
         ("entry-a", ENTRY_A, 0.0, 10.0),
         ("exit-a", EXIT_A, 18.0, 30.0),
         ("entry-b", ENTRY_B, 0.0, 10.0),
-        ("exit-b", EXIT_B, 18.0, 30.0),
+        (
+            "exit-b",
+            EXIT_B,
+            18.0,
+            if case.longer_exit { 31.0 } else { 30.0 },
+        ),
+        ("entry-c", ENTRY_C, 0.0, 10.0),
+        ("exit-c", EXIT_C, 18.0, 30.0),
     ] {
+        let cross = matches!(edge_key, ENTRY_C | EXIT_C);
+        if cross && case.unprotected_x.is_none() {
+            continue;
+        }
         let alignment_key = format!("conflict-alignment-{suffix}");
         let corridor_key = format!("conflict-corridor-{suffix}");
         let section_key = format!("conflict-section-{suffix}");
@@ -450,7 +503,7 @@ pub(crate) fn policy_topology_phases<'a>(
                 editing::RoadAlignmentInput::try_new(
                     &alignment_key,
                     editing::CanonicalFrameReference::local(FRAME).unwrap(),
-                    curve(start_x, end_x),
+                    curve(start_x, end_x, cross),
                 )
                 .unwrap(),
             )
@@ -493,14 +546,31 @@ pub(crate) fn policy_topology_phases<'a>(
             ))
             .unwrap();
     }
-    for (edge_key, explicit_geometry) in [
+    let mut boundary = vec![edge(ENTRY_A), edge(EXIT_A), edge(ENTRY_B), edge(EXIT_B)];
+    let mut interior = vec![edge(INTERNAL_A), edge(INTERNAL_B)];
+    let mut paths = vec![
+        ("a", ENTRY_A, INTERNAL_A, EXIT_A),
+        ("b", ENTRY_B, INTERNAL_B, EXIT_B),
+    ];
+    let mut lanes = vec![
         (ENTRY_A, None),
-        (INTERNAL_A, Some(curve(10.0, 18.0))),
+        (INTERNAL_A, Some(curve(10.0, 18.0, false))),
         (EXIT_A, None),
         (ENTRY_B, None),
-        (INTERNAL_B, Some(curve(10.0, 18.0))),
+        (INTERNAL_B, Some(curve(10.0, 18.0, false))),
         (EXIT_B, None),
-    ] {
+    ];
+    if case.unprotected_x.is_some() {
+        boundary.extend([edge(ENTRY_C), edge(EXIT_C)]);
+        interior.push(edge(INTERNAL_C));
+        paths.push(("c", ENTRY_C, INTERNAL_C, EXIT_C));
+        lanes.extend([
+            (ENTRY_C, None),
+            (INTERNAL_C, Some(curve(10.0, 18.0, true))),
+            (EXIT_C, None),
+        ]);
+    }
+    for (edge_key, explicit_geometry) in lanes {
         builder
             .add_declaration(editing::RoadEditingDeclaration::LaneEdge(
                 editing::LaneEdgeInput::try_new(edge_key, 10.0, Vec::new(), explicit_geometry)
@@ -510,25 +580,21 @@ pub(crate) fn policy_topology_phases<'a>(
     }
     builder
         .add_declaration(editing::RoadEditingDeclaration::Junction(
-            editing::JunctionInput::try_new(
-                JUNCTION,
-                vec![edge(ENTRY_A), edge(EXIT_A), edge(ENTRY_B), edge(EXIT_B)],
-                vec![edge(INTERNAL_A), edge(INTERNAL_B)],
-            )
-            .unwrap(),
+            editing::JunctionInput::try_new(JUNCTION, boundary, interior).unwrap(),
         ))
         .unwrap()
         .add_declaration(editing::RoadEditingDeclaration::ConflictZone(
             editing::ConflictZoneInput::try_new(ZONE, junction.clone()).unwrap(),
         ))
         .unwrap();
-    for (suffix, entry, internal, exit) in [
-        ("a", ENTRY_A, INTERNAL_A, EXIT_A),
-        ("b", ENTRY_B, INTERNAL_B, EXIT_B),
-    ] {
+    for (suffix, entry, internal, exit) in paths {
         let movement_key = format!("conflict-movement-{suffix}");
         let stream_key = format!("conflict-stream-{suffix}");
-        let stop_key = format!("conflict-stop-{suffix}");
+        let stop_key = if case.move_gate && suffix == "b" {
+            "rebound-stop-b".into()
+        } else {
+            format!("conflict-stop-{suffix}")
+        };
         let movement =
             editing::MovementReference::owner_scoped(vec![JUNCTION.to_owned()], &movement_key)
                 .unwrap();
@@ -537,6 +603,25 @@ pub(crate) fn policy_topology_phases<'a>(
             "path",
         )
         .unwrap();
+        if case.gate_clearance.is_some() && suffix == "a" {
+            let key = "next-stop";
+            builder
+                .add_declaration(editing::RoadEditingDeclaration::StopLine(
+                    editing::StopLineInput::try_new(key, edge(internal)).unwrap(),
+                ))
+                .unwrap()
+                .add_declaration(editing::RoadEditingDeclaration::ManeuverGate(
+                    editing::ManeuverGateInput::try_new(
+                        "next",
+                        path.clone(),
+                        1,
+                        editing::StopLineReference::local(key).unwrap(),
+                        editing::RoadEditingSignalControl::None,
+                    )
+                    .unwrap(),
+                ))
+                .unwrap();
+        }
         let admission_gate = editing::ManeuverGateReference::owner_scoped(
             vec![JUNCTION.to_owned(), movement_key.clone(), "path".to_owned()],
             "admission",
@@ -555,16 +640,29 @@ pub(crate) fn policy_topology_phases<'a>(
         builder
             .add_declaration(editing::RoadEditingDeclaration::Movement(movement_input))
             .unwrap()
-            .add_declaration(editing::RoadEditingDeclaration::ManeuverPath(
-                editing::ManeuverPathInput::try_new(
+            .add_declaration(editing::RoadEditingDeclaration::ManeuverPath({
+                let path = editing::ManeuverPathInput::try_new(
                     "path",
                     movement,
                     edge(entry),
                     vec![edge(internal)],
                     edge(exit),
                 )
-                .unwrap(),
-            ))
+                .unwrap();
+                match suffix {
+                    "c" => match case.parallel_c {
+                        Some(design) => path.with_design_vehicle(design),
+                        None => path,
+                    },
+                    "a" if case.tool_path_width.is_some() => {
+                        path.with_design_vehicle(editing::DesignVehicle {
+                            width_mm: case.tool_path_width.unwrap(),
+                            ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
+                        })
+                    }
+                    _ => path,
+                }
+            }))
             .unwrap()
             .add_declaration(editing::RoadEditingDeclaration::StopLine(
                 editing::StopLineInput::try_new(&stop_key, edge(entry)).unwrap(),
@@ -587,16 +685,43 @@ pub(crate) fn policy_topology_phases<'a>(
                 )
                 .unwrap(),
             ))
-            .unwrap()
+            .unwrap();
+        if suffix == "c" {
+            // 初始时 C 距离已有冲突区很远，尚且没有须保护的接触。
+            continue;
+        }
+        builder
             .add_declaration(editing::RoadEditingDeclaration::ParticipantStream(
                 editing::ParticipantStreamInput::try_new(
                     stream_key,
                     junction.clone(),
                     path,
                     vec![editing::ConflictPassageInput::new(
+                        {
+                            let mut coverage =
+                                editing::NetworkVehicleDesign::PASSENGER.author_coverage();
+                            if case.tool {
+                                coverage.origin = editing::PassageOrigin::Tool;
+                            }
+                            if case.short_width && suffix == "b" {
+                                coverage.width_mm -= 1;
+                            }
+                            if case.wider && suffix == "b" {
+                                coverage.width_mm += 1;
+                            }
+                            coverage
+                        },
                         zone.clone(),
                         editing::PathAnchorInput::gate(admission_gate),
-                        editing::PathAnchorInput::edge_boundary(2),
+                        if let Some(mm) = case.gate_clearance
+                            && suffix == "a"
+                        {
+                            editing::PathAnchorInput::interior(1, f64::from(mm) / 1000.).unwrap()
+                        } else if case.earlier_clear && suffix == "b" {
+                            editing::PathAnchorInput::interior(1, 4.0).unwrap()
+                        } else {
+                            editing::PathAnchorInput::edge_boundary(2)
+                        },
                     )],
                 )
                 .unwrap(),
@@ -1360,3 +1485,263 @@ fn fixture_profile() -> CompileProfile {
 
 mod capacity_unit;
 pub(crate) use capacity_unit::all_capacity_dimensions_fixture_unit;
+
+fn compile_proof_case(
+    case: ProofCase,
+) -> Result<crate::CompilationOutput, crate::DiagnosticBundle> {
+    let limits = fixture_profile();
+    let source = editing::RoadEditingSourceWriter::new(&limits)
+        .write(proof_topology(&limits, None, None, None, case).finish()?)?;
+    let mut builder = CompilationUnitBuilder::new(limits);
+    builder.add_road_editing_module(
+        editing::RoadEditingModuleInput::try_new(
+            "portable-full-spatial-conflict.document",
+            source.as_bytes(),
+            None,
+        )
+        .unwrap(),
+    )?;
+    Compiler::new().compile(builder.build()?)
+}
+#[test]
+fn conflict_gate_clearance_accepts_equality_and_reports_a_one_millimetre_shortfall() {
+    let case = |mm| ProofCase {
+        gate_clearance: Some(mm),
+        ..Default::default()
+    };
+    compile_proof_case(case(3000)).unwrap();
+    let Err(error) = compile_proof_case(case(3001)) else {
+        panic!("insufficient clearance")
+    };
+    assert!(format!("{error:?}").contains("missing=1 mm"), "{error:?}");
+}
+
+#[test]
+fn omitted_pair_is_bound_to_the_rectangles_actually_proved() {
+    let limits = fixture_profile();
+    let c = editing::DesignVehicle {
+        width_mm: 1600,
+        ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
+    };
+    let case = |proof, design, a_width| ProofCase {
+        unprotected_x: Some(50.0),
+        parallel_c: Some(design),
+        tool_path_width: Some(a_width),
+        tool: true,
+        proof: Some(proof),
+        ..Default::default()
+    };
+    let pending = editing::PassageProof::pending("test-tool-v1", 1).unwrap();
+    let mut source = editing::RoadEditingSourceWriter::new(&limits)
+        .write(
+            proof_topology(&limits, None, None, None, case(pending, c, 1900))
+                .finish()
+                .unwrap(),
+        )
+        .unwrap();
+    let binding = source
+        .bind_verified_passages("portable-full-spatial-conflict.document", &limits)
+        .unwrap();
+    let proof = editing::PassageProof::try_new("test-tool-v1", 1, binding).unwrap();
+    // A 的工具记录已覆盖 2 m，仍在范围内的放宽、收紧和仅改总长均可复用。
+    for width in [1800, 1900, 2000] {
+        compile_proof_case(case(proof.clone(), c, width)).unwrap();
+    }
+    compile_proof_case(case(
+        proof.clone(),
+        editing::DesignVehicle {
+            length_mm: 4999,
+            ..c
+        },
+        1900,
+    ))
+    .unwrap();
+    // C 与 A 平行，相距 1.9 m。半宽之和由 1.8 增至 2 m 时，不能复用原分离结论。
+    for changed in [
+        editing::DesignVehicle {
+            width_mm: 2000,
+            ..c
+        },
+        editing::DesignVehicle {
+            front_mm: 3999,
+            ..c
+        },
+        editing::DesignVehicle { rear_mm: 1499, ..c },
+    ] {
+        let Err(error) = compile_proof_case(case(proof.clone(), changed, 2000)) else {
+            panic!("unprotected path changed but retained the old proof");
+        };
+        assert!(
+            format!("{error:?}").contains("moduleHeader.passageProof"),
+            "{error:?}"
+        );
+    }
+}
+
+#[test]
+fn short_passage_identifies_path_zone_and_bound() {
+    let Err(error) = compile_proof_case(ProofCase {
+        short_width: true,
+        ..Default::default()
+    }) else {
+        panic!("undersized passage accepted");
+    };
+    let diagnostic = &error.diagnostics()[0];
+    let crate::DiagnosticPayload::InvalidRoadEditingInput {
+        violation:
+            crate::RoadEditingInputViolation::InsufficientPassageCoverage {
+                path,
+                zone,
+                violation,
+            },
+        ..
+    } = diagnostic.payload()
+    else {
+        panic!("{diagnostic:?}")
+    };
+    assert_eq!(diagnostic.stable_key(), Some("conflict-stream-b"));
+    let expected = compile_proof_case(ProofCase {
+        tool_path_width: Some(1900),
+        ..Default::default()
+    })
+    .unwrap();
+    let lir = expected.lir().unit();
+    let b = lir
+        .maneuver_paths
+        .iter()
+        .find(|p| p.design_vehicle.width_mm == 2000)
+        .unwrap();
+    assert_eq!(*path, b.stable_id);
+    assert_eq!(*zone, lir.conflict_zones[0].stable_id);
+    assert_eq!(
+        violation.field,
+        laneflow_static_contract::DimensionField::Width
+    );
+    assert_eq!((violation.actual_mm, violation.bound_mm), (2000, 1999));
+}
+
+#[test]
+fn passage_proof_replays_from_lfre_and_rejects_stale_bindings() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+
+    const REPLAY: &str = "LANEFLOW_TEST_REPLAY_PASSAGES";
+    if std::env::var_os(REPLAY).is_some() {
+        // 子进程只接收 LFRE，用相同的编译参数重建所有表和证明。
+        let mut bytes = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut bytes).unwrap();
+        let mut builder = CompilationUnitBuilder::new(fixture_profile());
+        builder
+            .add_road_editing_module(
+                editing::RoadEditingModuleInput::try_new(
+                    "portable-full-spatial-conflict.document",
+                    &bytes,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let output = Compiler::new().compile(builder.build().unwrap()).unwrap();
+        let binding = output.lir().passage_proof_binding("test-tool-v1", 1);
+        println!("replayed binding {binding:?}");
+        return;
+    }
+    let compile = compile_proof_case;
+    let pending = || ProofCase {
+        unprotected_x: Some(50.0),
+        tool: true,
+        proof: Some(editing::PassageProof::pending("test-tool-v1", 1).unwrap()),
+        ..Default::default()
+    };
+    assert!(compile(pending()).is_err());
+    let limits = fixture_profile();
+    let mut buffer = editing::RoadEditingSourceWriter::new(&limits)
+        .write(
+            proof_topology(&limits, None, None, None, pending())
+                .finish()
+                .unwrap(),
+        )
+        .unwrap();
+    let binding = buffer
+        .bind_verified_passages("portable-full-spatial-conflict.document", &limits)
+        .unwrap();
+    assert!(
+        buffer
+            .bind_verified_passages("portable-full-spatial-conflict.document", &limits)
+            .is_err()
+    );
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "compiler::portable_fixture_tests::passage_proof_replays_from_lfre_and_rejects_stale_bindings", "--nocapture"])
+        .env(REPLAY, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(buffer.as_bytes())
+        .unwrap();
+    let replay = child.wait_with_output().unwrap();
+    let report = String::from_utf8_lossy(&replay.stdout);
+    assert!(
+        replay.status.success() && report.contains(&format!("replayed binding {binding:?}")),
+        "{report}"
+    );
+    let proof = editing::PassageProof::try_new("test-tool-v1", 1, binding).unwrap();
+    let valid = || ProofCase {
+        unprotected_x: Some(50.0),
+        tool: true,
+        proof: Some(proof.clone()),
+        ..Default::default()
+    };
+    assert!(
+        compile(ProofCase {
+            tool: true,
+            ..Default::default()
+        })
+        .is_err()
+    );
+    assert_eq!(
+        compile(valid())
+            .unwrap()
+            .lir()
+            .passage_proof_binding("test-tool-v1", 1),
+        binding
+    );
+    for changed in [
+        ProofCase {
+            proof: Some(editing::PassageProof::try_new("test-tool-v1", 2, binding).unwrap()),
+            ..valid()
+        },
+        // 仅平移未登记通行段的 C，使其垂直穿过 A 与 B，旧记录不能沿用。
+        ProofCase {
+            unprotected_x: Some(14.0),
+            ..valid()
+        },
+        ProofCase {
+            longer_exit: true,
+            ..valid()
+        },
+        ProofCase {
+            wider: true,
+            ..valid()
+        },
+        ProofCase {
+            move_gate: true,
+            ..valid()
+        },
+        ProofCase {
+            earlier_clear: true,
+            ..valid()
+        },
+    ] {
+        let Err(diagnostics) = compile(changed) else {
+            panic!("stale proof accepted")
+        };
+        assert!(
+            format!("{diagnostics:?}").contains("moduleHeader.passageProof"),
+            "{diagnostics:?}"
+        );
+    }
+}

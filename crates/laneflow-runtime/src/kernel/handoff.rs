@@ -342,6 +342,9 @@ pub enum RouteHandoffTrialError {
     /// 路线的普通边或完整机动拒绝该车型的通行类别。
     #[error("交接候选路线不允许该车型通行")]
     AccessDenied,
+    /// 编制车体不满足绑定路线的道路尺寸约束。
+    #[error(transparent)]
+    VehicleDesign(#[from] crate::VehicleDesignError),
     /// 该侧整车投影窗口的映射未能完整求出，或涉及不能证明允许该车型的边。
     #[error("交接侧 {route_edge:?} 无法证明整车均获准通行")]
     SideAccessUnproven {
@@ -415,15 +418,25 @@ impl TrafficWorld {
         if binding.revision.network_revision() != revision.network_revision() {
             return Err(RouteHandoffTrialError::RevisionMismatch);
         }
-        binding.as_route(revision).preview(source_index, trial)
+        binding
+            .as_route(revision)
+            .preview(source_index, trial, Admission::WholeRoute)
     }
 }
 
+// 独立试算没有车辆游标。在途车辆的路线、车身及未释放预约已经在放入、重绑、
+// 恢复或修订切换时逐次核对。重建轨迹不能把已清空的前缀重新加回准入范围。
+enum Admission {
+    WholeRoute,
+    BoundVehicle,
+}
+
 impl<'a> HandoffRouteRef<'a> {
-    pub(crate) fn preview(
+    fn preview(
         self,
         source_index: u32,
         trial: &RouteHandoffTrial,
+        admission: Admission,
     ) -> Result<RouteHandoffPreview<'a>, RouteHandoffTrialError> {
         let revision = self.revision;
         let boundary = self
@@ -438,18 +451,38 @@ impl<'a> HandoffRouteRef<'a> {
             .relations()
             .vehicle_profile(profile_ordinal)
             .ok_or(RouteHandoffTrialError::UnknownProfile)?;
-        if route_access_denied(
-            traffic,
-            profile.class(),
-            self.edges,
-            0,
-            self.maneuvers
-                .iter()
-                .map(|m| (m.path, m.exit_route_edge_index)),
-        ) {
-            return Err(RouteHandoffTrialError::AccessDenied);
-        }
         let window = boundary.window();
+        if matches!(admission, Admission::WholeRoute) {
+            if route_access_denied(
+                traffic,
+                profile.class(),
+                self.edges,
+                0,
+                self.maneuvers
+                    .iter()
+                    .map(|m| (m.path, m.exit_route_edge_index)),
+            ) {
+                return Err(RouteHandoffTrialError::AccessDenied);
+            }
+            let design = super::design_vehicle::BodyBinding::new(revision, profile)?;
+            design.check_route(
+                self.edges,
+                self.maneuvers,
+                super::design_vehicle::Scope::suffix(0),
+            )?;
+        } else {
+            // 车辆已经绑定。单独复核本次交接两侧，尤其是恢复时前杠可能已离开源侧。
+            // 使用登记的出现下标，不能在重复经过时按边身份反查第一次出现。
+            let design = super::design_vehicle::BodyBinding::new(revision, profile)?;
+            let [source, target] = window.edges;
+            design.edge(source_index, source)?;
+            design.edge(
+                source_index
+                    .checked_add(1)
+                    .ok_or(RouteHandoffTrialError::UnboundOccurrence)?,
+                target,
+            )?;
+        }
         let g = profile.geometry();
         let query = HandoffQuery {
             revision: boundary.revision(),
@@ -511,6 +544,8 @@ impl<'a> HandoffRouteRef<'a> {
                 ) else {
                     return Err(unproven(edge));
                 };
+                // 外部制品构建也已核实同一区段各边尺寸上限相等。窗口内的额外边
+                // 与对应侧登记边共用尺寸上限，但类别仍须逐边核对。
                 if hits.addresses().any(|address| {
                     access_cell_denied(
                         traffic

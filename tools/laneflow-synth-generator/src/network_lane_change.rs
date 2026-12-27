@@ -20,6 +20,7 @@ pub(crate) fn compile(identity: &Identity) -> Result<(Vec<u8>, Vec<String>, u32)
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: NAMESPACE,
             source_document_key: "lf-synth-lane-change.document",
             generator_build_id: BUILD_ID,
@@ -356,6 +357,7 @@ fn lane_change_editing(limits: &CompileProfile, clusters: u32) -> Result<Vec<u8>
     use laneflow_compiler::road_editing as editing;
 
     let header = editing::RoadEditingModuleHeader::try_new(
+        editing::NetworkVehicleDesign::PASSENGER,
         LC_EDIT_NAMESPACE,
         "lf-synth-road.document",
         vec![],
@@ -520,6 +522,7 @@ fn lane_change_editing(limits: &CompileProfile, clusters: u32) -> Result<Vec<u8>
                         junction.clone(),
                         path.clone(),
                         vec![editing::ConflictPassageInput::new(
+                            editing::NetworkVehicleDesign::PASSENGER.author_coverage(),
                             zone.clone(),
                             editing::PathAnchorInput::gate(admission_gate.clone()),
                             editing::PathAnchorInput::edge_boundary(2),

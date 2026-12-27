@@ -19,11 +19,40 @@ fn network(
     spaces: &[(&str, usize, f64)],
     cache: &OnceLock<Arc<SharedNetworkRevision>>,
 ) -> Arc<SharedNetworkRevision> {
+    network_with_prefix(
+        cuts_m,
+        length_m,
+        car_length_m,
+        speed_limits,
+        spaces,
+        cache,
+        None,
+    )
+}
+
+fn network_with_prefix(
+    cuts_m: [&[f64]; 3],
+    length_m: u32,
+    car_length_m: f64,
+    speed_limits: [f64; 3],
+    spaces: &[(&str, usize, f64)],
+    cache: &OnceLock<Arc<SharedNetworkRevision>>,
+    prefix_width: Option<u32>,
+) -> Arc<SharedNetworkRevision> {
     Arc::clone(cache.get_or_init(|| {
         use RoadEditingDeclaration as D;
         let limits = CompileProfile::single_network_10k_stable_entities();
         let mut builder = RoadEditingSourceModuleBuilder::new(
             RoadEditingModuleHeader::try_new(
+                laneflow_compiler::road_editing::NetworkVehicleDesign {
+                    default_vehicle: laneflow_compiler::road_editing::DesignVehicle {
+                        width_mm: 2000,
+                        front_mm: 10000,
+                        rear_mm: 2000,
+                        length_mm: 12000,
+                    },
+                    ..laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER
+                },
                 "city/runtime-conflict",
                 "runtime-conflict.lfre",
                 vec![],
@@ -146,6 +175,35 @@ fn network(
                 )
                 .unwrap()
                 .with_parking_facility(ParkingFacilityReference::local("parking").unwrap()),
+            ));
+        }
+        if let Some(width_mm) = prefix_width {
+            use laneflow_compiler::road_editing as edit;
+            let edge = |s: &str| edit::LaneEdgeReference::local(s).unwrap();
+            let jid = "prefix";
+            let junction = edit::JunctionReference::local(jid).unwrap();
+            let movement =
+                edit::MovementReference::owner_scoped(vec![jid.into()], "direct").unwrap();
+            add(D::Junction(
+                edit::JunctionInput::try_new(jid, vec![edge("left-up"), edge("left")], vec![])
+                    .unwrap(),
+            ));
+            add(D::Movement(
+                edit::MovementInput::try_new("direct", junction, "left-up", "left").unwrap(),
+            ));
+            add(D::ManeuverPath(
+                edit::ManeuverPathInput::try_new(
+                    "prefix-turn",
+                    movement,
+                    edge("left-up"),
+                    vec![],
+                    edge("left"),
+                )
+                .unwrap()
+                .with_design_vehicle(edit::DesignVehicle {
+                    width_mm,
+                    ..edit::NetworkVehicleDesign::PASSENGER.default_vehicle
+                }),
             ));
         }
         add(D::ParticipantClass(
@@ -579,4 +637,49 @@ pub(super) fn restore(scene: &Scene, workers: NonZeroU32) -> TrafficWorld {
     )
     .unwrap()
     .into_world()
+}
+
+#[test]
+fn cleared_prefix_does_not_prevent_handoff_or_cold_restore() {
+    for width in [1800, 1900] {
+        let revision = network_with_prefix(
+            [&[40.]; 3],
+            350,
+            4.5,
+            [10., 13.9, 10.],
+            &[],
+            &OnceLock::new(),
+            Some(width),
+        );
+        let mut scene = Scene::install(1, 100, revision);
+        let change = scene.changer(0, "car", 83_750, 10_000);
+        let request = scene.request(&change);
+        // 独立预览没有车辆游标，仍从头检查。实际车辆已完全驶离该路径。
+        let trial = scene.trial(&change, &request);
+        assert_eq!(
+            scene
+                .world
+                .preview_route_handoff(&change.binding, &trial)
+                .is_ok(),
+            width == 1900
+        );
+        scene
+            .world
+            .step_with_route_handoffs(TICK, &[request])
+            .unwrap();
+        assert!(scene.held(change.vehicle));
+        let mut cold = restore(&scene, NonZeroU32::new(2).unwrap());
+        for _ in 0..100 {
+            scene.world.step(TICK).unwrap();
+            cold.step(TICK).unwrap();
+            assert_eq!(
+                scene.world.capture_snapshot().unwrap(),
+                cold.capture_snapshot().unwrap()
+            );
+            if !scene.held(change.vehicle) {
+                break;
+            }
+        }
+        assert!(!scene.held(change.vehicle));
+    }
 }

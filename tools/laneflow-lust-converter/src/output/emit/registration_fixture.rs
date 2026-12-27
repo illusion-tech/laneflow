@@ -137,6 +137,7 @@ fn with_gate_rules(
     let paths = path_keys(traffic)?;
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = re::RoadEditingModuleHeader::try_new(
+        network_vehicle_design(traffic)?,
         NAMESPACE,
         DOCUMENT,
         vec![LUST_NAMESPACE.into()],

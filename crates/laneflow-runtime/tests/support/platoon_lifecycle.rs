@@ -235,10 +235,18 @@ fn rear_authority_after_leader_clearance_or_removal_survives_trim_and_cold_comma
             assert_eq!(live.conflict_reservation(rear), Some(mapped));
             let before = published_state(live);
             let change = rebound(live, missing_gate, 0, 1, "continue");
-            assert_eq!(
+            assert!(matches!(
                 live.rebind_parking_route(rear, change),
-                Err(ParkingError::ConflictTraversalActive)
-            );
+                Err(ParkingError::VehicleDesign(
+                    laneflow_runtime::VehicleDesignError::ChangedOccurrence(
+                        laneflow_runtime::VehicleDesignTarget::Path {
+                            entry: 0,
+                            exit: 2,
+                            ..
+                        }
+                    )
+                ))
+            ));
             assert_eq!(published_state(live), before);
         }
         assert_eq!(bytes(&world), bytes(&restored));

@@ -326,6 +326,7 @@ fn build_conflict_module(
         return None;
     }
     let header = editing::RoadEditingModuleHeader::try_new(
+        editing::NetworkVehicleDesign::PASSENGER,
         "city/portable-resource-conflicts",
         "portable-resource-conflicts.document",
         Vec::new(),
@@ -558,6 +559,7 @@ fn build_conflict_module(
                         junction.clone(),
                         path,
                         vec![editing::ConflictPassageInput::new(
+                            editing::NetworkVehicleDesign::PASSENGER.author_coverage(),
                             zone.clone(),
                             editing::PathAnchorInput::gate(admission_gate),
                             editing::PathAnchorInput::edge_boundary(2),
@@ -596,6 +598,7 @@ fn build_mixed_network(shape: WorkloadShape, permuted: bool) -> CompilationUnit 
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/portable-resource-probe",
             source_document_key: "portable-resource-probe.document",
             generator_build_id: "git:0123456789abcdef",

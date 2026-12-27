@@ -1,6 +1,8 @@
 //! 分支沿合法连接的延伸，以及分支上的中心线线段。
 
+mod width;
 use laneflow_static_contract::LaneEdgeOrdinal;
+pub(super) use width::Widths;
 
 use crate::ledger::{BoundedVec, LedgerError, PassBudget, Plan};
 use crate::lir::{LirAuthoringLane, LirUnitStorage};

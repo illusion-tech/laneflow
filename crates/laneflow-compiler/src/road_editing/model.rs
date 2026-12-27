@@ -1,3 +1,7 @@
+pub use laneflow_static_contract::{
+    DesignVehicle, NetworkVehicleDesign, PassageCoverage, PassageOrigin, VehicleDimensions,
+    VehicleMinimums,
+};
 use std::cmp::Ordering;
 use std::marker::PhantomData;
 
@@ -382,9 +386,83 @@ impl RoadEditingProvenance {
     }
 }
 
+/// 受信工具对本次编制的工具通行段及省略保护的路径对的担保。宿主负责核验来源身份。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PassageProof {
+    tool_version: Box<str>,
+    rule_version: u32,
+    binding: [u8; 32],
+}
+
+impl PassageProof {
+    /// 为已完成扫掠的工具预留绑定位置。未写入绑定值的模块不能通过正式编译。
+    ///
+    /// # Errors
+    /// 工具版本为空或规则版本为零时拒绝。
+    pub fn pending(
+        tool_version: impl Into<String>,
+        rule_version: u32,
+    ) -> Result<Self, DiagnosticBundle> {
+        let tool_version = tool_version.into();
+        validate_token(&tool_version, "passageProof.toolVersion")?;
+        if rule_version == 0 {
+            return Err(input_error(
+                "passageProof.ruleVersion",
+                RoadEditingInputViolation::InvalidCombination,
+            ));
+        }
+        Ok(Self {
+            tool_version: tool_version.into_boxed_str(),
+            rule_version,
+            binding: [0; 32],
+        })
+    }
+
+    /// 从工具返回的版本与规范输入、输出绑定值构造记录。
+    ///
+    /// # Errors
+    /// 版本必须完整，且不能使用空的绑定值。
+    pub fn try_new(
+        tool_version: impl Into<String>,
+        rule_version: u32,
+        binding: [u8; 32],
+    ) -> Result<Self, DiagnosticBundle> {
+        if binding == [0; 32] {
+            return Err(input_error(
+                "passageProof.binding",
+                RoadEditingInputViolation::InvalidCombination,
+            ));
+        }
+        Ok(Self {
+            binding,
+            ..Self::pending(tool_version, rule_version)?
+        })
+    }
+
+    /// 扫掠工具版本。
+    #[must_use]
+    pub fn tool_version(&self) -> &str {
+        &self.tool_version
+    }
+
+    /// 工具采用的冲突保护规则版本。
+    #[must_use]
+    pub const fn rule_version(&self) -> u32 {
+        self.rule_version
+    }
+
+    /// 规范输入与实际发射区间的绑定值。
+    #[must_use]
+    pub const fn binding(&self) -> &[u8; 32] {
+        &self.binding
+    }
+}
+
 /// 道路编辑模块头。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoadEditingModuleHeader {
+    passage_proof: Option<PassageProof>,
+    vehicle_design: NetworkVehicleDesign,
     authoring_namespace_id: Box<str>,
     source_document_key: Box<str>,
     imports: Box<[Box<str>]>,
@@ -398,11 +476,18 @@ impl RoadEditingModuleHeader {
     ///
     /// 任一构造校验失败时返回携带相应输入诊断的 [`DiagnosticBundle`]；不产生部分构造。
     pub fn try_new(
+        vehicle_design: NetworkVehicleDesign,
         authoring_namespace_id: impl Into<String>,
         source_document_key: impl Into<String>,
         imports: Vec<String>,
         provenance: RoadEditingProvenance,
     ) -> Result<Self, DiagnosticBundle> {
+        vehicle_design.validate().map_err(|_| {
+            input_error(
+                "moduleHeader.vehicleDesign",
+                RoadEditingInputViolation::InvalidCombination,
+            )
+        })?;
         let authoring_namespace_id = authoring_namespace_id.into();
         let source_document_key = source_document_key.into();
         validate_token(&authoring_namespace_id, "moduleHeader.authoringNamespaceId")?;
@@ -418,11 +503,32 @@ impl RoadEditingModuleHeader {
         }
         require_unique(&imports, "moduleHeader.imports")?;
         Ok(Self {
+            passage_proof: None,
+            vehicle_design,
             authoring_namespace_id: authoring_namespace_id.into_boxed_str(),
             source_document_key: source_document_key.into_boxed_str(),
             imports: imports.into_iter().map(String::into_boxed_str).collect(),
             provenance,
         })
+    }
+
+    /// 附带工具证明。声明为工具证明的通行段必须持有它。
+    #[must_use]
+    pub fn with_passage_proof(mut self, proof: PassageProof) -> Self {
+        self.passage_proof = Some(proof);
+        self
+    }
+
+    /// 读取本模块携带的证明。
+    #[must_use]
+    pub fn passage_proof(&self) -> Option<&PassageProof> {
+        self.passage_proof.as_ref()
+    }
+
+    /// 返回本来源显式声明的全网共同参数。
+    #[must_use]
+    pub const fn vehicle_design(&self) -> NetworkVehicleDesign {
+        self.vehicle_design
     }
 
     /// 返回编制命名空间标识。
@@ -961,6 +1067,7 @@ pub use boundary::*;
 /// 道路走廊声明。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoadCorridorInput {
+    design_vehicle: Option<DesignVehicle>,
     coverage: CrossSectionCoverage,
     boundary_extents: Box<[BoundaryExtentInput]>,
     lane_gaps: Box<[LaneGapInput]>,
@@ -975,6 +1082,19 @@ pub struct RoadCorridorInput {
 }
 
 impl RoadCorridorInput {
+    /// 整组给出设计车辆。编译时结合全网下限和所属关系校验。
+    #[must_use]
+    pub fn with_design_vehicle(mut self, design: DesignVehicle) -> Self {
+        self.design_vehicle = Some(design);
+        self
+    }
+
+    /// 返回显式声明，未声明时由编译器解析。
+    #[must_use]
+    pub const fn design_vehicle(&self) -> Option<DesignVehicle> {
+        self.design_vehicle
+    }
+
     /// 构造道路走廊声明并校验 station 区间、参考成员与元素序列。
     ///
     /// # Errors
@@ -1020,6 +1140,7 @@ impl RoadCorridorInput {
         require_non_empty(&elements, "roadCorridor.elements")?;
         require_unique(&elements, "roadCorridor.elements")?;
         Ok(Self {
+            design_vehicle: None,
             road_corridor_key: road_corridor_key.into_boxed_str(),
             coverage: CrossSectionCoverage::None,
             boundary_extents: Box::new([]),
@@ -1147,6 +1268,7 @@ fn require_corridor_owned_reference<K: EntityKindMarker>(
 /// 道路区段声明。
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoadSectionInput {
+    design_vehicle: Option<DesignVehicle>,
     boundary_extents: Box<[BoundaryExtentInput]>,
     lane_gaps: Box<[LaneGapInput]>,
     road_section_key: Box<str>,
@@ -1157,6 +1279,19 @@ pub struct RoadSectionInput {
 }
 
 impl RoadSectionInput {
+    /// 整组给出设计车辆。编译时结合全网下限和所属关系校验。
+    #[must_use]
+    pub fn with_design_vehicle(mut self, design: DesignVehicle) -> Self {
+        self.design_vehicle = Some(design);
+        self
+    }
+
+    /// 返回显式声明，未声明时由编译器解析。
+    #[must_use]
+    pub const fn design_vehicle(&self) -> Option<DesignVehicle> {
+        self.design_vehicle
+    }
+
     /// 构造道路区段声明并校验键、设施类别与编制车道成员。
     ///
     /// # Errors
@@ -1180,6 +1315,7 @@ impl RoadSectionInput {
         require_non_empty(&authoring_lanes, "roadSection.authoringLanes")?;
         require_unique(&authoring_lanes, "roadSection.authoringLanes")?;
         Ok(Self {
+            design_vehicle: None,
             road_section_key: road_section_key.into_boxed_str(),
             boundary_extents: Box::new([]),
             lane_gaps: Box::new([]),
@@ -1556,6 +1692,7 @@ impl_canvas!(AuthoringLaneInput);
 /// 车道图边声明。
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaneEdgeInput {
+    design_vehicle: Option<DesignVehicle>,
     lane_edge_key: Box<str>,
     speed_limit_meters_per_second: f64,
     successors: Box<[LaneEdgeReference]>,
@@ -1564,6 +1701,19 @@ pub struct LaneEdgeInput {
 }
 
 impl LaneEdgeInput {
+    /// 整组给出设计车辆。编译时结合全网下限和所属关系校验。
+    #[must_use]
+    pub fn with_design_vehicle(mut self, design: DesignVehicle) -> Self {
+        self.design_vehicle = Some(design);
+        self
+    }
+
+    /// 返回显式声明，未声明时由编译器解析。
+    #[must_use]
+    pub const fn design_vehicle(&self) -> Option<DesignVehicle> {
+        self.design_vehicle
+    }
+
     /// 构造车道图边声明并校验限速与后继序列。
     ///
     /// # Errors
@@ -1585,6 +1735,7 @@ impl LaneEdgeInput {
         )?;
         require_unique(&successors, "laneEdge.successors")?;
         Ok(Self {
+            design_vehicle: None,
             lane_edge_key: lane_edge_key.into_boxed_str(),
             speed_limit_meters_per_second,
             successors: successors.into_boxed_slice(),
@@ -1770,6 +1921,7 @@ impl MovementInput {
 /// 路口内一条机动路径声明。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManeuverPathInput {
+    design_vehicle: Option<DesignVehicle>,
     maneuver_path_key: Box<str>,
     movement: MovementReference,
     entry_edge: LaneEdgeReference,
@@ -1779,6 +1931,19 @@ pub struct ManeuverPathInput {
 }
 
 impl ManeuverPathInput {
+    /// 整组给出设计车辆。编译时结合全网下限和所属关系校验。
+    #[must_use]
+    pub fn with_design_vehicle(mut self, design: DesignVehicle) -> Self {
+        self.design_vehicle = Some(design);
+        self
+    }
+
+    /// 返回显式声明，未声明时由编译器解析。
+    #[must_use]
+    pub const fn design_vehicle(&self) -> Option<DesignVehicle> {
+        self.design_vehicle
+    }
+
     /// 构造机动路径声明并校验键与内部边序列。
     ///
     /// # Errors
@@ -1795,6 +1960,7 @@ impl ManeuverPathInput {
         validate_token(&maneuver_path_key, "maneuverPath.maneuverPathKey")?;
         require_unique(&internal_edges, "maneuverPath.internalEdges")?;
         Ok(Self {
+            design_vehicle: None,
             maneuver_path_key: maneuver_path_key.into_boxed_str(),
             movement,
             entry_edge,
@@ -2950,6 +3116,31 @@ pub struct VehicleProfileInput {
 }
 
 impl VehicleProfileInput {
+    /// 生成器按已规范化的实际车型构造最小道路包络。多个车型逐项合并。
+    ///
+    /// # Errors
+    /// 非法的长度、几何或轴距关系返回来源诊断。
+    pub fn road_design(
+        length_meters: f64,
+        geometry: crate::RoadVehicleGeometryInput,
+    ) -> Result<NetworkVehicleDesign, DiagnosticBundle> {
+        let invalid = || {
+            input_error(
+                "vehicleProfile.designVehicle",
+                RoadEditingInputViolation::InvalidCombination,
+            )
+        };
+        let length = laneflow_static_contract::millimetres_from_si(length_meters)
+            .filter(|length| (MIN_VEHICLE_LENGTH_MM..=MAX_VEHICLE_LENGTH_MM).contains(length))
+            .ok_or_else(invalid)?;
+        let g = geometry.canonical(length).map_err(|_| invalid())?;
+        Ok(
+            VehicleDimensions::new(g.width_mm, length, g.rear_overhang_mm)
+                .map_err(|_| invalid())?
+                .design(),
+        )
+    }
+
     /// 构造车辆配置声明并校验配置键。
     ///
     /// # Errors
@@ -3106,20 +3297,29 @@ impl PathAnchorInput {
 /// 一个参与者流穿越一个冲突区的 owner-local 行。
 #[derive(Clone, Debug, PartialEq)]
 pub struct ConflictPassageInput {
+    coverage: PassageCoverage,
     conflict_zone: ConflictZoneReference,
     entry: PathAnchorInput,
     exit: PathAnchorInput,
 }
 
 impl ConflictPassageInput {
+    /// 返回通行段所保范围及其来源。
+    #[must_use]
+    pub const fn coverage(&self) -> PassageCoverage {
+        self.coverage
+    }
+
     /// 构造一条冲突区通行记录。
     #[must_use]
     pub const fn new(
+        coverage: PassageCoverage,
         conflict_zone: ConflictZoneReference,
         entry: PathAnchorInput,
         exit: PathAnchorInput,
     ) -> Self {
         Self {
+            coverage,
             conflict_zone,
             entry,
             exit,

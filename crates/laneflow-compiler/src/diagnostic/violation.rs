@@ -7,6 +7,15 @@ use super::payload::DiagnosticPayload;
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[non_exhaustive]
 pub enum RoadEditingInputViolation {
+    /// 冲突通行段的保护范围未包含所属机动允许的车体。
+    InsufficientPassageCoverage {
+        /// 所属机动路径的稳定标识。
+        path: laneflow_static_contract::ManeuverPathId,
+        /// 未得到完整保护的冲突区。
+        zone: laneflow_static_contract::ConflictZoneId,
+        /// 首个失败的尺寸项目、实值与限值。
+        violation: laneflow_static_contract::DimensionError,
+    },
     /// token、显示键或来源文本违反统一文本规则。
     InvalidText(SourceTextViolation),
     /// owner-qualified 引用的 key component 数量与目标种类不一致。

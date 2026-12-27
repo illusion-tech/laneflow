@@ -42,6 +42,7 @@ pub(crate) enum HirCorridorElement {
 /// 已证明参考区段成员性与成员唯一所有权的道路走廊。
 #[derive(Debug, PartialEq)]
 pub(crate) struct HirRoadCorridor {
+    pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     pub(crate) cross_section:
         Option<std::sync::Arc<crate::road_editing::boundary::PublishedCrossSection>>,
     pub(crate) module: HirModuleKey,
@@ -55,6 +56,7 @@ pub(crate) struct HirRoadCorridor {
 /// 已闭合到唯一道路走廊父项的道路区段。
 #[derive(Debug, PartialEq)]
 pub(crate) struct HirRoadSection {
+    pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     pub(crate) module: HirModuleKey,
     pub(crate) stable_key: Arc<str>,
     pub(crate) source_address: TypedAstEntityAddress,
@@ -276,6 +278,7 @@ pub(crate) fn build_cross_section_hir(
                     )?);
                     let key = corridors
                         .push(HirRoadCorridor {
+                            design_vehicle: source.design_vehicle,
                             cross_section: source.cross_section.clone(),
                             module: module_key,
                             stable_key: Arc::clone(&source.header.stable_key),
@@ -297,6 +300,7 @@ pub(crate) fn build_cross_section_hir(
                     let lane_start = lanes.len();
                     let section_key = sections
                         .push(HirRoadSection {
+                            design_vehicle: source.design_vehicle,
                             module: module_key,
                             stable_key: Arc::clone(&source.header.stable_key),
                             source_address: source.header.source_address.clone(),

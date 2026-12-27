@@ -260,7 +260,8 @@ pub(super) fn singleton_row(
 
 /// 核对基线与目标制品之间可以生成语义差异。
 ///
-/// 两侧的静态契约版本与执行契约行必须逐字节相同；同一稳定标识跨修订不得改变
+/// 两侧的六项静态契约版本与执行契约行必须逐字节相同。两项下限随修订单独记录。
+/// 同一稳定标识跨修订不得改变
 /// 实体种类或规范身份字段。
 pub(super) fn verify_artifact_diff_compatibility(
     base: RegistryCheckedObjectView<'_>,
@@ -276,8 +277,14 @@ pub(super) fn verify_artifact_diff_compatibility(
         singleton_row(base, 5, PortableEmissionError::DiffBaseSemanticMismatch)?;
     let target_execution_contract =
         singleton_row(target, 5, PortableEmissionError::InternalBindingMismatch)?;
-    if base_contract_versions.bytes() != target_contract_versions.bytes()
-        || base_execution_contract.bytes() != target_execution_contract.bytes()
+    if (1..=6).any(|tag| {
+        base_contract_versions
+            .field_by_tag(tag)
+            .map(|v| v.value_bytes())
+            != target_contract_versions
+                .field_by_tag(tag)
+                .map(|v| v.value_bytes())
+    }) || base_execution_contract.bytes() != target_execution_contract.bytes()
     {
         return Err(PortableEmissionError::UnsupportedSemanticContractTransition);
     }

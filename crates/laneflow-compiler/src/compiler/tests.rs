@@ -30,6 +30,7 @@ fn module(
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key: document,
             generator_build_id: "git:0123456789abcdef",
@@ -71,6 +72,7 @@ fn cross_section_module(permuted: bool) -> SyntheticModule {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/cross-section",
             source_document_key: "cross-section.document",
             generator_build_id: "git:0123456789abcdef",
@@ -182,6 +184,7 @@ fn spatial_cross_section_unit_with_frame(
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/spatial-cross-section",
             source_document_key: "spatial-cross-section.document",
             generator_build_id: "git:0123456789abcdef",
@@ -292,6 +295,7 @@ fn spatial_cross_section_unit_with_frame(
     let mut unit = if imported_facility_frame {
         let base_header = SourceModuleHeader::new(
             SourceModuleHeaderInput {
+                vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: "city/base",
                 source_document_key: "base.document",
                 generator_build_id: "git:0123456789abcdef",
@@ -363,6 +367,7 @@ fn junction_builder(document: &str) -> SyntheticModuleBuilder {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/junction",
             source_document_key: document,
             generator_build_id: "git:0123456789abcdef",
@@ -843,6 +848,7 @@ fn parking_builder(document: &str) -> SyntheticModuleBuilder {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/parking",
             source_document_key: document,
             generator_build_id: "git:0123456789abcdef",
@@ -861,6 +867,7 @@ fn access_builder(document: &str) -> SyntheticModuleBuilder {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/access",
             source_document_key: document,
             generator_build_id: "git:0123456789abcdef",
@@ -2426,6 +2433,7 @@ fn compiler_rejects_cross_section_semantic_failures_before_lir() {
     let make_builder = || {
         let header = SourceModuleHeader::new(
             SourceModuleHeaderInput {
+                vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: "city/failure",
                 source_document_key: "failure.document",
                 generator_build_id: "git:0123456789abcdef",
@@ -4185,6 +4193,7 @@ fn spatial_geometry_set_order_does_not_change_lir_semantics() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = SourceModuleHeader::new(
             SourceModuleHeaderInput {
+                vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: "city/spatial-order",
                 source_document_key: if reverse {
                     "spatial-order-reverse.document"
@@ -4268,6 +4277,7 @@ fn spatial_geometry_requires_complete_coverage_once_enabled() {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/spatial-coverage",
             source_document_key: "spatial-coverage.document",
             generator_build_id: "git:0123456789abcdef",

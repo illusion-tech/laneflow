@@ -36,6 +36,16 @@ use super::relations::{
 use super::tree::{ObjectTree, build_tree};
 use super::*;
 
+fn minimums(
+    view: RegistryCheckedObjectView<'_>,
+) -> Result<laneflow_static_contract::VehicleMinimums, PortableEmissionError> {
+    let row = base::singleton_row(view, 0, PortableEmissionError::InternalBindingMismatch)?;
+    Ok(laneflow_static_contract::VehicleMinimums {
+        front_mm: entity::checked_u32(row, 7)?,
+        rear_mm: entity::checked_u32(row, 8)?,
+    })
+}
+
 fn build_genesis_lfsd(
     output: &CompilationOutput,
     network_revision: NetworkRevisionId,
@@ -90,6 +100,7 @@ fn build_genesis_lfsd(
     pass.finish(changes.granted_bytes())?;
 
     let header = DiffHeader::Genesis {
+        minimums: minimums(target)?,
         network_revision,
         artifact_digest: artifact.digest(),
         artifact_length: artifact.byte_length().get(),
@@ -311,6 +322,8 @@ fn build_artifact_lfsd(
         byte_length: base_length,
     };
     let header = DiffHeader::Artifact {
+        base_minimums: minimums(base_view)?,
+        minimums: minimums(target_view)?,
         base_network_revision,
         base_digest,
         base_length: base_length.get(),

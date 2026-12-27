@@ -1091,6 +1091,7 @@ mod capacity_tests {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = SourceModuleHeader::new(
             SourceModuleHeaderInput {
+                vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: NAMESPACE,
                 source_document_key: "session-capacity.document",
                 generator_build_id: "git:0123456789abcdef",

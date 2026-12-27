@@ -10,6 +10,7 @@ const SELF_QUALIFIED_FRAME: &str = "city::fra";
 /// 写出只含一个坐标框架和若干冲突区域的来源；区域引用路口 `j` 的各冲突区，由构建器按引用排序。
 fn regions_source(limits: &CompileProfile, zone_keys: &[String]) -> Vec<u8> {
     let header = RoadEditingModuleHeader::try_new(
+        crate::road_editing::NetworkVehicleDesign::PASSENGER,
         "city",
         DOCUMENT,
         vec!["base".into()],

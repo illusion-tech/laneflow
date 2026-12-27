@@ -62,6 +62,7 @@ pub(crate) fn candidate(
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key: "placement.document",
             generator_build_id: "git:0123456789abcdef",
@@ -1085,8 +1086,26 @@ fn follower_behind_a_spanning_rear_is_not_hidden_by_the_front_edge() {
                 },
             })
             .expect("long profile");
-        add_edge(module, "entry", 100.0, 10.0, Some("exit"));
-        add_edge(module, "exit", 50.0, 10.0, None);
+        let long = laneflow_compiler::road_editing::VehicleProfileInput::road_design(
+            30.0,
+            laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+        )
+        .unwrap()
+        .default_vehicle;
+        let next = [LaneEdgeReference::local("exit")];
+        for (key, length, successors) in [("entry", 100.0, &next[..]), ("exit", 50.0, &[][..])] {
+            module
+                .add_lane_edge_with_design(
+                    LaneEdgeInput {
+                        lane_edge_key: key,
+                        length_meters: length,
+                        speed_limit_meters_per_second: 10.0,
+                        successors,
+                    },
+                    Some(long),
+                )
+                .unwrap();
+        }
     });
     let mut world = install(revision);
     let route = register_named(&mut world, "runtime/placement-plain", &["entry", "exit"]);
@@ -1342,4 +1361,142 @@ fn unrelated_roads_do_not_rebuild_or_scan_every_vehicle() {
         world.state.derived.occupancy.record_keys(),
         "增量索引必须和全量重建一致"
     );
+}
+
+fn design_road(width: u32) -> laneflow_static_contract::DesignVehicle {
+    laneflow_static_contract::DesignVehicle {
+        width_mm: width,
+        ..laneflow_static_contract::NetworkVehicleDesign::PASSENGER.default_vehicle
+    }
+}
+
+#[test]
+fn binding_reports_the_first_narrow_occurrence_and_allows_exact_equality() {
+    for width in [1900, 1899] {
+        let ns = "city/vehicle-design";
+        let revision = revision(ns, |module| {
+            add_edge(module, "wide", 20., 10., Some("road"));
+            module
+                .add_lane_edge_with_design(
+                    LaneEdgeInput {
+                        lane_edge_key: "road",
+                        length_meters: 20.,
+                        speed_limit_meters_per_second: 10.,
+                        successors: &[],
+                    },
+                    Some(design_road(width)),
+                )
+                .unwrap();
+        });
+        let mut world = install(revision);
+        let route = register_named(&mut world, ns, &["wide", "road"]);
+        let result = spawn(&mut world, route, 0, 5000, 0);
+        if width == 1900 {
+            result.expect("equality is permitted");
+            continue;
+        }
+        let Err(SpawnError::VehicleDesign(crate::VehicleDesignError::Outside {
+            target: crate::VehicleDesignTarget::Edge { index: 1, edge },
+            violation,
+        })) = result
+        else {
+            panic!("unexpected admission {result:?}")
+        };
+        assert_eq!(
+            *edge.as_untyped(),
+            derive_canonical_stable_id_v1(EntityKind::LaneEdge, ns, "road").unwrap()
+        );
+        assert_eq!(
+            violation,
+            crate::DimensionError {
+                field: crate::DimensionField::Width,
+                limit: crate::DimensionLimit::Maximum,
+                actual_mm: 1900,
+                bound_mm: 1899
+            }
+        );
+        assert_eq!(spawn(&mut world, route, 0, 5000, 0), result);
+    }
+}
+
+#[test]
+fn rear_on_previous_edge_is_checked_until_the_exact_clearance_point() {
+    let ns = "city/vehicle-tail";
+    let revision = revision(ns, |module| {
+        module
+            .add_lane_edge_with_design(
+                LaneEdgeInput {
+                    lane_edge_key: "narrow",
+                    length_meters: 20.,
+                    speed_limit_meters_per_second: 10.,
+                    successors: &[LaneEdgeReference::local("road")],
+                },
+                Some(design_road(1899)),
+            )
+            .unwrap();
+        add_edge(module, "road", 20., 10., None);
+    });
+    let mut world = install(revision);
+    let route = register_named(&mut world, ns, &["narrow", "road"]);
+    assert!(matches!(
+        spawn(&mut world, route, 1, 4499, 0),
+        Err(SpawnError::VehicleDesign(
+            crate::VehicleDesignError::Outside {
+                target: crate::VehicleDesignTarget::Edge { index: 0, .. },
+                ..
+            }
+        ))
+    ));
+    spawn(&mut world, route, 1, 4500, 0).expect("tail is exactly at the next edge");
+}
+
+#[test]
+fn direct_turn_is_checked_until_its_rear_exits_even_without_an_internal_edge() {
+    let ns = "city/vehicle-turn";
+    let revision = revision(ns, |module| {
+        add_edge(module, "entry", 20., 10., Some("exit"));
+        add_edge(module, "exit", 20., 10., None);
+        module
+            .add_junction(JunctionInput {
+                junction_key: "junction",
+            })
+            .unwrap()
+            .add_movement(MovementInput {
+                turn_direction: None,
+                movement_key: "cross",
+                junction: JunctionReference::local("junction"),
+                directed_entry_approach_key: "west",
+                directed_exit_approach_key: "east",
+            })
+            .unwrap()
+            .add_maneuver_path_with_design(
+                ManeuverPathInput {
+                    maneuver_path_key: "turn",
+                    movement: MovementReference::local("cross"),
+                    entry_edge: LaneEdgeReference::local("entry"),
+                    internal_edges: &[],
+                    exit_edge: LaneEdgeReference::local("exit"),
+                },
+                Some(design_road(1899)),
+            )
+            .unwrap();
+    });
+    let mut world = install(revision);
+    let route = register_named(&mut world, ns, &["entry", "exit"]);
+    for (index, progress) in [(0, 5000), (0, 20000), (1, 0), (1, 4499)] {
+        assert!(matches!(
+            spawn(&mut world, route, index, progress, 0),
+            Err(SpawnError::VehicleDesign(
+                crate::VehicleDesignError::Outside {
+                    target: crate::VehicleDesignTarget::Path {
+                        entry: 0,
+                        exit: 1,
+                        ..
+                    },
+                    ..
+                }
+            ))
+        ));
+    }
+    spawn(&mut world, route, 1, 4500, 0).expect("no outstanding conflict");
 }

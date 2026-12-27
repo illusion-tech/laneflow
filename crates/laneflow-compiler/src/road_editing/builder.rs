@@ -443,6 +443,12 @@ pub struct RoadEditingSourceModuleBuilder<'limits> {
 }
 
 impl<'limits> RoadEditingSourceModuleBuilder<'limits> {
+    /// 返回已声明的全网参数，供编制冲突通行段时引用。
+    #[must_use]
+    pub const fn vehicle_design(&self) -> laneflow_static_contract::NetworkVehicleDesign {
+        self.header.vehicle_design()
+    }
+
     /// 以模块头部、几何档位与编译限额创建构建器，并对头部预先计费校验。
     ///
     /// # Errors
@@ -465,7 +471,11 @@ impl<'limits> RoadEditingSourceModuleBuilder<'limits> {
             usage.charge_vector(0, 4);
         }
         usage.charge_table(6, 81);
-        usage.charge_table(4, 16);
+        usage.charge_table(7, 40);
+        if let Some(proof) = header.passage_proof() {
+            usage.charge_table(3, 40);
+            usage.charge_token(proof.tool_version(), limits)?;
+        }
         usage.charge_token(header.authoring_namespace_id(), limits)?;
         usage.charge_token(header.source_document_key(), limits)?;
         for import in header.imports() {
@@ -733,7 +743,14 @@ fn charge_declaration(
             policy::charge(usage, value, current_namespace, import_namespaces, limits)?
         }
         RoadEditingDeclaration::RoadCorridor(value) => {
-            usage.charge_table(12, 50);
+            usage.charge_table(
+                13,
+                50 + if value.design_vehicle().is_some() {
+                    16
+                } else {
+                    0
+                },
+            );
             usage.charge_gaps(
                 value.lane_gaps(),
                 current_namespace,
@@ -782,7 +799,14 @@ fn charge_declaration(
             usage.charge_canvas(value.canvas_selection(), limits)?;
         }
         RoadEditingDeclaration::RoadSection(value) => {
-            usage.charge_table(7, 28);
+            usage.charge_table(
+                8,
+                28 + if value.design_vehicle().is_some() {
+                    16
+                } else {
+                    0
+                },
+            );
             usage.charge_gaps(
                 value.lane_gaps(),
                 current_namespace,
@@ -838,7 +862,14 @@ fn charge_declaration(
             usage.charge_canvas(value.canvas_selection(), limits)?;
         }
         RoadEditingDeclaration::LaneEdge(value) => {
-            usage.charge_table(5, 24);
+            usage.charge_table(
+                6,
+                24 + if value.design_vehicle().is_some() {
+                    16
+                } else {
+                    0
+                },
+            );
             usage.charge_vector(value.successors().len(), 4);
             charge_references(
                 usage,
@@ -889,7 +920,14 @@ fn charge_declaration(
             usage.charge_canvas(value.canvas_selection(), limits)?;
         }
         RoadEditingDeclaration::ManeuverPath(value) => {
-            usage.charge_table(6, 24);
+            usage.charge_table(
+                9,
+                25 + if value.design_vehicle().is_some() {
+                    16
+                } else {
+                    0
+                },
+            );
             usage.charge_vector(value.internal_edges().len(), 4);
             usage.charge_reference(
                 value.movement(),
@@ -1179,7 +1217,7 @@ fn charge_declaration(
             charge_relation(usage, value.passages().len());
             for passage in value.passages() {
                 usage.typed_ast_record_count = usage.typed_ast_record_count.saturating_add(3);
-                usage.charge_table(3, 12);
+                usage.charge_table(4, 36);
                 usage.charge_table(5, 17);
                 usage.charge_table(5, 17);
                 usage.charge_reference(
@@ -1395,6 +1433,7 @@ mod tests {
 
     fn header() -> RoadEditingModuleHeader {
         RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             Vec::new(),
@@ -1552,6 +1591,7 @@ mod tests {
     fn add_rejects_a_reference_outside_declared_imports() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             vec!["declared".into()],
@@ -1633,6 +1673,7 @@ mod tests {
     fn finish_does_not_treat_an_imported_phase_group_as_the_local_owned_group() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             vec!["other".into()],

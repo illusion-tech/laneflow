@@ -22,6 +22,7 @@ fn output(modules: u32, frames_per_module: u32) -> CompilationOutput {
         let document = format!("review/document-{:05}", modules - module);
         let header = SourceModuleHeader::new(
             SourceModuleHeaderInput {
+                vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: &namespace,
                 source_document_key: &document,
                 generator_build_id: "review-resource-test",

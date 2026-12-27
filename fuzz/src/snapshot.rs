@@ -5,32 +5,31 @@ use std::{
 };
 
 use laneflow_compiler::{
+    CompilationUnitBuilder, CompileProfile, Compiler, GeometryAccuracyProfile,
+    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance,
     derive_canonical_stable_id_v1, emit_portable_candidate,
     road_editing::{
         CanonicalFrameInput, RoadEditingDeclaration, RoadEditingModuleHeader,
         RoadEditingModuleInput, RoadEditingProvenance, RoadEditingSourceModuleBuilder,
         RoadEditingSourceWriter,
     },
-    CompilationUnitBuilder, CompileProfile, Compiler, GeometryAccuracyProfile,
-    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance,
 };
 use laneflow_format::{check_canonical_network_input, check_post_emission_bundle};
 use laneflow_runtime::{
-    deterministic_state_digest, encode_lfrs, restore_lfrs, CommittedNetworkSource,
-    EditableDiffBase, ExecutionConfig, PolicyPin, PublishedLfcaReference, RoadEditingState,
-    RoadEditingStateModule, RouteRegisterInput, SnapshotRestoreLimits, TickInput, TrafficWorld,
-    VehicleSpawnInput, WorldConfig, WorldConfigInput, WorldId, WorldInstallInput,
-    WorldPolicySelection,
+    CommittedNetworkSource, EditableDiffBase, ExecutionConfig, PolicyPin, PublishedLfcaReference,
+    RoadEditingState, RoadEditingStateModule, RouteRegisterInput, SnapshotRestoreLimits, TickInput,
+    TrafficWorld, VehicleSpawnInput, WorldConfig, WorldConfigInput, WorldId, WorldInstallInput,
+    WorldPolicySelection, deterministic_state_digest, encode_lfrs, restore_lfrs,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, RightOfWayPolicySetId, VehicleProfileOrdinal,
 };
 use laneflow_static_network::{
-    build_shared_network_revision, SharedNetworkBuildLimits, SharedNetworkBuildOptions,
-    SharedNetworkRevision, SpatialBuildOption,
+    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
+    build_shared_network_revision,
 };
 
-use crate::{mutate, portable, MAX_INPUT_BYTES};
+use crate::{MAX_INPUT_BYTES, mutate, portable};
 
 const DOCUMENT_KEY: &str = "roads/security-fuzz";
 
@@ -81,9 +80,11 @@ pub(crate) fn published(revision: &SharedNetworkRevision) -> CommittedNetworkSou
 
 fn policy(revision: &SharedNetworkRevision) -> WorldPolicySelection {
     let policy = RightOfWayPolicySetId::from_untyped(
-        derive_canonical_stable_id_v1(EntityKind::RightOfWayPolicySet,
-"runtime-fixture-policy",
-"fixture-policy")
+        derive_canonical_stable_id_v1(
+            EntityKind::RightOfWayPolicySet,
+            "runtime-fixture-policy",
+            "fixture-policy",
+        )
         .expect("fixture policy ID"),
     );
     if revision.identity().ordinal(policy).is_some() {
@@ -159,6 +160,7 @@ pub(crate) fn populate(world: &mut TrafficWorld, full_spatial: bool) {
 pub(crate) fn lfre_module(document_key: &str) -> Vec<u8> {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "security-fuzz",
         document_key,
         Vec::new(),
@@ -186,7 +188,8 @@ pub(crate) fn lfre_module(document_key: &str) -> Vec<u8> {
 
 fn editable_fixture() -> Fixture {
     let bytes = lfre_module(DOCUMENT_KEY);
-    let mut unit = CompilationUnitBuilder::new(CompileProfile::single_network_10k_stable_entities());
+    let mut unit =
+        CompilationUnitBuilder::new(CompileProfile::single_network_10k_stable_entities());
     unit.add_road_editing_module(
         RoadEditingModuleInput::try_new(DOCUMENT_KEY, &bytes, None).expect("module input"),
     )
@@ -353,8 +356,8 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
             "lfrs_restore",
             "truncated-vtable",
             vec![
-                0xdb, 0x0d, 0x34, 0xb5, 0x00, 0x34, 0x38, 0x38, 0x38, 0x38, 0x61, 0x2e, 0x41,
-                0x0d, 0x24,
+                0xdb, 0x0d, 0x34, 0xb5, 0x00, 0x34, 0x38, 0x38, 0x38, 0x38, 0x61, 0x2e, 0x41, 0x0d,
+                0x24,
             ],
         ),
     ]
@@ -367,8 +370,8 @@ mod tests {
     #[test]
     fn short_vtable_does_not_panic() {
         check_snapshot(&[
-            0xdb, 0x0d, 0x34, 0xb5, 0x00, 0x34, 0x38, 0x38, 0x38, 0x38, 0x61, 0x2e, 0x41,
-            0x0d, 0x24,
+            0xdb, 0x0d, 0x34, 0xb5, 0x00, 0x34, 0x38, 0x38, 0x38, 0x38, 0x61, 0x2e, 0x41, 0x0d,
+            0x24,
         ]);
     }
 
@@ -376,24 +379,28 @@ mod tests {
     fn source_kinds_and_wire_limit_reject() {
         for index in 0..2 {
             let fixture = &fixtures()[index];
-            assert!(restore_lfrs(
-                &fixture.bytes,
-                Arc::clone(&fixture.revision),
-                fixtures()[1 - index].source.clone(),
-                config(),
-                execution(),
-                restore_limits()
-            )
-            .is_err());
-            assert!(restore_lfrs(
-                &fixture.bytes,
-                Arc::clone(&fixture.revision),
-                fixture.source.clone(),
-                config(),
-                execution(),
-                SnapshotRestoreLimits::new(fixture.bytes.len() as u64 - 1, 4_096)
-            )
-            .is_err());
+            assert!(
+                restore_lfrs(
+                    &fixture.bytes,
+                    Arc::clone(&fixture.revision),
+                    fixtures()[1 - index].source.clone(),
+                    config(),
+                    execution(),
+                    restore_limits()
+                )
+                .is_err()
+            );
+            assert!(
+                restore_lfrs(
+                    &fixture.bytes,
+                    Arc::clone(&fixture.revision),
+                    fixture.source.clone(),
+                    config(),
+                    execution(),
+                    SnapshotRestoreLimits::new(fixture.bytes.len() as u64 - 1, 4_096)
+                )
+                .is_err()
+            );
         }
     }
 }

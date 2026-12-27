@@ -249,6 +249,7 @@ fn compile_pair(
 
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = re::RoadEditingModuleHeader::try_new(
+        re::NetworkVehicleDesign::PASSENGER,
         "laneflow/s0f-adjacency",
         "s0f-adjacency",
         Vec::new(),

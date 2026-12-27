@@ -330,6 +330,7 @@ pub(super) fn approach_declarations(
 fn compile_path(internal: &[Vec3], lead_in: [Vec3; 2], lead_out: [Vec3; 2]) -> CompileVerdict {
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = re::RoadEditingModuleHeader::try_new(
+        re::NetworkVehicleDesign::PASSENGER,
         "laneflow/s0-witness",
         "s0-witness",
         Vec::new(),

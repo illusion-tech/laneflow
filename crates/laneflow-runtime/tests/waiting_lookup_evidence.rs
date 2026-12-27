@@ -32,6 +32,7 @@ fn revision() -> Arc<SharedNetworkRevision> {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/waiting-scale",
             source_document_key: "waiting-lookup.document",
             generator_build_id: "waiting-lookup-675-v1",

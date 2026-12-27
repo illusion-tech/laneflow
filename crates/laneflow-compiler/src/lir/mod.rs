@@ -93,6 +93,7 @@ pub(crate) struct LirIdentityField {
 
 /// 已冻结的车道图边静态语义。
 pub(crate) struct LirLaneEdge {
+    pub(crate) design_vehicle: laneflow_static_contract::DesignVehicle,
     /// 此记录在当前 `lane_edges` 表中的有类型逻辑序号。
     pub(crate) ordinal: LaneEdgeOrdinal,
     /// 由同一记录的完整 Identity v1 字段原像派生的稳定标识。
@@ -164,6 +165,7 @@ pub(crate) use spatial::{
 /// 对应平面表内。`controlled_live_bytes` 只统计成功返回后由本结果持有的请求字节；
 /// `peak_controlled_live_bytes` 另保存 MIR、冻结暂存区与新输出共存时的阶段峰值。
 pub(crate) struct LirUnitStorage {
+    pub(crate) minimums: laneflow_static_contract::VehicleMinimums,
     pub(crate) policies: Frozen<LirPolicy>,
     /// `None` 使用两个零 code；道路编辑规范几何使用两个闭合的非零档位 code。
     #[cfg_attr(
@@ -542,6 +544,7 @@ pub(crate) fn freeze_lir_in(
         );
         let ordinal = orders.lane_edges.ordinal(mir_key);
         lane_edges.push(LirLaneEdge {
+            design_vehicle: edge.design_vehicle,
             ordinal,
             stable_id: edge.stable_id,
             identity_fields: TableRange::try_from_usize(
@@ -596,7 +599,7 @@ pub(crate) fn freeze_lir_in(
         junction_movements,
         movements,
         movement_maneuver_paths,
-        maneuver_paths,
+        mut maneuver_paths,
         maneuver_path_edges,
         maneuver_path_gates,
         maneuver_path_waiting_zones,
@@ -626,6 +629,14 @@ pub(crate) fn freeze_lir_in(
         conflict_passages,
         conflict_passage_mir_rows,
     } = conflict;
+    for stream in &participant_streams {
+        if conflict_passages[stream.passages.as_usize_range()]
+            .iter()
+            .any(|p| p.coverage.origin == laneflow_static_contract::PassageOrigin::Tool)
+        {
+            maneuver_paths[stream.maneuver_path.index()].has_tool_coverage = true;
+        }
+    }
     let ParkingParts {
         parking_facilities,
         parking_facility_spaces,
@@ -656,63 +667,8 @@ pub(crate) fn freeze_lir_in(
     debug_assert_eq!(identity_fields.len(), identity_field_capacity);
     debug_assert_eq!(identity_field_bytes.len(), identity_byte_capacity);
     let geometry_profiles = mir.geometry_profiles;
-    let semantic_digest = semantic_digest(
-        &policies,
-        geometry_profiles,
-        &lane_edges,
-        &successors,
-        &road_corridors,
-        &corridor_elements,
-        &road_sections,
-        &road_section_lanes,
-        &authoring_lanes,
-        &authoring_lane_edges,
-        &lane_groups,
-        &lane_group_members,
-        &facility_bands,
-        &junctions,
-        &junction_movements,
-        &movements,
-        &movement_maneuver_paths,
-        &maneuver_paths,
-        &maneuver_path_edges,
-        &junction_internal_edges,
-        &stop_lines,
-        &maneuver_gates,
-        &waiting_zones,
-        &maneuver_path_gates,
-        &maneuver_path_waiting_zones,
-        &stop_line_maneuver_gates,
-        &signal_groups,
-        &signal_controllers,
-        &signal_controller_groups,
-        &signal_controller_phases,
-        &signal_phases,
-        &signal_phase_states,
-        &signal_group_maneuver_gates,
-        &conflict_zones,
-        &participant_streams,
-        &conflict_passages,
-        &parking_facilities,
-        &parking_spaces,
-        &parking_facility_spaces,
-        &parking_facility_virtual_entries,
-        &parking_facility_virtual_exits,
-        &participant_classes,
-        &vehicle_profiles,
-        &canonical_frames,
-        &lane_edge_geometries,
-        &facility_band_geometries,
-        &conflict_zone_regions,
-        &canonical_points,
-        &conflict_region_points,
-        &spatial_segments,
-        &access_rules,
-        &access_rule_participant_classes,
-        &identity_fields,
-        &identity_field_bytes,
-    );
-    let storage = LirUnitStorage {
+    let mut storage = LirUnitStorage {
+        minimums: mir.minimums,
         policies: policies.freeze()?,
         geometry_profiles,
         lane_edges: lane_edges.freeze()?,
@@ -769,11 +725,12 @@ pub(crate) fn freeze_lir_in(
         access_rule_participant_classes: access_rule_participant_classes.freeze()?,
         identity_fields: identity_fields.freeze()?,
         identity_field_bytes: identity_field_bytes.freeze()?,
-        semantic_digest,
+        semantic_digest: [0; 32],
         lir_record_count: plan.lir_record_count,
         output_bytes: plan.output_bytes,
         controlled_live_bytes: plan.output_owned_bytes,
     };
+    storage.semantic_digest = digest_tables(&storage, false);
     let lir = LirUnit {
         storage: payloads.finish(storage)?,
     };
@@ -1103,10 +1060,91 @@ fn push_identity_field(
     Ok(())
 }
 
-// 摘要输入显式列出所有规范表，避免把尚未构造完成的 LirUnit 借给哈希器；参数数量随
-// 已支持的封闭实体表增长，但保持每张表是否进入确定性摘要一目了然。
+// 证明只依赖规范表。来源拼写、内存地址和证明本身都不能进入原像。
+pub(crate) fn passage_tool_key(version: &str, rule: u32) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new_derive_key("LaneFlow LFRE passage tool and rule v1");
+    hash.update(&rule.to_le_bytes());
+    hash.update(version.as_bytes());
+    *hash.finalize().as_bytes()
+}
+
+pub(crate) fn bind_passages(key: [u8; 32], digest: [u8; 32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new_derive_key("LaneFlow LFRE passage proof v1");
+    hash.update(&key);
+    hash.update(&digest);
+    *hash.finalize().as_bytes()
+}
+
+pub(crate) fn passage_digest(lir: &LirUnitStorage) -> [u8; 32] {
+    digest_tables(lir, true)
+}
+
+fn digest_tables(lir: &LirUnitStorage, proof: bool) -> [u8; 32] {
+    semantic_digest(
+        proof,
+        lir.minimums,
+        &lir.policies,
+        lir.geometry_profiles,
+        &lir.lane_edges,
+        &lir.lane_edge_successors,
+        &lir.road_corridors,
+        &lir.corridor_elements,
+        &lir.road_sections,
+        &lir.road_section_lanes,
+        &lir.authoring_lanes,
+        &lir.authoring_lane_edges,
+        &lir.lane_groups,
+        &lir.lane_group_members,
+        &lir.facility_bands,
+        &lir.junctions,
+        &lir.junction_movements,
+        &lir.movements,
+        &lir.movement_maneuver_paths,
+        &lir.maneuver_paths,
+        &lir.maneuver_path_edges,
+        &lir.junction_internal_edges,
+        &lir.stop_lines,
+        &lir.maneuver_gates,
+        &lir.waiting_zones,
+        &lir.maneuver_path_gates,
+        &lir.maneuver_path_waiting_zones,
+        &lir.stop_line_maneuver_gates,
+        &lir.signal_groups,
+        &lir.signal_controllers,
+        &lir.signal_controller_groups,
+        &lir.signal_controller_phases,
+        &lir.signal_phases,
+        &lir.signal_phase_states,
+        &lir.signal_group_maneuver_gates,
+        &lir.conflict_zones,
+        &lir.participant_streams,
+        &lir.conflict_passages,
+        &lir.parking_facilities,
+        &lir.parking_spaces,
+        &lir.parking_facility_spaces,
+        &lir.parking_facility_virtual_entries,
+        &lir.parking_facility_virtual_exits,
+        &lir.participant_classes,
+        &lir.vehicle_profiles,
+        &lir.canonical_frames,
+        &lir.lane_edge_geometries,
+        &lir.facility_band_geometries,
+        &lir.conflict_zone_regions,
+        &lir.canonical_points,
+        &lir.conflict_region_points,
+        &lir.spatial_segments,
+        &lir.access_rules,
+        &lir.access_rule_participant_classes,
+        &lir.identity_fields,
+        &lir.identity_field_bytes,
+    )
+}
+
+// 两种原像共用同一套表及其顺序，逐张更新，避免遗漏对侧几何、新增路径或关联。
 #[allow(clippy::too_many_arguments)]
 fn semantic_digest(
+    proof: bool,
+    minimums: laneflow_static_contract::VehicleMinimums,
     policies: &[LirPolicy],
     geometry_profiles: Option<GeometryCompilationProfiles>,
     edges: &[LirLaneEdge],
@@ -1163,7 +1201,13 @@ fn semantic_digest(
     identity_field_bytes: &[u8],
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(LIR_SEMANTIC_DIGEST_DOMAIN);
+    if proof {
+        hasher.update(b"LANEFLOW-LFRE-PASSAGES-V2\0");
+    } else {
+        hasher.update(LIR_SEMANTIC_DIGEST_DOMAIN);
+        hash_u32(&mut hasher, minimums.front_mm);
+        hash_u32(&mut hasher, minimums.rear_mm);
+    }
     policy::hash(&mut hasher, policies);
     let profile_codes = geometry_profiles.map_or([0, 0], |profiles| {
         [profiles.accuracy as u8, profiles.direction as u8]
@@ -1175,6 +1219,9 @@ fn semantic_digest(
         u32::try_from(edges.len()).expect("LIR edge count was validated before allocation"),
     );
     for edge in edges {
+        if !proof {
+            hash_design_vehicle(&mut hasher, edge.design_vehicle);
+        }
         hash_u32(&mut hasher, edge.ordinal.raw());
         hasher.update(edge.stable_id.as_untyped().as_bytes());
         hash_identity(
@@ -1336,6 +1383,21 @@ fn semantic_digest(
         maneuver_paths.len().try_into().unwrap_or(u32::MAX),
     );
     for path in maneuver_paths {
+        if !proof {
+            hash_design_vehicle(&mut hasher, path.design_vehicle);
+        } else {
+            // 工具担保还覆盖每一对省略的冲突。已有工具通行段的路径用其所保范围
+            // 的交集（各范围与归属在下方逐一绑定）。没有工具记录则只担保本次
+            // 实际的矩形族，不能从缺行或另一条路径的范围推导。总长不影响此证明。
+            hasher.update(&[u8::from(path.has_tool_coverage)]);
+            if !path.has_tool_coverage {
+                hash_u32(&mut hasher, path.design_vehicle.width_mm);
+                hash_u32(&mut hasher, minimums.front_mm);
+                hash_u32(&mut hasher, path.design_vehicle.front_mm);
+                hash_u32(&mut hasher, minimums.rear_mm);
+                hash_u32(&mut hasher, path.design_vehicle.rear_mm);
+            }
+        }
         hash_u32(&mut hasher, path.ordinal.raw());
         hasher.update(path.stable_id.as_untyped().as_bytes());
         hash_identity(
@@ -1532,6 +1594,18 @@ fn semantic_digest(
         hash_u32(&mut hasher, stream.maneuver_path.raw());
         hash_u32(&mut hasher, stream.passages.len());
         for passage in &conflict_passages[stream.passages.as_usize_range()] {
+            let c = passage.coverage;
+            for n in [
+                c.width_mm,
+                c.front_mm[0],
+                c.front_mm[1],
+                c.rear_mm[0],
+                c.rear_mm[1],
+            ] {
+                hash_u32(&mut hasher, n);
+            }
+            // 每一侧的担保类型也要绑定，不能把未经工具验证的另一侧改标为已证明。
+            hasher.update(&[c.origin as u8]);
             hash_u32(&mut hasher, passage.conflict_zone.raw());
             hash_path_anchor(&mut hasher, passage.entry);
             hash_path_anchor(&mut hasher, passage.exit);
@@ -2034,3 +2108,17 @@ macro_rules! for_each_lir_entity_table {
     };
 }
 pub(crate) use for_each_lir_entity_table;
+
+fn hash_design_vehicle(
+    hasher: &mut blake3::Hasher,
+    value: laneflow_static_contract::DesignVehicle,
+) {
+    for item in [
+        value.width_mm,
+        value.front_mm,
+        value.rear_mm,
+        value.length_mm,
+    ] {
+        hash_u32(hasher, item);
+    }
+}

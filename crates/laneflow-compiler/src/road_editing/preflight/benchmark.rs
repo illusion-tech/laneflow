@@ -41,6 +41,7 @@ pub(super) fn corridor_source(
     limits: &CompileProfile,
 ) -> OwnedRoadEditingSourceBuffer {
     let header = RoadEditingModuleHeader::try_new(
+        crate::road_editing::NetworkVehicleDesign::PASSENGER,
         "city",
         "preflight-benchmark",
         Vec::new(),

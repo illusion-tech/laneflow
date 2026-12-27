@@ -348,6 +348,9 @@ pub enum SpawnError {
     /// `(class, Route)` 后缀准入 deny。
     #[error("路线后缀准入拒绝")]
     AccessDenied,
+    /// 编制车体不满足绑定路线的道路尺寸约束。
+    #[error(transparent)]
+    VehicleDesign(#[from] crate::VehicleDesignError),
     /// 与已提交车辆车身重叠。
     #[error("spawn 与已提交车辆重叠")]
     Overlap,
@@ -451,6 +454,9 @@ pub enum ReplaceError {
     /// `(class, Route)` 后缀准入 deny。
     #[error("路线后缀准入拒绝")]
     AccessDenied,
+    /// 编制车体不满足绑定路线的道路尺寸约束。
+    #[error(transparent)]
+    VehicleDesign(#[from] crate::VehicleDesignError),
     /// 入口占用/重叠；可原样重放同一 `VehicleSpawnInput`。
     #[error("入口占用阻塞")]
     Blocked(VehicleReplaceBlock),
@@ -570,6 +576,9 @@ pub enum ParkingError {
     /// 路线后缀准入策略拒绝（reserve/leave/rebind/spawn_parked）。
     #[error("路线后缀准入拒绝")]
     AccessDenied,
+    /// 编制车体不满足绑定路线的道路尺寸约束。
+    #[error(transparent)]
+    VehicleDesign(#[from] crate::VehicleDesignError),
     /// 车型长度超过 WaitingZone 本地存储跨度（leave/rebind 的等待区校验）。
     #[error("车辆长度超过 WaitingZone 本地存储跨度")]
     WaitingVehicleTooLong,

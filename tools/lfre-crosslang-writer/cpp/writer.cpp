@@ -54,8 +54,10 @@ int main(int argc, char **argv) {
       &options_digest, nullptr, "cross-language writer fixture");
 
   const std::vector<::flatbuffers::Offset<::flatbuffers::String>> no_imports;
+  const v1::DesignVehicle design(2450, 6800, 2200, 8400);
+  const v1::VehicleMinimums minimums(1600, 350);
   const auto header = v1::CreateModuleHeaderDirect(
-      fbb, "city", "roads/crosslang-writer", &no_imports, provenance);
+      fbb, "city", "roads/crosslang-writer", &no_imports, provenance, &design, &minimums);
 
   const auto frame = v1::CreateCanonicalFrameDirect(fbb, "frame");
 
@@ -198,7 +200,7 @@ int main(int argc, char **argv) {
   const auto right_of_way_policy_set_rows = EmptyVectorOf<v1::RightOfWayPolicySet>(fbb);
   const auto root = v1::CreateRoadEditingSource(
       fbb,
-      /*format_version=*/10,
+      /*format_version=*/11,
       header,
       v1::GeometryAccuracyProfile_Fine2Cm,
       v1::GeometryDirectionProfile_Smooth1Deg,

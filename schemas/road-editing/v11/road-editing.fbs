@@ -1,7 +1,7 @@
-// LaneFlow 道路编辑来源缓冲区 v10。
+// LaneFlow 道路编辑来源缓冲区 v11。
 //
 // 本 schema 只冻结 portable wire shape。字符串语法、引用闭包、数值范围、所有者
-// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 10`：
+// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 11`：
 // 根表 field id 连续；`canonical_frames`、`conflict_zones`、`participant_streams` 与
 // `conflict_zone_regions` 分别为 id 25、26、27、28。无 `static_routes` 字段。
 // file identifier 仍 `LFRE`。当前 exact version 的 table id / enum / union 判别值固定。
@@ -129,11 +129,52 @@ table Provenance {
 }
 
 /// 一个逻辑来源模块恰有一个该头；imports 顺序不进入语义。
+// 来源上限向下、下限向上量化。设计车辆只能整组给出。
+struct DesignVehicle {
+  width_mm:uint;
+  front_mm:uint;
+  rear_mm:uint;
+  length_mm:uint;
+}
+
+struct VehicleMinimums {
+  front_mm:uint;
+  rear_mm:uint;
+}
+
+enum PassageOrigin:ubyte { Unspecified = 0, Author = 1, Tool = 2 }
+
+struct PassageCoverage {
+  width_mm:uint;
+  min_front_mm:uint;
+  max_front_mm:uint;
+  min_rear_mm:uint;
+  max_rear_mm:uint;
+  origin:PassageOrigin;
+}
+
+// 缺席与直线有别。此版只接受缺席。
+struct SteeringConditions {
+  minimum_rear_radius_m:double;
+  maximum_curvature_rate_per_m2:double;
+  verified_speed_mm_s:uint;
+  straight:bool;
+}
+
+table PassageProof {
+  tool_version:string (required, id: 0);
+  rule_version:uint (id: 1);
+  binding:Digest256 (required, id: 2);
+}
+
 table ModuleHeader {
   authoring_namespace_id:string (required, id: 0);
   source_document_key:string (required, id: 1);
   imports:[string] (required, id: 2);
   provenance:Provenance (required, id: 3);
+  default_vehicle:DesignVehicle (required, id: 4);
+  minimums:VehicleMinimums (required, id: 5);
+  passage_proof:PassageProof (id: 6);
 }
 
 table LineSegment {
@@ -268,6 +309,7 @@ table RoadCorridor {
   cross_section_coverage:CrossSectionCoverage = None (id: 9);
   boundary_extents:[BoundaryExtent] (required, id: 10);
   lane_gaps:[LaneGap] (required, id: 11);
+  design_vehicle:DesignVehicle (id: 12);
 }
 
 table RoadSection {
@@ -278,6 +320,7 @@ table RoadSection {
   road_corridor:string (required, id: 4);
   boundary_extents:[BoundaryExtent] (required, id: 5);
   lane_gaps:[LaneGap] (required, id: 6);
+  design_vehicle:DesignVehicle (id: 7);
 }
 
 table AuthoringLane {
@@ -299,6 +342,7 @@ table LaneEdge {
   successors:[string] (required, id: 2);
   explicit_geometry:CurveProgram (id: 3);
   canvas_selection:string (id: 4);
+  design_vehicle:DesignVehicle (id: 5);
 }
 
 table Junction {
@@ -324,6 +368,9 @@ table ManeuverPath {
   internal_edges:[string] (required, id: 3);
   exit_edge:string (required, id: 4);
   canvas_selection:string (id: 5);
+  design_vehicle:DesignVehicle (id: 6);
+  borrowed:ubyte (id: 7);
+  steering:SteeringConditions (id: 8);
 }
 
 table ManeuverGate {
@@ -502,6 +549,7 @@ table ConflictPassage {
   conflict_zone:string (required, id: 0);
   entry:PathAnchor (required, id: 1);
   exit:PathAnchor (required, id: 2);
+  coverage:PassageCoverage (required, id: 3);
 }
 
 table ParticipantStream {

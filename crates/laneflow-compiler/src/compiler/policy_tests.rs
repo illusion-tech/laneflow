@@ -17,6 +17,7 @@ static VEHICLE_CLASSES: std::sync::LazyLock<[ParticipantClassReference<'static>;
 fn header(limits: &CompileProfile) -> SourceModuleHeader {
     SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "policy",
             source_document_key: DOCUMENT,
             generator_build_id: "fixture:w2",
@@ -161,6 +162,7 @@ pub(crate) fn editing_policy_custom(
     ),
 ) -> re::OwnedRoadEditingSourceBuffer {
     let header = re::RoadEditingModuleHeader::try_new(
+        re::NetworkVehicleDesign::PASSENGER,
         "policy",
         DOCUMENT,
         vec![TOPOLOGY.into()],
@@ -604,7 +606,7 @@ fn malformed_lfre_policy_is_rejected_and_admission_can_retry() {
         error.diagnostics()[0].payload(),
         DiagnosticPayload::InvalidRoadEditingSource {
             violation: RoadEditingSourceViolation::UnsupportedFormatVersion {
-                expected: 10,
+                expected: 11,
                 actual: 3
             },
             ..

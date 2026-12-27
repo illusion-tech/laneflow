@@ -41,7 +41,7 @@ use crate::{
     RoadEditingSourceViolation, RoadEditingTableKind,
 };
 
-const ROAD_EDITING_FRONTEND_VERSION: u32 = 10;
+use laneflow_static_contract::ROAD_EDITING_FRONTEND_VERSION;
 const ROAD_EDITING_GEOMETRY_SEMANTICS_VERSION: u8 = 6;
 const ROAD_EDITING_FRONTEND_OPTIONS_DOMAIN: &[u8] = b"laneflow.road-editing.frontend-options.v1\0";
 const ARC_ALLOCATION_HEADER_BYTES: u64 = (core::mem::size_of::<usize>() as u64).saturating_mul(2);
@@ -732,6 +732,13 @@ fn lower_verified_source(
         "retained RoadEditingSource payload exceeded its preallocation upper bound"
     );
     let typed_ast = TypedAstModule {
+        passage_proof: root.module_header().passage_proof().map(|proof| {
+            (
+                crate::lir::passage_tool_key(proof.tool_version(), proof.rule_version()),
+                proof.binding().0,
+            )
+        }),
+        vehicle_design: super::design_vehicle::network(root.module_header()),
         descriptor,
         declaration_span: locations.module_header(),
         source_documents,
@@ -1115,6 +1122,7 @@ mod tests {
         direction: GeometryDirectionProfile,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             namespace,
             document_key,
             Vec::new(),
@@ -1135,6 +1143,7 @@ mod tests {
 
     fn nested_sort_buffer(limits: &CompileProfile) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/nested-sort",
             Vec::new(),
@@ -1178,6 +1187,7 @@ mod tests {
         limits: &CompileProfile,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/parking-virtual",
             Vec::new(),
@@ -1273,6 +1283,7 @@ mod tests {
 
     fn signal_sort_buffer(limits: &CompileProfile) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/signal-sort",
             Vec::new(),
@@ -1336,6 +1347,7 @@ mod tests {
         phase_durations: &[(&str, u64)],
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             document_key,
             Vec::new(),
@@ -1401,6 +1413,7 @@ mod tests {
         limits: &CompileProfile,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/main",
             Vec::new(),
@@ -1453,6 +1466,7 @@ mod tests {
         extra_declarations: Vec<RoadEditingDeclaration>,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             imports,
@@ -1556,6 +1570,7 @@ mod tests {
         limits: &CompileProfile,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing/direct-maneuver",
             Vec::new(),
@@ -1769,6 +1784,7 @@ mod tests {
     fn authoring_control_points_do_not_consume_the_canonical_precheck_budget() {
         let normal_limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/curves",
             Vec::new(),
@@ -2274,6 +2290,7 @@ mod tests {
     fn preflight_index_budget_failures_leave_builder_reusable() {
         let broad = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/main",
             Vec::new(),

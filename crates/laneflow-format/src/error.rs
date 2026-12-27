@@ -97,6 +97,15 @@ pub enum FormatErrorClass {
 /// 结构预检错误。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FormatError {
+    /// LFCA 中通行段所保范围未覆盖所属机动路径允许的车身尺寸。
+    InsufficientPassageCoverage {
+        /// 所属机动路径在本制品中的序号。
+        path: u32,
+        /// 通行段引用的冲突区序号。
+        zone: u32,
+        /// 首个不满足的尺寸项、实值及限值，单位毫米。
+        violation: laneflow_static_contract::DimensionError,
+    },
     /// 车型 tag 11 的形状或单刚体量值无效。保留原有的错误分类。
     VehicleGeometry {
         /// 已解码的车型序号。独立 LFSD 几何值没有 LFCA 车型序号。
@@ -260,7 +269,9 @@ impl FormatError {
             Self::NonCanonicalOrder { .. } => FormatErrorClass::NonCanonicalOrder,
             Self::NonCanonicalValue { .. } => FormatErrorClass::NonCanonicalValue,
             Self::DigestMismatch { .. } => FormatErrorClass::DigestMismatch,
-            Self::BindingMismatch { .. } => FormatErrorClass::BindingMismatch,
+            Self::BindingMismatch { .. } | Self::InsufficientPassageCoverage { .. } => {
+                FormatErrorClass::BindingMismatch
+            }
         }
     }
 }

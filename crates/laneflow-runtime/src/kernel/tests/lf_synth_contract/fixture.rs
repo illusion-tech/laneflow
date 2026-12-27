@@ -40,6 +40,7 @@ pub(super) fn revision(
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: NS,
             source_document_key: "lf-synth-contract.document",
             generator_build_id: "lf-synth-contract-probe",

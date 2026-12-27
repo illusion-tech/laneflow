@@ -21,9 +21,7 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036
 §6.6 的旁支前车由 #1790 接受并已实现：编译器求出分流邻接关系并写入制品，运行时在跟车、授权、放入车辆、
 停车路线重绑和修订切换中使用。
 
-[#1904][issue-1904] 接受修改 §6.6 的判定间距（[ADR 0036][adr-0036]），尚未实现。实现后取两支沿合法连接
-可达的车道边车宽上限的最大值，见[参与者配置集与设计车辆][participant-profile-set] §3.5。
-在此之前，判定间距仍是制品内全部车型有效车宽的最大值。
+[#1904][issue-1904] 和 [ADR 0036][adr-0036] 规定 §6.6 的判定间距。两支沿合法连接可达的车道边共同给出车宽上限，见[参与者配置集与设计车辆][participant-profile-set] §3.5。
 
 [借道转弯设计][borrowed-lane-turns] §3、§4 规定后轴过弯与回正期间的限速，以及分流和同一路径
 前后车的车身分离证明，尚未实现。沿路线的保险杠净距不能直接当作弯道上两车车身的距离。
@@ -148,7 +146,7 @@ Validation：
 
 ### 4.2 持久化
 
-Vehicle Profile 现行持久化使用 [LFCA 11 的 `VehicleProfile` 表][artifact]（毫米 /
+Vehicle Profile 现行持久化使用 [LFCA 12 的 `VehicleProfile` 表][artifact]（毫米 /
 受检 `f32`）。
 
 - 每个 VehicleProfile 必须引用已声明 ParticipantClass；静态 AccessRule 在
@@ -285,8 +283,9 @@ Candidate 自身 route 不影响它对当前 physical edge 的占用。分叉时
 
 `D` 取前车分支上最先成立的一处：
 
-1. **已分开**：两条中心线的距离达到判定间距。距离按三维坐标计算，判定间距是制品内全部车型有效车宽的
-   最大值。路口内的分流还要求从这里到该机动出口车道的起点，距离始终不小于判定间距，因此两条线在
+1. **已分开**：两条中心线的距离达到判定间距。距离按三维坐标计算，判定间距取两支可达边的车宽上限最大值。
+   按完整机动和普通连接搜索，路口内区分路径和边下标，不越过登记横移。两方向共用该距离。
+   路口内的分流还要求从这里到该机动出口车道的起点，距离始终不小于判定间距，因此两条线在
    路口内分开后又靠近时，取最后一次分开的位置。到出口车道起点仍未分开的，沿出口车道取首次达到的位置；
 2. **重新共边**：两条分支重新共用的边的起点。此后按 §6.2 的同边占用跟车；
 3. **并行车道**：两条分支已分别位于同一 RoadSection 的不同 AuthoringLane，并且到该路段终点为止，
@@ -920,7 +919,7 @@ Private：
 [adr-0019]: ../adr/0019-waiting-zone-conflict-right-of-way-authority.md
 [placement]: traffic-runtime-vehicle-placement.md
 [lane-change-contract]: lane-change-minimal-contract.md
-[artifact]: portable-canonical-artifact.md#3-lfca-11
+[artifact]: portable-canonical-artifact.md#3-lfca-12
 [geometry-format]: portable-canonical-artifact.md#vehicle-profile-geometry-format
 [handoff]: cross-section-stationing-and-lateral-geometry.md#41-从换道意图到一次路线交接
 [parking-system]: parking-system.md

@@ -1435,7 +1435,7 @@ impl crate::kernel::state::WorldState {
             *edges.get(cursor).ok_or(SpawnError::RouteIndexOutOfRange)?
         };
         let length_mm = self.binding.revision.traffic().lane_lengths_millimetres()[edge.index()];
-        if input.progress_mm() > length_mm {
+        if input.progress_mm() > length_mm || (input.progress_mm() == length_mm && carry_um != 0) {
             return Err(SpawnError::InvalidProgress);
         }
         let speed_limit = self
@@ -1451,6 +1451,17 @@ impl crate::kernel::state::WorldState {
         if self.route_suffix_denied(input.route(), class, cursor) {
             return Err(SpawnError::AccessDenied);
         }
+        self.check_route_design(
+            input.route(),
+            profile,
+            input.route_edge_index(),
+            input.progress_mm(),
+            carry_um,
+            status,
+            restored_traversal
+                .flatten()
+                .map(|m| m.maneuver_occurrence_index()),
+        )?;
         let traversal = if status == VehicleStatus::Active {
             if let Some(traversal) = restored_traversal {
                 traversal
@@ -1694,6 +1705,15 @@ impl crate::kernel::state::WorldState {
         if self.route_suffix_denied(input.route(), class, cursor) {
             return Err(ReplaceError::AccessDenied);
         }
+        self.check_route_design(
+            input.route(),
+            profile,
+            input.route_edge_index(),
+            input.progress_mm(),
+            0,
+            VehicleStatus::Active,
+            None,
+        )?;
         let traversal = self
             .validate_waiting_bootstrap(input.route(), cursor, vehicle_length)
             .map_err(|error| match error {

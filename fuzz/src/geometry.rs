@@ -22,20 +22,20 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use laneflow_compiler::road_editing::*;
 use laneflow_compiler::{
-    emit_portable_candidate, CompilationUnitBuilder, CompileProfile, Compiler,
-    GeometryAccuracyProfile, GeometryDirectionProfile, PortableDiffBase,
-    PortableEmissionProvenance,
+    CompilationUnitBuilder, CompileProfile, Compiler, GeometryAccuracyProfile,
+    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance,
+    emit_portable_candidate,
 };
-use laneflow_format::{check_canonical_network_input, FormatLimits};
+use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_static_contract::RoadCorridorOrdinal;
 use laneflow_static_network::vehicle::{
     AxleDimensions, BodyEnvelope, CorridorTrace, Failure, GeometryReport, GeometryWorkLimits,
-    RearAxleLine, RearAxleTrace, SteeringLimits, SweepOutcome, TrackOutcome, TrackQuery,
-    SWEEP_WORK_LIMIT, TRACK_WORK_LIMIT,
+    RearAxleLine, RearAxleTrace, SWEEP_WORK_LIMIT, SteeringLimits, SweepOutcome, TRACK_WORK_LIMIT,
+    TrackOutcome, TrackQuery,
 };
 use laneflow_static_network::{
-    build_shared_network_revision, SharedNetworkBuildLimits, SharedNetworkBuildOptions,
-    SharedNetworkRevision, SpatialBuildOption,
+    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
+    build_shared_network_revision,
 };
 
 /// 道路描述固定占用的字节数；其后的字节描述查询。
@@ -355,6 +355,7 @@ fn build(spec: &[u8]) -> Result<Built, String> {
 
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "fuzz",
         "geometry",
         vec![],

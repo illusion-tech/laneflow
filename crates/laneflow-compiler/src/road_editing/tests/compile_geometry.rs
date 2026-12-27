@@ -124,6 +124,7 @@ fn curve_fixture_module(
 ) -> RoadEditingSourceModule {
     let mut builder = RoadEditingSourceModuleBuilder::new(
         RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             Vec::new(),
@@ -631,6 +632,7 @@ fn alignment_corridors_must_form_a_complete_station_partition() {
             };
             let geometry = template.authoring_geometry.as_ref().unwrap();
             crate::declaration::RoadCorridorDeclaration {
+                design_vehicle: None,
                 cross_section: None,
                 header: crate::declaration::DeclarationHeader {
                     entity_kind: template.header.entity_kind,

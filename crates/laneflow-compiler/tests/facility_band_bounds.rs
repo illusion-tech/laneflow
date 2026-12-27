@@ -46,6 +46,7 @@ fn bend(previous: Option<(&[u8], Edit)>, boundary: Option<(Option<&[u8]>, RailEd
         )
     });
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "city",
         DOCUMENT,
         vec![],

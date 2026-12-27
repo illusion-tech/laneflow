@@ -32,6 +32,9 @@ pub(crate) struct LirMovement {
 
 /// 机动路径的 Canonical LIR 记录：某通行流向内连接入口边、内部边和出口边的可遍历路径。
 pub(crate) struct LirManeuverPath {
+    pub(crate) design_vehicle: laneflow_static_contract::DesignVehicle,
+    /// 由流与通行段派生，只有工具声明能给省略的路径对提供可复用的范围。
+    pub(super) has_tool_coverage: bool,
     pub(crate) ordinal: ManeuverPathOrdinal,
     pub(crate) stable_id: ManeuverPathId,
     pub(crate) identity_fields: TableRange<LirIdentityField>,
@@ -263,6 +266,8 @@ pub(super) fn freeze(
                 .map(|member| env.orders.waiting_zones.ordinal(member.waiting_zone)),
         )?;
         maneuver_paths.push(LirManeuverPath {
+            has_tool_coverage: false,
+            design_vehicle: path.design_vehicle,
             ordinal: env.orders.maneuver_paths.ordinal(mir_key),
             stable_id: path.stable_id,
             identity_fields: relation_range(

@@ -37,6 +37,7 @@ pub(crate) struct LirPathAnchor {
 
 /// 冲突通行段：某参与者流穿过一个冲突区的所有者局部 entry/exit 路径区间；不具有独立稳定身份。
 pub(crate) struct LirConflictPassage {
+    pub(crate) coverage: laneflow_static_contract::PassageCoverage,
     pub(crate) conflict_zone: ConflictZoneOrdinal,
     pub(crate) entry: LirPathAnchor,
     pub(crate) exit: LirPathAnchor,
@@ -100,6 +101,7 @@ pub(super) fn freeze(
             let passage = &env.mir.conflict_passages[row_index];
             conflict_passage_mir_rows.push(ArenaKey::from_raw(raw))?;
             conflict_passages.push(LirConflictPassage {
+                coverage: passage.coverage,
                 conflict_zone: env.orders.conflict_zones.ordinal(passage.conflict_zone),
                 entry: freeze_anchor(env, &passage.entry.reference, passage.entry.progress_mm),
                 exit: freeze_anchor(env, &passage.exit.reference, passage.exit.progress_mm),

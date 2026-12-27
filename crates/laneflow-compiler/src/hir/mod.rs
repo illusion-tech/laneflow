@@ -20,6 +20,7 @@ mod access;
 mod conflict;
 mod control;
 mod cross_section;
+mod design_vehicle;
 mod junction;
 mod parking;
 mod policy;
@@ -212,6 +213,7 @@ pub(crate) type HirParticipantStreamKey = ArenaKey<HirParticipantStreamTag>;
 /// `peak_controlled_live_bytes` 另保存资源预检已经计算的输入、查找表和暂存区共存峰值。
 #[derive(Debug, PartialEq)]
 pub(crate) struct HirUnit {
+    pub(crate) minimums: laneflow_static_contract::VehicleMinimums,
     pub(crate) policies: crate::ledger::PayloadOwned<crate::ledger::Frozen<HirPolicy>>,
     /// 全编译单元唯一的道路几何编译档；无 RoadEditing 规范几何时为 `None`。
     pub(crate) geometry_profiles: Option<GeometryCompilationProfiles>,
@@ -364,8 +366,13 @@ struct HirParts {
 impl HirParts {
     /// 原子装配 `HirUnit`：消费全部部件并转为平坦 boxed 表；全部可失败阶段在此之前
     /// 已经完成，本函数不再引入新的失败点。
-    fn finish(self, plan: &HirBuildPlan) -> Result<HirUnit, DiagnosticBundle> {
+    fn finish(
+        self,
+        plan: &HirBuildPlan,
+        minimums: laneflow_static_contract::VehicleMinimums,
+    ) -> Result<HirUnit, DiagnosticBundle> {
         Ok(HirUnit {
+            minimums,
             policies: Default::default(),
             geometry_profiles: self.spatial.geometry_profiles,
             modules: self.base.modules.freeze()?,
@@ -446,6 +453,7 @@ pub(crate) fn build_hir_in(
     ledger: &crate::ledger::Ledger,
 ) -> Result<HirUnit, DiagnosticBundle> {
     validate_source_document_ownership(unit)?;
+    let design = design_vehicle::network(unit)?;
 
     // 在任何与记录数成正比的阶段分配前，同时预检持久表、lookup 预算和阶段最大暂存区。
     // scratch 取互斥工作集的最大值而非总和；上游存续由账本记录，准入按 L + R + P 核对。
@@ -577,7 +585,8 @@ pub(crate) fn build_hir_in(
         spatial,
         access,
     }
-    .finish(&plan)?;
+    .finish(&plan, design.minimums)?;
+    design_vehicle::resolve(&mut hir, design)?;
     policy::bind(unit, &pass, &plan.memory.policy, &mut hir, &mut identities)?;
     // 身份登记表与全部查找表只服务本阶段；编译遍结束时只剩 HIR 各表与策略存储。
     identities

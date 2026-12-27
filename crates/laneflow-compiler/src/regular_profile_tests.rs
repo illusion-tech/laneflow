@@ -18,7 +18,7 @@ const ADMISSION_BOUNDARIES: [(D, u32, usize); 16] = [
     (D::ModuleCount, 18, 4),
     (D::SourceDocumentCount, 18, 4),
     (D::ImportEdgeCount, 17, 4),
-    (D::SourceBytesTotal, 8_737_215, 10),
+    (D::SourceBytesTotal, 8_771_915, 10),
     (D::DeclarationCount, 10_000, 0),
     (D::TypedAstRecordCount, 381_284, 10),
     (D::ReferenceCount, 77_602, 10),
@@ -32,7 +32,7 @@ const ADMISSION_BOUNDARIES: [(D, u32, usize); 16] = [
     (D::WaitingZoneCount, 399, 0),
     (D::GeometryPointCount, 128_511, 6),
 ];
-const SOURCE_BYTES_PER_MODULE: u32 = 6_802_754;
+const SOURCE_BYTES_PER_MODULE: u32 = 6_836_438;
 const HIR_RECORDS: u32 = 535_412;
 const MIR_RECORDS: u32 = 395_015;
 const LIR_RECORDS: u32 = 396_669;
@@ -149,7 +149,7 @@ fn source_module_bytes_and_single_string_have_distinct_boundaries() {
         SOURCE_BYTES_PER_MODULE
     );
     let narrow =
-        candidate_limits().with_test_source_byte_limits(SOURCE_BYTES_PER_MODULE - 1, 8_737_215);
+        candidate_limits().with_test_source_byte_limits(SOURCE_BYTES_PER_MODULE - 1, 8_771_915);
     let error = build_synthetic_module(&narrow, shape, 0, false)
         .err()
         .expect("source byte boundary");
@@ -158,6 +158,7 @@ fn source_module_bytes_and_single_string_have_distinct_boundaries() {
     let header = |document: &str| {
         crate::SourceModuleHeader::new(
             crate::SourceModuleHeaderInput {
+                vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: "candidate/string",
                 source_document_key: document,
                 generator_build_id: "candidate",
@@ -286,6 +287,7 @@ fn candidate_diagnostics_retain_sixteen_in_canonical_order_and_allow_reuse() {
         let limits = candidate_limits();
         let header = crate::SourceModuleHeader::new(
             crate::SourceModuleHeaderInput {
+                vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: "candidate/diagnostics",
                 source_document_key: "diagnostics",
                 generator_build_id: "candidate",

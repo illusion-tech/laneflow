@@ -285,6 +285,7 @@ fn source() -> OwnedRoadEditingSourceBuffer {
 fn source_with(keep: &dyn Fn(&str) -> bool) -> OwnedRoadEditingSourceBuffer {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "city",
         "native",
         vec![],

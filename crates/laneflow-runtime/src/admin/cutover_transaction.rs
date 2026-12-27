@@ -550,6 +550,7 @@ impl CutoverTransaction<'_> {
             .rebuild_occupancy_index()
             .map_err(CutoverError::OccupancyRebuild)?;
         revalidate_migrated_vehicles(candidate)?;
+        super::cutover_migration::preserve_active_paths(&world.state, candidate)?;
         prepare_source_occupancy(&mut world.state)?;
         revalidate_branch_relations(&world.state, candidate)?;
         // 确定性摘要复核：期望值 = 旧世界静默点捕获 + target origin 头部
@@ -1871,10 +1872,38 @@ fn apply_record(
                         next_state.route,
                         next_state.route_edge_index,
                     )
-                    .map_err(|_| CutoverError::ConflictRevalidationFailed)?
+                    .map_err(|error| match error {
+                        crate::kernel::conflict::RebindConflictError::Occurrence(source) => {
+                            CutoverError::VehicleDesign {
+                                vehicle: handle.index(),
+                                source,
+                            }
+                        }
+                        crate::kernel::conflict::RebindConflictError::Conflict(_) => {
+                            CutoverError::ConflictRevalidationFailed
+                        }
+                    })?
             } else {
                 None
             };
+            // 重绑可能在一次追赶内反复发生，不能只比较最终快照。
+            if current.status == crate::VehicleStatus::Active
+                && next_state.status == crate::VehicleStatus::Active
+                && (current.route != next_state.route
+                    || current.route_edge_index != next_state.route_edge_index)
+            {
+                candidate
+                    .preserve_active_paths(
+                        current,
+                        candidate,
+                        next_state,
+                        rebound.as_ref().map(|r| r.maneuver_occurrence_index()),
+                    )
+                    .map_err(|source| CutoverError::VehicleDesign {
+                        vehicle: handle.index(),
+                        source,
+                    })?;
+            }
             let next_binding = rebind_parking_delta(candidate, rebinding, handle, *parking)?;
             let current_binding = candidate.committed.parking.binding(handle);
             let next_route_ref = (current.route != next_state.route)

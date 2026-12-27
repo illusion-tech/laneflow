@@ -1,8 +1,8 @@
-# 道路编辑来源缓冲区 v10 Schema
+# 道路编辑来源缓冲区 v11 Schema
 
-**状态**: 生产。`format_version = 10`；根表 field id 连续至 id 29。
+**状态**: 生产。`format_version = 11`；根表 field id 连续至 id 29。
 其它版本的 `LFRE` 在语义读取前失败关闭。<br>
-**格式标识**: `LF-ROAD-EDITING-SOURCE-v10`<br>
+**格式标识**: `LF-ROAD-EDITING-SOURCE-v11`<br>
 **机器事实来源**: [`road-editing.fbs`][road-editing-fbs]<br>
 **设计依据**:
 [`road-editing-source-and-geometry-frontend.md`][road-editing]、
@@ -22,7 +22,7 @@ file identifier。`.fbs` 冻结 wire shape；本文冻结不能只靠 verifier �
 
 - 一个逻辑来源模块恰好对应一个标准 size-prefixed FlatBuffer；根表是
   `RoadEditingSource`，file identifier 是 ASCII `LFRE`，默认扩展名是 `.lfre`。
-- `format_version` 必须精确为 `10`。其它值都在任何 LaneFlow 语义
+- `format_version` 必须精确为 `11`。其它值都在任何 LaneFlow 语义
   lowering 或按规模分配前拒绝。
 - `module_header`、`road_alignments`、24 个可构造 Identity 声明向量和 owner-local
   `conflict_zone_regions` 都必须在 wire 中存在；向量可以为空。根表无
@@ -187,9 +187,23 @@ production reader 接受任意物理顺序并在 HIR/MIR 中闭合完整身份�
   || provenance.frontend_options_digest: [u8; 32]
   ```
 
-  LFRE 10 对应道路编辑前端版本 10。几何语义版本 6 包含原生曲线、独立切边、
+  LFRE 11 对应道路编辑前端版本 11。几何语义版本 6 包含原生曲线、独立切边、
   横断面路幅、命名边界及车道间隔。摘要绑定该语义版本、两个几何档位及来源前端选项摘要。
   来源文档摘要取完整 LFRE 字节，实体稳定身份按 Identity v1 计算。
+
+### 4.1 设计车辆与冲突保护
+
+模块头字段 4、5 必须显式写出全网默认上限和共同下限。每个模块写相同的值。长度统一为毫米，
+上限向下取整，下限向上取整。设计车辆按车宽、后轴到车头、后悬、总长整组声明。
+`RoadCorridor.12`、`RoadSection.7` 和独立的 `LaneEdge.5` 可覆盖默认值。
+区段优先于走廊，区段内车道边和路口内部边禁止自行覆盖。`ManeuverPath.6` 只能收紧进出口共同允许的范围。
+`ManeuverPath.7` 固定为零，`ManeuverPath.8` 必须缺席。
+
+`ConflictPassage.3` 必填所保的车宽上限、后轴到车头和后悬区间，以及声明来源。
+`Author` 由编制者明确担保。`Tool` 必须在 `ModuleHeader.6` 保存工具版本、规则版本和绑定值。
+工具对规范几何上的连续扫掠结论负责，资产管线核实信任来源。重编译时用实际规范表重新计算绑定值，
+包含双方的几何、连接、门、区间和冲突区成员。单改道路上限时，只要所保范围仍覆盖道路，证明可复用。
+编译器不把失效的证明改记成作者声明。
 
 ## 5. 道路走向、横断面和车道
 

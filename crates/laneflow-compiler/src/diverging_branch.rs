@@ -16,7 +16,7 @@ use laneflow_static_contract::LaneEdgeOrdinal;
 
 use self::clearance::{Checkpoint, Clearance, Comparison, Evaluation};
 use self::distance::Candidate;
-use self::road::{BranchEdge, Road};
+use self::road::{BranchEdge, Road, Widths};
 use crate::arena::TableRange;
 use crate::ledger::{BoundedVec, Frozen, Ledger, LedgerError, LedgerStage, PassLabel, Plan};
 use crate::lir::{LirDivergingBranch, LirFreezeOutput, LirUnitStorage, table_overflow};
@@ -156,15 +156,10 @@ pub(crate) fn derive_in(
     ledger: &Ledger,
 ) -> Result<DivergingBranches, DiagnosticBundle> {
     let lir: &LirUnitStorage = &frozen.lir;
-    // 判定间距是全部车型有效车宽的最大值。
-    let widest_mm = lir.vehicle_profiles.iter().map(|row| row.geometry.width_mm);
-    let Some(separation_mm) = widest_mm
-        .max()
-        .filter(|_| !lir.lane_edge_geometries.is_empty())
-    else {
+    // 分流判定需要规范中心线，判定间距取两侧可达车道边的最大许可宽度。
+    if lir.lane_edge_geometries.is_empty() {
         return Ok(DivergingBranches::default());
-    };
-
+    }
     let pass = ledger.admit_pass(INDEX_PASS, Road::plan(lir))?;
     let road = Road::new(lir, &pass)?;
     pass.finish(road.granted_bytes())?;
@@ -173,17 +168,21 @@ pub(crate) fn derive_in(
         return Ok(DivergingBranches::default());
     }
 
+    let limit = unit
+        .limits
+        .operation_budget()
+        .get(OperationResourceDimension::DivergingBranchSearchEdgeCount);
+    let pass = ledger.admit_pass(INDEX_PASS, Widths::plan(&road))?;
+    let widths = Widths::build(&road, &pass, limit)?;
+    pass.finish(widths.bytes())?;
     let mut capacities = Capacities::initial(pairs);
     let (rows, edges) = loop {
         let pass = ledger.admit_pass(SEARCH_PASS, capacities.plan())?;
         let mut search = Search {
             road: &road,
-            separation_mm: f64::from(separation_mm),
-            travelled: 0,
-            limit: unit
-                .limits
-                .operation_budget()
-                .get(OperationResourceDimension::DivergingBranchSearchEdgeCount),
+            widths: &widths,
+            travelled: widths.work(),
+            limit,
             candidates: pass.vec(capacities.candidates)?,
             follower: pass.vec(capacities.branch)?,
             leader: pass.vec(capacities.branch)?,
@@ -207,6 +206,7 @@ pub(crate) fn derive_in(
             Err(Interruption::Failed(diagnostics)) => return Err(diagnostics),
         }
     };
+    drop(widths);
     drop(road);
     let edge_count = rows
         .iter()
@@ -343,7 +343,7 @@ impl Names<'_> {
 struct Search<'a, 'r> {
     road: &'r Road<'a>,
     /// 判定间距：全部车型有效车宽的最大值。
-    separation_mm: f64,
+    widths: &'r Widths,
     /// 已经过的边数；每延伸一条边计 1。
     travelled: u64,
     limit: u64,
@@ -396,6 +396,11 @@ impl Search<'_, '_> {
         self.extend(Side::Follower, follower)?;
         self.extend(Side::Leader, leader)?;
         self.check_budget(shared)?;
+        let separation_mm = f64::from(
+            self.widths
+                .reachable(self.road, shared, follower)
+                .max(self.widths.reachable(self.road, shared, leader)),
+        );
         let mut follower_complete = false;
         loop {
             let evaluation = Comparison {
@@ -404,7 +409,7 @@ impl Search<'_, '_> {
                 follower: &self.follower,
                 follower_complete,
                 leader: &self.leader,
-                separation_mm: self.separation_mm,
+                separation_mm,
             }
             .evaluate(&mut self.checkpoints, &mut self.candidates)?;
             let cleared = match evaluation {

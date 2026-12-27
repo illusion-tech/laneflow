@@ -1,6 +1,6 @@
 //! 可移植规范制品的 section/table/field 静态登记。
 //!
-//! 本模块逐项转录当前 LFCA 11、LFSM 11、LFSD 9 与 LFCP 的线格式形状。它是可供 emitter 与
+//! 本模块逐项转录当前 LFCA 12、LFSM 12、LFSD 10 与 LFCP 的线格式形状。它是可供 emitter 与
 //! 结构预检共享的只读数据，不包含序列化器、文件系统发布、
 //! 跨表语义验证或摘要信任判断。
 
@@ -280,6 +280,8 @@ const CONTRACT_VERSIONS_FIELDS: &[PortableFieldSchema] = &[
         PortableFieldType::U16,
         R,
     ),
+    field(7, "minimumFrontMillimetres", PortableFieldType::U32, R),
+    field(8, "minimumRearMillimetres", PortableFieldType::U32, R),
 ];
 const CONTRACT_VERSIONS_ROW: PortableRowSchema = PortableRowSchema {
     fields: CONTRACT_VERSIONS_FIELDS,
@@ -349,6 +351,10 @@ const LANE_EDGE_FIELDS: &[PortableFieldSchema] = &[
         R,
     ),
     field(5, "successors", PortableFieldType::OrdinalVectorU32, R),
+    field(6, "designWidthMillimetres", PortableFieldType::U32, R),
+    field(7, "designFrontMillimetres", PortableFieldType::U32, R),
+    field(8, "designRearMillimetres", PortableFieldType::U32, R),
+    field(9, "designLengthMillimetres", PortableFieldType::U32, R),
 ];
 const LANE_EDGE_ROW: PortableRowSchema = PortableRowSchema {
     fields: LANE_EDGE_FIELDS,
@@ -386,6 +392,25 @@ const MANEUVER_PATH_FIELDS: &[PortableFieldSchema] = &[
     field(4, "edges", PortableFieldType::OrdinalVectorU32, R),
     field(5, "maneuverGates", PortableFieldType::OrdinalVectorU32, R),
     field(6, "waitingZones", PortableFieldType::OrdinalVectorU32, R),
+    field(7, "designWidthMillimetres", PortableFieldType::U32, R),
+    field(8, "designFrontMillimetres", PortableFieldType::U32, R),
+    field(9, "designRearMillimetres", PortableFieldType::U32, R),
+    field(10, "designLengthMillimetres", PortableFieldType::U32, R),
+    field(11, "borrowed", PortableFieldType::U8, R),
+    field(12, "minimumRearRadiusMetres", PortableFieldType::F64, O),
+    field(
+        13,
+        "maximumCurvatureRatePerSquareMetre",
+        PortableFieldType::F64,
+        O,
+    ),
+    field(
+        14,
+        "verifiedSpeedMillimetresPerSecond",
+        PortableFieldType::U32,
+        O,
+    ),
+    field(15, "straight", PortableFieldType::U8, O),
 ];
 const MANEUVER_PATH_ROW: PortableRowSchema = PortableRowSchema {
     fields: MANEUVER_PATH_FIELDS,
@@ -647,6 +672,32 @@ const CONFLICT_PASSAGE_FIELDS: &[PortableFieldSchema] = &[
     field(5, "exitKind", PortableFieldType::U8, R),
     field(6, "exitReference", PortableFieldType::U32, R),
     field(7, "exitProgressMillimetres", PortableFieldType::U32, O),
+    field(8, "coveredWidthMillimetres", PortableFieldType::U32, R),
+    field(
+        9,
+        "coveredMinimumFrontMillimetres",
+        PortableFieldType::U32,
+        R,
+    ),
+    field(
+        10,
+        "coveredMaximumFrontMillimetres",
+        PortableFieldType::U32,
+        R,
+    ),
+    field(
+        11,
+        "coveredMinimumRearMillimetres",
+        PortableFieldType::U32,
+        R,
+    ),
+    field(
+        12,
+        "coveredMaximumRearMillimetres",
+        PortableFieldType::U32,
+        R,
+    ),
+    field(13, "origin", PortableFieldType::U8, R),
 ];
 const CONFLICT_PASSAGE_ROW: PortableRowSchema = PortableRowSchema {
     fields: CONFLICT_PASSAGE_FIELDS,
@@ -1279,6 +1330,20 @@ const SEMANTIC_DIFF_BINDINGS_FIELDS: &[PortableFieldSchema] = &[
         PortableFieldType::U64,
         R,
     ),
+    field(10, "baseMinimumFrontMillimetres", PortableFieldType::U32, R),
+    field(11, "baseMinimumRearMillimetres", PortableFieldType::U32, R),
+    field(
+        12,
+        "targetMinimumFrontMillimetres",
+        PortableFieldType::U32,
+        R,
+    ),
+    field(
+        13,
+        "targetMinimumRearMillimetres",
+        PortableFieldType::U32,
+        R,
+    ),
 ];
 const SEMANTIC_DIFF_BINDINGS_ROW: PortableRowSchema = PortableRowSchema {
     fields: SEMANTIC_DIFF_BINDINGS_FIELDS,
@@ -1836,13 +1901,22 @@ mod tests {
             (4, "networkRevisionDerivationVersion"),
             (5, "constraintContractVersion"),
             (6, "staticExecutionContractVersion"),
+            (7, "minimumFrontMillimetres"),
+            (8, "minimumRearMillimetres"),
         ];
 
         assert_eq!(fields.len(), expected.len());
         for (field, (tag, name)) in fields.iter().zip(expected) {
             assert_eq!(field.tag, tag);
             assert_eq!(field.name, name);
-            assert_eq!(field.field_type, PortableFieldType::U16);
+            assert_eq!(
+                field.field_type,
+                if tag <= 6 {
+                    PortableFieldType::U16
+                } else {
+                    PortableFieldType::U32
+                }
+            );
             assert_eq!(field.presence, PortableFieldPresence::Required);
             assert!(field.nested_row.is_none());
         }
@@ -1858,9 +1932,10 @@ mod tests {
         // LFCA 9 的间隔和支撑表字段与 §3.4 对照，两个表均只含必需字段。
         // LFCA 10 的门合规规则 tag 8/9 与路权设计 §3.4 对照：两组 SignalPhase
         // 有序向量均为可选 OrdinalVectorU32，其余表不变。
-        // LFCA 11 的分流邻接关系表与格式设计 §3.7、§3.7.2 对照：第 4 节表 6 的五个字段均必需，
+        // LFCA 12 的分流邻接关系表与格式设计 §3.7、§3.7.2 对照：第 4 节表 6 的五个字段均必需，
         // 两条分支为 OrdinalVectorU32，其余表不变。
-        assert_eq!(appendix_registry_fingerprint(), 0x09c3_3458_e3a8_5d8a);
+        // LFCA 12 增加全网下限、边与路径上限、借道和转向条件、冲突保护范围与来源。
+        assert_eq!(appendix_registry_fingerprint(), 0xc3bb_412d_5b84_0087);
     }
 
     #[test]

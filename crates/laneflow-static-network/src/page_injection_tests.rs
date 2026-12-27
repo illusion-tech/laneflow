@@ -196,6 +196,7 @@ fn fixture() -> Result<Vec<u8>> {
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "test/page-injection",
             source_document_key: "page-injection.document",
             generator_build_id: "page-injection-v1",

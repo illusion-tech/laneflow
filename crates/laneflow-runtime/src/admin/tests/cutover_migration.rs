@@ -202,6 +202,7 @@ fn conflict_cutover_module_with(
         CompileProfile::single_network_10k_stable_entities()
     };
     let header = lfre::RoadEditingModuleHeader::try_new(
+        lfre::NetworkVehicleDesign::PASSENGER,
         "city/runtime-live-conflict-cutover",
         "runtime-live-conflict-cutover.lfre",
         Vec::new(),
@@ -421,6 +422,7 @@ fn conflict_cutover_module_with(
             .expect("add inserted zone");
     }
     let stable_passage = lfre::ConflictPassageInput::new(
+        lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
         stable_zone.clone(),
         lfre::PathAnchorInput::interior(1, 3.0).expect("stable entry"),
         lfre::PathAnchorInput::interior(1, if change_stable_passage_exit { 9.0 } else { 8.0 })
@@ -438,6 +440,7 @@ fn conflict_cutover_module_with(
         ))
         .expect("add participant stream");
     let other_stable_passage = lfre::ConflictPassageInput::new(
+        lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
         stable_zone.clone(),
         lfre::PathAnchorInput::interior(1, 3.5).expect("other stable entry"),
         lfre::PathAnchorInput::interior(1, 7.5).expect("other stable exit"),
@@ -445,6 +448,7 @@ fn conflict_cutover_module_with(
     let other_passages = if insert_preceding_passage {
         vec![
             lfre::ConflictPassageInput::new(
+                lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
                 inserted_zone.clone(),
                 lfre::PathAnchorInput::interior(1, 1.2).expect("other inserted entry"),
                 lfre::PathAnchorInput::interior(1, 1.8).expect("other inserted exit"),
@@ -473,6 +477,7 @@ fn conflict_cutover_module_with(
                     junction.clone(),
                     other_path.clone(),
                     vec![lfre::ConflictPassageInput::new(
+                        lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
                         inserted_zone.clone(),
                         lfre::PathAnchorInput::interior(1, 1.3).expect("inserted peer entry"),
                         lfre::PathAnchorInput::interior(1, 1.7).expect("inserted peer exit"),
@@ -873,6 +878,7 @@ pub(crate) fn signal_frontier_world(
 ) -> (TrafficWorld, crate::RouteHandle) {
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = lfre::RoadEditingModuleHeader::try_new(
+        lfre::NetworkVehicleDesign::PASSENGER,
         "city/runtime-signal-frontier",
         "runtime-signal-frontier.lfre",
         Vec::new(),
@@ -1063,6 +1069,7 @@ pub(crate) fn signal_frontier_world(
                 junction.clone(),
                 path.clone(),
                 vec![lfre::ConflictPassageInput::new(
+                    lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
                     gate_zone.clone(),
                     lfre::PathAnchorInput::interior(1, 0.05).expect("gate entry"),
                     lfre::PathAnchorInput::interior(1, 1.0).expect("gate exit"),
@@ -1077,6 +1084,7 @@ pub(crate) fn signal_frontier_world(
                 junction,
                 path,
                 vec![lfre::ConflictPassageInput::new(
+                    lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
                     gate_zone.clone(),
                     lfre::PathAnchorInput::interior(1, 0.2).expect("peer entry"),
                     lfre::PathAnchorInput::interior(1, 0.8).expect("peer exit"),
@@ -1501,6 +1509,7 @@ pub(crate) fn compiled_parking_revision(shape: ParkingRevisionShape) -> Arc<Shar
     };
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/parking-cutover",
             source_document_key: "parking-cutover.document",
             generator_build_id: "git:0123456789abcdef",

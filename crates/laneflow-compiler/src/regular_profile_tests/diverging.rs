@@ -23,6 +23,7 @@ const STABLE_ENTITIES: u64 = FORKS * 4 + 3;
 fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput {
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key: &format!("{namespace}.document"),
             generator_build_id: "git:0123456789abcdef",

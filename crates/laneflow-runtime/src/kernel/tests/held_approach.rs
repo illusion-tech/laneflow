@@ -35,6 +35,7 @@ const EMERGENCY_MM_S2: u32 = 4_000;
 
 /// 一条机动：依次经过的路段；`gates` 是设有 Gate 的转换下标。
 struct Path {
+    width_mm: Option<u32>,
     key: &'static str,
     edges: &'static [&'static str],
     gates: &'static [u32],
@@ -43,6 +44,7 @@ struct Path {
 
 const fn path(key: &'static str, edges: &'static [&'static str], gates: &'static [u32]) -> Path {
     Path {
+        width_mm: None,
         key,
         edges,
         gates,
@@ -479,6 +481,18 @@ fn compile(layout: Layout) -> Arc<SharedNetworkRevision> {
 }
 
 fn module(network: Network) -> lfre::RoadEditingSourceModule {
+    module_for_width(network, None)
+}
+
+fn module_for_width(network: Network, width: Option<u32>) -> lfre::RoadEditingSourceModule {
+    module_for_widths(network, width, &[])
+}
+
+fn module_for_widths(
+    network: Network,
+    width: Option<u32>,
+    overrides: &[(&str, u32)],
+) -> lfre::RoadEditingSourceModule {
     let Network {
         roads,
         links,
@@ -491,7 +505,30 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
         curves,
     } = network;
     let limits = CompileProfile::single_network_10k_stable_entities();
+    // 本组场景要求路网恰好覆盖用例选定的全部车体，包括跨多条边的长车。
+    let geometry = |profile: &Profile| {
+        let laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(shape) =
+            laneflow_synth_generator::PASSENGER_CAR_GEOMETRY
+        else {
+            unreachable!()
+        };
+        laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+            laneflow_compiler::RigidTwoAxleGeometryInput {
+                width_m: profile.width_m,
+                ..shape
+            },
+        )
+    };
+    let mut design = profiles
+        .iter()
+        .map(|p| lfre::VehicleProfileInput::road_design(p.length_m, geometry(p)).unwrap())
+        .reduce(lfre::NetworkVehicleDesign::union)
+        .unwrap();
+    if let Some(width) = width {
+        design.default_vehicle.width_mm = width;
+    }
     let header = lfre::RoadEditingModuleHeader::try_new(
+        design,
         NAMESPACE,
         "held-approach.lfre",
         Vec::new(),
@@ -607,16 +644,21 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
         declare(D::Movement(
             lfre::MovementInput::try_new(&movement, junction.clone(), *first, *last).unwrap(),
         ));
-        declare(D::ManeuverPath(
-            lfre::ManeuverPathInput::try_new(
-                path.key,
-                lfre::MovementReference::owner_scoped(scoped(&[JUNCTION]), &movement).unwrap(),
-                edge(first),
-                internal.iter().map(|key| edge(key)).collect(),
-                edge(last),
-            )
-            .unwrap(),
-        ));
+        let mut maneuver = lfre::ManeuverPathInput::try_new(
+            path.key,
+            lfre::MovementReference::owner_scoped(scoped(&[JUNCTION]), &movement).unwrap(),
+            edge(first),
+            internal.iter().map(|key| edge(key)).collect(),
+            edge(last),
+        )
+        .unwrap();
+        if let Some(width_mm) = path.width_mm {
+            maneuver = maneuver.with_design_vehicle(lfre::DesignVehicle {
+                width_mm,
+                ..design.default_vehicle
+            });
+        }
+        declare(D::ManeuverPath(maneuver));
         for &transition in path.gates {
             let before = path.edges[transition as usize];
             let stop_key = format!("{before}-stop");
@@ -671,6 +713,7 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
                 junction.clone(),
                 path_reference(stream.path),
                 vec![lfre::ConflictPassageInput::new(
+                    design.author_coverage(),
                     zone_reference(stream.zone),
                     lfre::PathAnchorInput::interior(stream.entry.0, stream.entry.1).unwrap(),
                     lfre::PathAnchorInput::interior(stream.exit.0, stream.exit.1).unwrap(),
@@ -684,15 +727,6 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
         lfre::ParticipantClassInput::try_new("road-user").unwrap(),
     ));
     for (index, profile) in profiles.into_iter().enumerate() {
-        let laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(shape) =
-            laneflow_synth_generator::PASSENGER_CAR_GEOMETRY
-        else {
-            unreachable!()
-        };
-        let shape = laneflow_compiler::RigidTwoAxleGeometryInput {
-            width_m: profile.width_m,
-            ..shape
-        };
         declare(D::VehicleProfile(
             lfre::VehicleProfileInput::try_new(
                 if index == 0 {
@@ -711,7 +745,7 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
                     4.0,
                 )
                 .unwrap(),
-                laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(shape),
+                geometry(&profile),
             )
             .unwrap(),
         ));
@@ -771,7 +805,22 @@ fn module(network: Network) -> lfre::RoadEditingSourceModule {
             .filter(|(from, _)| *from == key)
             .map(|(_, to)| lfre::LaneEdgeReference::local(*to).unwrap())
             .collect();
-        add_road(&mut module, key, end - start, next, line(key, start, end));
+        let section_design =
+            overrides
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|&(_, width_mm)| lfre::DesignVehicle {
+                    width_mm,
+                    ..design.default_vehicle
+                });
+        add_road(
+            &mut module,
+            key,
+            end - start,
+            next,
+            line(key, start, end),
+            section_design,
+        );
     }
     for (index, zone) in zones.iter().enumerate() {
         let shift = 20.0 * index as f64;
@@ -808,6 +857,7 @@ fn add_road(
     length_m: f64,
     next: Vec<lfre::LaneEdgeReference>,
     geometry: lfre::RoadEditingCurveProgram,
+    section_design: Option<lfre::DesignVehicle>,
 ) {
     use lfre::RoadEditingDeclaration as D;
     let alignment = format!("{key}-alignment");
@@ -845,9 +895,15 @@ fn add_road(
             .unwrap(),
         ))
         .unwrap()
-        .add_declaration(D::RoadSection(
-            lfre::RoadSectionInput::try_new("section", "motorLane", vec![lane], corridor).unwrap(),
-        ))
+        .add_declaration(D::RoadSection({
+            let section =
+                lfre::RoadSectionInput::try_new("section", "motorLane", vec![lane], corridor)
+                    .unwrap();
+            match section_design {
+                Some(limit) => section.with_design_vehicle(limit),
+                None => section,
+            }
+        }))
         .unwrap()
         .add_declaration(D::AuthoringLane(
             lfre::AuthoringLaneInput::try_new(

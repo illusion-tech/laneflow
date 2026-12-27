@@ -231,6 +231,7 @@ fn compile_part_with_source(
         .collect();
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = re::RoadEditingModuleHeader::try_new(
+        re::NetworkVehicleDesign::PASSENGER,
         LUST_NAMESPACE,
         DOCUMENT_KEY,
         Vec::new(),

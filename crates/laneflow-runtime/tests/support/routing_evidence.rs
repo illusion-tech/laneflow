@@ -298,6 +298,7 @@ fn build_linear_revision() -> (Arc<SharedNetworkRevision>, Vec<StableId128>, &'s
     let source_input_digest = domain_digest(SOURCE_INPUT_MANIFEST.as_bytes());
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: NAMESPACE,
             source_document_key: SOURCE_DOCUMENT,
             generator_build_id: WORKLOAD_ID,

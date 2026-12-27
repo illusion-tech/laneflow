@@ -148,6 +148,8 @@ fn add_target_passages(
                     junction.clone(),
                     path.clone(),
                     vec![ConflictPassageInput::new(
+                        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER
+                            .author_coverage(),
                         zone.clone(),
                         PathAnchorInput::gate(gate.clone()),
                         PathAnchorInput::interior(1, exit_m).unwrap(),
