@@ -387,7 +387,7 @@ pub(crate) fn policy_topology_phases<'a>(
 
 #[derive(Default)]
 struct ProofCase {
-    trace_designs: bool,
+    trace_designs: Option<TraceDesigns>,
     proof: Option<editing::PassageProof>,
     tool: bool,
     wider: bool,
@@ -424,7 +424,10 @@ fn proof_topology<'a>(
     const EXIT_C: &str = "independent-exit";
 
     let header = editing::RoadEditingModuleHeader::try_new(
-        editing::NetworkVehicleDesign::PASSENGER,
+        match case.trace_designs {
+            Some(_) => TRACE_NETWORK,
+            None => editing::NetworkVehicleDesign::PASSENGER,
+        },
         "city/portable-full-spatial-conflict",
         DOCUMENT_KEY,
         Vec::new(),
@@ -490,21 +493,20 @@ fn proof_topology<'a>(
         let corridor_key = format!("conflict-corridor-{suffix}");
         let section_key = format!("conflict-section-{suffix}");
         let lane_key = format!("conflict-lane-{suffix}");
-        let declare = |mut input: editing::RoadCorridorInput| {
-            if case.trace_designs && matches!(edge_key, ENTRY_A | EXIT_A) {
-                input = input.with_design_vehicle(editing::DesignVehicle {
-                    width_mm: 1900,
-                    ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
-                });
+        let declare = |input: editing::RoadCorridorInput| {
+            if let Some(trace) = case.trace_designs
+                && matches!(edge_key, ENTRY_A | EXIT_A)
+            {
+                input.with_design_vehicle(trace.entry_a)
+            } else {
+                input
             }
-            input
         };
         let override_section = |input: editing::RoadSectionInput| {
-            if case.trace_designs && edge_key == EXIT_A {
-                input.with_design_vehicle(editing::DesignVehicle {
-                    front_mm: 3800,
-                    ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
-                })
+            if let Some(trace) = case.trace_designs
+                && edge_key == EXIT_A
+            {
+                input.with_design_vehicle(trace.exit_a)
             } else {
                 input
             }
@@ -582,7 +584,7 @@ fn proof_topology<'a>(
         (INTERNAL_B, Some(curve(10.0, 18.0, false))),
         (EXIT_B, None),
     ];
-    if case.trace_designs {
+    if case.trace_designs.is_some() {
         paths[1].2 = INTERNAL_A;
         interior.pop();
         lanes.retain(|(key, _)| *key != INTERNAL_B);
@@ -677,12 +679,10 @@ fn proof_topology<'a>(
                 )
                 .unwrap();
                 match suffix {
-                    "b" if case.trace_designs => path.with_design_vehicle(editing::DesignVehicle {
-                        width_mm: 1800,
-                        front_mm: 3950,
-                        length_mm: 4900,
-                        ..editing::NetworkVehicleDesign::PASSENGER.default_vehicle
-                    }),
+                    "b" => match case.trace_designs {
+                        Some(trace) => path.with_design_vehicle(trace.path_b),
+                        None => path,
+                    },
                     "c" => match case.parallel_c {
                         Some(design) => path.with_design_vehicle(design),
                         None => path,
@@ -1536,12 +1536,40 @@ fn compile_proof_case(
     )?;
     Compiler::new().compile(builder.build()?)
 }
-#[test]
-fn emitted_design_locations_trace_inherited_minima_and_shared_internal_maxima() {
-    use laneflow_format::{FormatLimits, RegistryCheckedRowView, preflight_object_values};
+
+const TRACE_NETWORK: editing::NetworkVehicleDesign = editing::NetworkVehicleDesign {
+    minimums: editing::VehicleMinimums {
+        front_mm: 3_000,
+        rear_mm: 500,
+    },
+    ..editing::NetworkVehicleDesign::PASSENGER
+};
+
+#[derive(Clone, Copy)]
+struct TraceDesigns {
+    entry_a: editing::DesignVehicle,
+    exit_a: editing::DesignVehicle,
+    path_b: editing::DesignVehicle,
+}
+
+struct DesignReadback {
+    corridor: u32,
+    section: u32,
+    explicit: u32,
+    a_first: bool,
+    path_a: Vec<u32>,
+    shared: Vec<u32>,
+    path_length: u32,
+    shared_length: u32,
+}
+
+fn read_design_trace(trace: TraceDesigns) -> DesignReadback {
+    use laneflow_format::{
+        FormatLimits, RegistryCheckedFieldValue, RegistryCheckedRowView, preflight_object_values,
+    };
     use laneflow_static_contract::{EntityKind, PortableObjectKind};
     let output = compile_proof_case(ProofCase {
-        trace_designs: true,
+        trace_designs: Some(trace),
         ..Default::default()
     })
     .unwrap();
@@ -1585,13 +1613,15 @@ fn emitted_design_locations_trace_inherited_minima_and_shared_internal_maxima() 
             })
             .unwrap_or_else(|| panic!("missing {kind:?} {key}"))
     };
-    let check = |row: RegistryCheckedRowView<'_>, expected: [u32; 4]| {
-        let list = row.field_by_tag(6).unwrap().value_bytes();
-        assert_eq!(list.len(), 20);
-        let actual: [u32; 4] = std::array::from_fn(|i| {
-            u32::from_le_bytes(list[4 + 4 * i..8 + 4 * i].try_into().unwrap())
-        });
-        assert_eq!(actual, expected);
+    let sources = |row: RegistryCheckedRowView<'_>| {
+        let RegistryCheckedFieldValue::OrdinalVectorU32(list) =
+            row.field_by_tag(6).unwrap().value().unwrap()
+        else {
+            panic!("design locations")
+        };
+        (0..list.len())
+            .map(|i| list.get(i).unwrap())
+            .collect::<Vec<_>>()
     };
     let default = number(modules.row(0).unwrap(), 13);
     let corridor = number(
@@ -1605,31 +1635,45 @@ fn emitted_design_locations_trace_inherited_minima_and_shared_internal_maxima() 
     let a = record(EntityKind::ManeuverPath, "conflict-movement-a");
     let b = record(EntityKind::ManeuverPath, "conflict-movement-b");
     let explicit = number(b, 4);
-    check(
-        record(EntityKind::LaneEdge, "conflict-entry-b"),
-        [default; 4],
+    assert_eq!(
+        sources(record(EntityKind::LaneEdge, "conflict-entry-b")),
+        [default; 4]
     );
-    check(
-        record(EntityKind::LaneEdge, "conflict-entry-a"),
-        [corridor; 4],
-    );
-    check(
-        record(EntityKind::LaneEdge, "conflict-exit-a"),
-        [section; 4],
-    );
-    check(a, [corridor, section, corridor, corridor]);
-    check(b, [explicit; 4]);
-    let rear = if number(a, 3) < number(b, 3) {
-        corridor
-    } else {
-        explicit
-    };
+    let entry = record(EntityKind::LaneEdge, "conflict-entry-a");
+    let exit = record(EntityKind::LaneEdge, "conflict-exit-a");
+    assert_eq!(sources(entry), [corridor; 4]);
+    assert_eq!(sources(exit), [section; 4]);
+    assert_eq!(sources(b), [explicit; 4]);
     let shared = record(EntityKind::LaneEdge, "conflict-internal-a");
-    check(shared, [corridor, explicit, rear, corridor]);
+    let entities = preflight_object_values(
+        candidate.canonical_artifact().bytes(),
+        PortableObjectKind::CanonicalArtifact,
+        FormatLimits::HARD,
+    )
+    .unwrap()
+    .registry_view()
+    .section(2)
+    .unwrap();
+    let edge_length = |source| {
+        number(
+            entities.table(3).unwrap().row(number(source, 3)).unwrap(),
+            9,
+        )
+    };
+    let path_length = |source| {
+        number(
+            entities.table(6).unwrap().row(number(source, 3)).unwrap(),
+            10,
+        )
+    };
+    assert_eq!(edge_length(entry), trace.entry_a.length_mm);
+    assert_eq!(edge_length(exit), trace.exit_a.length_mm);
+    assert_eq!(path_length(b), trace.path_b.length_mm);
+    // 最后一项也必须是有效位置，包括联合推导时追加的后悬来源。
     let mut invalid = bytes.to_vec();
-    let start =
-        shared.field_by_tag(6).unwrap().value_bytes().as_ptr() as usize - bytes.as_ptr() as usize;
-    invalid[start + 4..start + 8].copy_from_slice(&locations.row_count().to_le_bytes());
+    let list = shared.field_by_tag(6).unwrap().value_bytes();
+    let start = list.as_ptr() as usize - bytes.as_ptr() as usize + list.len() - 4;
+    invalid[start..start + 4].copy_from_slice(&locations.row_count().to_le_bytes());
     refresh_portable_chunk_digest_containing(&mut invalid, PortableObjectKind::SourceMap, start);
     laneflow_format::preflight_object_registry(
         &invalid,
@@ -1641,6 +1685,120 @@ fn emitted_design_locations_trace_inherited_minima_and_shared_internal_maxima() 
         preflight_object_values(&invalid, PortableObjectKind::SourceMap, FormatLimits::HARD)
             .is_err()
     );
+    DesignReadback {
+        corridor,
+        section,
+        explicit,
+        a_first: number(a, 3) < number(b, 3),
+        path_a: sources(a),
+        shared: sources(shared),
+        path_length: path_length(a),
+        shared_length: edge_length(shared),
+    }
+}
+
+#[test]
+fn emitted_design_locations_trace_inherited_minima_and_shared_internal_maxima() {
+    let default = editing::NetworkVehicleDesign::PASSENGER.default_vehicle;
+    let trace = read_design_trace(TraceDesigns {
+        entry_a: editing::DesignVehicle {
+            width_mm: 1_900,
+            ..default
+        },
+        exit_a: editing::DesignVehicle {
+            front_mm: 3_800,
+            ..default
+        },
+        path_b: editing::DesignVehicle {
+            width_mm: 1_800,
+            front_mm: 3_950,
+            length_mm: 4_900,
+            ..default
+        },
+    });
+    let (entry, exit, b) = (trace.corridor, trace.section, trace.explicit);
+    assert_eq!(trace.path_a, [entry, exit, entry, entry]);
+    let rear = if trace.a_first { entry } else { b };
+    assert_eq!(trace.shared, [entry, b, rear, entry]);
+}
+
+fn joint_length_designs() -> TraceDesigns {
+    TraceDesigns {
+        entry_a: editing::DesignVehicle {
+            width_mm: 1_900,
+            front_mm: 4_000,
+            rear_mm: 1_500,
+            length_mm: 5_500,
+        },
+        exit_a: editing::DesignVehicle {
+            width_mm: 1_900,
+            front_mm: 4_500,
+            rear_mm: 1_000,
+            length_mm: 5_500,
+        },
+        path_b: editing::DesignVehicle {
+            width_mm: 1_800,
+            front_mm: 3_950,
+            rear_mm: 1_500,
+            length_mm: 4_900,
+        },
+    }
+}
+
+#[test]
+fn emitted_design_locations_keep_both_length_sources_from_the_winning_path() {
+    let mut designs = joint_length_designs();
+    let trace = read_design_trace(designs);
+    let (entry, exit, b) = (trace.corridor, trace.section, trace.explicit);
+    assert_eq!((trace.path_length, trace.shared_length), (5_000, 5_000));
+    assert_eq!(trace.path_a, [entry, entry, exit, entry, exit]);
+    // 共享边的后悬由 B 决定，但总长仍须使用 A 的前伸和后悬。
+    assert_eq!(trace.shared, [entry, entry, b, entry, exit]);
+
+    std::mem::swap(&mut designs.entry_a, &mut designs.exit_a);
+    let trace = read_design_trace(designs);
+    let (entry, exit, b) = (trace.corridor, trace.section, trace.explicit);
+    assert_eq!(trace.path_a, [entry, exit, entry, exit, entry]);
+    assert_eq!(trace.shared, [entry, exit, b, exit, entry]);
+}
+
+#[test]
+fn emitted_design_locations_prefer_matching_endpoint_lengths() {
+    let mut designs = joint_length_designs();
+    // 分量和恰等于出口总长时采用该直接声明。两端再并列时取进口。
+    designs.exit_a.length_mm = 5_000;
+    let trace = read_design_trace(designs);
+    let (entry, exit) = (trace.corridor, trace.section);
+    assert_eq!(trace.path_a, [entry, entry, exit, exit]);
+    assert_eq!(trace.shared, [entry, entry, trace.explicit, exit]);
+    designs.entry_a.length_mm = 5_000;
+    let trace = read_design_trace(designs);
+    let (entry, exit) = (trace.corridor, trace.section);
+    assert_eq!(trace.path_a, [entry, entry, exit, entry]);
+    assert_eq!(trace.shared, [entry, entry, trace.explicit, entry]);
+}
+
+#[test]
+fn emitted_design_locations_select_a_whole_length_source_on_shared_edges() {
+    let mut designs = joint_length_designs();
+    designs.path_b.length_mm = 5_000;
+    let trace = read_design_trace(designs);
+    let (entry, exit, b) = (trace.corridor, trace.section, trace.explicit);
+    assert_eq!((trace.path_length, trace.shared_length), (5_000, 5_000));
+    if trace.a_first {
+        assert_eq!(trace.shared, [entry, entry, b, entry, exit]);
+    } else {
+        assert_eq!(trace.shared, [entry, entry, b, b]);
+    }
+
+    // A 仍是联合推导，但比 B 短 1 mm。共享边须只指向 B 的直接声明。
+    designs.exit_a.rear_mm -= 1;
+    designs.exit_a.length_mm -= 1;
+    let trace = read_design_trace(designs);
+    let (entry, exit, b) = (trace.corridor, trace.section, trace.explicit);
+    assert_eq!((trace.path_length, trace.shared_length), (4_999, 5_000));
+    assert_eq!(trace.path_a, [entry, entry, exit, entry, exit]);
+    assert_eq!(trace.shared, [entry, entry, b, b]);
 }
 
 #[test]

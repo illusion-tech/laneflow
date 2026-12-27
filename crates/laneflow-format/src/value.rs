@@ -1442,11 +1442,24 @@ fn validate_lfsm_row(
         (2, 3) => validate_source_location(row, max_identity_ascii_bytes)?,
         (3, 1) => {
             let kind = require_entity_kind(row.required(1)?)?;
-            if row.has(6) != matches!(kind, EntityKind::LaneEdge | EntityKind::ManeuverPath)
-                || (row.has(6)
-                    && vector_count(row.required(6)?, FormatStructure::OrdinalVector)? != 4)
-            {
+            if row.has(6) != matches!(kind, EntityKind::LaneEdge | EntityKind::ManeuverPath) {
                 return Err(row_binding_mismatch());
+            }
+            if let Some(sources) = row.field(6) {
+                let count = vector_count(sources, FormatStructure::OrdinalVector)?;
+                if !matches!(count, 4 | 5) {
+                    return Err(row_binding_mismatch());
+                }
+                // 路径的联合来源必须与自己的前伸、后悬一致。内部边沿决定总长的路径取两项。
+                if count == 5
+                    && kind == EntityKind::ManeuverPath
+                    && !ordinals(sources)?
+                        .skip(1)
+                        .take(2)
+                        .eq(ordinals(sources)?.skip(3))
+                {
+                    return Err(row_binding_mismatch());
+                }
             }
             if !matches!(kind, EntityKind::RightOfWayPolicySet | EntityKind::Movement)
                 && read_u32(row.required(5)?.value, 0, FormatStructure::OrdinalVector)? != 0
@@ -4113,7 +4126,7 @@ mod tests {
     }
 
     #[test]
-    fn only_edges_and_paths_require_four_ordered_design_locations() {
+    fn only_edges_and_paths_require_ordered_design_locations() {
         let validate = |kind: EntityKind, locations: Option<&[u32]>| {
             use PortableFieldType::{OrdinalVectorU32, StableId128, U16, U32};
             let mut fields = vec![
@@ -4135,15 +4148,26 @@ mod tests {
         };
         for kind in [EntityKind::LaneEdge, EntityKind::ManeuverPath] {
             validate(kind, Some(&[2, 0, 2, 1])).unwrap();
-            for invalid in [None, Some(&[0; 3][..]), Some(&[0; 5][..])] {
+            validate(kind, Some(&[2, 0, 2, 0, 2])).unwrap();
+            for invalid in [None, Some(&[0; 3][..]), Some(&[0; 6][..])] {
                 assert_eq!(validate(kind, invalid), Err(row_binding_mismatch()));
             }
         }
+        // 内部边的前伸、后悬与总长可由不同路径取到最大值。路径自身须重复其分量来源。
+        for sources in [[2, 0, 2, 1, 2], [2, 0, 2, 0, 1], [2, 0, 2, 2, 0]] {
+            validate(EntityKind::LaneEdge, Some(&sources)).unwrap();
+            assert_eq!(
+                validate(EntityKind::ManeuverPath, Some(&sources)),
+                Err(row_binding_mismatch())
+            );
+        }
         validate(EntityKind::RoadSection, None).unwrap();
-        assert_eq!(
-            validate(EntityKind::RoadSection, Some(&[0; 4])),
-            Err(row_binding_mismatch())
-        );
+        for invalid in [&[0; 4][..], &[0; 5][..]] {
+            assert_eq!(
+                validate(EntityKind::RoadSection, Some(invalid)),
+                Err(row_binding_mismatch())
+            );
+        }
     }
 
     #[test]

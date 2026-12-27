@@ -1141,12 +1141,14 @@ fn emit_lfsm(
                 let design = if let Some(items) =
                     source_map.design_locations(source.entity_kind, source.typed_ordinal)
                 {
-                    let mut indices = [0; 4];
-                    for (index, item) in indices.iter_mut().zip(items) {
+                    let mut indices = [0; 5];
+                    let mut count = 0;
+                    for item in items {
                         let value = location_value(item, &sources.document_ordinals)?;
-                        *index = location_ordinal(locations, &value)?;
+                        indices[count] = location_ordinal(locations, &value)?;
+                        count += 1;
                     }
-                    Some(field(6, t.ordinals(indices)))
+                    Some(field(6, t.ordinals(indices.into_iter().take(count))))
                 } else {
                     None
                 };
