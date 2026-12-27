@@ -2125,7 +2125,7 @@ mod tests {
                 path_edge_index: 2,
                 progress_meters,
             } => 20_000 + (progress_meters * 1_000.).round() as u64,
-            other => panic!("unexpected grazing anchor {other:?}"),
+            _ => panic!("unexpected grazing anchor"),
         };
         assert!(position(passage.entry) <= 24_983);
         assert!(position(passage.exit) >= 24_984);
