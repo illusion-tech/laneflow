@@ -136,6 +136,16 @@ impl SourceLocationRecord {
     }
 }
 
+/// 冻结时使用规范序号指向已有的主来源，避免复制四份位置与文档上下文。
+#[derive(Clone, Copy)]
+enum DesignSource {
+    Network,
+    Corridor(RoadCorridorOrdinal),
+    Section(RoadSectionOrdinal),
+    Edge(LaneEdgeOrdinal),
+    Path(ManeuverPathOrdinal),
+}
+
 struct LaneEdgeSourceRecord {
     ordinal: LaneEdgeOrdinal,
     stable_id: LaneEdgeId,
@@ -269,6 +279,7 @@ pub struct ValidatedSourceMapInput {
     source_module_declaration_sources: crate::ledger::Frozen<SourceLocationRecord>,
     source_documents: crate::ledger::Frozen<SourceDocumentDescriptor>,
     lane_edge_sources: crate::ledger::Frozen<LaneEdgeSourceRecord>,
+    design_sources: crate::ledger::Frozen<[DesignSource; 4]>,
     lane_edge_successor_sources: crate::ledger::Frozen<LaneEdgeSuccessorSourceRecord>,
     road_corridor_sources:
         crate::ledger::Frozen<StableEntitySourceRecord<RoadCorridorOrdinal, RoadCorridorId>>,
@@ -490,6 +501,7 @@ impl ValidatedSourceMapInput {
             source_module_declaration_sources,
             source_documents,
             lane_edge_sources,
+            design_sources,
             lane_edge_successor_sources,
             road_corridor_sources,
             road_section_sources,
@@ -965,6 +977,28 @@ impl ValidatedSourceMapInput {
                 source_map: self,
                 record,
             })
+    }
+
+    /// 顺序为全宽、前伸、后悬、总长。模块已按依赖优先的规范顺序排列且声明一致。
+    pub(crate) fn design_locations(
+        &self,
+        kind: EntityKind,
+        ordinal: u32,
+    ) -> Option<[SourceLocationView<'_>; 4]> {
+        let index = match kind {
+            EntityKind::LaneEdge => ordinal as usize,
+            EntityKind::ManeuverPath => self.lane_edge_sources.len() + ordinal as usize,
+            _ => return None,
+        };
+        Some(self.design_sources[index].map(|source| {
+            self.location(match source {
+                DesignSource::Network => &self.source_module_declaration_sources[0],
+                DesignSource::Corridor(k) => &self.road_corridor_sources[k.index()].primary,
+                DesignSource::Section(k) => &self.road_section_sources[k.index()].primary,
+                DesignSource::Edge(k) => &self.lane_edge_sources[k.index()].primary,
+                DesignSource::Path(k) => &self.maneuver_path_sources[k.index()].primary,
+            })
+        }))
     }
 
     fn location<'a>(&'a self, record: &'a SourceLocationRecord) -> SourceLocationView<'a> {

@@ -464,7 +464,7 @@ impl WorldState {
         let after = read.body_of(&new).ok_or(INVALID)?;
         let kept_mm = read.kept_path_mm(&old, required, stacked).ok_or(INVALID)?;
         Ok(before.edges_within(kept_mm) == after.edges_within(kept_mm)
-            && read.branch_relations_kept(before, after, kept_mm))
+            && read.branch_relations_kept(before, after, Some(kept_mm)))
     }
 }
 

@@ -242,6 +242,12 @@ fn derive_route_hop(
 }
 
 impl CompiledRoute {
+    /// 车头仍在本次转换的门线上游端。即使与下一边零点同里程，也尚未跨门。
+    pub(super) fn at_gate_line(&self, cursor: usize, progress: u32, lengths: &[u32]) -> bool {
+        self.hop_gate.get(cursor).is_some_and(Option::is_some)
+            && progress == lengths[self.edges[cursor].index()]
+    }
+
     /// 从路线起点到该位置的里程。
     pub(crate) fn mileage_mm(&self, cursor: u32, progress_mm: u32) -> Option<i64> {
         let cursor = usize::try_from(cursor).ok()?;

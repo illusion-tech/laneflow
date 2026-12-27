@@ -72,6 +72,7 @@ pub(crate) struct HirManeuverPathEdge {
 /// 已解析父项、入口/内部/出口边和全局唯一遍历序列的机动路径。
 #[derive(Debug, PartialEq)]
 pub(crate) struct HirManeuverPath {
+    pub(crate) design_declared: bool,
     pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     pub(crate) module: HirModuleKey,
     pub(crate) stable_key: Arc<str>,
@@ -311,6 +312,7 @@ pub(crate) fn build_junction_hir(
                 TypedAstDeclaration::ManeuverPath(source) => {
                     let key = paths
                         .push(HirManeuverPath {
+                            design_declared: source.design_vehicle.is_some(),
                             design_vehicle: source.design_vehicle,
                             module: module_key,
                             stable_key: Arc::clone(&source.header.stable_key),

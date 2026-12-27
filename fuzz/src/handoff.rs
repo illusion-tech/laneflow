@@ -318,7 +318,14 @@ fn prefix(data: &[u8]) -> [u8; NETWORK_BYTES] {
     std::array::from_fn(|index| data.get(index).copied().unwrap_or(0))
 }
 
-fn build(spec: &[u8]) -> Result<Built, String> {
+fn handoff_design() -> NetworkVehicleDesign {
+    // 接缝车后悬为零，前伸等于全车长。普通车的前伸只有 3400 mm。
+    let mut design = NetworkVehicleDesign::PASSENGER;
+    design.default_vehicle.front_mm = 4150;
+    design
+}
+
+fn build(spec: &[u8], design: NetworkVehicleDesign) -> Result<Built, String> {
     let mut r = Reader::new(spec);
     let flags = r.byte();
     let accuracy = if flags & 1 == 0 {
@@ -354,7 +361,7 @@ fn build(spec: &[u8]) -> Result<Built, String> {
 
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
-        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
+        design,
         NAMESPACE,
         "handoff",
         vec![],
@@ -569,7 +576,7 @@ fn built(spec: &[u8; NETWORK_BYTES]) -> Result<Arc<Built>, String> {
     if cache.len() >= CACHE_CAPACITY {
         cache.clear();
     }
-    let value = build(spec).map(Arc::new);
+    let value = build(spec, handoff_design()).map(Arc::new);
     cache.insert(*spec, value.clone());
     value
 }
@@ -1248,7 +1255,10 @@ fn assert_approach_error(
 fn evaluate(data: &[u8]) -> Result<String, String> {
     let spec = prefix(data);
     let built = built(&spec)?;
-    let flags = spec[0];
+    evaluate_on(data, &built, spec[0])
+}
+
+fn evaluate_on(data: &[u8], built: &Built, flags: u8) -> Result<String, String> {
     let (profile_id, profile_ordinal) = profile(&built.network).ok_or("profile")?;
     let lanes = lanes(&built.network).ok_or("lanes")?;
     let policy = policy(&built.network).ok_or("policy")?;
@@ -1413,6 +1423,16 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seam_one_millimetre_over_the_front_limit_cannot_spawn() {
+        let (_, _, bytes) = seeds().into_iter().find(|s| s.1 == "seam").unwrap();
+        let spec = prefix(&bytes);
+        let mut design = handoff_design();
+        design.default_vehicle.front_mm -= 1;
+        let network = build(&spec, design).unwrap();
+        assert_eq!(evaluate_on(&bytes, &network, spec[0]).unwrap_err(), "spawn");
+    }
 
     #[test]
     fn seeds_reach_their_intended_outcomes() {

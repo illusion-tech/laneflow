@@ -244,14 +244,18 @@ impl<'a> StepReadView<'a> {
     }
 
     /// 停车路线重绑：`old` 与 `new` 是同一车身在新旧路线上的位置。已经驶过的分流点和前方
-    /// `ahead_mm` 以内的分流点上，与其他分支的关系是否都不变。
-    pub(crate) fn branch_relations_kept(self, old: Body<'_>, new: Body<'_>, ahead_mm: i64) -> bool {
+    /// `ahead_mm` 以内的分流点上，与其他分支的关系是否都不变。None 只核对已经驶过的点。
+    pub(crate) fn branch_relations_kept(
+        self,
+        old: Body<'_>,
+        new: Body<'_>,
+        ahead_mm: Option<i64>,
+    ) -> bool {
         let covered = |one: Body<'_>, two: Body<'_>| {
             one.open_points()
-                .chain(
-                    one.points_ahead()
-                        .take_while(|(_, point)| point.point_mm as i64 - one.front_mm <= ahead_mm),
-                )
+                .chain(one.points_ahead().take_while(|(_, point)| {
+                    ahead_mm.is_some_and(|mm| point.point_mm as i64 - one.front_mm <= mm)
+                }))
                 .all(|(_, point)| self.same_relations(one, point, two))
         };
         covered(old, new) && covered(new, old)

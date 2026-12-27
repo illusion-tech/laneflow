@@ -84,6 +84,14 @@ impl<'a> BodyBinding<'a> {
         Ok(())
     }
 
+    /// 横移窗口中可能包含没有路线出现下标的额外边。
+    pub(crate) fn allows_edge(self, edge: LaneEdgeOrdinal) -> bool {
+        let traffic = self.revision.traffic();
+        traffic
+            .lane_design(edge)
+            .is_some_and(|design| design.admit(traffic.vehicle_minimums(), self.body).is_ok())
+    }
+
     pub(crate) fn edge(self, index: u32, edge: LaneEdgeOrdinal) -> Result<(), VehicleDesignError> {
         self.check(
             self.revision
@@ -117,7 +125,7 @@ impl<'a> BodyBinding<'a> {
                     break;
                 }
                 next.next();
-                if m.exit_route_edge_index <= scope.cursor && !scope.retained(n, m) {
+                if m.exit_route_edge_index <= scope.entered && !scope.retained(n, m) {
                     continue;
                 }
                 self.check(
@@ -150,7 +158,10 @@ pub(super) fn target(
 /// 停放和完成状态仅核对保留的后缀，不虚构车身道路占用。
 #[derive(Clone, Copy)]
 pub(crate) struct Scope<'a> {
+    /// 几何游标用于比较两次出现的相对位置。
     cursor: u32,
+    /// 已进入的最后一条边，决定哪些机动仍在前方。
+    entered: u32,
     rear: Option<RouteRearPosition>,
     held: Option<u32>,
     conflicts: &'a [super::tables::ConflictPassageOccurrence],
@@ -160,6 +171,7 @@ impl<'a> Scope<'a> {
     pub(crate) fn suffix(cursor: u32) -> Self {
         Self {
             cursor,
+            entered: cursor,
             rear: None,
             held: None,
             conflicts: &[],
@@ -179,7 +191,7 @@ impl<'a> Scope<'a> {
             return true;
         }
         let Some(rear) = self.rear else { return false };
-        if m.entry_route_edge_index >= self.cursor {
+        if m.entry_route_edge_index >= self.entered {
             return false;
         }
         if self.first_edge() < m.exit_route_edge_index {
@@ -216,17 +228,20 @@ impl<'a> Scope<'a> {
         )
         .ok_or(Unresolved)?;
         let edge = route.edges.get(cursor as usize).ok_or(Unresolved)?;
-        let cursor = if progress == lengths[edge.index()] && cursor as usize + 1 < route.edges.len()
-        {
-            cursor + 1
-        } else {
+        let at_end = progress == lengths[edge.index()] && cursor as usize + 1 < route.edges.len();
+        let geometric = cursor + u32::from(at_end);
+        // 无门接缝的两种坐标等价。停在门线时仍核对前方路径，预约由 retained 独立保护。
+        let entered = if route.at_gate_line(cursor as usize, progress, lengths) {
             cursor
+        } else {
+            geometric
         };
         if held.is_some_and(|index| index as usize >= route.maneuvers.len()) {
             return Err(Unresolved);
         }
         Ok(Self {
-            cursor,
+            cursor: geometric,
+            entered,
             rear: Some(rear),
             held,
             conflicts: &route.conflicts,

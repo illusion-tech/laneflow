@@ -36,6 +36,7 @@ const EMERGENCY_MM_S2: u32 = 4_000;
 /// 一条机动：依次经过的路段；`gates` 是设有 Gate 的转换下标。
 struct Path {
     width_mm: Option<u32>,
+    length_mm: Option<u32>,
     key: &'static str,
     edges: &'static [&'static str],
     gates: &'static [u32],
@@ -45,6 +46,7 @@ struct Path {
 const fn path(key: &'static str, edges: &'static [&'static str], gates: &'static [u32]) -> Path {
     Path {
         width_mm: None,
+        length_mm: None,
         key,
         edges,
         gates,
@@ -524,6 +526,10 @@ fn module_for_widths(
         .map(|p| lfre::VehicleProfileInput::road_design(p.length_m, geometry(p)).unwrap())
         .reduce(lfre::NetworkVehicleDesign::union)
         .unwrap();
+    if paths.iter().any(|p| p.length_mm.is_some()) {
+        // 仅净空夹具允许比实际测试车更短的车体。
+        design = design.union(lfre::NetworkVehicleDesign::PASSENGER);
+    }
     if let Some(width) = width {
         design.default_vehicle.width_mm = width;
     }
@@ -652,9 +658,10 @@ fn module_for_widths(
             edge(last),
         )
         .unwrap();
-        if let Some(width_mm) = path.width_mm {
+        if path.width_mm.is_some() || path.length_mm.is_some() {
             maneuver = maneuver.with_design_vehicle(lfre::DesignVehicle {
-                width_mm,
+                width_mm: path.width_mm.unwrap_or(design.default_vehicle.width_mm),
+                length_mm: path.length_mm.unwrap_or(design.default_vehicle.length_mm),
                 ..design.default_vehicle
             });
         }

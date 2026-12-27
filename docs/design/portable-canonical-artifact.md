@@ -652,8 +652,9 @@ LaneEdgeGeometry.segments:
 证明留在 LFRE，制品保留所保范围。编译、发射后读回、外部读取以及构建共享静态路网时，
 均核对通行段所保范围包含全网下限与该次机动的上限。读回和外部读取发现范围不足时，
 一并报告机动路径序号、冲突区序号、尺寸项、实值与限值。构建时还要核实同一道路区段
-内所有编制车道的整条边链具有相同的四项上限，包括没有机动路径的路网，
-见[设计车辆][participant-profile-set] §3。
+内所有编制车道的非内部边具有相同的四项上限，包括没有机动路径的路网。
+合成来源在区段中隐式推导出的内部边按使用路径核对。横移时对两侧整车窗口内
+的边逐条核对尺寸，包括登记路线未列出的边，见[设计车辆][participant-profile-set] §3。
 
 `ParticipantStream.passages` 的 anchor kind 固定为 `0=Gate, 1=EdgeBoundary, 2=Interior`。
 Gate reference 是同一 stream ManeuverPath 的 `ManeuverGate` typed ordinal；EdgeBoundary
@@ -1568,7 +1569,7 @@ generator build、parameters-and-inputs digest、optional random seed、provenan
 
 | section/table                                          | 字段                                                                                                                                                                                                         | 规范行键                                                                       |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `StableEntitySources/StableEntitySource(0x0001)`       | `1:entityKind:u16:R, 2:stableId:StableId128:R, 3:typedOrdinal:u32:R, 4:primaryLocation:u32:R, 5:contributingLocations:OrdinalVectorU32:R`                                                                    | `(entityKind, stableId, typedOrdinal)`                                         |
+| `StableEntitySources/StableEntitySource(0x0001)`       | `1:entityKind:u16:R, 2:stableId:StableId128:R, 3:typedOrdinal:u32:R, 4:primaryLocation:u32:R, 5:contributingLocations:OrdinalVectorU32:R, 6:designVehicleLocations:OrdinalVectorU32:O` | `(entityKind, stableId, typedOrdinal)` |
 | `OwnerLocalSources/OwnerLocalSource(0x0001)`           | `1:ownerEntityKind:u16:R, 2:ownerStableId:StableId128:R, 3:sourceRelationRole:u8:R, 4:localIndex:u32:R, 5:primaryLocation:u32:R, 6:contributingLocations:OrdinalVectorU32:R`                                 | `(ownerEntityKind, ownerStableId, sourceRelationRole, localIndex)`             |
 | `OwnerLocalSources/SpatialGeometrySourceRange(0x0002)` | `1:ownerEntityKind:u16:R, 2:ownerStableId:StableId128:R, 3:sourceRelationRole:u8:R, 4:localIndex:u32:R, 5:pointStart:u32:R, 6:pointEndExclusive:u32:R, 7:sourceSegmentOrdinal:u32:R, 8:sourceLocation:u32:R` | `(ownerEntityKind, ownerStableId, sourceRelationRole, localIndex, pointStart)` |
 | `DerivedRelationSources/DerivedRelationSource(0x0001)` | `1:ownerEntityKind:u16:R, 2:ownerStableId:StableId128:R, 3:sourceRelationRole:u8:R, 4:localIndex:u32:R, 5:derivationPassVersion:u16:R, 6:constraintVersion:u16:R, 7:sourceLocations:OrdinalVectorU32:R`      | `(ownerEntityKind, ownerStableId, sourceRelationRole, localIndex)`             |
@@ -1579,6 +1580,12 @@ source-location ordinal 都是完整逻辑表中的全局 `u32`，不得改写�
 与下节的全部合法关系 tuple 形成严格双射；可选 scalar 缺失时恰无行。几何范围只允许 role
 28/29/32，并且必须有相同行键的 `OwnerLocalSource` 父行。`DerivedRelationSource` 当前只允许
 role 9。
+
+车道边和机动路径必须带 `designVehicleLocations`，其他实体禁止携带。依次记录车宽、后轴到车头、
+后悬、总长上限所对应声明的主位置序号，恰好四项，允许重复且不排序。全网默认指向规范顺序中首个
+模块的头声明，各模块的值必须一致。独立道路声明、区段覆盖走廊、路径显式收紧时，即使与继承值
+相等也取显式声明。未单独声明的路径逐项沿较小的端点回溯，相等时取进口。内部边逐项沿取到
+最大值的路径继续回溯，并列时取规范路径序号最小者。来源选择不影响 LFCA 与路网修订标识。
 
 对任一 compiler-private source view，令 `C(view)` 为把
 `contributing_sources()` 按完整位置语义值排序、去重后映射成最终 location ordinal 的唯一

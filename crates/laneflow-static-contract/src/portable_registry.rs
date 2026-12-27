@@ -1187,6 +1187,12 @@ const STABLE_ENTITY_SOURCE_FIELDS: &[PortableFieldSchema] = &[
         PortableFieldType::OrdinalVectorU32,
         R,
     ),
+    field(
+        6,
+        "designVehicleLocations",
+        PortableFieldType::OrdinalVectorU32,
+        O,
+    ),
 ];
 const STABLE_ENTITY_SOURCE_ROW: PortableRowSchema = PortableRowSchema {
     fields: STABLE_ENTITY_SOURCE_FIELDS,
@@ -1935,7 +1941,9 @@ mod tests {
         // LFCA 12 的分流邻接关系表与格式设计 §3.7、§3.7.2 对照：第 4 节表 6 的五个字段均必需，
         // 两条分支为 OrdinalVectorU32，其余表不变。
         // LFCA 12 增加全网下限、边与路径上限、借道和转向条件、冲突保护范围与来源。
-        assert_eq!(appendix_registry_fingerprint(), 0xc3bb_412d_5b84_0087);
+        // LFSM 12 第 3 节表 1 保留原有五项，tag 6 为可选 OrdinalVectorU32。
+        // 仅车道边和路径必须带四个位置，顺序与设计车辆的尺寸字段一致。
+        assert_eq!(appendix_registry_fingerprint(), 0x3440_0c9c_67c2_b722);
     }
 
     #[test]

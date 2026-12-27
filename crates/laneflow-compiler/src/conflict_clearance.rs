@@ -78,6 +78,7 @@ pub(crate) fn verify(
         PASS,
         Plan::ZERO
             .array::<bool>(n)
+            .array::<bool>(lir.lane_edge_successors.len())
             .array::<usize>(n)
             .array::<usize>(paths)
             .array::<Frame>(n)
@@ -99,8 +100,19 @@ pub(crate) fn verify(
     first.resize(n, NONE)?;
     let mut next = pass.vec(paths)?;
     next.resize(paths, NONE)?;
+    // 零内部边机动的显式连接只用于支撑该机动。路线登记时没有绕过机动的普通走法。
+    let mut on_path = pass.vec(lir.lane_edge_successors.len())?;
+    on_path.resize(lir.lane_edge_successors.len(), false)?;
     for (index, path) in lir.maneuver_paths.iter().enumerate().rev() {
-        let entry = lir.maneuver_path_edges[path.edges.as_usize_range().start].index();
+        let edges = &lir.maneuver_path_edges[path.edges.as_usize_range()];
+        let entry = edges[0].index();
+        if let [_, exit] = edges {
+            let slots = lir.lane_edges[entry].successors.as_usize_range();
+            let offset = lir.lane_edge_successors[slots.clone()]
+                .binary_search(exit)
+                .expect("HIR requires an explicit successor for a two-edge maneuver");
+            on_path[slots.start + offset] = true;
+        }
         next[index] = first[entry];
         first[entry] = index;
     }
@@ -134,6 +146,7 @@ pub(crate) fn verify(
         lir,
         work,
         blocked,
+        on_path,
         first,
         next,
         stack: pass.vec(n)?,
@@ -169,6 +182,7 @@ struct Search<'a> {
     lir: &'a LirUnitStorage,
     work: Work,
     blocked: BoundedVec<bool>,
+    on_path: BoundedVec<bool>,
     first: BoundedVec<usize>,
     next: BoundedVec<usize>,
     stack: BoundedVec<Frame>,
@@ -197,7 +211,7 @@ impl Search<'_> {
             let mut distance = frame.distance;
             if let Some(slot) = frame.ordinary.next() {
                 let edge = self.lir.lane_edge_successors[slot];
-                if !self.blocked[edge.index()] {
+                if !self.on_path[slot] && !self.blocked[edge.index()] {
                     distance.cross(self.lir, edge);
                     self.visit(distance, edge)?;
                 }
