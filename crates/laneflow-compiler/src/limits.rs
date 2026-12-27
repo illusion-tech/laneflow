@@ -75,6 +75,8 @@ pub enum CompileLimitDimension {
     PolicyValidationWorkUnits,
     /// 操作预算：求分流邻接关系时搜索经过的边数。
     DivergingBranchSearchEdgeCount,
+    /// 从冲突门向下一道门查找的累计工作量。
+    ConflictClearanceWorkUnits,
 }
 
 impl CompileLimitDimension {
@@ -110,6 +112,7 @@ impl CompileLimitDimension {
             Self::CompilerControlledLiveBytes => "max_compiler_controlled_live_bytes",
             Self::RetainedCapacityBytes => "max_retained_capacity_bytes",
             Self::PolicyValidationWorkUnits => "max_policy_validation_work_units",
+            Self::ConflictClearanceWorkUnits => "max_conflict_clearance_work_units",
             Self::DivergingBranchSearchEdgeCount => "max_diverging_branch_search_edge_count",
         }
     }
@@ -291,6 +294,7 @@ pub struct OperationResourceBudget {
     max_retained_capacity_bytes: u64,
     max_policy_validation_work_units: u32,
     max_diverging_branch_search_edge_count: u32,
+    max_conflict_clearance_work_units: u32,
 }
 /// 操作资源预算的独立维度。
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -304,14 +308,17 @@ pub enum OperationResourceDimension {
     PolicyValidationWorkUnits,
     /// 操作预算：求分流邻接关系时搜索经过的边数，两条分支每延伸一条边各计 1。
     DivergingBranchSearchEdgeCount,
+    /// 从冲突门向下一道门查找的累计工作量。
+    ConflictClearanceWorkUnits,
 }
 impl OperationResourceDimension {
     /// 全部登记维度，按固定顺序排列。
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::CompilerControlledLiveBytes,
         Self::RetainedCapacityBytes,
         Self::PolicyValidationWorkUnits,
         Self::DivergingBranchSearchEdgeCount,
+        Self::ConflictClearanceWorkUnits,
     ];
     /// 设计文档登记的字段名。
     #[must_use]
@@ -320,6 +327,7 @@ impl OperationResourceDimension {
             Self::CompilerControlledLiveBytes => "max_compiler_controlled_live_bytes",
             Self::RetainedCapacityBytes => "max_retained_capacity_bytes",
             Self::PolicyValidationWorkUnits => "max_policy_validation_work_units",
+            Self::ConflictClearanceWorkUnits => "max_conflict_clearance_work_units",
             Self::DivergingBranchSearchEdgeCount => "max_diverging_branch_search_edge_count",
         }
     }
@@ -335,6 +343,9 @@ impl OperationResourceBudget {
             OperationResourceDimension::RetainedCapacityBytes => self.max_retained_capacity_bytes,
             OperationResourceDimension::PolicyValidationWorkUnits => {
                 self.max_policy_validation_work_units as u64
+            }
+            OperationResourceDimension::ConflictClearanceWorkUnits => {
+                self.max_conflict_clearance_work_units as u64
             }
             OperationResourceDimension::DivergingBranchSearchEdgeCount => {
                 self.max_diverging_branch_search_edge_count as u64
@@ -354,6 +365,9 @@ impl From<OperationResourceDimension> for CompileLimitDimension {
             }
             OperationResourceDimension::DivergingBranchSearchEdgeCount => {
                 Self::DivergingBranchSearchEdgeCount
+            }
+            OperationResourceDimension::ConflictClearanceWorkUnits => {
+                Self::ConflictClearanceWorkUnits
             }
         }
     }
@@ -474,8 +488,8 @@ impl CompileProfile {
                 max_module_count: 18,
                 max_source_document_count: 18,
                 max_import_edge_count: 17,
-                max_source_bytes_per_module: 6_802_754,
-                max_source_bytes_total: 8_737_215,
+                max_source_bytes_per_module: 6_836_438,
+                max_source_bytes_total: 8_771_915,
                 max_declaration_count: 10_000,
                 max_typed_ast_record_count: 381_284,
                 max_hir_record_count: 535_412,
@@ -495,6 +509,7 @@ impl CompileProfile {
                 max_compiler_controlled_live_bytes: 268_435_456,
                 max_retained_capacity_bytes: 16_777_216,
                 max_policy_validation_work_units: 1_000_000,
+                max_conflict_clearance_work_units: 200_000,
                 max_diverging_branch_search_edge_count: 200_000,
             },
         }
@@ -532,6 +547,7 @@ impl CompileProfile {
                 max_compiler_controlled_live_bytes: 6_442_450_944,
                 max_retained_capacity_bytes: 536_870_912,
                 max_policy_validation_work_units: 16_000_000,
+                max_conflict_clearance_work_units: 20_000_000,
                 max_diverging_branch_search_edge_count: 20_000_000,
             },
         }
@@ -666,6 +682,9 @@ impl CompileProfile {
             CompileLimitDimension::DivergingBranchCount => self
                 .canonical
                 .get(CanonicalNetworkDimension::DivergingBranchCount),
+            CompileLimitDimension::ConflictClearanceWorkUnits => self
+                .operation
+                .get(OperationResourceDimension::ConflictClearanceWorkUnits),
             CompileLimitDimension::DivergingBranchSearchEdgeCount => self
                 .operation
                 .get(OperationResourceDimension::DivergingBranchSearchEdgeCount),
@@ -840,8 +859,8 @@ mod tests {
                     (CompileLimitDimension::ModuleCount, 18),
                     (CompileLimitDimension::SourceDocumentCount, 18),
                     (CompileLimitDimension::ImportEdgeCount, 17),
-                    (CompileLimitDimension::SourceBytesPerModule, 6_802_754),
-                    (CompileLimitDimension::SourceBytesTotal, 8_737_215),
+                    (CompileLimitDimension::SourceBytesPerModule, 6_836_438),
+                    (CompileLimitDimension::SourceBytesTotal, 8_771_915),
                     (CompileLimitDimension::DeclarationCount, 10_000),
                     (CompileLimitDimension::StableEntityCount, 10_000),
                     (CompileLimitDimension::TypedAstRecordCount, 381_284),
@@ -871,6 +890,7 @@ mod tests {
                         CompileLimitDimension::DivergingBranchSearchEdgeCount,
                         200_000,
                     ),
+                    (CompileLimitDimension::ConflictClearanceWorkUnits, 200_000),
                 ],
             ),
             (
@@ -912,6 +932,10 @@ mod tests {
                     (CompileLimitDimension::DivergingBranchCount, 1_500_000),
                     (
                         CompileLimitDimension::DivergingBranchSearchEdgeCount,
+                        20_000_000,
+                    ),
+                    (
+                        CompileLimitDimension::ConflictClearanceWorkUnits,
                         20_000_000,
                     ),
                 ],

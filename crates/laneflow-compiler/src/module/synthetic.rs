@@ -58,7 +58,7 @@ use super::synthetic_record::{
 /// 当前合成领域专用语言 `LFSOURCE` 来源记录编码版本。
 ///
 /// 版本 7 在门合规规则的来源记录中绑定按相位解释的受保护相位与许可相位。
-pub const SYNTHETIC_FRONTEND_VERSION: u32 = 7;
+pub use laneflow_static_contract::SYNTHETIC_FRONTEND_VERSION;
 mod policy;
 
 /// 官方合成领域专用语言 `LFSOURCE` 的受检来源模块构建器。
@@ -592,6 +592,7 @@ impl SyntheticModuleBuilder {
     /// let limits = CompileProfile::single_network_10k_stable_entities();
     /// let header = SourceModuleHeader::new(
     ///     SourceModuleHeaderInput {
+    ///         vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
     ///         authoring_namespace_id: "example",
     ///         source_document_key: "example/source",
     ///         generator_build_id: "example-generator-v1",
@@ -619,17 +620,40 @@ impl SyntheticModuleBuilder {
         &mut self,
         input: LaneEdgeInput<'_>,
     ) -> Result<&mut Self, DiagnosticBundle> {
+        self.add_lane_edge_with_design(input, None)
+    }
+
+    /// 增加声明并可整组指定设计车辆。未声明时由所属关系解析。
+    ///
+    /// # Errors
+    /// 与普通声明使用同一资源和引用检查，非法尺寸在编译单元内拒绝。
+    #[track_caller]
+    pub fn add_lane_edge_with_design(
+        &mut self,
+        input: LaneEdgeInput<'_>,
+        design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
+    ) -> Result<&mut Self, DiagnosticBundle> {
         let span = SourceSpan::at_caller(
             Arc::clone(&self.header.source_document_key),
             std::panic::Location::caller(),
         );
-        self.add_lane_edge_at(input, span)
+        self.add_lane_edge_design_at(input, design_vehicle, span)
     }
 
     /// 以显式来源位置声明车道图边、基础道路限速和无序显式下游连接。
+    #[cfg(test)]
     pub(super) fn add_lane_edge_at(
         &mut self,
         input: LaneEdgeInput<'_>,
+        span: SourceSpan,
+    ) -> Result<&mut Self, DiagnosticBundle> {
+        self.add_lane_edge_design_at(input, None, span)
+    }
+
+    fn add_lane_edge_design_at(
+        &mut self,
+        input: LaneEdgeInput<'_>,
+        design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
         span: SourceSpan,
     ) -> Result<&mut Self, DiagnosticBundle> {
         let identity_ascii_limit = self.limits.identity_ascii_bytes_limit();
@@ -845,6 +869,7 @@ impl SyntheticModuleBuilder {
 
         let stable_key: Arc<str> = input.lane_edge_key.into();
         let declaration = TypedAstDeclaration::LaneEdge(LaneEdgeDeclaration {
+            design_vehicle,
             header: DeclarationHeader::module_scoped(
                 EntityKind::LaneEdge,
                 Arc::clone(&stable_key),
@@ -1035,6 +1060,19 @@ impl SyntheticModuleBuilder {
         &mut self,
         input: ManeuverPathInput<'_>,
     ) -> Result<&mut Self, DiagnosticBundle> {
+        self.add_maneuver_path_with_design(input, None)
+    }
+
+    /// 增加声明并可整组指定设计车辆。未声明时由所属关系解析。
+    ///
+    /// # Errors
+    /// 与普通声明使用同一资源和引用检查，非法尺寸在编译单元内拒绝。
+    #[track_caller]
+    pub fn add_maneuver_path_with_design(
+        &mut self,
+        input: ManeuverPathInput<'_>,
+        design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
+    ) -> Result<&mut Self, DiagnosticBundle> {
         let span = SourceSpan::at_caller(
             Arc::clone(&self.header.source_document_key),
             std::panic::Location::caller(),
@@ -1102,6 +1140,7 @@ impl SyntheticModuleBuilder {
 
         let stable_key: Arc<str> = input.maneuver_path_key.into();
         let declaration = TypedAstDeclaration::ManeuverPath(ManeuverPathDeclaration {
+            design_vehicle,
             header: DeclarationHeader::module_scoped(
                 EntityKind::ManeuverPath,
                 Arc::clone(&stable_key),
@@ -2601,6 +2640,19 @@ impl SyntheticModuleBuilder {
         &mut self,
         input: RoadSectionInput<'_>,
     ) -> Result<&mut Self, DiagnosticBundle> {
+        self.add_road_section_with_design(input, None)
+    }
+
+    /// 增加声明并可整组指定设计车辆。未声明时由所属关系解析。
+    ///
+    /// # Errors
+    /// 与普通声明使用同一资源和引用检查，非法尺寸在编译单元内拒绝。
+    #[track_caller]
+    pub fn add_road_section_with_design(
+        &mut self,
+        input: RoadSectionInput<'_>,
+        design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
+    ) -> Result<&mut Self, DiagnosticBundle> {
         let span = SourceSpan::at_caller(
             Arc::clone(&self.header.source_document_key),
             std::panic::Location::caller(),
@@ -2762,6 +2814,7 @@ impl SyntheticModuleBuilder {
                 );
         }
         let declaration = TypedAstDeclaration::RoadSection(RoadSectionDeclaration {
+            design_vehicle,
             extents: Box::new([]),
             gaps: Box::new([]),
             header: DeclarationHeader::module_scoped(
@@ -2791,6 +2844,19 @@ impl SyntheticModuleBuilder {
     pub fn add_road_corridor(
         &mut self,
         input: RoadCorridorInput<'_>,
+    ) -> Result<&mut Self, DiagnosticBundle> {
+        self.add_road_corridor_with_design(input, None)
+    }
+
+    /// 增加声明并可整组指定设计车辆。未声明时由所属关系解析。
+    ///
+    /// # Errors
+    /// 与普通声明使用同一资源和引用检查，非法尺寸在编译单元内拒绝。
+    #[track_caller]
+    pub fn add_road_corridor_with_design(
+        &mut self,
+        input: RoadCorridorInput<'_>,
+        design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     ) -> Result<&mut Self, DiagnosticBundle> {
         let span = SourceSpan::at_caller(
             Arc::clone(&self.header.source_document_key),
@@ -2896,6 +2962,7 @@ impl SyntheticModuleBuilder {
 
         let stable_key: Arc<str> = input.road_corridor_key.into();
         let declaration = TypedAstDeclaration::RoadCorridor(RoadCorridorDeclaration {
+            design_vehicle,
             cross_section: None,
             header: DeclarationHeader::module_scoped(
                 EntityKind::RoadCorridor,
@@ -3012,6 +3079,8 @@ impl SyntheticModuleBuilder {
         Ok(SyntheticModule {
             admitted: AdmittedOfficialModule::new(
                 TypedAstModule {
+                    passage_proof: None,
+                    vehicle_design: self.header.vehicle_design,
                     descriptor,
                     declaration_span: self.header.declaration_span.into(),
                     source_documents,

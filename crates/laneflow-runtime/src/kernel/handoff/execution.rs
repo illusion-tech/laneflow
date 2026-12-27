@@ -208,7 +208,9 @@ impl PreparedRouteHandoff {
         config: &super::HandoffDrivingConfig,
         dt: u32,
     ) -> Option<Self> {
-        let preview = route.preview(record.source_index, trial).ok()?;
+        let preview = route
+            .preview(record.source_index, trial, super::Admission::BoundVehicle)
+            .ok()?;
         let plan = preview.speed_plan(trial, config, dt).ok()?;
         let p = preview.trajectory?;
         let terminal_front = p.terminal_front(trial.limits.sweep)?.2;
@@ -443,7 +445,7 @@ impl ActiveRouteHandoff {
                 Some(plan) => plan.located(binding)?,
                 None => {
                     binding
-                        .preview(self.source_index, &trial)
+                        .preview(self.source_index, &trial, super::Admission::BoundVehicle)
                         .ok()?
                         .trajectory?
                 }
@@ -478,7 +480,7 @@ impl ActiveRouteHandoff {
             Some(plan) => plan.located(binding)?,
             None => {
                 binding
-                    .preview(self.source_index, &trial)
+                    .preview(self.source_index, &trial, super::Admission::BoundVehicle)
                     .ok()?
                     .trajectory?
             }
@@ -1658,7 +1660,9 @@ impl crate::kernel::state::WorldState {
                     let route = read.compiled_route(vehicle.route)?;
                     let binding = route.handoff_binding(revision)?;
                     let trial = record.trial(revision, vehicle)?;
-                    let preview = binding.preview(record.source_index, &trial).ok()?;
+                    let preview = binding
+                        .preview(record.source_index, &trial, super::Admission::BoundVehicle)
+                        .ok()?;
                     let rebuilt;
                     let plan = if let Some(cached) = PreparedRouteHandoff::cached(
                         &self.derived.handoff_plans,

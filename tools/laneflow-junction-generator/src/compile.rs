@@ -38,6 +38,10 @@ pub(crate) fn compile_cells(
         ));
     }
     let header = re::RoadEditingModuleHeader::try_new(
+        re::VehicleProfileInput::road_design(
+            config.profile.length_meters,
+            config.profile.geometry()?,
+        )?,
         laneflow_scenario::complex_junction::AUTHORING_NAMESPACE,
         DOCUMENT_KEY,
         Vec::new(),
@@ -466,6 +470,7 @@ fn add_streams(
             .iter()
             .map(|&zone| {
                 Ok(re::ConflictPassageInput::new(
+                    builder.vehicle_design().author_coverage(),
                     re::ConflictZoneReference::owner_scoped(
                         vec![topology.junction_key.clone()],
                         &topology.zones[zone].key,
@@ -616,6 +621,7 @@ fn add_merges(
                     re::JunctionReference::local(&merge.junction_key)?,
                     merge_path(merge, lane)?,
                     vec![re::ConflictPassageInput::new(
+                        builder.vehicle_design().author_coverage(),
                         re::ConflictZoneReference::owner_scoped(
                             vec![merge.junction_key.clone()],
                             "merge",

@@ -39,6 +39,9 @@ pub(crate) struct ImportRecord {
 
 /// 官方前端完成受检构造后交给共同编译管线的 Typed AST 模块。
 pub(crate) struct TypedAstModule {
+    /// 只在 LFRE 保存原始工具名。准入后保留固定大小的版本键与绑定值。
+    pub(crate) passage_proof: Option<([u8; 32], [u8; 32])>,
+    pub(crate) vehicle_design: laneflow_static_contract::NetworkVehicleDesign,
     pub(crate) descriptor: SourceModuleDescriptor,
     pub(crate) declaration_span: SourceLocation,
     pub(crate) source_documents: Box<[SourceDocumentDescriptor]>,
@@ -943,6 +946,7 @@ impl CompilationUnitBuilder {
             | CompileLimitDimension::RetainedCapacityBytes
             | CompileLimitDimension::PolicyValidationWorkUnits
             | CompileLimitDimension::DivergingBranchCount
+            | CompileLimitDimension::ConflictClearanceWorkUnits
             | CompileLimitDimension::DivergingBranchSearchEdgeCount
             | CompileLimitDimension::CanonicalRelationCount => 0,
         }

@@ -22,6 +22,7 @@ const OTHER_DOC: &str = "other.lfre";
 fn other_module(extra_road: bool) -> RoadEditingSourceModule {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         OTHER_NS,
         OTHER_DOC,
         vec![],

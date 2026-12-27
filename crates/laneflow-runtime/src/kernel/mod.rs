@@ -11,6 +11,7 @@ pub(crate) mod conflict;
 pub(crate) mod conflict_tick;
 /// 显式出发状态的速度上界。恢复和修订切换不使用。
 pub(crate) mod departure;
+pub(crate) mod design_vehicle;
 /// 从同一条边分出、还没有让开的旁支前车。
 pub(crate) mod diverging;
 /// 按物理边与实际后车间距索引下游占用的 AVL 区间树。

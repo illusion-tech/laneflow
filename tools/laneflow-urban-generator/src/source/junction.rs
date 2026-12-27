@@ -842,6 +842,7 @@ fn add_conflicts(
                     .iter()
                     .map(|zone| {
                         Ok(re::ConflictPassageInput::new(
+                            builder.vehicle_design().author_coverage(),
                             zone.clone(),
                             re::PathAnchorInput::gate(gate_ref(cell, &key, "admission")?),
                             re::PathAnchorInput::edge_boundary((movement.edges.len() - 1) as u32),

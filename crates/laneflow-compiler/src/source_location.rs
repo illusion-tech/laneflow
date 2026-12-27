@@ -388,6 +388,8 @@ pub enum RoadEditingTableKind {
     Curb,
     /// 道路机动车型的构型、尺寸与转向限值。
     RoadVehicleGeometry,
+    /// 工具版本、规则版本和规范输入输出的绑定值。
+    PassageProof,
 }
 
 /// 道路编辑 schema 中可出现在来源路径的 inline struct 种类。
@@ -408,6 +410,14 @@ pub enum RoadEditingStructKind {
     BoundaryStation,
     /// 路缘单侧端面的几何参数。
     CurbEnd,
+    /// 道路设计车辆的四项上限。
+    DesignVehicle,
+    /// 全网的车体尺寸下限。
+    VehicleMinimums,
+    /// 冲突通行段的保护范围与来源。
+    PassageCoverage,
+    /// 借道转弯的转向条件。
+    SteeringConditions,
 }
 
 /// 道路编辑 schema 中可出现在来源路径的 union 种类。

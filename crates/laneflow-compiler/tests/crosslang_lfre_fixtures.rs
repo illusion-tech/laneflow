@@ -65,7 +65,13 @@ fn assert_fixed_module_semantics(fixture_name: &str, bytes: &[u8]) {
     let root = wire::size_prefixed_root_as_road_editing_source(bytes)
         .unwrap_or_else(|_| panic!("{fixture_name}: size-prefixed root 解码失败"));
 
-    assert_eq!(root.format_version(), 10, "{fixture_name}: format_version");
+    assert_eq!(root.format_version(), 11, "{fixture_name}: format_version");
+    let header = root.module_header();
+    assert_eq!(
+        *header.default_vehicle(),
+        wire::DesignVehicle::new(2450, 6800, 2200, 8400)
+    );
+    assert_eq!(*header.minimums(), wire::VehicleMinimums::new(1600, 350));
     assert_fixture_vehicle(root);
     assert_eq!(
         root.geometry_accuracy_profile(),
@@ -313,7 +319,7 @@ fn assert_source_edge_ordinals(output: &laneflow_compiler::CompilationOutput) {
     )
     .unwrap();
     let bytes = candidate.source_map().bytes();
-    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 11);
+    assert_eq!(u16::from_le_bytes(bytes[4..6].try_into().unwrap()), 12);
     let map = preflight_object_values(bytes, PortableObjectKind::SourceMap, FormatLimits::HARD)
         .unwrap()
         .registry_view();
@@ -797,6 +803,7 @@ fn graded_alignment<'a>(
         RoadEditingCurveProgram::try_new(curve.start(), curve.segments()[..2].to_vec()).unwrap()
     };
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "city",
         EXPECTED_SOURCE_DOCUMENT_KEY,
         vec![],

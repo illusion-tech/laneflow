@@ -61,6 +61,7 @@ pub(crate) struct HirLaneEdgeReference {
 /// 完成模块归属和下游符号解析的车道图边 HIR 记录。
 #[derive(Debug, PartialEq)]
 pub(crate) struct HirLaneEdge {
+    pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     /// 拥有此声明的 HIR 模块。
     pub(crate) module: HirModuleKey,
     /// 模块内稳定键；不是 HIR 致密下标。
@@ -299,6 +300,7 @@ impl HirBase {
                 }
                 let key = lane_edges
                     .push(HirLaneEdge {
+                        design_vehicle: source.design_vehicle,
                         module: module_key,
                         stable_key: Arc::clone(&source.header.stable_key),
                         source_address: source.header.source_address.clone(),

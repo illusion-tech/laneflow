@@ -38,6 +38,8 @@ pub(crate) struct Network {
     maneuvers: Vec<Vec<&'static str>>,
     pub(crate) geometry: bool,
     pub(crate) widths: Vec<f64>,
+    default_width_mm: u32,
+    roads: Vec<(&'static str, u32)>,
     profile: CompileProfile,
 }
 
@@ -49,6 +51,8 @@ impl Network {
             maneuvers: Vec::new(),
             geometry: true,
             widths: vec![WIDTH],
+            default_width_mm: 2000,
+            roads: Vec::new(),
             profile: CompileProfile::single_network_10k_stable_entities(),
         }
     }
@@ -92,6 +96,11 @@ impl Network {
         let limits = self.profile.clone();
         let header = SourceModuleHeader::new(
             SourceModuleHeaderInput {
+                vehicle_design: {
+                    let mut d = crate::road_editing::NetworkVehicleDesign::PASSENGER;
+                    d.default_vehicle.width_mm = self.default_width_mm;
+                    d
+                },
                 authoring_namespace_id: NAMESPACE,
                 source_document_key: "diverging.document",
                 generator_build_id: "git:0123456789abcdef",
@@ -130,12 +139,21 @@ impl Network {
                 .copied()
                 .map(LaneEdgeReference::local)
                 .collect();
-            module.add_lane_edge(LaneEdgeInput {
-                lane_edge_key: edge.key,
-                length_meters: length(&edge.points),
-                speed_limit_meters_per_second: 10.0,
-                successors: &successors,
-            })?;
+            module.add_lane_edge_with_design(
+                LaneEdgeInput {
+                    lane_edge_key: edge.key,
+                    length_meters: length(&edge.points),
+                    speed_limit_meters_per_second: 10.0,
+                    successors: &successors,
+                },
+                self.roads
+                    .iter()
+                    .find(|(k, _)| *k == edge.key)
+                    .map(|&(_, width_mm)| laneflow_static_contract::DesignVehicle {
+                        width_mm,
+                        ..laneflow_static_contract::NetworkVehicleDesign::PASSENGER.default_vehicle
+                    }),
+            )?;
         }
         for (section_index, lanes) in self.sections.iter().enumerate() {
             let chains: Vec<Vec<_>> = lanes
@@ -370,11 +388,11 @@ fn separated_branches_clear_where_centerlines_reach_the_widest_vehicle() {
 }
 
 #[test]
-fn widest_profile_decides_the_separation() {
+fn widest_profile_does_not_change_the_road_separation() {
     let mut network = oblique();
     network.widths = vec![1.8, 3.0, 2.2];
     for row in network.rows() {
-        assert_mm(row.clearance_mm, 3.0 / 0.6);
+        assert_mm(row.clearance_mm, WIDTH / 0.6);
     }
 }
 
@@ -395,13 +413,13 @@ fn directions_differ_when_one_branch_bends_later() {
 }
 
 #[test]
-fn branches_without_geometry_or_vehicles_have_no_relation() {
+fn geometry_is_required_and_vehicle_profiles_are_optional() {
     let mut network = oblique();
     network.geometry = false;
     assert!(network.rows().is_empty());
     let mut network = oblique();
     network.widths.clear();
-    assert!(network.rows().is_empty());
+    assert_eq!(network.rows(), oblique().rows());
 }
 
 #[test]
@@ -682,9 +700,9 @@ fn leader_branch_that_never_clears_is_rejected() {
 fn search_budget_is_enforced_with_its_own_diagnostic() {
     let mut network = oblique();
     // 两对分支各经过两条边。
-    network.profile = network.profile.with_test_diverging_branch_search_limit(4);
+    network.profile = network.profile.with_test_diverging_branch_search_limit(6);
     assert_eq!(network.rows().len(), 2);
-    network.profile = network.profile.with_test_diverging_branch_search_limit(3);
+    network.profile = network.profile.with_test_diverging_branch_search_limit(5);
     let (code, payload) = network.failure();
     assert_eq!(code, DiagnosticCode::DivergingBranchSearchLimit);
     let DiagnosticPayload::DivergingBranch {
@@ -699,8 +717,8 @@ fn search_budget_is_enforced_with_its_own_diagnostic() {
     assert_eq!(
         *failure,
         DivergingBranchFailure::SearchLimitExceeded {
-            limit: 3,
-            observed: 4,
+            limit: 5,
+            observed: 6,
         }
     );
 }
@@ -1023,6 +1041,7 @@ pub(crate) fn outer_curve_with_fork(width: f64, joint: Option<f64>) -> Network {
         .edge("outer", &outer, &["beside", "away"])
         .edge("beside", &[[12.0, 2.0], [30.0, 2.0], [52.0, 17.0]], &[])
         .edge("away", &[[12.0, 2.0], [52.0, 32.0]], &[]);
+    network.default_width_mm = (width * 1000.0).round() as u32;
     network.widths = vec![width];
     network
 }
@@ -1111,6 +1130,7 @@ fn comparison_work_follows_the_number_of_segments() {
                 );
             }
         }
+        network.default_width_mm = 2550;
         network.widths = vec![2.55];
         COMPARED_SEGMENTS.set(0);
         let rows = network.rows();
@@ -1301,5 +1321,130 @@ fn relation_records_count_towards_the_lir_budget() {
                 observed,
             } if *limit == limited && *observed == expected
         ));
+    }
+}
+
+#[test]
+fn reachable_wide_road_beyond_a_fork_affects_both_directions_only() {
+    let mut network = forked_turn().edge("isolated", &[[40., 60.], [120., 60.]], &[]);
+    let baseline = network.rows();
+    network.roads = vec![("isolated", 4600), ("turn", 1500)];
+    assert_eq!(network.rows(), baseline);
+    network.roads.push(("far", 3200));
+    let changed = network.rows();
+    let stem = length(&[[0.0, 0.0, 0.0], [10.0, 0.0, 1.0]]);
+    assert_mm(
+        find(&changed, &["through"], &["turn", "near"]).clearance_mm,
+        stem + 22.2,
+    );
+    let by_design = |road: u32| {
+        let mut n = forked_turn();
+        n.default_width_mm = road;
+        n.rows()
+    };
+    assert_eq!(changed, by_design(3200));
+}
+
+#[test]
+fn width_reachability_includes_cycles_and_ignores_unconnected_roads() {
+    let mut network = oblique().edge(
+        "back",
+        &[[100., 0.], [120., 0.], [120., -20.], [0., -20.], [0., 0.]],
+        &["through"],
+    );
+    network
+        .edges
+        .iter_mut()
+        .find(|edge| edge.key == "through")
+        .unwrap()
+        .successors
+        .push("back");
+    network.roads.push(("back", 2700));
+    let rows = network.rows();
+    for row in rows {
+        assert_mm(row.clearance_mm, 2.7 / 0.6);
+    }
+}
+
+fn width_cases() -> [(&'static str, Network); 3] {
+    [
+        ("base", 2000, 2000),
+        ("reachable", 3200, 2000),
+        ("isolated", 2000, 3200),
+    ]
+    .map(|(name, far, isolated)| {
+        let mut network = forked_turn().edge("isolated", &[[40., 60.], [120., 60.]], &[]);
+        network.roads = vec![("turn", 1500), ("far", far), ("isolated", isolated)];
+        (name, network)
+    })
+}
+
+#[test]
+fn width_change_preserves_the_full_relation_table_at_the_exact_search_budget() {
+    // 四条连接的反向传播和两处有向分流搜索合计 16 次。
+    const BUDGET: u32 = 16;
+    for ((name, mut network), (separation, clearance)) in
+        width_cases()
+            .into_iter()
+            .zip([(2000, 31_050), (3200, 32_250), (2000, 31_050)])
+    {
+        let rows = network.rows();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(
+            find(&rows, &["through"], &["turn", "near"]).clearance_mm,
+            clearance
+        );
+        network.profile = network
+            .profile
+            .with_test_diverging_branch_search_limit(BUDGET);
+        assert_eq!(network.rows(), rows);
+        network.profile = network
+            .profile
+            .with_test_diverging_branch_search_limit(BUDGET - 1);
+        assert_eq!(
+            network.failure().0,
+            DiagnosticCode::DivergingBranchSearchLimit
+        );
+        println!(
+            "{name} separation_mm={separation} rows={} clearance_mm={clearance} budget={BUDGET}",
+            rows.len()
+        );
+    }
+}
+
+/// 只计分流表构建。每组使用冻结后的同一份输入，包含可达宽度索引和最终行冻结。
+#[test]
+#[ignore = "正式耗时须在维护者批准的安静测量窗口内采集"]
+fn measure_diverging_table_width_changes() {
+    const BATCH: usize = 2048;
+    for (name, network) in width_cases() {
+        let mut builder = CompilationUnitBuilder::new(network.profile.clone());
+        builder
+            .add_synthetic_module(network.module().unwrap())
+            .unwrap();
+        let unit = builder.build().unwrap();
+        let ledger = crate::ledger::Ledger::new(unit.limits.operation_budget());
+        let inputs = ledger.adopt(unit.controlled_live_bytes);
+        let (mir, _) = crate::compiler::lower_validated(&unit, &ledger).unwrap();
+        let frozen = crate::lir::freeze_lir_in(&unit, &mir, &ledger).unwrap();
+        let build =
+            || std::hint::black_box(super::derive_in(&unit, &mir, &frozen, &ledger).unwrap());
+        let expected = network.rows().len();
+        for _ in 0..32 {
+            assert_eq!(build().rows.len(), expected);
+        }
+        for sample in 0..9 {
+            let start = std::time::Instant::now();
+            for _ in 0..BATCH {
+                drop(build());
+            }
+            let ns = start.elapsed().as_nanos();
+            println!("{name} sample={sample} builds={BATCH} total_ns={ns}");
+        }
+        drop(frozen);
+        drop(mir);
+        drop(unit);
+        drop(inputs);
+        ledger.close().unwrap();
     }
 }

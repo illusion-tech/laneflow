@@ -1406,7 +1406,7 @@ pub(crate) fn route_access_denied(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RouteRearPosition {
+pub(super) enum RouteRearPosition {
     BeforeRouteStart,
     Position(RoutePosition),
 }
@@ -1495,7 +1495,7 @@ fn exact_route_distance_mm(
     total.checked_add(u64::from(to.1))
 }
 
-fn route_rear_position(
+pub(super) fn route_rear_position(
     lengths: &[u32],
     edges: &[LaneEdgeOrdinal],
     mut route_edge_index: usize,

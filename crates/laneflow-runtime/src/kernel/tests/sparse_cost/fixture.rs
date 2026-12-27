@@ -116,6 +116,7 @@ pub fn revision(case: Case) -> Arc<SharedNetworkRevision> {
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "research/sparse-cost",
             source_document_key: "sparse.document",
             generator_build_id: "sparse-cost-v1",

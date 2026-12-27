@@ -175,7 +175,15 @@ pub(super) fn add_junction_yield(
                 format!("duplicate or opposing conflict {first:?} / {second:?}"),
             ));
         }
-        zones.push(bind_conflict(&mut streams, frame, pair)?);
+        zones.push(bind_conflict(
+            &mut streams,
+            frame,
+            pair,
+            builder
+                .vehicle_design()
+                .default_vehicle
+                .coverage(builder.vehicle_design().minimums, re::PassageOrigin::Tool),
+        )?);
     }
     if streams.is_empty() {
         return Err(invalid(
@@ -254,6 +262,7 @@ fn bind_conflict<'a>(
     streams: &mut BTreeMap<ConflictStage<'a>, Stream<'a>>,
     frame: &str,
     conflict: &JunctionConflict<'a>,
+    coverage: re::PassageCoverage,
 ) -> Result<(re::ConflictZoneInput, re::ConflictZoneRegionInput)> {
     let pair = &conflict.passages;
     let from = pair.first.stage;
@@ -313,7 +322,12 @@ fn bind_conflict<'a>(
         pair.region.clone(),
     )?;
     let passage = |side: &ConflictSide<'_>| {
-        re::ConflictPassageInput::new(reference.clone(), side.entry.clone(), side.exit.clone())
+        re::ConflictPassageInput::new(
+            coverage,
+            reference.clone(),
+            side.entry.clone(),
+            side.exit.clone(),
+        )
     };
     let first = streams.get_mut(&from).expect("first path already bound");
     first.passages.push(passage(&pair.first));

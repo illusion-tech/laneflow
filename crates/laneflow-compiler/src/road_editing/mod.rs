@@ -10,6 +10,7 @@ pub(crate) mod boundary_payload;
 mod builder;
 mod compile_geometry;
 mod cut_stations;
+mod design_vehicle;
 pub(crate) mod gap;
 #[allow(
     dead_code,

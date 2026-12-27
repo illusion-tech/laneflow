@@ -195,8 +195,9 @@ struct DirectBindings {
     lfca_has_lane_edge_geometry: bool,
     lfca_has_facility_band_geometry: bool,
     lfca_has_conflict_zone_region: bool,
-    lfca_has_vehicle_profile: bool,
+    minimums: Option<laneflow_static_contract::VehicleMinimums>,
     lfca_has_diverging_branch: bool,
+    lfca_has_tool_passage: bool,
     lfsd_base_kind: Option<SemanticDiffBaseKind>,
     lfcp_artifact_digest: Option<[u8; 32]>,
     lfcp_source_map_digest: Option<[u8; 32]>,
@@ -236,7 +237,86 @@ fn validate_object_values(
             )?;
         }
     }
-    validate_object_bindings(view.kind(), &bindings)
+    validate_object_bindings(view.kind(), &bindings)?;
+    if view.kind() == PortableObjectKind::CanonicalArtifact {
+        let entities = view.section(2).ok_or_else(table_binding_mismatch)?;
+        validate_passage_ranges(
+            entities.table(6).ok_or_else(table_binding_mismatch)?,
+            entities.table(22).ok_or_else(table_binding_mismatch)?,
+            bindings.minimums.ok_or_else(table_binding_mismatch)?,
+        )?;
+    }
+    Ok(())
+}
+
+// 参与者流按其自身的稳定标识排序，机动路径引用可能完全乱序。固定 8 KiB 游标
+// 覆盖整张路径表，独立读取和发射后读回沿用同一检查，均不需要堆或静态路网。
+fn validate_passage_ranges(
+    paths: RegistryCheckedTableView<'_>,
+    streams: RegistryCheckedTableView<'_>,
+    minimums: laneflow_static_contract::VehicleMinimums,
+) -> Result<(), FormatError> {
+    if streams.row_count() == 0 {
+        return Ok(());
+    }
+    const SAMPLES: usize = 512;
+    let stride = paths.row_count().div_ceil(SAMPLES as u32).max(1);
+    let mut positions = [crate::object::RowPosition::default(); SAMPLES];
+    let mut rows = paths.rows();
+    for slot in positions
+        .iter_mut()
+        .take(paths.row_count().div_ceil(stride) as usize)
+    {
+        *slot = rows.position_in_table();
+        rows.nth((stride - 1) as usize);
+    }
+    for stream in streams.rows() {
+        let (stream, _) = parse_row(stream.bytes(), 0)?;
+        let ordinal = stream.required(4)?.u32()?;
+        if ordinal >= paths.row_count() {
+            return Err(row_binding_mismatch());
+        }
+        let block = ordinal / stride;
+        let path = paths
+            .rows_from(positions[block as usize], block * stride)
+            .and_then(|mut rows| rows.nth((ordinal % stride) as usize))
+            .ok_or_else(row_binding_mismatch)?;
+        let (path, _) = parse_row(path.bytes(), 0)?;
+        if path.required(1)?.u32()? != ordinal {
+            return Err(row_binding_mismatch());
+        }
+        let upper = read_design(path, 7)?;
+        visit_record_rows(stream.required(5)?, |passage| {
+            check_passage_range(passage, ordinal, minimums, upper)
+        })?;
+    }
+    Ok(())
+}
+
+fn check_passage_range(
+    passage: RowRef<'_>,
+    path: u32,
+    min: laneflow_static_contract::VehicleMinimums,
+    upper: laneflow_static_contract::DesignVehicle,
+) -> Result<(), FormatError> {
+    use laneflow_static_contract::{PassageCoverage, PassageOrigin};
+    let coverage = PassageCoverage {
+        width_mm: passage.required(8)?.u32()?,
+        front_mm: [passage.required(9)?.u32()?, passage.required(10)?.u32()?],
+        rear_mm: [passage.required(11)?.u32()?, passage.required(12)?.u32()?],
+        origin: match require_u8_range(passage.required(13)?, 1, 2)? {
+            1 => PassageOrigin::Author,
+            _ => PassageOrigin::Tool,
+        },
+    };
+    let zone = passage.required(1)?.u32()?;
+    coverage
+        .covers(min, upper)
+        .map_err(|violation| FormatError::InsufficientPassageCoverage {
+            path,
+            zone,
+            violation,
+        })
 }
 
 fn validate_table_values(
@@ -413,9 +493,6 @@ fn record_table_bindings(
     bindings: &mut DirectBindings,
 ) -> Result<(), FormatError> {
     match (object_kind, section_kind, table_kind) {
-        (PortableObjectKind::CanonicalArtifact, 3, 20) => {
-            bindings.lfca_has_vehicle_profile = row_count != 0;
-        }
         (PortableObjectKind::CanonicalArtifact, 4, 6) => {
             bindings.lfca_has_diverging_branch = row_count != 0;
         }
@@ -469,8 +546,8 @@ fn validate_object_bindings(
         return Err(table_binding_mismatch());
     }
     // 没有车道几何或车型时，没有分流邻接关系。
-    if bindings.lfca_has_diverging_branch
-        && !(bindings.lfca_has_lane_edge_geometry && bindings.lfca_has_vehicle_profile)
+    if (bindings.lfca_has_diverging_branch || bindings.lfca_has_tool_passage)
+        && !bindings.lfca_has_lane_edge_geometry
     {
         return Err(table_binding_mismatch());
     }
@@ -581,6 +658,7 @@ fn validate_lfca_row(
             require_exact_u16(row.required(4)?, NETWORK_REVISION_DERIVATION_VERSION)?;
             require_exact_u16(row.required(5)?, CONSTRAINT_CONTRACT_VERSION)?;
             require_exact_u16(row.required(6)?, STATIC_EXECUTION_CONTRACT_VERSION)?;
+            bindings.minimums = Some(validate_vehicle_minimums(row, 7)?);
         }
         (2, 1) => {
             let entity = require_entity_kind(row.required(1)?)?;
@@ -599,10 +677,18 @@ fn validate_lfca_row(
                 MAX_LANE_EDGE_LENGTH_MM,
             )?;
             require_u32_inclusive(row.required(4)?, MIN_SPEED_MM_S, MAX_SPEED_MM_S)?;
+            validate_design(row, 6, bindings)?;
         }
         (3, 6) => {
             if let Some(direction) = row.field(7) {
                 require_u8_range(direction, 0, 3)?;
+            }
+        }
+        (3, 7) => {
+            validate_design(row, 7, bindings)?;
+            require_u8_range(row.required(11)?, 0, 0)?;
+            if (12..=15).any(|tag| row.has(tag)) {
+                return Err(row_binding_mismatch());
             }
         }
         (3, 8) => {
@@ -653,7 +739,7 @@ fn validate_lfca_row(
             }
         }
         (3, 20) => validate_vehicle_profile(row)?,
-        (3, 23) => validate_participant_stream(row)?,
+        (3, 23) => validate_participant_stream(row, bindings)?,
         (3, 24) => {
             require_scalar_count(row.required(3)?, 1, 128)?;
             require_scalar_count(row.required(4)?, 1, 128)?;
@@ -1108,10 +1194,39 @@ fn validate_parking_facility(row: RowRef<'_>) -> Result<(), FormatError> {
     Ok(())
 }
 
-fn validate_participant_stream(row: RowRef<'_>) -> Result<(), FormatError> {
+fn validate_design(
+    row: RowRef<'_>,
+    tag: u16,
+    bindings: &DirectBindings,
+) -> Result<(), FormatError> {
+    read_design(row, tag)?
+        .validate(bindings.minimums.ok_or_else(table_binding_mismatch)?)
+        .map_err(|_| row_binding_mismatch())
+}
+
+fn read_design(
+    row: RowRef<'_>,
+    tag: u16,
+) -> Result<laneflow_static_contract::DesignVehicle, FormatError> {
+    Ok(laneflow_static_contract::DesignVehicle {
+        width_mm: row.required(tag)?.u32()?,
+        front_mm: row.required(tag + 1)?.u32()?,
+        rear_mm: row.required(tag + 2)?.u32()?,
+        length_mm: row.required(tag + 3)?.u32()?,
+    })
+}
+
+fn validate_participant_stream(
+    row: RowRef<'_>,
+    bindings: &mut DirectBindings,
+) -> Result<(), FormatError> {
     let count = visit_record_rows(row.required(5)?, |passage| {
         validate_path_anchor(passage, 2, 3, 4)?;
-        validate_path_anchor(passage, 5, 6, 7)
+        validate_path_anchor(passage, 5, 6, 7)?;
+        // 五个尺寸边界统一由 validate_passage_ranges 核对。先在这里拒绝下限
+        // 会丢失该路径及冲突区的定位信息。
+        bindings.lfca_has_tool_passage |= require_u8_range(passage.required(13)?, 1, 2)? == 2;
+        Ok(())
     })?;
     if count == 0 {
         return Err(row_binding_mismatch());
@@ -1299,7 +1414,14 @@ fn validate_lfsm_row(
             }
             require_exact_u32(row.required(5)?, 1)?;
             let frontend = row.required(6)?;
-            require_exact_u32(frontend, if language == 2 { 10 } else { 7 })?;
+            require_exact_u32(
+                frontend,
+                if language == 2 {
+                    laneflow_static_contract::ROAD_EDITING_FRONTEND_VERSION
+                } else {
+                    laneflow_static_contract::SYNTHETIC_FRONTEND_VERSION
+                },
+            )?;
             visit_record_rows(row.required(12)?, |import| {
                 validate_identity_ascii_token(import.required(1)?, max_identity_ascii_bytes)
             })?;
@@ -1781,6 +1903,11 @@ fn struct_edge_target(step: PropertyStep) -> Option<u16> {
         (34, 4) | (6, 2) => Some(4),
         (47, 4 | 5) | (54, 1 | 2) => Some(5),
         (51, 0 | 1) => Some(6),
+        (1, 4) | (9, 12) | (10, 7) | (12, 5) | (15, 6) => Some(7),
+        (1, 5) => Some(8),
+        (38, 3) => Some(9),
+        (15, 8) => Some(10),
+        (55, 2) => Some(0),
         _ => None,
     }
 }
@@ -1788,6 +1915,7 @@ fn struct_edge_target(step: PropertyStep) -> Option<u16> {
 fn table_edge_target(step: PropertyStep) -> Option<u16> {
     match (step.container, step.member) {
         (1, 3) => Some(2),
+        (1, 6) => Some(55),
         (7, 2) | (12, 3) => Some(6),
         (9, 7) => Some(8),
         (22, 2) => Some(21),
@@ -1810,9 +1938,9 @@ fn table_edge_target(step: PropertyStep) -> Option<u16> {
 }
 
 fn table_field_max(container: u16) -> Option<u16> {
-    const MAX: [u16; 55] = [
-        29, 3, 5, 0, 2, 4, 2, 3, 1, 11, 6, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2, 4, 2,
-        2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
+    const MAX: [u16; 56] = [
+        29, 6, 5, 0, 2, 4, 2, 3, 1, 12, 7, 8, 5, 3, 5, 8, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2, 4, 2,
+        2, 7, 6, 4, 5, 1, 2, 4, 3, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2, 2,
     ];
     MAX.get(usize::from(container)).copied()
 }
@@ -1822,7 +1950,9 @@ fn table_field_member_allowed(container: u16, member: u16) -> bool {
 }
 
 fn struct_member_max(container: u16) -> Option<u16> {
-    [0, 0, 2, 1, 1, 1, 3].get(usize::from(container)).copied()
+    [0, 0, 2, 1, 1, 1, 3, 3, 1, 5, 3]
+        .get(usize::from(container))
+        .copied()
 }
 
 fn validate_lfsd_row(
@@ -2029,6 +2159,15 @@ fn validate_station_change(row: RowRef<'_>, base: SemanticDiffBaseKind) -> Resul
     Ok(())
 }
 
+fn validate_vehicle_minimums(
+    row: RowRef<'_>,
+    tag: u16,
+) -> Result<laneflow_static_contract::VehicleMinimums, FormatError> {
+    let front_mm = require_u32_inclusive(row.required(tag)?, 1, u32::MAX)?;
+    let rear_mm = require_u32_inclusive(row.required(tag + 1)?, 0, u32::MAX - front_mm)?;
+    Ok(laneflow_static_contract::VehicleMinimums { front_mm, rear_mm })
+}
+
 fn validate_diff_bindings(row: RowRef<'_>) -> Result<SemanticDiffBaseKind, FormatError> {
     let base_kind_field = row.required(1)?;
     let base_kind = require_u8_range(base_kind_field, 0, 1)?;
@@ -2047,6 +2186,13 @@ fn validate_diff_bindings(row: RowRef<'_>) -> Result<SemanticDiffBaseKind, Forma
     require_not_all_zero(row.required(7)?)?;
     require_not_all_zero(row.required(8)?)?;
     require_u64_greater(row.required(9)?, 0)?;
+    if base_kind == 0 {
+        require_exact_u32(row.required(10)?, 0)?;
+        require_exact_u32(row.required(11)?, 0)?;
+    } else {
+        validate_vehicle_minimums(row, 10)?;
+    }
+    validate_vehicle_minimums(row, 12)?;
     Ok(if base_kind == 0 {
         SemanticDiffBaseKind::Genesis
     } else {
@@ -2124,7 +2270,8 @@ fn diff_field_tag_allowed(section: u16, entity: EntityKind, tag: u16) -> bool {
         2 => match entity {
             EntityKind::RoadCorridor => tag == 3,
             EntityKind::RoadSection | EntityKind::FacilityBand => tag == 4,
-            EntityKind::LaneEdge => matches!(tag, 3 | 4),
+            EntityKind::LaneEdge => matches!(tag, 3 | 4 | 6..=9),
+            EntityKind::ManeuverPath => (7..=10).contains(&tag),
             EntityKind::ManeuverGate => tag == 4,
             EntityKind::StopLine => tag == 3,
             EntityKind::ParkingSpace => matches!(tag, 5 | 7..=11),
@@ -2531,6 +2678,43 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_paths_reject_borrowing_and_each_present_steering_field() {
+        use PortableFieldType as T;
+        let check = |borrowed, steering: Option<Vec<u8>>| {
+            let mut fields = vec![
+                field_bytes(4, T::OrdinalVectorU32, &ordinal_value(&[0, 1])),
+                field_bytes(7, T::U32, &2000_u32.to_le_bytes()),
+                field_bytes(8, T::U32, &4000_u32.to_le_bytes()),
+                field_bytes(9, T::U32, &1500_u32.to_le_bytes()),
+                field_bytes(10, T::U32, &5000_u32.to_le_bytes()),
+                field_bytes(11, T::U8, &[borrowed]),
+            ];
+            fields.extend(steering);
+            let mut bindings = DirectBindings {
+                minimums: Some(laneflow_static_contract::NetworkVehicleDesign::PASSENGER.minimums),
+                ..DirectBindings::default()
+            };
+            validate_lfca_row(
+                3,
+                7,
+                parse_test_row(&row_bytes(&fields)),
+                FORMAT_HARD_MAX_IDENTITY_ASCII_BYTES,
+                &mut bindings,
+            )
+        };
+        check(0, None).unwrap();
+        assert!(check(1, None).is_err());
+        for extra in [
+            field_bytes(12, T::F64, &2_f64.to_le_bytes()),
+            field_bytes(13, T::F64, &1_f64.to_le_bytes()),
+            field_bytes(14, T::U32, &1000_u32.to_le_bytes()),
+            field_bytes(15, T::U8, &[0]),
+        ] {
+            assert!(check(0, Some(extra)).is_err());
+        }
+    }
+
+    #[test]
     fn vehicle_profile_requires_exactly_one_complete_rigid_geometry() {
         use PortableFieldType::{F32, RecordVector, StableId128, U32};
         let check = |geometry: Option<Vec<u8>>| {
@@ -2737,7 +2921,15 @@ mod tests {
                 value.to_le_bytes().to_vec()
             }
             PortableFieldType::U32 | PortableFieldType::F32 | PortableFieldType::I32 => {
-                vec![0; 4]
+                if matches!(
+                    (kind, section, table, field.tag),
+                    (PortableObjectKind::CanonicalArtifact, 1, 1, 7)
+                        | (PortableObjectKind::SemanticDiff, 1, 1, 12)
+                ) {
+                    1u32.to_le_bytes().to_vec()
+                } else {
+                    vec![0; 4]
+                }
             }
             PortableFieldType::U64 | PortableFieldType::F64 => {
                 let value = match (kind, section, table, field.tag) {
@@ -3415,11 +3607,18 @@ mod tests {
         .unwrap();
 
         let maneuver_path = |edges: &[u32]| {
-            row_bytes(&[field_bytes(
-                4,
-                PortableFieldType::OrdinalVectorU32,
-                &ordinal_value(edges),
-            )])
+            row_bytes(&[
+                field_bytes(
+                    4,
+                    PortableFieldType::OrdinalVectorU32,
+                    &ordinal_value(edges),
+                ),
+                field_bytes(7, PortableFieldType::U32, &2000_u32.to_le_bytes()),
+                field_bytes(8, PortableFieldType::U32, &4000_u32.to_le_bytes()),
+                field_bytes(9, PortableFieldType::U32, &1500_u32.to_le_bytes()),
+                field_bytes(10, PortableFieldType::U32, &5000_u32.to_le_bytes()),
+                field_bytes(11, PortableFieldType::U8, &[0]),
+            ])
         };
         assert_eq!(
             validate_lfca_row(
@@ -3438,7 +3637,10 @@ mod tests {
             7,
             parse_test_row(&maneuver_path(&[0, 1])),
             FORMAT_HARD_MAX_IDENTITY_ASCII_BYTES,
-            &mut DirectBindings::default(),
+            &mut DirectBindings {
+                minimums: Some(laneflow_static_contract::NetworkVehicleDesign::PASSENGER.minimums),
+                ..Default::default()
+            },
         )
         .unwrap();
 
@@ -3505,6 +3707,91 @@ mod tests {
     }
 
     #[test]
+    fn passage_lookup_uses_referenced_path_across_sparse_positions() {
+        use PortableFieldType::{OrdinalVectorU32, RecordVector, StableId128, U8, U32};
+        let kind = PortableObjectKind::CanonicalArtifact;
+        let number = |tag, value: u32| field_bytes(tag, U32, &value.to_le_bytes());
+        let path = |ordinal| {
+            row_bytes(&[
+                number(1, ordinal),
+                field_bytes(2, StableId128, &[1; 16]),
+                number(3, 0),
+                field_bytes(4, OrdinalVectorU32, &0_u32.to_le_bytes()),
+                field_bytes(5, OrdinalVectorU32, &0_u32.to_le_bytes()),
+                field_bytes(6, OrdinalVectorU32, &0_u32.to_le_bytes()),
+                number(7, 2000 + ordinal),
+                number(8, 4000),
+                number(9, 1500),
+                number(10, 5000),
+                field_bytes(11, U8, &[0]),
+            ])
+        };
+        let stream = |ordinal, width| {
+            let passage = row_bytes(&[
+                number(1, 0),
+                field_bytes(2, U8, &[0]),
+                number(3, 0),
+                field_bytes(5, U8, &[1]),
+                number(6, 1),
+                number(8, width),
+                number(9, 1),
+                number(10, 4000),
+                number(11, 0),
+                number(12, 1500),
+                field_bytes(13, U8, &[1]),
+            ]);
+            row_bytes(&[
+                number(1, 0),
+                field_bytes(2, StableId128, &[1; 16]),
+                number(3, 0),
+                number(4, ordinal),
+                field_bytes(5, RecordVector, &record_value(&[passage])),
+            ])
+        };
+        // 1025 行产生步长 3。覆盖末段不足三行、跨段倒序、重复引用及首个越界值。
+        let paths =
+            encoded_value_object_with_rows(kind, Some((3, 7, (0..1025).map(path).collect())));
+        let path_view = preflight_object_registry(&paths, kind, FormatLimits::HARD)
+            .unwrap()
+            .section(2)
+            .unwrap()
+            .table(6)
+            .unwrap();
+        let check = |rows| {
+            let bytes = encoded_value_object_with_rows(kind, Some((3, 23, rows)));
+            let streams = preflight_object_registry(&bytes, kind, FormatLimits::HARD)
+                .unwrap()
+                .section(2)
+                .unwrap()
+                .table(22)
+                .unwrap();
+            validate_passage_ranges(
+                path_view,
+                streams,
+                laneflow_static_contract::NetworkVehicleDesign::PASSENGER.minimums,
+            )
+        };
+        check(
+            [1024, 3, 2, 0, 1023, 3]
+                .map(|i| stream(i, 2000 + i))
+                .to_vec(),
+        )
+        .unwrap();
+        for ordinal in [0, 2, 3, 1023, 1024] {
+            assert!(matches!(
+                check(vec![stream(ordinal, 1999 + ordinal)]),
+                Err(FormatError::InsufficientPassageCoverage {path, zone: 0, violation})
+                    if path == ordinal && violation.actual_mm == u64::from(2000 + ordinal)
+                        && violation.bound_mm == u64::from(1999 + ordinal)
+            ));
+        }
+        assert_eq!(
+            check(vec![stream(1025, u32::MAX)]),
+            Err(row_binding_mismatch())
+        );
+    }
+
+    #[test]
     fn participant_stream_anchor_variants_fail_closed() {
         let passage = |entry_kind: u8,
                        entry_progress: Option<u32>,
@@ -3516,6 +3803,12 @@ mod tests {
                 field_bytes(3, PortableFieldType::U32, &0_u32.to_le_bytes()),
                 field_bytes(5, PortableFieldType::U8, &[exit_kind]),
                 field_bytes(6, PortableFieldType::U32, &1_u32.to_le_bytes()),
+                field_bytes(8, PortableFieldType::U32, &2000_u32.to_le_bytes()),
+                field_bytes(9, PortableFieldType::U32, &1_u32.to_le_bytes()),
+                field_bytes(10, PortableFieldType::U32, &4000_u32.to_le_bytes()),
+                field_bytes(11, PortableFieldType::U32, &0_u32.to_le_bytes()),
+                field_bytes(12, PortableFieldType::U32, &1500_u32.to_le_bytes()),
+                field_bytes(13, PortableFieldType::U8, &[1]),
             ];
             if let Some(progress) = entry_progress {
                 fields.push(field_bytes(
@@ -3542,15 +3835,22 @@ mod tests {
             )])
         };
 
-        validate_participant_stream(parse_test_row(&stream(&[passage(0, None, 2, Some(1))])))
-            .unwrap();
+        let mut bindings = DirectBindings {
+            minimums: Some(laneflow_static_contract::NetworkVehicleDesign::PASSENGER.minimums),
+            ..Default::default()
+        };
+        validate_participant_stream(
+            parse_test_row(&stream(&[passage(0, None, 2, Some(1))])),
+            &mut bindings,
+        )
+        .unwrap();
         for invalid in [
             stream(&[]),
             stream(&[passage(0, Some(1), 1, None)]),
             stream(&[passage(2, None, 1, None)]),
             stream(&[passage(2, Some(0), 1, None)]),
         ] {
-            assert!(validate_participant_stream(parse_test_row(&invalid)).is_err());
+            assert!(validate_participant_stream(parse_test_row(&invalid), &mut bindings).is_err());
         }
     }
 
@@ -4012,12 +4312,21 @@ mod tests {
 
     #[test]
     fn every_registered_property_path_shape_accepts_and_invalid_compositions_fail_closed() {
-        const TABLE_FIELD_MAX: [u16; 55] = [
-            29, 3, 5, 0, 2, 4, 2, 3, 1, 11, 6, 8, 4, 3, 5, 5, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2,
-            4, 2, 2, 7, 6, 4, 5, 1, 2, 4, 2, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2,
+        const TABLE_FIELD_MAX: [u16; 56] = [
+            29, 6, 5, 0, 2, 4, 2, 3, 1, 12, 7, 8, 5, 3, 5, 8, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2,
+            4, 2, 2, 7, 6, 4, 5, 1, 2, 4, 3, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2, 2,
         ];
-        const STRUCT_MEMBER_MAX: [u16; 5] = [0, 0, 2, 1, 1];
+        const STRUCT_MEMBER_MAX: [u16; 11] = [0, 0, 2, 1, 1, 1, 3, 3, 1, 5, 3];
         const STRUCT_EDGES: &[(u16, u16, u16)] = &[
+            (1, 4, 7),
+            (9, 12, 7),
+            (10, 7, 7),
+            (12, 5, 7),
+            (15, 6, 7),
+            (1, 5, 8),
+            (38, 3, 9),
+            (15, 8, 10),
+            (55, 2, 0),
             (2, 2, 0),
             (2, 3, 0),
             (2, 4, 1),
@@ -4033,6 +4342,7 @@ mod tests {
             (34, 4, 4),
         ];
         const TABLE_EDGES: &[(u16, u16, u16)] = &[
+            (1, 6, 55),
             (1, 3, 2),
             (7, 2, 6),
             (9, 7, 8),
@@ -4335,11 +4645,20 @@ mod tests {
             field_bytes(7, PortableFieldType::Sha256, &[1; 32]),
             field_bytes(8, PortableFieldType::Sha256, &[2; 32]),
             field_bytes(9, PortableFieldType::U64, &1_u64.to_le_bytes()),
+            field_bytes(10, PortableFieldType::U32, &0_u32.to_le_bytes()),
+            field_bytes(11, PortableFieldType::U32, &0_u32.to_le_bytes()),
+            field_bytes(12, PortableFieldType::U32, &1_u32.to_le_bytes()),
+            field_bytes(13, PortableFieldType::U32, &0_u32.to_le_bytes()),
         ]);
         assert_eq!(
             validate_diff_bindings(parse_test_row(&genesis)).unwrap(),
             SemanticDiffBaseKind::Genesis
         );
+
+        let mut overflow = genesis.clone();
+        let rear_at = overflow.len() - 4;
+        overflow[rear_at..].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(validate_diff_bindings(parse_test_row(&overflow)).is_err());
 
         let target_zero = row_bytes(&[
             field_bytes(1, PortableFieldType::U8, &[0]),
@@ -4351,6 +4670,10 @@ mod tests {
             field_bytes(7, PortableFieldType::Sha256, &[0; 32]),
             field_bytes(8, PortableFieldType::Sha256, &[2; 32]),
             field_bytes(9, PortableFieldType::U64, &1_u64.to_le_bytes()),
+            field_bytes(10, PortableFieldType::U32, &0_u32.to_le_bytes()),
+            field_bytes(11, PortableFieldType::U32, &0_u32.to_le_bytes()),
+            field_bytes(12, PortableFieldType::U32, &1_u32.to_le_bytes()),
+            field_bytes(13, PortableFieldType::U32, &0_u32.to_le_bytes()),
         ]);
         assert_eq!(
             validate_diff_bindings(parse_test_row(&target_zero))

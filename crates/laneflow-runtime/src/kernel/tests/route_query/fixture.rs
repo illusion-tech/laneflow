@@ -22,6 +22,7 @@ pub fn revision(red: bool) -> Arc<SharedNetworkRevision> {
     let limits = CompileProfile::single_network_1m_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: NAMESPACE,
             source_document_key: "route-query.document",
             generator_build_id: "route-query-v1",

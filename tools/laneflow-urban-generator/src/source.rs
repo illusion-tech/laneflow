@@ -168,7 +168,16 @@ fn generate_source_inner(
         topology_digest.update(b"\0capacity-increment\0");
         topology_digest.update(facility.as_bytes());
     }
+    let mut design: Option<re::NetworkVehicleDesign> = None;
+    for profile in &config.profiles {
+        let vehicle =
+            re::VehicleProfileInput::road_design(profile.length_meters, profile.geometry()?)?;
+        design = Some(design.map_or(vehicle, |prior| prior.union(vehicle)));
+    }
+    let design =
+        design.ok_or_else(|| crate::Error::Config("missing urban vehicle profiles".into()))?;
     let mut common = builder(
+        design,
         COMMON_NAMESPACE,
         COMMON_DOCUMENT_KEY,
         Vec::new(),
@@ -193,6 +202,7 @@ fn generate_source_inner(
     let common = finish(common, &limits, &mut counts, &mut references, 0)?;
     let layout = Layout::new(scale);
     let mut source = builder(
+        design,
         NAMESPACE,
         DOCUMENT_KEY,
         vec![COMMON_NAMESPACE.into()],
@@ -259,6 +269,7 @@ fn generate_source_inner(
 }
 
 fn builder<'a>(
+    design: re::NetworkVehicleDesign,
     namespace: &str,
     document: &str,
     imports: Vec<String>,
@@ -267,6 +278,7 @@ fn builder<'a>(
 ) -> Result<Builder<'a>> {
     Ok(re::RoadEditingSourceModuleBuilder::new(
         re::RoadEditingModuleHeader::try_new(
+            design,
             namespace,
             document,
             imports,

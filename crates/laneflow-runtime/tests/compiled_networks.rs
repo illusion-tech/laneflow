@@ -148,27 +148,30 @@ fn compile_road_editing_output_with_limits(
     module: lfre::RoadEditingSourceModule,
     limits: CompileProfile,
 ) -> CompilationOutput {
-    let source = lfre::RoadEditingSourceWriter::new(&limits)
-        .write(module)
-        .expect("Road Editing source");
+    try_compile_road_editing_output(module, limits).unwrap_or_else(|bundle| {
+        panic!(
+            "compiled Road Editing output diagnostics: {:?}",
+            bundle
+                .diagnostics()
+                .iter()
+                .map(|d| (d.code(), d.payload()))
+                .collect::<Vec<_>>()
+        )
+    })
+}
+
+fn try_compile_road_editing_output(
+    module: lfre::RoadEditingSourceModule,
+    limits: CompileProfile,
+) -> Result<CompilationOutput, laneflow_compiler::DiagnosticBundle> {
+    let source = lfre::RoadEditingSourceWriter::new(&limits).write(module)?;
     let input =
         lfre::RoadEditingModuleInput::try_new("runtime-conflict.lfre", source.as_bytes(), None)
             .expect("Road Editing module input");
     let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_road_editing_module(input)
         .expect("Road Editing admission");
-    Compiler::new()
-        .compile(unit.build().expect("compilation unit"))
-        .unwrap_or_else(|bundle| {
-            panic!(
-                "compiled Road Editing output diagnostics: {:?}",
-                bundle
-                    .diagnostics()
-                    .iter()
-                    .map(|diagnostic| (diagnostic.code(), diagnostic.payload()))
-                    .collect::<Vec<_>>()
-            )
-        })
+    Compiler::new().compile(unit.build()?)
 }
 
 fn compile_road_editing_revision(
@@ -464,6 +467,7 @@ fn shared_downstream_module(layout: SharedExitLayout) -> lfre::RoadEditingSource
     let cross_exit = !matches!(layout, SharedExitLayout::Merge);
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = lfre::RoadEditingModuleHeader::try_new(
+        lfre::NetworkVehicleDesign::PASSENGER,
         "city/runtime-conflict",
         "runtime-conflict.lfre",
         Vec::new(),
@@ -742,6 +746,7 @@ fn shared_downstream_module(layout: SharedExitLayout) -> lfre::RoadEditingSource
                     junction.clone(),
                     path,
                     vec![lfre::ConflictPassageInput::new(
+                        lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
                         zone,
                         lfre::PathAnchorInput::interior(entry.0, entry.1).expect("entry anchor"),
                         lfre::PathAnchorInput::interior(exit.0, exit.1).expect("exit anchor"),
@@ -759,6 +764,7 @@ fn shared_downstream_module(layout: SharedExitLayout) -> lfre::RoadEditingSource
                     junction.clone(),
                     cross_path,
                     vec![lfre::ConflictPassageInput::new(
+                        lfre::NetworkVehicleDesign::PASSENGER.author_coverage(),
                         cross_zone,
                         lfre::PathAnchorInput::interior(1, 1.0).expect("cross entry"),
                         lfre::PathAnchorInput::interior(1, 5.0).expect("cross exit"),
@@ -1084,7 +1090,27 @@ fn conflict_road_editing_module_with_shape_and_speed(
     assert!(stream_count <= 2);
     assert!(!multiplicity || (include_conflict && stream_count == 2));
     let limits = CompileProfile::single_network_10k_stable_entities();
+    // 分别声明本场景真正驶入的车型。极短的双门夹具只让 dot 行驶。
+    let mut design = lfre::NetworkVehicleDesign::PASSENGER;
+    if include_long_vehicle {
+        design.default_vehicle = lfre::DesignVehicle {
+            width_mm: 2500,
+            front_mm: 9500,
+            rear_mm: 2500,
+            length_mm: 12000,
+        };
+    } else if next_gate && span < 3.0 && short_vehicle {
+        design.default_vehicle = lfre::DesignVehicle {
+            width_mm: 50,
+            front_mm: 85,
+            rear_mm: 15,
+            length_mm: 100,
+        };
+    } else if next_gate || late_waiting || resource_free_release {
+        design.default_vehicle.length_mm = 4500;
+    }
     let header = lfre::RoadEditingModuleHeader::try_new(
+        design,
         "city/runtime-conflict",
         "runtime-conflict.lfre",
         Vec::new(),
@@ -1584,6 +1610,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
                 .add_declaration(lfre::RoadEditingDeclaration::ParticipantStream(
                     lfre::ParticipantStreamInput::try_new(stream_key, junction.clone(), path, {
                         let mut passages = vec![lfre::ConflictPassageInput::new(
+                            design.author_coverage(),
                             zone.clone(),
                             entry_anchor,
                             exit_anchor,
@@ -1592,6 +1619,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
                             let (second_entry, second_exit) =
                                 if span < 3.0 { (0.3, 1.2) } else { (1.0, 4.0) };
                             passages.push(lfre::ConflictPassageInput::new(
+                                design.author_coverage(),
                                 secondary_zone.clone(),
                                 lfre::PathAnchorInput::interior(2, second_entry).unwrap(),
                                 lfre::PathAnchorInput::interior(2, second_exit).unwrap(),
@@ -1620,6 +1648,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
                 .zip(intervals)
                 .map(|(passage_zone, (entry, exit))| {
                     lfre::ConflictPassageInput::new(
+                        design.author_coverage(),
                         passage_zone,
                         lfre::PathAnchorInput::interior(1, entry).expect("multiplicity entry"),
                         lfre::PathAnchorInput::interior(1, exit).expect("multiplicity exit"),
@@ -4995,8 +5024,8 @@ fn a_full_waiting_zone_beyond_this_tick_still_lets_the_conflict_acquire() {
 
 #[cfg(feature = "placement-fixtures")]
 #[test]
-fn a_claim_past_the_waiting_entrance_does_not_keep_the_zone() {
-    let invalid_revision = late_waiting_revision(true);
+fn permanent_route_end_rejection_and_temporary_denial_keep_no_zone() {
+    let invalid_revision = downstream_clearance_admission::short_route_end(false);
     let mut invalid = install_fixture(
         Arc::clone(&invalid_revision),
         WorldConfig::try_new(WorldConfigInput {
@@ -5015,18 +5044,11 @@ fn a_claim_past_the_waiting_entrance_does_not_keep_the_zone() {
         .route_gate(invalid_routes[1], 0)
         .expect("first gate")
         .gate();
-    let next_gate = invalid
-        .route_gate(invalid_routes[1], 1)
-        .expect("next gate")
-        .gate();
     let expected = SpawnError::ConflictDownstreamClearance(
         laneflow_runtime::ConflictDownstreamClearanceError {
             gate_hop: 0,
             gate: first_gate,
-            limit: laneflow_runtime::DownstreamClearanceLimit::NextGate {
-                hop: 1,
-                gate: next_gate,
-            },
+            limit: laneflow_runtime::DownstreamClearanceLimit::RouteEnd,
             deficit_mm: 2_500,
         },
     );
@@ -9108,7 +9130,15 @@ fn conflict_three_a_covers_replace_leave_and_rebind_atomically() {
                 new_entry_route_occurrence: 2,
             },
         ),
-        Err(ParkingError::ConflictAuthorityRequired)
+        Err(ParkingError::VehicleDesign(
+            laneflow_runtime::VehicleDesignError::ChangedOccurrence(
+                laneflow_runtime::VehicleDesignTarget::Path {
+                    entry: 0,
+                    exit: 2,
+                    ..
+                }
+            )
+        ))
     ));
     assert_eq!(world.vehicle(active), active_state);
     assert_eq!(world.parking_binding(active), active_binding);

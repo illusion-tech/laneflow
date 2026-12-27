@@ -54,6 +54,7 @@ fn compile_revision(
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/pose-source-query",
             source_document_key: "pose-source-query.document",
             generator_build_id: "git:0123456789abcdef",

@@ -280,6 +280,7 @@ fn handoff_window_requires_known_revision_boundary_surface_and_ordered_stations(
 fn remote_source(frame: &str) -> OwnedRoadEditingSourceBuffer {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "remote",
         "other",
         vec![],
@@ -319,6 +320,7 @@ fn editable_roads(
     // 混合来源中的无关 Synthetic 模块只需 LFSM 来源清单，宿主不持有其原始文档。
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "synthetic",
             source_document_key: "synthetic-frame",
             generator_build_id: "handoff-test",

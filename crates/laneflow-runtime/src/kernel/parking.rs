@@ -5,7 +5,7 @@ use laneflow_static_contract::{
 use crate::admin::migration_journal::{
     ParkingBindingDelta, VehicleDelta, WaitingMembershipReleaseDelta,
 };
-use crate::kernel::conflict::ConflictAcquireError;
+use crate::kernel::conflict::{ConflictAcquireError, RebindConflictError};
 use crate::kernel::occupancy::{LeaderQueryHorizon, OccupancyIndex};
 use crate::kernel::placement::FreshAdmissionFailure;
 use crate::kernel::tables::{
@@ -1298,6 +1298,11 @@ impl crate::kernel::state::WorldState {
         if self.route_suffix_denied(state.route, state.class, occurrence) {
             return Err(ParkingError::AccessDenied);
         }
+        self.check_state_design(
+            state,
+            self.conflict_reservation(vehicle)
+                .map(|r| r.maneuver_occurrence_index()),
+        )?;
         self.validate_forward_reachable(state, anchor.route_occurrence, anchor.progress_mm)?;
         if let Ok(index) = self
             .committed
@@ -1638,6 +1643,7 @@ impl crate::kernel::state::WorldState {
             status: VehicleStatus::Active,
             ..state
         };
+        self.check_state_design(candidate, None)?;
         let traversal = self
             .validate_waiting_bootstrap(route, occurrence, state.length_mm)
             .map_err(map_waiting_parking_error)?;
@@ -1856,11 +1862,20 @@ impl crate::kernel::state::WorldState {
         let conflict = self
             .rebound_conflict_reservation(state, new_route, input.new_current_route_occurrence())
             .map_err(|error| match error {
-                ConflictAcquireError::Capacity | ConflictAcquireError::ScratchAllocFailed => {
-                    ParkingError::AllocationFailed
-                }
+                RebindConflictError::Occurrence(source) => ParkingError::VehicleDesign(source),
+                RebindConflictError::Conflict(
+                    ConflictAcquireError::Capacity | ConflictAcquireError::ScratchAllocFailed,
+                ) => ParkingError::AllocationFailed,
                 _ => ParkingError::ConflictTraversalActive,
             })?;
+        let mut candidate = VehicleState {
+            route: new_route,
+            route_edge_index: input.new_current_route_occurrence(),
+            ..state
+        };
+        let held = conflict.map(|r| r.maneuver_occurrence_index());
+        self.preserve_active_paths(state, self, candidate, held)?;
+        self.check_state_design(candidate, held)?;
         let (maneuver_traversal, waiting_membership) = if let Some(held) = conflict {
             if state.waiting_membership.is_some() {
                 return Err(ParkingError::ConflictTraversalActive);
@@ -1877,13 +1892,8 @@ impl crate::kernel::state::WorldState {
             self.rebind_waiting_authority(state, new_route, new_current_index)
                 .map_err(map_waiting_parking_error)?
         };
-        let candidate = VehicleState {
-            route: new_route,
-            route_edge_index: input.new_current_route_occurrence(),
-            maneuver_traversal,
-            waiting_membership,
-            ..state
-        };
+        candidate.maneuver_traversal = maneuver_traversal;
+        candidate.waiting_membership = waiting_membership;
         self.validate_forward_reachable(candidate, anchor.route_occurrence, anchor.progress_mm)?;
         self.check_conflict_storage_for_parking(
             state,
@@ -2085,6 +2095,15 @@ impl crate::kernel::state::WorldState {
         if self.route_suffix_denied(input.route(), profile.class(), occurrence) {
             return Err(ParkingError::AccessDenied);
         }
+        self.check_route_design(
+            input.route(),
+            profile,
+            input.route_occurrence(),
+            input.progress_mm(),
+            0,
+            VehicleStatus::Parked,
+            None,
+        )?;
         // Parked retained cursor 不是道路 arrival；真正离场时再验证 Active 绑定。
         let route_ref = self.route_ref_increment(input.route())?;
         let command_cursor = self.checked_parking_command()?;

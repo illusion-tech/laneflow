@@ -199,6 +199,7 @@ pub(super) fn road_editing_table_code(value: crate::RoadEditingTableKind) -> u16
         K::RoadVehicleGeometry => 52,
         K::LaneGap => 53,
         K::GapSupport => 54,
+        K::PassageProof => 55,
     }
 }
 
@@ -211,6 +212,10 @@ pub(super) fn road_editing_struct_code(value: crate::RoadEditingStructKind) -> u
         crate::RoadEditingStructKind::Vec2F64 => 4,
         crate::RoadEditingStructKind::BoundaryStation => 5,
         crate::RoadEditingStructKind::CurbEnd => 6,
+        crate::RoadEditingStructKind::DesignVehicle => 7,
+        crate::RoadEditingStructKind::VehicleMinimums => 8,
+        crate::RoadEditingStructKind::PassageCoverage => 9,
+        crate::RoadEditingStructKind::SteeringConditions => 10,
     }
 }
 

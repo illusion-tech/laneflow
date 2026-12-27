@@ -15,6 +15,8 @@ use std::sync::Arc;
 /// `sourceContentDigest` 的派生。
 #[derive(Clone, Copy, Debug)]
 pub struct SourceModuleHeaderInput<'a> {
+    /// 编译单元共用的默认设计车辆与下限。
+    pub vehicle_design: laneflow_static_contract::NetworkVehicleDesign,
     /// 模块拥有声明的稳定 ASCII 命名空间，也是声明身份原像的一部分。
     pub authoring_namespace_id: &'a str,
     /// 与机器路径无关的稳定 ASCII 来源文档键，用于诊断位置与规范排序。
@@ -37,6 +39,7 @@ pub struct SourceModuleHeaderInput<'a> {
 /// 本类型不包含 `sourceContentDigest`：内容摘要只能由官方前端在规范化来源记录完成后
 /// 派生，调用方不能自报或把头与任意模块内容配对。
 pub struct SourceModuleHeader {
+    pub(crate) vehicle_design: laneflow_static_contract::NetworkVehicleDesign,
     /// 已验证的声明身份命名空间。
     pub(crate) authoring_namespace_id: Arc<str>,
     /// 已验证、与机器路径无关的来源文档键。
@@ -71,6 +74,15 @@ impl SourceModuleHeader {
         input: SourceModuleHeaderInput<'_>,
         limits: &CompileProfile,
     ) -> Result<Self, DiagnosticBundle> {
+        if input.vehicle_design.validate().is_err() {
+            return Err(DiagnosticBundle::single(
+                Diagnostic::invalid_named_road_editing_input(
+                    input.authoring_namespace_id,
+                    "moduleHeader.vehicleDesign",
+                    crate::RoadEditingInputViolation::InvalidCombination,
+                ),
+            ));
+        }
         let mut diagnostics = DiagnosticCollector::new(
             limits
                 .source_limits()
@@ -157,6 +169,7 @@ impl SourceModuleHeader {
             std::panic::Location::caller(),
         );
         Ok(Self {
+            vehicle_design: input.vehicle_design,
             authoring_namespace_id: input.authoring_namespace_id.into(),
             source_document_key,
             generator_build_id: input.generator_build_id.into(),
@@ -326,6 +339,7 @@ mod tests {
 
     fn valid_input<'a>() -> SourceModuleHeaderInput<'a> {
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city.example/corridor",
             source_document_key: "generator.main",
             generator_build_id: "git:0123456789abcdef",
@@ -364,6 +378,7 @@ mod tests {
     #[test]
     fn invalid_header_returns_all_safe_candidates_in_canonical_order() {
         let input = SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "_bad",
             source_document_key: "bad key",
             generator_build_id: "",

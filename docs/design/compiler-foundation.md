@@ -980,9 +980,11 @@ LFRE 7 在同样的十一组负载及身份不相交变体上重测，来源记�
 
 LFRE 9 与合成前端 6 的每组负载在首个合成模块中含一份车型。走廊与区段的必需空间隔向量使每组负载的来源记录比 LFRE 8 增加 776 B。
 
-LFRE 10 与合成前端 7 下重测同一组负载：单模块最大值为 **6802754 B**，全组合身份不相交输入的总值为
+旧版负载记录（LFRE 10 与合成前端 7）重测同一组负载：单模块最大值为 **6802754 B**，全组合身份不相交输入的总值为
 **8737215 B**。该输入的编译受控峰值为 **73342525 B**，内存及文件发射的账本峰值分别为
 **205585163 B** 和 **151219637 B**，均低于 256 MiB。
+
+LFRE 11 和合成前端 8 显式保存设计车辆。按这组负载逐份核算，单模块上界为 **6836438 B**，全组合身份不相交输入的上界为 **8771915 B**。操作预算另计冲突门净空搜索，沿普通连接及实际机动逐条检查，至下一道门或满足最小可用空间为止。
 
 内存发射直接在唯一持有的最终共享字节中编码，省去完整中间缓冲及其复制，账本授予仍
 覆盖最终存储和完整生命周期。以 `268c14f9` 为优化前对照，同一全组合身份不相交操作的
@@ -1009,8 +1011,8 @@ LFSD 编码所省去的四份缓冲。两种实现返回候选持有的请求字
 | `ModuleCount`                  |      18 | 模块                                                     |
 | `SourceDocumentCount`          |      18 | 来源文档描述符                                           |
 | `ImportEdgeCount`              |      17 | 导入边                                                   |
-| `SourceBytesPerModule`         | 6802754 | 单模块来源记录字节                                       |
-| `SourceBytesTotal`             | 8737215 | 编译单元来源记录字节                                     |
+| `SourceBytesPerModule`         | 6836438 | 单模块来源记录字节                                       |
+| `SourceBytesTotal`             | 8771915 | 编译单元来源记录字节                                     |
 | `DeclarationCount`             |   10000 | 来源声明                                                 |
 | `TypedAstRecordCount`          |  381284 | 有类型抽象语法树逻辑记录                                 |
 | `HirRecordCount`               |  535412 | HIR 逻辑记录                                             |
@@ -1109,8 +1111,8 @@ HIR 冲突阶段的三张有类型查找表分别按 Junction、ManeuverPath 和
 | `max_module_count`                       |                                           18 |                                       65536 | 来源 | 来源模块                                                      |
 | `max_source_document_count`              |                                           18 |                                      196608 | 来源 | 来源文档描述符                                                |
 | `max_import_edge_count`                  |                                           17 |                                      262144 | 来源 | 模块导入边                                                    |
-| `max_source_bytes_per_module`            |                                      6802754 |                                   536870912 | 来源 | 单个来源模块字节，独立执行入口前检查                          |
-| `max_source_bytes_total`                 |                                      8737215 |                                   536870912 | 来源 | 编译单元来源字节                                              |
+| `max_source_bytes_per_module`            |                                      6836438 |                                   536870912 | 来源 | 单个来源模块字节，独立执行入口前检查                          |
+| `max_source_bytes_total`                 |                                      8771915 |                                   536870912 | 来源 | 编译单元来源字节                                              |
 | `max_declaration_count`                  |                                        10000 |                                     1500000 | 来源 | 来源声明                                                      |
 | `max_stable_entity_count`                |                                        10000 |                                     1000000 | 规范 | 最终规范路网的 `CanonicalIdentity` 完整逻辑行                 |
 | `max_typed_ast_record_count`             |                                       381284 |                                     8000000 | 来源 | 有类型抽象语法树逻辑记录                                      |
@@ -1133,7 +1135,8 @@ HIR 冲突阶段的三张有类型查找表分别按 Junction、ManeuverPath 和
 | `max_compiler_controlled_live_bytes`     |                                    268435456 |                                  6442450944 | 操作 | 编译器控制总存续请求字节；不含 file-backed 暂存字节           |
 | `max_retained_capacity_bytes`            |                                     16777216 |                                   536870912 | 操作 | 一次编译返回后编译器允许保留的无语义容量字节                  |
 | `max_policy_validation_work_units`       |                                      1000000 |                                    16000000 | 操作 | 已登记策略查询、关系访问与扫描单位                            |
-| `max_diverging_branch_search_edge_count` |                                       200000 |                                    20000000 | 操作 | 求分流邻接关系时各分支累计延伸的边                            |
+| `max_diverging_branch_search_edge_count` |                                       200000 |                                    20000000 | 操作 | 求分流邻接关系时反向可达与分支延伸累计检查的边                |
+| `max_conflict_clearance_work_units`      |                                       200000 |                                    20000000 | 操作 | 冲突门净空搜索中的通行段、边、门和搜索帧                      |
 
 常规档 `max_source_document_count = 18` 与登记工作负载的十八个模块一一对应；百万档的
 196608 个文档上限独立保留。共同接入在写入文档索引前检查文档总数；`SourceDocumentCount`
@@ -1240,7 +1243,8 @@ components；每个 component 分别消费 `StringItemCount`，实际 bytes 消�
 来源模块描述符。首版合成来源记录使用 `frontendVersion` 版本化的确定性长度前缀
 编码，精确字节以 `LFSOURCE` 魔数 / 域前缀开头，并对完整记录精确字节计算 SHA-256
 形成 #292 已接受的 `sourceContentDigest`；**编码**变化必须提升前端版本并更新已知向量。
-合成前端使用 `frontendVersion = 7`，绑定 Identity revision 4 与 LFCA 11。
+合成前端使用 `frontendVersion = 8`，绑定 Identity revision 4 与 LFCA 12。
+模块头写两项下限和默认设计车辆的四项上限。走廊、区段、车道边和机动路径按存在标记与四个毫米值记录整组覆盖。
 每个车型在纵向参数之后追加一字节构型、七个毫米量和两个规范 `f32` 转向上限，共 37 字节。
 准入后交通一维以整数毫米 / 受检 `f32` SI
 写入来源记录，不再写编制 `f64`。它使用 `ParkingFacility`，并把
@@ -1653,7 +1657,7 @@ P100 正式测量对每级执行 1 次预热和 7 次正式样本；输入构造
 [calibration-raw]: https://github.com/illusion-tech/laneflow/blob/de4cd460a96415cafbd811141568b81f74d73534/docs/reference/v0.10-compiler-budget-calibration-raw.json
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [portable-artifact]: portable-canonical-artifact.md
-[road-editing-schema]: ../../schemas/road-editing/v10/README.md
+[road-editing-schema]: ../../schemas/road-editing/v11/README.md
 [road-editing-entry]: road-editing-source-and-geometry-frontend.md#97-来源位置与公共入口
 [road-editing-memory]: road-editing-source-and-geometry-frontend.md#96-不可信输入与内存边界
 [adr-0035]: ../adr/0035-compile-limits-and-resource-ledger.md

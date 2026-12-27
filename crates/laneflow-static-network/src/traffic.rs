@@ -1,8 +1,8 @@
 use core::mem::size_of;
 
 use laneflow_static_contract::{
-    EntityKind, LaneEdgeOrdinal, ManeuverGateOrdinal, ManeuverPathOrdinal, MovementOrdinal,
-    WaitingZoneOrdinal,
+    DesignVehicle, EntityKind, LaneEdgeOrdinal, ManeuverGateOrdinal, ManeuverPathOrdinal,
+    MovementOrdinal, VehicleMinimums, WaitingZoneOrdinal,
 };
 
 use crate::{BuildError, BuildStructure};
@@ -284,6 +284,9 @@ impl EntityCounts {
 /// gate/waiting 引用的路口机动候选；后继 #440 实现任务继续加入其余静态关系，但不会改变
 /// 根对象唯一共享所有权。
 pub struct SharedTrafficNetwork {
+    minimums: VehicleMinimums,
+    lane_designs: Box<[DesignVehicle]>,
+    path_designs: Box<[DesignVehicle]>,
     pub(crate) entity_counts: EntityCounts,
     pub(crate) lane_lengths_millimetres: Box<[u32]>,
     pub(crate) lane_speed_limits_millimetres_per_second: Box<[u32]>,
@@ -297,10 +300,31 @@ pub struct SharedTrafficNetwork {
 }
 
 impl SharedTrafficNetwork {
+    /// 返回全网共同的车体下限。
+    #[must_use]
+    pub const fn vehicle_minimums(&self) -> VehicleMinimums {
+        self.minimums
+    }
+
+    /// 车道边最终的四项设计车辆上限。
+    #[must_use]
+    pub fn lane_design(&self, edge: LaneEdgeOrdinal) -> Option<DesignVehicle> {
+        self.lane_designs.get(edge.index()).copied()
+    }
+
+    /// 机动路径自身的上限。经过共享内部边时仍须单独核对。
+    #[must_use]
+    pub fn path_design(&self, path: ManeuverPathOrdinal) -> Option<DesignVehicle> {
+        self.path_designs.get(path.index()).copied()
+    }
+
     /// 由预构建的实体基数、车道列与机动/关系数据组装共享交通路网。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         entity_counts: EntityCounts,
+        minimums: VehicleMinimums,
+        lane_designs: Box<[DesignVehicle]>,
+        path_designs: Box<[DesignVehicle]>,
         lane_lengths_millimetres: Box<[u32]>,
         lane_speed_limits_millimetres_per_second: Box<[u32]>,
         successor_ranges: Box<[RangeU32]>,
@@ -313,6 +337,9 @@ impl SharedTrafficNetwork {
     ) -> Self {
         Self {
             entity_counts,
+            minimums,
+            lane_designs,
+            path_designs,
             lane_lengths_millimetres,
             lane_speed_limits_millimetres_per_second,
             successor_ranges,
@@ -384,7 +411,9 @@ impl SharedTrafficNetwork {
     /// 本共享交通路网保留的逻辑字节数（含机动与关系数据）。
     #[must_use]
     pub fn retained_logical_bytes(&self) -> u64 {
-        logical_bytes::<u32>(self.lane_lengths_millimetres.len())
+        logical_bytes::<DesignVehicle>(self.lane_designs.len())
+            + logical_bytes::<DesignVehicle>(self.path_designs.len())
+            + logical_bytes::<u32>(self.lane_lengths_millimetres.len())
             + logical_bytes::<u32>(self.lane_speed_limits_millimetres_per_second.len())
             + logical_bytes::<RangeU32>(self.successor_ranges.len())
             + logical_bytes::<LaneEdgeOrdinal>(self.successors.len())
@@ -481,6 +510,13 @@ mod tests {
         );
         let traffic = SharedTrafficNetwork::new(
             EntityCounts::new(entity_counts),
+            laneflow_static_contract::NetworkVehicleDesign::PASSENGER.minimums,
+            vec![
+                laneflow_static_contract::NetworkVehicleDesign::PASSENGER.default_vehicle;
+                lane_count as usize
+            ]
+            .into_boxed_slice(),
+            Box::new([]),
             vec![1_000; lane_count as usize].into_boxed_slice(),
             vec![1_000; lane_count as usize].into_boxed_slice(),
             empty_ranges(),

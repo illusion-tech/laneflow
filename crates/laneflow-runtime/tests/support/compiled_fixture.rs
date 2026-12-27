@@ -39,6 +39,7 @@ pub(super) fn compile_revision_with_limits(
 ) -> Arc<SharedNetworkRevision> {
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "city/runtime-coverage",
             source_document_key: "runtime-coverage.document",
             generator_build_id: "git:0123456789abcdef",

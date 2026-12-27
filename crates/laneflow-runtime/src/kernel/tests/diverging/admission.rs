@@ -322,11 +322,21 @@ fn rebinding_must_not_change_what_other_vehicles_see() {
         let mut scene = Scene::install(Arc::clone(network), (), 100, 1);
         scene.place((from, 0, front_mm, 0));
         scene.reserve(0, from, from_road);
-        assert_eq!(
-            scene.rebind(0, to, to_road),
-            expected,
-            "{from:?} {front_mm}"
-        );
+        let result = scene.rebind(0, to, to_road);
+        if from == VEER || from == BACK {
+            // 两条不同机动共用在途边，不能仅凭分流占用已经消退放行。
+            assert!(
+                matches!(
+                    result,
+                    Err(ParkingError::VehicleDesign(
+                        crate::VehicleDesignError::ChangedOccurrence(_)
+                    ))
+                ),
+                "{result:?}"
+            );
+        } else {
+            assert_eq!(result, expected, "{from:?} {front_mm}");
+        }
         scene.index_is_current();
         for _ in 0..20 {
             scene.step_gently();
@@ -465,7 +475,7 @@ fn rebinding_to_a_fork_ahead_needs_room_behind_the_new_leader() {
 }
 
 #[test]
-fn a_wider_profile_may_relate_vehicles_again() {
+fn wider_road_design_may_relate_vehicles_again() {
     let wide = Profile {
         width_m: 2.6,
         ..CAR

@@ -41,7 +41,7 @@ pub(crate) use self::state::{
 };
 pub use self::state::{ConflictPassageRange, ConflictReservation, ConflictResourceNoGrant};
 
-pub(crate) use storage::RelativeDownstreamEnd;
+pub(crate) use storage::{RebindConflictError, RelativeDownstreamEnd};
 
 #[cfg(test)]
 use self::{model::*, state::*};

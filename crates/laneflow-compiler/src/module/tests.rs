@@ -19,6 +19,7 @@ fn header_with_limits(
 ) -> SourceModuleHeader {
     SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key: document,
             generator_build_id: "git:0123456789abcdef",
@@ -268,7 +269,7 @@ fn document_digest_and_length_are_bound_to_the_module() {
         module.descriptor().source_language(),
         SourceLanguage::SyntheticDsl
     );
-    assert_eq!(module.descriptor().frontend_version(), 7);
+    assert_eq!(module.descriptor().frontend_version(), 8);
     let document = module.source_documents().next().unwrap();
     assert_eq!(
         u64::from(document.source_record_byte_len()),
@@ -346,6 +347,7 @@ fn synthetic_vehicle_geometry_suffix_matches_its_source_length_preflight() {
 fn empty_module_source_record_has_a_position_independent_known_vector() {
     let source_document_key = Arc::from("source.known-vector");
     let fixed_header = SourceModuleHeader {
+        vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
         authoring_namespace_id: Arc::from("city/known-vector"),
         source_document_key: Arc::clone(&source_document_key),
         generator_build_id: Arc::from("git:0123456789abcdef"),
@@ -364,21 +366,21 @@ fn empty_module_source_record_has_a_position_independent_known_vector() {
     .unwrap();
 
     let document = module.source_documents().next().unwrap();
-    assert_eq!(document.source_record_byte_len(), 202);
+    assert_eq!(document.source_record_byte_len(), 226);
     assert_eq!(
         *document.source_document_digest(),
         [
-            0xfc, 0x9e, 0x18, 0x34, 0x57, 0x69, 0x88, 0x51, 0xc4, 0x73, 0x97, 0x38, 0x63, 0x82,
-            0x7b, 0x6a, 0x84, 0x17, 0xb5, 0x14, 0xab, 0xc2, 0x2b, 0xcf, 0x9c, 0x8f, 0x9e, 0xcf,
-            0x48, 0x38, 0x2a, 0x22,
+            0x6f, 0x09, 0xc7, 0x02, 0xf4, 0xe6, 0x96, 0x6a, 0x4e, 0xa9, 0x00, 0xbf, 0x59, 0x4f,
+            0xc7, 0xc8, 0xab, 0xdf, 0x8e, 0x2a, 0xa0, 0x04, 0x71, 0xd1, 0x24, 0xb5, 0xba, 0xd1,
+            0x06, 0x7f, 0x5d, 0xf1
         ]
     );
     assert_eq!(
         *module.descriptor().source_document_set_digest(),
         [
-            0xb0, 0xea, 0xc2, 0xc9, 0x45, 0x1f, 0xd7, 0x8b, 0x10, 0xad, 0x3b, 0x1d, 0xa1, 0xc1,
-            0x6c, 0x4c, 0x0b, 0xec, 0x84, 0x99, 0x81, 0xd1, 0x26, 0x39, 0xeb, 0x5c, 0xf6, 0xb7,
-            0x30, 0xfa, 0xf6, 0xf5,
+            0x01, 0x59, 0xc3, 0x39, 0xa5, 0x37, 0x2e, 0x69, 0xf2, 0x66, 0xa3, 0xba, 0xde, 0x0c,
+            0x18, 0xcb, 0x74, 0x92, 0xe1, 0x0f, 0x10, 0xc4, 0xe2, 0xcc, 0x96, 0x41, 0x4a, 0x0f,
+            0xd0, 0x4a, 0x49, 0xeb
         ]
     );
 }
@@ -779,6 +781,7 @@ fn lane_edge_successor_set_and_sources_follow_target_typed_ordinal() {
 fn lane_edge_source_record_has_a_known_vector() {
     let source_document_key = Arc::from("source.lane-edge-vector");
     let fixed_header = SourceModuleHeader {
+        vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
         authoring_namespace_id: Arc::from("city/lane-edge-vector"),
         source_document_key: Arc::clone(&source_document_key),
         generator_build_id: Arc::from("git:0123456789abcdef"),
@@ -807,13 +810,13 @@ fn lane_edge_source_record_has_a_known_vector() {
     let module = builder.finish().unwrap();
 
     let document = module.source_documents().next().unwrap();
-    assert_eq!(document.source_record_byte_len(), 352);
+    assert_eq!(document.source_record_byte_len(), 393);
     assert_eq!(
         *document.source_document_digest(),
         [
-            0xcd, 0xd4, 0x2c, 0x56, 0x8b, 0xf3, 0x81, 0xd9, 0x2d, 0x41, 0x3c, 0xb9, 0x25, 0xbc,
-            0x93, 0xa0, 0xf1, 0xfc, 0x80, 0x8e, 0xea, 0x92, 0x31, 0x65, 0xe7, 0x56, 0xa5, 0x3f,
-            0x13, 0xfb, 0x2e, 0x89,
+            0x45, 0x2b, 0x44, 0xbe, 0x3e, 0xa4, 0x50, 0x29, 0xe7, 0xe6, 0xfb, 0x48, 0xdd, 0x36,
+            0xb1, 0xcb, 0xa6, 0x0a, 0x7c, 0xe7, 0x27, 0x7c, 0x9c, 0x45, 0x78, 0x79, 0xf1, 0xc8,
+            0x84, 0x90, 0xe5, 0xae
         ]
     );
 }

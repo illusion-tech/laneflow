@@ -143,13 +143,30 @@ fn diff_base_capacity_is_checked_independently_before_allocation_and_staging() {
     )
     .unwrap();
     let base_arg = PortableDiffBase::Artifact(base_view);
-    let mut target = compiler
-        .compile(
-            CompilationUnitBuilder::new(candidate_limits())
-                .build()
+    let mut builder = CompilationUnitBuilder::new(candidate_limits());
+    let header = crate::SourceModuleHeader::new(
+        crate::SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
+            authoring_namespace_id: "empty",
+            source_document_key: "empty.document",
+            generator_build_id: "capacity",
+            parameters_and_inputs_digest: [0; 32],
+            frontend_options_digest: [0; 32],
+            random_seed: None,
+            provenance: "capacity",
+        },
+        &candidate_limits(),
+    )
+    .unwrap();
+    builder
+        .add_synthetic_module(
+            crate::SyntheticModuleBuilder::new(header, &candidate_limits())
+                .unwrap()
+                .finish()
                 .unwrap(),
         )
         .unwrap();
+    let mut target = compiler.compile(builder.build().unwrap()).unwrap();
     let expected = emit(&target, base_arg);
     let directory =
         std::env::temp_dir().join(format!("laneflow-capacity-base-{}", std::process::id()));
@@ -219,6 +236,7 @@ fn longest_source_metadata_completes_genesis_and_diff_under_the_regular_profile(
     let text = "a".repeat(profile.max_single_string_bytes() as usize);
     let header = crate::SourceModuleHeader::new(
         crate::SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "capacity/long-metadata",
             source_document_key: &text,
             generator_build_id: &text,

@@ -58,6 +58,18 @@ pub struct ValidatedCanonicalLir {
 }
 
 impl ValidatedCanonicalLir {
+    /// 计算交给编制工具核对的规范输入和通行段绑定值。此值本身不证明几何安全。
+    /// 省略保护的路径对也受此值约束，按各自工具通行段的范围交集或无记录时的
+    /// 实际矩形族进行验证。
+    /// 资产管线须先核验工具的连续扫掠结论和来源身份，再把记录写入 LFRE。
+    #[must_use]
+    pub fn passage_proof_binding(&self, tool_version: &str, rule_version: u32) -> [u8; 32] {
+        crate::lir::bind_passages(
+            crate::lir::passage_tool_key(tool_version, rule_version),
+            crate::lir::passage_digest(self.unit()),
+        )
+    }
+
     /// 借用内部已冻结的 LIR 单元；仅限编译器管线内部阶段使用。
     pub(crate) const fn unit(&self) -> &LirUnit {
         &self.inner
@@ -550,13 +562,7 @@ impl Compiler {
         // L + R + P 准入，不再手工累加上游阶段存续。
         let ledger = crate::ledger::Ledger::new(unit.limits.operation_budget());
         let inputs = ledger.adopt(unit.controlled_live_bytes);
-        let hir = crate::hir::build_hir_in(&unit, &ledger)?;
-        let mut mir = crate::mir::lower_to_mir_in(&unit, &hir, &ledger)?;
-        // MIR 已拥有后继阶段所需的完整语义与来源位置；尽早释放 HIR，避免把阶段共存
-        // 时间延长到 LIR/source-map 冻结并破坏资源峰值模型。
-        drop(hir);
-        let policy_validation_work_units =
-            crate::mir::validate_policies_in(&unit, &mut mir, &ledger)?;
+        let (mir, policy_validation_work_units) = lower_validated(&unit, &ledger)?;
         Self::finish_compile(unit, mir, ledger, inputs, policy_validation_work_units)
     }
 
@@ -572,6 +578,8 @@ impl Compiler {
     ) -> Result<CompilationOutput, DiagnosticBundle> {
         let selected_limits = unit.limits.clone();
         let mut frozen_lir = crate::lir::freeze_lir_in(&unit, &mir, &ledger)?;
+        verify_passage_proofs(&unit, &frozen_lir.lir)?;
+        crate::conflict_clearance::verify(&unit, &mir, &frozen_lir, &ledger)?;
         let diverging_branches =
             crate::diverging_branch::derive_in(&unit, &mir, &frozen_lir, &ledger)?;
         frozen_lir.lir.set_diverging_branches(diverging_branches);
@@ -629,3 +637,93 @@ pub(crate) mod portable_fixture_tests;
 
 #[cfg(test)]
 mod tests;
+
+fn verify_passage_proofs(unit: &CompilationUnit, lir: &LirUnit) -> Result<(), DiagnosticBundle> {
+    let has_tool = lir
+        .conflict_passages
+        .iter()
+        .any(|p| p.coverage.origin == laneflow_static_contract::PassageOrigin::Tool);
+    let mut digest = None;
+    let mut checked = false;
+    for module in &unit.modules {
+        if let Some((key, binding)) = module.passage_proof {
+            let expected = crate::lir::bind_passages(
+                key,
+                *digest.get_or_insert_with(|| crate::lir::passage_digest(lir)),
+            );
+            if !has_tool
+                || expected != binding
+                || lir.lane_edge_geometries.len() != lir.lane_edges.len()
+            {
+                return Err(DiagnosticBundle::single(
+                    crate::Diagnostic::invalid_design_vehicle(
+                        module.descriptor().authoring_namespace_id(),
+                        "moduleHeader.passageProof",
+                        module.declaration_span().clone(),
+                    ),
+                ));
+            }
+            checked = true;
+        }
+    }
+    if has_tool && !checked {
+        return Err(DiagnosticBundle::single(
+            crate::Diagnostic::invalid_road_editing_input(
+                "moduleHeader.passageProof",
+                crate::RoadEditingInputViolation::InvalidCombination,
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn lower_validated(
+    unit: &CompilationUnit,
+    ledger: &crate::ledger::Ledger,
+) -> Result<(crate::mir::MirUnit, u64), DiagnosticBundle> {
+    let hir = crate::hir::build_hir_in(unit, ledger)?;
+    let mut mir = crate::mir::lower_to_mir_in(unit, &hir, ledger)?;
+    // MIR 已拥有后继阶段所需的完整语义与来源位置；尽早释放 HIR，避免把阶段共存
+    // 时间延长到 LIR/source-map 冻结并破坏资源峰值模型。
+    drop(hir);
+    let policy_validation_work_units = crate::mir::validate_policies_in(unit, &mut mir, ledger)?;
+
+    Ok((mir, policy_validation_work_units))
+}
+
+// 工具预留的零值永远不能产生发布候选。只返回最终规范表的绑定值。
+pub(crate) fn pending_passage_binding(unit: CompilationUnit) -> Result<[u8; 32], DiagnosticBundle> {
+    let invalid = || {
+        DiagnosticBundle::single(crate::Diagnostic::invalid_road_editing_input(
+            "moduleHeader.passageProof",
+            crate::RoadEditingInputViolation::InvalidCombination,
+        ))
+    };
+    let [module] = &unit.modules[..] else {
+        return Err(invalid());
+    };
+    let (key, slot) = module.passage_proof.ok_or_else(invalid)?;
+    if slot != [0; 32] {
+        return Err(invalid());
+    }
+    let ledger = crate::ledger::Ledger::new(unit.limits.operation_budget());
+    let inputs = ledger.adopt(unit.controlled_live_bytes);
+    let (mir, _) = lower_validated(&unit, &ledger)?;
+    let frozen = crate::lir::freeze_lir_in(&unit, &mir, &ledger)?;
+    if !frozen
+        .lir
+        .conflict_passages
+        .iter()
+        .any(|p| p.coverage.origin == laneflow_static_contract::PassageOrigin::Tool)
+        || frozen.lir.lane_edge_geometries.len() != frozen.lir.lane_edges.len()
+    {
+        return Err(invalid());
+    }
+    let value = crate::lir::bind_passages(key, crate::lir::passage_digest(&frozen.lir));
+    drop(frozen);
+    drop(mir);
+    drop(unit);
+    drop(inputs);
+    ledger.close()?;
+    Ok(value)
+}

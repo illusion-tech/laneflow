@@ -68,101 +68,91 @@ fn revision_with_clearance(
     ))
 }
 
+// 门间净空由编译器先按设计车辆核对。运行时失败场景用实际路线终点，
+// 路径本身允许继续向前行驶，只有选定的终点会截短可用空间。
+pub(super) fn short_route_end(short_vehicle: bool) -> Arc<SharedNetworkRevision> {
+    revision_with_clearance(13.0, false, (2, 11.0), short_vehicle, false)
+}
+
+fn assert_short_gate(fixture: ConflictPolicyFixture, missing_mm: u32) {
+    let module =
+        conflict_road_editing_module_with_shape_and_speed(2, false, true, false, 13., fixture);
+    let Err(error) = try_compile_road_editing_output(
+        module,
+        CompileProfile::single_network_1m_stable_entities(),
+    ) else {
+        panic!("insufficient gate clearance accepted");
+    };
+    let details = format!("{:?}", error.diagnostics()[0].payload());
+    assert!(
+        details.contains("conflictClearance")
+            && details.contains(&format!("missing={missing_mm} mm")),
+        "{details}"
+    );
+    assert_eq!(details.matches("lfid1_gate_").count(), 2);
+}
+
 #[test]
-fn counterexample_two_consecutive_gates_rejected_at_spawn_with_details() {
-    let revision = late_waiting_revision(true);
-    let mut world = install_fixture(Arc::clone(&revision), default_config()).expect("world");
-    let routes = yield_routes(&mut world, revision.as_ref());
-    let north = routes[1];
-    let north_edges = world.route_edges(north).expect("north route").to_vec();
-    let lengths = world.traffic().lane_lengths_millimetres();
-    assert_eq!(
-        north_edges
-            .iter()
-            .map(|edge| lengths[edge.index()])
-            .collect::<Vec<_>>(),
-        vec![13_000, 13_000, 5_000, 1_000],
-        "fixture route lengths match the reported 13/13/5/1 m counterexample"
+fn counterexample_two_consecutive_gates_rejected_at_compile_with_details() {
+    // #1903 的 13/13/5/1 m 路线，11 m 清空，下一道门前只余 2 m。
+    assert_short_gate(
+        ConflictPolicyFixture {
+            late_waiting: true,
+            late_claim_crosses: true,
+            waiting_on_north_only: true,
+            equal_priority: true,
+            waiting_capacity: 1,
+            ..Default::default()
+        },
+        2500,
     );
-    let first_gate = world.route_gate(north, 0).expect("first gate").gate();
-    let next_gate = world.route_gate(north, 1).expect("next gate").gate();
-    let cursor = world.command_cursor();
-    let sequence = world.observation_state_sequence();
-    let result = world.spawn_vehicle(
-        VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), north, 0, 13_000, 0)
-            .with_open_entrance(),
+    assert_short_gate(
+        ConflictPolicyFixture {
+            resource_free_release: true,
+            clearance: Some((1, 11.0)),
+            ..Default::default()
+        },
+        2500,
     );
-    assert_eq!(
-        result,
-        Err(SpawnError::ConflictDownstreamClearance(
-            ConflictDownstreamClearanceError {
-                gate_hop: 0,
-                gate: first_gate,
-                limit: DownstreamClearanceLimit::NextGate {
-                    hop: 1,
-                    gate: next_gate,
-                },
-                deficit_mm: 2_500,
-            }
-        ))
-    );
-    assert!(world.live_vehicles().is_empty());
-    assert_eq!(world.command_cursor(), cursor);
-    assert_eq!(world.observation_state_sequence(), sequence);
 }
 
 #[test]
 fn boundary_exact_minus_one_and_plus_one_mm_for_next_gate_and_route_end() {
-    // NextGate 边界：内部边长 13 m，车长 4.5 m。清空点在 8.500 m（恰够）、8.501 m（差 1 mm）、8.499 m（多 1 mm）。
-    for (clearance_m, expected_deficit) in [(8.500, None), (8.501, Some(1)), (8.499, None)] {
+    // 内部边长 13 m，准许车长 4.5 m。下一道门前缺 1 mm 在编译时拒绝。
+    assert_short_gate(
+        ConflictPolicyFixture {
+            next_gate: true,
+            clearance: Some((1, 8.501)),
+            ..Default::default()
+        },
+        1,
+    );
+    for clearance_m in [8.500, 8.499] {
         let revision = revision_with_clearance(13.0, true, (1, clearance_m), false, false);
         let mut world = install_fixture(Arc::clone(&revision), default_config()).expect("world");
-        let routes = yield_routes(&mut world, revision.as_ref());
-        let route = routes[0];
-        let gate0 = world.route_gate(route, 0).expect("gate 0").gate();
-        let gate1 = world.route_gate(route, 1).expect("gate 1").gate();
-        let spawned = world.spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 0, 10_000, 0)
-                .with_open_entrance(),
-        );
-        match expected_deficit {
-            Some(deficit_mm) => {
-                assert_eq!(
-                    spawned,
-                    Err(SpawnError::ConflictDownstreamClearance(
-                        ConflictDownstreamClearanceError {
-                            gate_hop: 0,
-                            gate: gate0,
-                            limit: DownstreamClearanceLimit::NextGate {
-                                hop: 1,
-                                gate: gate1,
-                            },
-                            deficit_mm,
-                        }
-                    ))
-                );
-                assert!(world.live_vehicles().is_empty());
-            }
-            None => {
-                let handle = spawned.expect("next-gate boundary admits valid vehicle");
-                let mut acquired = false;
-                for _ in 0..400 {
-                    world.step(TickInput::new(100)).expect("step");
-                    acquired |= world.conflict_reservation(handle).is_some();
-                    if world
-                        .vehicle(handle)
-                        .is_some_and(|state| state.status() == VehicleStatus::Completed)
-                    {
-                        break;
-                    }
-                }
-                assert!(acquired, "valid vehicle acquires reservation");
-                assert_eq!(
-                    world.vehicle(handle).expect("vehicle").status(),
-                    VehicleStatus::Completed
-                );
+        let route = yield_routes(&mut world, revision.as_ref())[0];
+        let handle = world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), route, 0, 10_000, 0)
+                    .with_open_entrance(),
+            )
+            .expect("next-gate boundary admits valid vehicle");
+        let mut acquired = false;
+        for _ in 0..400 {
+            world.step(TickInput::new(100)).expect("step");
+            acquired |= world.conflict_reservation(handle).is_some();
+            if world
+                .vehicle(handle)
+                .is_some_and(|state| state.status() == VehicleStatus::Completed)
+            {
+                break;
             }
         }
+        assert!(acquired, "valid vehicle acquires reservation");
+        assert_eq!(
+            world.vehicle(handle).expect("vehicle").status(),
+            VehicleStatus::Completed
+        );
     }
 
     // RouteEnd 边界：出口边长 13 m，车长 4.5 m。清空点在出口边 8.500 m（恰够）、8.501 m（差 1 mm）、8.499 m（多 1 mm）。
@@ -288,20 +278,26 @@ fn exact_clearance_preserves_each_gate_reservation_and_next_tick_after_restore()
 
 #[test]
 fn repeated_gate_on_loop_and_already_passed_gate() {
-    // 环路重复经过同一道门：在两圈路线上，第 1 圈的 hop=0 已经由车尾清空，
-    // 第 2 圈再次经过同一物理门（hop=3）时，距下一道门仅剩 4_499 mm（差 1 mm）必须拒绝。
+    // 第一次经过后还有整圈，第二次经过同一物理门时路线终点比清空点 + 车长早 1 mm。
+    // 使用编译得到的环形出口长度，避免几何量化漂移。
+    let base = revision_with_clearance(13., false, (1, 7.), false, true);
+    let mut original = install_fixture(Arc::clone(&base), default_config()).unwrap();
+    let east =
+        register_conflict_edges(&mut original, &["east-entry", "east-internal", "west-exit"]);
+    let exit = original.route_edges(east).unwrap()[2];
+    let length = original.traffic().lane_lengths_millimetres()[exit.index()];
     let short_loop =
         compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
             2,
             false,
             true,
             false,
-            13.0,
+            13.,
             ConflictPolicyFixture {
                 loop_east: true,
-                next_gate: true,
-                clearance: Some((1, 8.501)),
-                ..ConflictPolicyFixture::default()
+                exit_length_mm: Some(length),
+                clearance: Some((2, f64::from(length - 4499) / 1000.)),
+                ..Default::default()
             },
         ));
     let mut short_world =
@@ -325,72 +321,40 @@ fn repeated_gate_on_loop_and_already_passed_gate() {
         .route_gate(two_laps, 3)
         .expect("second pass gate")
         .gate();
-    let second_next_gate = short_world
-        .route_gate(two_laps, 4)
-        .expect("second pass next gate")
-        .gate();
     assert_eq!(first_gate, second_gate, "same physical gate visited twice");
-    // 放在第 1 圈 west-exit 10 m（车尾在 5.5 m，已完全清空 hop=0 和 hop=1），
-    // 只剩第 2 圈的 hop=3（同一物理门），应精确报错 hop=3、NextGate(hop=4)、差 1 mm。
+    // 在第二圈的进口放入，第一圈的车尾已越过清空点。
     assert_eq!(
         short_world.spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), two_laps, 2, 10_000, 0,)
+            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), two_laps, 3, 10_000, 0,)
                 .with_open_entrance()
         ),
         Err(SpawnError::ConflictDownstreamClearance(
             ConflictDownstreamClearanceError {
                 gate_hop: 3,
                 gate: second_gate,
-                limit: DownstreamClearanceLimit::NextGate {
-                    hop: 4,
-                    gate: second_next_gate,
-                },
+                limit: DownstreamClearanceLimit::RouteEnd,
                 deficit_mm: 1,
             }
         )),
         "second pass through the same physical gate must be checked"
     );
 
-    // 已通过的门：在两道门无等待区（resource_free_release）夹具上，hop=0 下游距 hop=1 仅剩 2 m（不足 4.5 m），
-    // 但车辆放在 (2, 4_500) 处车尾已在 (2, 0) > (1, 11_000)，已完全通过 hop=0，允许正常绑定并完成。
+    // 恰好可编译的两门路线，已通过第一道冲突门时可直接放入出口边并驶离。
     let passed_rev =
         compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
             2,
             false,
             true,
             false,
-            13.0,
+            13.,
             ConflictPolicyFixture {
                 resource_free_release: true,
-                clearance: Some((1, 11.0)),
-                ..ConflictPolicyFixture::default()
+                clearance: Some((1, 8.5)),
+                ..Default::default()
             },
         ));
-    let mut passed_world =
-        install_fixture(Arc::clone(&passed_rev), default_config()).expect("passed world");
-    let routes = yield_routes(&mut passed_world, passed_rev.as_ref());
-    let east = routes[0];
-    // 先确认未通过 hop=0 时确实因 NextGate 差 2_500 mm 被拒绝。
-    let passed_gate0 = passed_world.route_gate(east, 0).expect("gate 0").gate();
-    let passed_gate1 = passed_world.route_gate(east, 1).expect("gate 1").gate();
-    assert_eq!(
-        passed_world.spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), east, 0, 10_000, 0)
-                .with_open_entrance()
-        ),
-        Err(SpawnError::ConflictDownstreamClearance(
-            ConflictDownstreamClearanceError {
-                gate_hop: 0,
-                gate: passed_gate0,
-                limit: DownstreamClearanceLimit::NextGate {
-                    hop: 1,
-                    gate: passed_gate1,
-                },
-                deficit_mm: 2_500,
-            }
-        ))
-    );
-    // 车头在 (2, 4_500)，车尾在 (2, 0) > (1, 11_000)，已清空 hop=0；hop=1 无冲突通行段。
+    let mut passed_world = install_fixture(Arc::clone(&passed_rev), default_config()).unwrap();
+    let east = yield_routes(&mut passed_world, passed_rev.as_ref())[0];
     let vehicle = passed_world
         .spawn_vehicle(VehicleSpawnInput::new(
             VehicleProfileOrdinal::from_raw(0),
@@ -476,15 +440,15 @@ fn temporary_queue_waits_and_completes_after_downstream_clears() {
 
 #[test]
 fn replace_completed_vehicle_rejects_insufficient_downstream_without_side_effects() {
-    let revision = late_waiting_revision(true);
+    let revision = short_route_end(false);
     let mut world = install_fixture(Arc::clone(&revision), default_config()).expect("world");
     let routes = yield_routes(&mut world, revision.as_ref());
-    let east = routes[0];
+    let east = register_conflict_edges(&mut world, &["west-exit"]);
     let north = routes[1];
-    // east 路线冲突在 1.5 m 结束，空下游 11.5 m 合法，可以跑完变成 Completed。
+    // 独立的单边路线在其终点完成旧车。
     let old = world
         .spawn_vehicle(
-            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), east, 3, 1_000, 0)
+            VehicleSpawnInput::new(VehicleProfileOrdinal::from_raw(0), east, 0, 13_000, 0)
                 .with_open_entrance(),
         )
         .expect("spawn at route end");
@@ -495,7 +459,6 @@ fn replace_completed_vehicle_rejects_insufficient_downstream_without_side_effect
     );
 
     let first_gate = world.route_gate(north, 0).expect("first gate").gate();
-    let next_gate = world.route_gate(north, 1).expect("next gate").gate();
     let cursor = world.command_cursor();
     let sequence = world.observation_state_sequence();
     let digest_before = world_digest(&world);
@@ -511,10 +474,7 @@ fn replace_completed_vehicle_rejects_insufficient_downstream_without_side_effect
             ConflictDownstreamClearanceError {
                 gate_hop: 0,
                 gate: first_gate,
-                limit: DownstreamClearanceLimit::NextGate {
-                    hop: 1,
-                    gate: next_gate,
-                },
+                limit: DownstreamClearanceLimit::RouteEnd,
                 deficit_mm: 2_500,
             }
         ))
@@ -659,27 +619,13 @@ fn snapshot_restore_rejects_vehicle_with_insufficient_downstream_clearance() {
     // 同一份修订同时包含 dot(0.1 m) 与 car(4.5 m)，同属 passenger-car 类别。
     // 在 2 m 净空路线上先以合法的 dot 捕获快照，再把快照中车辆的 profile 稳定 ID 替换为 car，
     // restore_lfrs 必须以 ConflictDownstreamClearance 拒绝恢复。
-    let revision =
-        compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
-            2,
-            false,
-            true,
-            false,
-            13.0,
-            ConflictPolicyFixture {
-                late_waiting: true,
-                late_claim_crosses: true,
-                short_vehicle: true,
-                ..ConflictPolicyFixture::default()
-            },
-        ));
+    let revision = short_route_end(true);
     let mut world = install_fixture(Arc::clone(&revision), default_config()).expect("world");
     let routes = yield_routes(&mut world, revision.as_ref());
     let north = routes[1];
     let dot = conflict_profile(&revision, "dot");
     let car = conflict_profile(&revision, "car");
     let gate0 = world.route_gate(north, 0).expect("gate 0").gate();
-    let gate1 = world.route_gate(north, 1).expect("gate 1").gate();
 
     world
         .spawn_vehicle(VehicleSpawnInput::new(dot, north, 0, 10_000, 0).with_open_entrance())
@@ -722,16 +668,16 @@ fn snapshot_restore_rejects_vehicle_with_insufficient_downstream_clearance() {
             error: SpawnError::ConflictDownstreamClearance(ConflictDownstreamClearanceError {
                 gate_hop: 0,
                 gate,
-                limit: DownstreamClearanceLimit::NextGate { hop: 1, gate: next },
+                limit: DownstreamClearanceLimit::RouteEnd,
                 deficit_mm: 2_500,
             }),
-        }) if gate == gate0 && next == gate1
+        }) if gate == gate0
     ));
 }
 
 #[test]
 fn revision_cutover_rejects_shortened_downstream_and_preserves_old_world() {
-    let make_module = |internal_m: f64| {
+    let make_module = |exit_length_mm| {
         conflict_road_editing_module_with_shape_and_speed(
             2,
             false,
@@ -739,17 +685,16 @@ fn revision_cutover_rejects_shortened_downstream_and_preserves_old_world() {
             false,
             13.0,
             ConflictPolicyFixture {
-                next_gate: true,
-                close_internal_m: internal_m,
-                clearance: Some((1, 11.0)),
+                exit_length_mm: Some(exit_length_mm),
+                clearance: Some((2, 11.0)),
                 ..ConflictPolicyFixture::default()
             },
         )
     };
     let (base, shortened, short_diff, short_binding) =
-        compile_conflict_cutover_pair(make_module(15.5), make_module(15.499));
+        compile_conflict_cutover_pair(make_module(15_500), make_module(15_499));
     let (_, widened, wide_diff, wide_binding) =
-        compile_conflict_cutover_pair(make_module(15.5), make_module(15.501));
+        compile_conflict_cutover_pair(make_module(15_500), make_module(15_501));
 
     let mut world = install_fixture(Arc::clone(&base), default_config()).expect("base world");
     let routes = yield_routes(&mut world, base.as_ref());
@@ -787,10 +732,7 @@ fn revision_cutover_rejects_shortened_downstream_and_preserves_old_world() {
             error: ConflictDownstreamClearanceError {
                 gate_hop: 0,
                 gate: world.route_gate(routes[0], 0).unwrap().gate(),
-                limit: DownstreamClearanceLimit::NextGate {
-                    hop: 1,
-                    gate: world.route_gate(routes[0], 1).unwrap().gate(),
-                },
+                limit: DownstreamClearanceLimit::RouteEnd,
                 deficit_mm: 1,
             },
         }
@@ -841,28 +783,15 @@ fn revision_cutover_rejects_shortened_downstream_and_preserves_old_world() {
 fn permanent_downstream_error_precedes_retryable_overlap_on_replace_and_leave() {
     // 1. replace_completed_vehicle：入口被他车临时占用时，仍先返回致命的 ConflictDownstreamClearance，
     // 不被可重试的 ReplaceError::Blocked 遮蔽。
-    let revision =
-        compile_road_editing_revision(conflict_road_editing_module_with_shape_and_speed(
-            2,
-            false,
-            true,
-            false,
-            13.0,
-            ConflictPolicyFixture {
-                late_waiting: true,
-                late_claim_crosses: true,
-                short_vehicle: true,
-                ..ConflictPolicyFixture::default()
-            },
-        ));
+    let revision = short_route_end(true);
     let mut world = install_fixture(Arc::clone(&revision), default_config()).expect("world");
     let routes = yield_routes(&mut world, revision.as_ref());
-    let east = routes[0];
+    let east = register_conflict_edges(&mut world, &["west-exit"]);
     let north = routes[1];
     let dot = conflict_profile(&revision, "dot");
     let car = conflict_profile(&revision, "car");
     let old = world
-        .spawn_vehicle(VehicleSpawnInput::new(car, east, 3, 1_000, 0).with_open_entrance())
+        .spawn_vehicle(VehicleSpawnInput::new(car, east, 0, 13_000, 0).with_open_entrance())
         .expect("spawn at route end");
     world.step(TickInput::new(100)).expect("complete");
     // 在 north-entry 12 m 放一辆合法短车（dot，0.1 m）占位，使 car 的替换输入与其物理重叠。
@@ -870,7 +799,6 @@ fn permanent_downstream_error_precedes_retryable_overlap_on_replace_and_leave() 
         .spawn_vehicle(VehicleSpawnInput::new(dot, north, 0, 12_000, 0).with_open_entrance())
         .expect("occupy north-entry with valid short vehicle");
     let gate0 = world.route_gate(north, 0).expect("gate 0").gate();
-    let gate1 = world.route_gate(north, 1).expect("gate 1").gate();
     assert_eq!(
         world.replace_completed_vehicle(
             old,
@@ -880,10 +808,7 @@ fn permanent_downstream_error_precedes_retryable_overlap_on_replace_and_leave() 
             ConflictDownstreamClearanceError {
                 gate_hop: 0,
                 gate: gate0,
-                limit: DownstreamClearanceLimit::NextGate {
-                    hop: 1,
-                    gate: gate1,
-                },
+                limit: DownstreamClearanceLimit::RouteEnd,
                 deficit_mm: 2_500,
             }
         )),

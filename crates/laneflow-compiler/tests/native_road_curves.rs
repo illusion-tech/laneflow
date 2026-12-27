@@ -110,6 +110,7 @@ fn save_lane_declarations(
 ) -> OwnedRoadEditingSourceBuffer {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         fixture.namespace,
         fixture.document,
         vec![],

@@ -680,6 +680,8 @@ pub(super) fn lower_independent_declarations(
                     }
                 };
                 ConflictPassageDeclaration {
+                    coverage: super::design_vehicle::coverage(passage.coverage())
+                        .expect("preflight checked passage origin"),
                     conflict_zone: lower_reference::<ConflictZoneKind>(
                         passage.conflict_zone(),
                         2,
@@ -1128,6 +1130,7 @@ pub(super) fn lower_owner_scoped_declarations(
             })
             .collect();
         TypedAstDeclaration::ManeuverPath(ManeuverPathDeclaration {
+            design_vehicle: value.design_vehicle().map(super::design_vehicle::decode),
             header: owner_scoped_header(
                 locations,
                 EntityKind::ManeuverPath,
@@ -1430,6 +1433,7 @@ pub(super) fn lower_topology_authoring_declarations(
             )
         });
         TypedAstDeclaration::LaneEdge(LaneEdgeDeclaration {
+            design_vehicle: value.design_vehicle().map(super::design_vehicle::decode),
             header: module_scoped_header(
                 locations,
                 EntityKind::LaneEdge,
@@ -1509,6 +1513,7 @@ pub(super) fn lower_topology_authoring_declarations(
             _ => unreachable!("semantic preflight validated station end kind"),
         };
         TypedAstDeclaration::RoadCorridor(RoadCorridorDeclaration {
+            design_vehicle: value.design_vehicle().map(super::design_vehicle::decode),
             cross_section: None,
             header: module_scoped_header(
                 locations,
@@ -1735,6 +1740,7 @@ pub(super) fn lower_topology_authoring_declarations(
             .collect::<Result<Box<[_]>, crate::DiagnosticBundle>>()?;
         lowered_lane_count = lowered_lane_count.saturating_add(lanes.len());
         declarations.push(TypedAstDeclaration::RoadSection(RoadSectionDeclaration {
+            design_vehicle: value.design_vehicle().map(super::design_vehicle::decode),
             extents: super::boundary::lower(super::boundary::Owner::Section(value), locations),
             gaps: super::gap::lower(super::boundary::Owner::Section(value), locations),
             header: owner_scoped_header(
@@ -2467,6 +2473,7 @@ mod tests {
     fn independent_declarations_are_lowered_in_stable_key_order() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city/main",
             "roads/main",
             Vec::new(),
@@ -2538,6 +2545,7 @@ mod tests {
     fn independent_reference_declarations_preserve_imports_and_ordered_occurrences() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city/main",
             "roads/main",
             vec!["city/base".to_owned()],
@@ -2720,6 +2728,7 @@ mod tests {
     fn junction_relation_locations_preserve_the_owner_canvas_selection() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city/main",
             "roads/main",
             Vec::new(),

@@ -26,6 +26,7 @@ use laneflow_static_contract::{
 fn header(namespace: &str) -> SourceModuleHeader {
     SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key: namespace,
             generator_build_id: "git:0123456789abcdef",
@@ -2663,4 +2664,94 @@ fn synthetic_long_paths_skip_inapplicable_member_scan() {
         observed.iter().all(|(_, count)| *count == 0),
         "无适用显式 internal 域不得执行路径成员扫描：{observed:?}"
     );
+}
+
+#[test]
+fn network_vehicle_declarations_must_be_present_and_identical() {
+    assert!(build_hir(&unit([])).is_err());
+    let mut u = unit([module("city/a", &[], &[]), module("city/b", &[], &[])]);
+    build_hir(&u).unwrap();
+    u.modules[1].vehicle_design.minimums.rear_mm += 1;
+    let error = build_hir(&u).unwrap_err();
+    assert!(error.diagnostics()[0].primary_location().is_some());
+    assert_eq!(error.diagnostics()[0].related_spans().count(), 1);
+}
+
+#[test]
+fn vehicle_limits_inherit_as_a_group_and_tighten_per_path() {
+    let mut u = unit([junction_path_module("city/vehicle", &[], &[], &[])]);
+    declare_junction_edge_sets(&mut u, "city/vehicle");
+    let default = u.modules[0].vehicle_design.default_vehicle;
+    let corridor = laneflow_static_contract::DesignVehicle {
+        width_mm: 2800,
+        front_mm: 5200,
+        length_mm: 6100,
+        ..default
+    };
+    let section = laneflow_static_contract::DesignVehicle {
+        width_mm: 2550,
+        ..default
+    };
+    let tight = laneflow_static_contract::DesignVehicle {
+        width_mm: 2549,
+        length_mm: 4999,
+        ..default
+    };
+    for row in u.modules[0].declarations.iter_mut() {
+        if let TypedAstDeclaration::RoadCorridor(value) = row {
+            value.design_vehicle = Some(corridor);
+        }
+    }
+    let hir = build_hir(&u).unwrap();
+    assert!(
+        hir.lane_edges
+            .iter()
+            .all(|edge| edge.design_vehicle == Some(corridor))
+    );
+    for row in u.modules[0].declarations.iter_mut() {
+        match row {
+            TypedAstDeclaration::RoadSection(value) => value.design_vehicle = Some(section),
+            TypedAstDeclaration::ManeuverPath(value) => value.design_vehicle = Some(tight),
+            _ => {}
+        }
+    }
+    let hir = build_hir(&u).unwrap();
+    assert_eq!(hir.maneuver_paths[0].design_vehicle, Some(tight));
+    for edge in &hir.lane_edges {
+        assert_eq!(
+            edge.design_vehicle,
+            Some(if &*edge.stable_key == "internal" {
+                tight
+            } else {
+                section
+            })
+        );
+    }
+    for row in u.modules[0].declarations.iter_mut() {
+        if let TypedAstDeclaration::ManeuverPath(value) = row {
+            value.design_vehicle = Some(laneflow_static_contract::DesignVehicle {
+                width_mm: 2551,
+                ..tight
+            });
+        }
+    }
+    assert!(build_hir(&u).is_err());
+}
+
+#[test]
+fn section_and_internal_edges_reject_even_redundant_overrides() {
+    for key in ["entry", "internal"] {
+        let mut u = unit([junction_path_module("city/vehicle", &[], &[], &[])]);
+        declare_junction_edge_sets(&mut u, "city/vehicle");
+        let default = u.modules[0].vehicle_design.default_vehicle;
+        for row in u.modules[0].declarations.iter_mut() {
+            if let TypedAstDeclaration::LaneEdge(edge) = row
+                && &*edge.header.stable_key == key
+            {
+                edge.design_vehicle = Some(default);
+            }
+        }
+        let error = build_hir(&u).unwrap_err();
+        assert!(error.diagnostics()[0].primary_location().is_some());
+    }
 }

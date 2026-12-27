@@ -850,6 +850,43 @@ impl<'a> Iterator for RegistryCheckedRowIter<'a> {
 
 impl core::iter::FusedIterator for RegistryCheckedRowIter<'_> {}
 
+/// 为跨表的乱序引用保存固定数量的行游标。只保留位置，不复制行或按制品大小分配。
+/// 与逐行调用 `table.row` 相比，回扫距离最多为一个采样间隔，跨块也无需重找目录。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RowPosition {
+    cursor: u64,
+    chunk_ordinal: u32,
+    chunk_remaining: u32,
+}
+
+impl<'a> RegistryCheckedRowIter<'a> {
+    pub(crate) fn position_in_table(&self) -> RowPosition {
+        RowPosition {
+            cursor: self.cursor,
+            chunk_ordinal: self.chunk_ordinal,
+            chunk_remaining: self.chunk_remaining,
+        }
+    }
+}
+
+impl<'a> RegistryCheckedTableView<'a> {
+    pub(crate) fn rows_from(
+        self,
+        position: RowPosition,
+        ordinal: u32,
+    ) -> Option<RegistryCheckedRowIter<'a>> {
+        Some(RegistryCheckedRowIter {
+            table: Some(self),
+            bytes: self.chunk_bytes(position.chunk_ordinal)?,
+            schema: self.schema.row,
+            cursor: position.cursor,
+            remaining: self.row_count.checked_sub(ordinal)?,
+            chunk_ordinal: position.chunk_ordinal,
+            chunk_remaining: position.chunk_remaining,
+        })
+    }
+}
+
 /// [`RegistryCheckedRowView`] 的单游标 wire-order field 迭代器。
 #[derive(Clone, Debug)]
 pub struct RegistryCheckedFieldIter<'a> {
@@ -2035,14 +2072,14 @@ mod tests {
         assert_eq!(table.kind(), 1);
         assert_eq!(table.row_count(), 1);
         let row = table.row(0).unwrap();
-        assert_eq!(row.field_count(), 6);
+        assert_eq!(row.field_count(), 8);
         let field = row.field_by_tag(1).unwrap();
         assert_eq!(field.field_type(), PortableFieldType::U16);
         assert!(matches!(
             field.value().unwrap(),
             RegistryCheckedFieldValue::U16(0)
         ));
-        assert!(row.field_by_tag(7).is_none());
+        assert!(row.field_by_tag(9).is_none());
         assert!(table.row(1).is_none());
         assert!(section.table(1).is_none());
 
@@ -2053,7 +2090,7 @@ mod tests {
             row.fields()
                 .map(RegistryCheckedFieldView::tag)
                 .collect::<Vec<_>>(),
-            vec![1, 2, 3, 4, 5, 6]
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
         );
     }
 

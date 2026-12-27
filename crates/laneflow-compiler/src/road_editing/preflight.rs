@@ -414,6 +414,7 @@ fn preflight_with(
     expected_key: &str,
 ) -> Result<RoadEditingPreflightCounts, DiagnosticBundle> {
     let header = root.module_header();
+    super::design_vehicle::validate_header(header, expected_key)?;
     let namespace = header.authoring_namespace_id();
     let imports = header.imports();
     let mut usage = RoadEditingPreflightCounts {
@@ -454,6 +455,14 @@ fn preflight_with(
                 expected_key,
             ));
         }
+    }
+    if let Some(proof) = header.passage_proof() {
+        usage.charge_token(
+            proof.tool_version(),
+            "passageProof.toolVersion",
+            limits,
+            expected_key,
+        )?;
     }
     validate_provenance(&mut usage, header.provenance(), limits, expected_key)?;
 
@@ -1040,6 +1049,12 @@ fn validate_corridors(
         limits,
     )?;
     for value in root.road_corridors() {
+        super::design_vehicle::validate_override(
+            value.design_vehicle(),
+            root.module_header(),
+            "roadCorridor.designVehicle",
+            expected_key,
+        )?;
         usage.charge_declaration(EntityKind::RoadCorridor);
         usage.charge_token(
             value.road_corridor_key(),
@@ -1208,6 +1223,12 @@ fn validate_sections(
     )?;
     corridor_keys.sort_unstable();
     for value in root.road_sections() {
+        super::design_vehicle::validate_override(
+            value.design_vehicle(),
+            root.module_header(),
+            "roadSection.designVehicle",
+            expected_key,
+        )?;
         usage.charge_declaration(EntityKind::RoadSection);
         usage.charge_token(
             value.road_section_key(),
@@ -1389,6 +1410,12 @@ fn validate_lane_edges(
         limits,
     )?;
     for value in root.lane_edges() {
+        super::design_vehicle::validate_override(
+            value.design_vehicle(),
+            root.module_header(),
+            "laneEdge.designVehicle",
+            expected_key,
+        )?;
         usage.charge_declaration(EntityKind::LaneEdge);
         usage.charge_token(
             value.lane_edge_key(),
@@ -1574,6 +1601,18 @@ fn validate_maneuver_paths(
         limits,
     )?;
     for value in root.maneuver_paths() {
+        super::design_vehicle::validate_override(
+            value.design_vehicle(),
+            root.module_header(),
+            "maneuverPath.designVehicle",
+            expected_key,
+        )?;
+        if value.borrowed() != 0 || value.steering().is_some() {
+            return Err(invalid_combination(
+                "maneuverPath.borrowedOrSteering",
+                expected_key,
+            ));
+        }
         usage.charge_declaration(EntityKind::ManeuverPath);
         usage.charge_token(
             value.maneuver_path_key(),
@@ -2569,6 +2608,11 @@ fn validate_conflicts_and_regions(
                 .saturating_mul(3),
         );
         for (index, passage) in passages.iter().enumerate() {
+            super::design_vehicle::validate_coverage(
+                passage.coverage(),
+                root.module_header(),
+                expected_key,
+            )?;
             usage.charge_reference(
                 passage.conflict_zone(),
                 2,

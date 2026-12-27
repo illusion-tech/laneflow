@@ -114,7 +114,10 @@ fn default_value(
             | (K::CanonicalPublicationDescriptor, 2, 1, 5) => 1,
             _ => 0,
         }),
-        T::U32 => FieldWriteValue::U32(0),
+        T::U32 => FieldWriteValue::U32(match key {
+            (K::CanonicalArtifact, 1, 1, 7) | (K::SemanticDiff, 1, 1, 12) => 1,
+            _ => 0,
+        }),
         T::U64 => FieldWriteValue::U64(match key {
             (K::SourceMap, 1, 1, 5)
             | (K::SemanticDiff, 1, 1, 9)
@@ -472,6 +475,7 @@ fn artifact_base_binding_row(schema: &PortableRowSchema) -> RowWriteInput<'stati
                 (3 | 4, T::Sha256) => FieldWriteValue::Sha256([0x22; 32]),
                 (3 | 4, T::StableId128) => FieldWriteValue::StableId128([0x22; 16]),
                 (5, _) => FieldWriteValue::U64(1),
+                (10, _) => FieldWriteValue::U32(1),
                 _ => default_value(kind, 1, 1, field)?,
             };
             Some(FieldWriteInput {

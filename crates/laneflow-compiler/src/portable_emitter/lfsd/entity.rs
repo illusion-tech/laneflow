@@ -9,7 +9,6 @@ fn entity_modify_tags(entity_kind: EntityKind) -> &'static [u16] {
         EntityKind::RoadSection => &[4],
         EntityKind::AuthoringLane
         | EntityKind::Junction
-        | EntityKind::ManeuverPath
         | EntityKind::WaitingZone
         | EntityKind::SignalGroup
         | EntityKind::SignalController
@@ -20,7 +19,8 @@ fn entity_modify_tags(entity_kind: EntityKind) -> &'static [u16] {
         | EntityKind::ConflictZone
         | EntityKind::CanonicalFrame => &[],
         EntityKind::ParkingFacility => &[5, 6],
-        EntityKind::LaneEdge => &[3, 4],
+        EntityKind::LaneEdge => &[3, 4, 6, 7, 8, 9],
+        EntityKind::ManeuverPath => &[7, 8, 9, 10],
         EntityKind::ManeuverGate => &[4],
         EntityKind::StopLine => &[3],
         EntityKind::ParkingSpace => &[5, 7, 8, 9, 10, 11],
@@ -134,7 +134,7 @@ fn staged_field_bound(
         (EntityKind::SignalPhase, 5) => 19,
         (EntityKind::ParkingFacility, 5 | 6) => 22,
         // 冲突区稳定引用 18 字节，两端锚点各至多 1 字节种类加 18 字节引用。
-        (EntityKind::ParticipantStream, 5) => 56,
+        (EntityKind::ParticipantStream, 5) => 56 + 5 * 4 + 1,
         _ => return Ok(0),
     };
     let records = checked_record_vector_with(entity, tag, mismatch)?;
@@ -211,6 +211,12 @@ fn semantic_field_value<'a>(
                 )?;
                 push_path_anchor_stable_value(staged, index, passage, 2, 3, 4, mismatch)?;
                 push_path_anchor_stable_value(staged, index, passage, 5, 6, 7, mismatch)?;
+                for tag in 8..=12 {
+                    staged.extend_from_slice(
+                        &checked_u32_with(passage, tag, mismatch)?.to_le_bytes(),
+                    )?;
+                }
+                staged.push(checked_u8_with(passage, 13, mismatch)?)?;
             }
             Ok::<_, PortableEmissionError>(())
         })?)));
@@ -442,10 +448,10 @@ mod tests {
             (EntityKind::RoadCorridor, &[3_u16][..], &[][..]),
             (EntityKind::RoadSection, &[4][..], &[][..]),
             (EntityKind::AuthoringLane, &[][..], &[][..]),
-            (EntityKind::LaneEdge, &[3, 4][..], &[][..]),
+            (EntityKind::LaneEdge, &[3, 4, 6, 7, 8, 9][..], &[][..]),
             (EntityKind::Junction, &[][..], &[][..]),
             (EntityKind::Movement, &[7][..], &[][..]),
-            (EntityKind::ManeuverPath, &[][..], &[][..]),
+            (EntityKind::ManeuverPath, &[7, 8, 9, 10][..], &[][..]),
             (EntityKind::ManeuverGate, &[4][..], &[6][..]),
             (EntityKind::WaitingZone, &[][..], &[4, 5, 6][..]),
             (EntityKind::StopLine, &[3][..], &[][..]),

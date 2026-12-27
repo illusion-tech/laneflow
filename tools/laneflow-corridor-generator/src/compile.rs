@@ -45,6 +45,18 @@ pub(crate) fn compile_corridor(
 ) -> Result<CompilationOutput, Error> {
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: {
+                // 本走廊同时容纳小客车和十二米公交车。
+                use laneflow_compiler::road_editing::VehicleDimensions;
+                let car = VehicleDimensions::new(
+                    1900,
+                    (VEHICLE_LENGTH_METERS * 1000.).round() as u32,
+                    750,
+                )
+                .expect("fixed car");
+                let bus = VehicleDimensions::new(2500, 12000, 2500).expect("fixed bus");
+                car.design().union(bus.design())
+            },
             authoring_namespace_id: AUTHORING_NAMESPACE,
             source_document_key: SOURCE_DOCUMENT_KEY,
             generator_build_id: GENERATOR_BUILD_ID,

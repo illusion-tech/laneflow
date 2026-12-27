@@ -32,7 +32,7 @@ pub(super) fn encoded_source_record_len(
     declarations: &[TypedAstDeclaration],
 ) -> Option<u64> {
     let mut length = u64::try_from(SOURCE_RECORD_MAGIC.len()).ok()?;
-    length = length.checked_add(4 + 2)?;
+    length = length.checked_add(4 + 2 + 24)?;
     for value in [
         header.authoring_namespace_id.as_ref(),
         header.source_document_key.as_ref(),
@@ -86,6 +86,9 @@ pub(super) fn encode_source_record(
     bytes.extend_from_slice(&SOURCE_RECORD_MAGIC);
     bytes.extend_from_slice(&SYNTHETIC_FRONTEND_VERSION.to_le_bytes());
     bytes.extend_from_slice(&(SourceLanguage::SyntheticDsl as u16).to_le_bytes());
+    put_design(&mut bytes, header.vehicle_design.default_vehicle);
+    bytes.extend_from_slice(&header.vehicle_design.minimums.front_mm.to_le_bytes());
+    bytes.extend_from_slice(&header.vehicle_design.minimums.rear_mm.to_le_bytes());
     put_bytes(&mut bytes, &header.authoring_namespace_id);
     put_bytes(&mut bytes, &header.source_document_key);
     put_bytes(&mut bytes, &header.generator_build_id);
@@ -293,7 +296,9 @@ pub(super) fn canonical_frame_declaration_len(declaration: &CanonicalFrameDeclar
 /// 计算车道边声明的基础编码字节长度（不含后继引用）。
 #[inline]
 pub(super) fn lane_edge_declaration_base_len(stable_key: &str) -> u64 {
-    declaration_header_len(stable_key).saturating_add(4 + 4 + 4)
+    declaration_header_len(stable_key)
+        .saturating_add(17)
+        .saturating_add(4 + 4 + 4)
 }
 
 /// 计算设施带声明的编码字节长度。
@@ -335,6 +340,7 @@ pub(super) fn maneuver_path_declaration_len(
     exit_edge: &OwnedEntityReference<LaneEdgeKind>,
 ) -> u64 {
     let mut length = declaration_header_len(stable_key)
+        .saturating_add(17)
         .saturating_add(encoded_reference_len(
             &movement.module_namespace,
             movement.declaration_key(),
@@ -730,6 +736,7 @@ pub(super) fn road_section_declaration_len(
     lanes: &[AuthoringLaneDeclaration],
 ) -> u64 {
     let mut length = declaration_header_len(stable_key)
+        .saturating_add(17)
         .saturating_add(4)
         .saturating_add(u64::try_from(kind_id.len()).unwrap_or(u64::MAX))
         .saturating_add(4);
@@ -762,6 +769,7 @@ pub(super) fn road_corridor_declaration_len(
     elements: &[OwnedCorridorElementReference],
 ) -> u64 {
     let mut length = declaration_header_len(stable_key)
+        .saturating_add(17)
         .saturating_add(encoded_reference_len(
             &reference_section.module_namespace,
             reference_section.declaration_key(),
@@ -797,6 +805,12 @@ pub(super) fn put_declaration(output: &mut Vec<u8>, declaration: &TypedAstDeclar
         TypedAstDeclaration::RightOfWayPolicySet(value) => policy::encode(value, output),
         TypedAstDeclaration::LaneEdge(declaration) => {
             put_declaration_header(output, &declaration.header);
+            output.push(u8::from(declaration.design_vehicle.is_some()));
+            if let Some(value) = declaration.design_vehicle {
+                put_design(output, value);
+            } else {
+                output.extend_from_slice(&[0; 16]);
+            }
             output.extend_from_slice(
                 &declaration
                     .geometry_authority
@@ -824,6 +838,12 @@ pub(super) fn put_declaration(output: &mut Vec<u8>, declaration: &TypedAstDeclar
         }
         TypedAstDeclaration::RoadCorridor(declaration) => {
             put_declaration_header(output, &declaration.header);
+            output.push(u8::from(declaration.design_vehicle.is_some()));
+            if let Some(value) = declaration.design_vehicle {
+                put_design(output, value);
+            } else {
+                output.extend_from_slice(&[0; 16]);
+            }
             put_owned_reference(output, &declaration.reference_section);
             output.extend_from_slice(
                 &u32::try_from(declaration.elements.len())
@@ -845,6 +865,12 @@ pub(super) fn put_declaration(output: &mut Vec<u8>, declaration: &TypedAstDeclar
         }
         TypedAstDeclaration::RoadSection(declaration) => {
             put_declaration_header(output, &declaration.header);
+            output.push(u8::from(declaration.design_vehicle.is_some()));
+            if let Some(value) = declaration.design_vehicle {
+                put_design(output, value);
+            } else {
+                output.extend_from_slice(&[0; 16]);
+            }
             put_bytes(output, &declaration.kind_id);
             output.extend_from_slice(
                 &u32::try_from(declaration.lanes.len())
@@ -890,6 +916,12 @@ pub(super) fn put_declaration(output: &mut Vec<u8>, declaration: &TypedAstDeclar
         }
         TypedAstDeclaration::ManeuverPath(declaration) => {
             put_declaration_header(output, &declaration.header);
+            output.push(u8::from(declaration.design_vehicle.is_some()));
+            if let Some(value) = declaration.design_vehicle {
+                put_design(output, value);
+            } else {
+                output.extend_from_slice(&[0; 16]);
+            }
             put_owned_reference(output, &declaration.movement);
             put_owned_reference(output, &declaration.entry_edge);
             output.extend_from_slice(
@@ -1156,4 +1188,15 @@ fn put_source_location(output: &mut Vec<u8>, location: &SourceLocation) {
         .text_span()
         .expect("the synthetic exact source record only contains text locations");
     put_span(output, span);
+}
+
+fn put_design(output: &mut Vec<u8>, value: laneflow_static_contract::DesignVehicle) {
+    for item in [
+        value.width_mm,
+        value.front_mm,
+        value.rear_mm,
+        value.length_mm,
+    ] {
+        output.extend_from_slice(&item.to_le_bytes());
+    }
 }

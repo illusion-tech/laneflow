@@ -48,6 +48,16 @@ impl Diagnostic {
             related_spans: Box::default(),
         }
     }
+    pub(crate) fn invalid_design_vehicle(key: &str, field: &str, span: SourceLocation) -> Self {
+        let mut diagnostic = Self::invalid_named_road_editing_input(
+            key,
+            field,
+            RoadEditingInputViolation::InvalidCombination,
+        );
+        diagnostic.primary_span = Some(span);
+        diagnostic
+    }
+
     pub(crate) fn invalid_named_road_editing_input(
         key: &str,
         field: &str,

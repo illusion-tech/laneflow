@@ -292,6 +292,17 @@ enum RecoveryMode<'a> {
     },
 }
 
+fn network_vehicle_design(traffic: &TrafficPackage) -> Result<re::NetworkVehicleDesign> {
+    let mut design: Option<re::NetworkVehicleDesign> = None;
+    for profile in &traffic.vehicle_profiles {
+        if let Some(geometry) = profile.geometry {
+            let vehicle = re::VehicleProfileInput::road_design(profile.length, geometry)?;
+            design = Some(design.map_or(vehicle, |prior| prior.union(vehicle)));
+        }
+    }
+    Ok(design.unwrap_or(re::NetworkVehicleDesign::PASSENGER))
+}
+
 fn compile_graph(
     traffic: &TrafficPackage,
     geometry: EdgeGeometry<'_>,
@@ -313,17 +324,32 @@ fn compile_graph(
         config_text.push_str("source_shape_recovery=50cm\n");
     }
     let header = re::RoadEditingModuleHeader::try_new(
+        network_vehicle_design(traffic)?,
         LUST_NAMESPACE,
         DOCUMENT_KEY,
         Vec::new(),
         re::RoadEditingProvenance::generated(
             GENERATOR_BUILD_ID,
             Sha256::digest(config_text.as_bytes()).into(),
-            Sha256::digest(b"lust-road-editing-v9-lane-gaps").into(),
+            Sha256::digest(b"lust-road-editing-v11-design-vehicle").into(),
             None,
             PROVENANCE,
         )?,
     )?;
+    // 只给实际进入本次全网编制的冲突通行段附证明。单独的信号策略没有通行段。
+    let prove = std::ptr::eq(traffic, geometry.full_traffic)
+        && geometry
+            .regeneration
+            .and_then(|plan| plan.yield_policy)
+            .is_some_and(|policy| !policy.conflicts.is_empty());
+    let header = if prove {
+        header.with_passage_proof(re::PassageProof::pending(
+            concat!("laneflow-lust-converter-", env!("CARGO_PKG_VERSION")),
+            1,
+        )?)
+    } else {
+        header
+    };
     let mut builder = re::RoadEditingSourceModuleBuilder::new(
         header,
         GeometryAccuracyProfile::Balanced5Cm,
@@ -389,7 +415,11 @@ fn compile_graph(
     }
 
     let model = builder.finish()?;
-    let buffer = re::RoadEditingSourceWriter::new(&limits).write(model)?;
+    let mut buffer = re::RoadEditingSourceWriter::new(&limits).write(model)?;
+    if prove {
+        // 编制方对按范围计算的通行段负责。正式发布前还须从最终制品重算并逐项比对。
+        buffer.bind_verified_passages(DOCUMENT_KEY, &limits)?;
+    }
     #[cfg(test)]
     if matches!(mode, RecoveryMode::Network) {
         observe::record_source(buffer.as_bytes());

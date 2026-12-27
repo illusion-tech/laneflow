@@ -198,6 +198,8 @@ fn emit_lfca(
                     field(4, Value::U16(NETWORK_REVISION_DERIVATION_VERSION)),
                     field(5, Value::U16(CONSTRAINT_CONTRACT_VERSION)),
                     field(6, Value::U16(STATIC_EXECUTION_CONTRACT_VERSION)),
+                    field(7, Value::U32(lir.minimums.front_mm)),
+                    field(8, Value::U32(lir.minimums.rear_mm)),
                 ])],
             )],
         ),
@@ -404,6 +406,10 @@ fn canonical_entity_tables(
                 field(3, Value::U32(length_mm)),
                 field(4, Value::U32(record.speed_limit_mm_s)),
                 field(5, t.ordinals(successors)),
+                field(6, Value::U32(record.design_vehicle.width_mm)),
+                field(7, Value::U32(record.design_vehicle.front_mm)),
+                field(8, Value::U32(record.design_vehicle.rear_mm)),
+                field(9, Value::U32(record.design_vehicle.length_mm)),
             ]);
         }
         Ok::<_, PortableEmissionError>(())
@@ -466,6 +472,11 @@ fn canonical_entity_tables(
                         &lir.maneuver_path_waiting_zones[record.waiting_zones.as_usize_range()],
                     ),
                 ),
+                field(7, Value::U32(record.design_vehicle.width_mm)),
+                field(8, Value::U32(record.design_vehicle.front_mm)),
+                field(9, Value::U32(record.design_vehicle.rear_mm)),
+                field(10, Value::U32(record.design_vehicle.length_mm)),
+                field(11, Value::U8(0)),
             ])
         }),
     );
@@ -779,6 +790,12 @@ fn conflict_passage_record(
             .exit
             .progress_mm
             .map(|progress_mm| field(7, Value::U32(progress_mm))),
+        Some(field(8, Value::U32(passage.coverage.width_mm))),
+        Some(field(9, Value::U32(passage.coverage.front_mm[0]))),
+        Some(field(10, Value::U32(passage.coverage.front_mm[1]))),
+        Some(field(11, Value::U32(passage.coverage.rear_mm[0]))),
+        Some(field(12, Value::U32(passage.coverage.rear_mm[1]))),
+        Some(field(13, Value::U8(passage.coverage.origin as u8))),
     ])
 }
 

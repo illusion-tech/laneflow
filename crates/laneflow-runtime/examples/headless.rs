@@ -550,7 +550,7 @@ mod behavior {
         assert!(report.source_revision_matches, "published source revision");
         assert_eq!(
             report.network_revision,
-            "0d5f9ccd2d1c0c107ca36c115c082dca1558085a55fe0f21661ea3b8594d97a3"
+            "4fd653067ace49d025811c1108e5792d784f5461ee1e6b19a8b2a57a52832b58"
         );
         assert_eq!(report.portal_id, "portal-main-west");
         assert_eq!(report.lane_index, 0);

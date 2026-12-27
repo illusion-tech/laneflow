@@ -29,6 +29,7 @@ pub enum ConflictPathAnchor {
 /// 某参与者流穿过一个冲突区的所有者局部 entry/exit 路径区间；不具有独立稳定身份。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConflictPassage {
+    pub(crate) coverage: laneflow_static_contract::PassageCoverage,
     pub(crate) conflict_zone: ConflictZoneOrdinal,
     pub(crate) entry: ConflictPathAnchor,
     pub(crate) exit: ConflictPathAnchor,
@@ -36,6 +37,12 @@ pub struct ConflictPassage {
 }
 
 impl ConflictPassage {
+    /// 返回通行段声明所保护的车体范围及编制来源。
+    #[must_use]
+    pub const fn coverage(self) -> laneflow_static_contract::PassageCoverage {
+        self.coverage
+    }
+
     /// 返回本通行段所属冲突区的 ordinal。
     #[must_use]
     pub const fn conflict_zone(self) -> ConflictZoneOrdinal {
@@ -366,7 +373,33 @@ pub(crate) fn build_conflict(
                     return Err(BuildError::InputInvariant { structure });
                 }
             }
+            let origin = match checked_u8(passage_row, 13, structure)? {
+                1 => laneflow_static_contract::PassageOrigin::Author,
+                2 => laneflow_static_contract::PassageOrigin::Tool,
+                _ => return Err(BuildError::InputInvariant { structure }),
+            };
+            let coverage = laneflow_static_contract::PassageCoverage {
+                width_mm: checked_u32(passage_row, 8, structure)?,
+                front_mm: [
+                    checked_u32(passage_row, 9, structure)?,
+                    checked_u32(passage_row, 10, structure)?,
+                ],
+                rear_mm: [
+                    checked_u32(passage_row, 11, structure)?,
+                    checked_u32(passage_row, 12, structure)?,
+                ],
+                origin,
+            };
+            coverage
+                .covers(
+                    traffic.vehicle_minimums(),
+                    traffic
+                        .path_design(path)
+                        .ok_or(BuildError::InputInvariant { structure })?,
+                )
+                .map_err(|_| BuildError::InputInvariant { structure })?;
             passages.push(ConflictPassage {
+                coverage,
                 conflict_zone: zone,
                 entry,
                 exit,

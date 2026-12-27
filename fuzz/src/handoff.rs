@@ -24,18 +24,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use laneflow_compiler::road_editing::*;
 use laneflow_compiler::{
-    derive_canonical_stable_id_v1, emit_portable_candidate, CompilationUnitBuilder, CompileProfile,
-    Compiler, GateInterpretation, GateProhibition, GeometryAccuracyProfile,
-    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance, RegulationIdentity,
-    RigidTwoAxleGeometryInput, RoadVehicleGeometryInput,
+    CompilationUnitBuilder, CompileProfile, Compiler, GateInterpretation, GateProhibition,
+    GeometryAccuracyProfile, GeometryDirectionProfile, PortableDiffBase,
+    PortableEmissionProvenance, RegulationIdentity, RigidTwoAxleGeometryInput,
+    RoadVehicleGeometryInput, derive_canonical_stable_id_v1, emit_portable_candidate,
 };
-use laneflow_format::{check_canonical_network_input, FormatLimits};
+use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_runtime::{
-    encode_lfrs, BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
+    BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
     RouteHandoffEntrantError, RouteHandoffEntrantReason, RouteHandoffOccurrence,
     RouteHandoffPreview, RouteHandoffTrial, RouteHandoffTrialError, RouteRegisterInput,
     TrafficWorld, VehicleSpawnInput, WorldBinding, WorldId, WorldInstallInput,
-    WorldPolicySelection,
+    WorldPolicySelection, encode_lfrs,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, RightOfWayPolicySetId, RoadSectionOrdinal, VehicleProfileId,
@@ -45,8 +45,8 @@ use laneflow_static_network::vehicle::{
     GeometryWorkLimits, HandoffOutcome, SWEEP_WORK_LIMIT, TRACK_WORK_LIMIT,
 };
 use laneflow_static_network::{
-    build_shared_network_revision, BoundaryOwner, SharedNetworkBuildLimits,
-    SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
+    BoundaryOwner, SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision,
+    SpatialBuildOption, build_shared_network_revision,
 };
 
 use crate::snapshot;
@@ -354,6 +354,7 @@ fn build(spec: &[u8]) -> Result<Built, String> {
 
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         NAMESPACE,
         "handoff",
         vec![],

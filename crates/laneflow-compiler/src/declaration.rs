@@ -1085,6 +1085,7 @@ impl LaneEdgeGeometryAuthority {
 
 /// 已通过字段级与模块内约束检查的车道图边 Typed AST 记录。
 pub(crate) struct LaneEdgeDeclaration {
+    pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     pub(crate) header: DeclarationHeader,
     pub(crate) geometry_authority: LaneEdgeGeometryAuthority,
     pub(crate) speed_limit: SpeedLimit,
@@ -1099,6 +1100,7 @@ pub(crate) enum OwnedCorridorElementReference {
 
 /// 已通过字段级检查、等待全编译单元解析成员的道路走廊 Typed AST 记录。
 pub(crate) struct RoadCorridorDeclaration {
+    pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     pub cross_section: Option<std::sync::Arc<crate::road_editing::boundary::PublishedCrossSection>>,
     pub(crate) header: DeclarationHeader,
     pub(crate) reference_section: OwnedEntityReference<RoadSectionKind>,
@@ -1121,6 +1123,7 @@ pub(crate) struct AuthoringLaneDeclaration {
 
 /// 已通过字段级检查、拥有有序编制车道的道路区段 Typed AST 记录。
 pub(crate) struct RoadSectionDeclaration {
+    pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     pub extents: Box<[std::sync::Arc<crate::road_editing::boundary::NamedExtent>]>,
     pub gaps: Box<[std::sync::Arc<crate::road_editing::gap::Gap>]>,
     pub(crate) header: DeclarationHeader,
@@ -1171,6 +1174,7 @@ pub(crate) struct MovementDeclaration {
 
 /// 已通过字段级检查、等待解析父项和完整边序列的机动路径 Typed AST 记录。
 pub(crate) struct ManeuverPathDeclaration {
+    pub(crate) design_vehicle: Option<laneflow_static_contract::DesignVehicle>,
     pub(crate) header: DeclarationHeader,
     pub(crate) movement: OwnedEntityReference<MovementKind>,
     pub(crate) entry_edge: OwnedEntityReference<LaneEdgeKind>,
@@ -1372,6 +1376,7 @@ impl PathAnchorDeclaration {
 
 /// 一个参与者流穿越一个冲突区的 owner-local Typed AST 记录。
 pub(crate) struct ConflictPassageDeclaration {
+    pub(crate) coverage: laneflow_static_contract::PassageCoverage,
     pub(crate) conflict_zone: OwnedEntityReference<ConflictZoneKind>,
     pub(crate) entry: PathAnchorDeclaration,
     pub(crate) exit: PathAnchorDeclaration,
@@ -1457,6 +1462,7 @@ impl TypedAstDeclaration {
         match self {
             Self::RightOfWayPolicySet(policy) => policy.try_visit_source_locations(visit)?,
             Self::LaneEdge(LaneEdgeDeclaration {
+                design_vehicle: _,
                 header,
                 geometry_authority,
                 speed_limit: _,
@@ -1480,6 +1486,7 @@ impl TypedAstDeclaration {
                 }
             }
             Self::RoadCorridor(RoadCorridorDeclaration {
+                design_vehicle: _,
                 header,
                 reference_section,
                 elements,
@@ -1507,6 +1514,7 @@ impl TypedAstDeclaration {
                 }
             }
             Self::RoadSection(RoadSectionDeclaration {
+                design_vehicle: _,
                 header,
                 kind_id: _,
                 lanes,
@@ -1604,6 +1612,7 @@ impl TypedAstDeclaration {
                 try_visit_reference(junction, &mut visit)?;
             }
             Self::ManeuverPath(ManeuverPathDeclaration {
+                design_vehicle: _,
                 header,
                 movement,
                 entry_edge,

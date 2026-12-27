@@ -150,13 +150,17 @@ fn format_requires_strictly_increasing_rows() {
 }
 
 #[test]
-fn format_requires_an_empty_table_without_geometry_or_vehicles() {
+fn format_requires_geometry_but_accepts_an_empty_vehicle_table() {
     let row = rows(&mut compiled(&oblique()))[0].clone();
     let mut flat = oblique();
     flat.geometry = false;
     let mut vacant = oblique();
     vacant.widths.clear();
-    for network in [flat, vacant] {
+    let mut object = compiled(&vacant);
+    assert_eq!(rows(&mut object).len(), 2);
+    build(&object, SpatialBuildOption::RetainAvailable).unwrap();
+    {
+        let network = flat;
         let mut object = compiled(&network);
         assert!(rows(&mut object).is_empty());
         build(&object, SpatialBuildOption::RetainAvailable).unwrap();

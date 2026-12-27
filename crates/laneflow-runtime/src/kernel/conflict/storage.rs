@@ -10,6 +10,18 @@ use crate::{VehicleHandle, VehicleState, VehicleStatus};
 type Proof<T> = Result<T, ConflictAcquireError>;
 const INVALID: ConflictAcquireError = ConflictAcquireError::InvalidBundle;
 
+#[derive(Debug)]
+pub(crate) enum RebindConflictError {
+    Occurrence(crate::VehicleDesignError),
+    Conflict(ConflictAcquireError),
+}
+
+impl From<ConflictAcquireError> for RebindConflictError {
+    fn from(error: ConflictAcquireError) -> Self {
+        Self::Conflict(error)
+    }
+}
+
 /// 以本次机动入口为原点的下游授权终点。机动内各道准入门共用这一原点。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RelativeDownstreamEnd {
@@ -60,7 +72,7 @@ impl WorldState {
         old: VehicleState,
         new_route: crate::RouteHandle,
         new_cursor: u32,
-    ) -> Proof<Option<ConflictReservation>> {
+    ) -> Result<Option<ConflictReservation>, RebindConflictError> {
         let Some(reservation) = self.conflict_reservation(old.handle) else {
             return Ok(None);
         };
@@ -77,16 +89,25 @@ impl WorldState {
             .maneuvers
             .get(range.maneuver_occurrence_index as usize)
             .ok_or(INVALID)?;
-        let entry = shift(maneuver.entry_route_edge_index)?;
+        let changed = || {
+            let source = crate::kernel::design_vehicle::target(&self.binding.revision, maneuver)
+                .map_or(
+                    crate::VehicleDesignError::Unresolved,
+                    crate::VehicleDesignError::ChangedOccurrence,
+                );
+            RebindConflictError::Occurrence(source)
+        };
+        let entry = shift(maneuver.entry_route_edge_index).map_err(|_| changed())?;
         let index = target
             .maneuvers
             .partition_point(|m| m.entry_route_edge_index < entry);
-        let mapped = target.maneuvers.get(index).ok_or(INVALID)?;
+        let mapped = target.maneuvers.get(index).ok_or_else(changed)?;
         if mapped.entry_route_edge_index != entry
-            || mapped.exit_route_edge_index != shift(maneuver.exit_route_edge_index)?
+            || mapped.exit_route_edge_index
+                != shift(maneuver.exit_route_edge_index).map_err(|_| changed())?
             || mapped.path != maneuver.path
         {
-            return Err(INVALID);
+            return Err(changed());
         }
         let gate = shift(range.admission_gate_hop)?;
         let old_gate = source
@@ -96,14 +117,14 @@ impl WorldState {
             .flatten()
             .ok_or(INVALID)?;
         if target.hop_gate.get(gate as usize).copied().flatten() != Some(old_gate) {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let bounds = target
             .conflict_gate_ranges
             .get(gate as usize)
             .ok_or(INVALID)?;
         if range.passage_count() != bounds.len {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let target_range = ConflictPassageRange::new(
             new_route,
@@ -130,7 +151,7 @@ impl WorldState {
                 || shift(old.clearance.route_edge_index)? != new.clearance.route_edge_index
                 || old.clearance.progress_mm != new.clearance.progress_mm
             {
-                return Err(INVALID);
+                return Err(INVALID.into());
             }
         }
         let endpoint = reservation
@@ -150,7 +171,7 @@ impl WorldState {
                     != Some(edges)
             })
         {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         let new = VehicleState {
             route: new_route,
@@ -163,7 +184,7 @@ impl WorldState {
             .reservation_clearance(range, old.length_mm)?;
         let stacked = single != reservation.downstream_target;
         if !self.rebind_keeps_path(old, new, reservation.downstream_target, stacked)? {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         // 新路线可以在间距段以内分叉，此时车主的声明会改变，不得重绑。
         let plan = self.reservation_downstream_claim_plan_to(target_range, old, endpoint)?;
@@ -179,7 +200,7 @@ impl WorldState {
             .committed_claims(old.handle)
             .ok_or(INVALID)?;
         if !held.iter().map(|claim| claim.interval).eq(rebuilt) {
-            return Err(INVALID);
+            return Err(INVALID.into());
         }
         Ok(Some(ConflictReservation {
             passage_range: target_range,

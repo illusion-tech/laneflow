@@ -10,7 +10,7 @@ use crate::{
     RoadEditingRootVectorKind, RoadEditingSourceViolation, RoadEditingTableKind, SourceLocation,
 };
 
-const FORMAT_VERSION: u32 = 10;
+use laneflow_static_contract::ROAD_EDITING_FRONTEND_VERSION as FORMAT_VERSION;
 const MIN_SIZE_PREFIXED_LFRE_BYTES: usize = 12;
 const MAX_SCHEMA_TABLE_DEPTH: usize = 5;
 const APPARENT_SIZE_MULTIPLIER: usize = 16;
@@ -704,6 +704,7 @@ mod tests {
         source_document_key: &str,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             source_document_key,
             Vec::new(),
@@ -731,6 +732,7 @@ mod tests {
         limits: &CompileProfile,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/main",
             vec!["base".into()],
@@ -771,6 +773,7 @@ mod tests {
         limits: &CompileProfile,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "roads/main",
             Vec::new(),
@@ -812,6 +815,7 @@ mod tests {
 
     fn signal_source_buffer(limits: &CompileProfile) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             vec!["signal".to_owned()],
@@ -875,6 +879,7 @@ mod tests {
         limits: &CompileProfile,
     ) -> super::super::OwnedRoadEditingSourceBuffer {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             Vec::new(),
@@ -1081,6 +1086,9 @@ mod tests {
         let module_header = wire::ModuleHeader::create(
             &mut fbb,
             &wire::ModuleHeaderArgs {
+                default_vehicle: Some(&wire::DesignVehicle::new(2000, 4000, 1500, 5000)),
+                minimums: Some(&wire::VehicleMinimums::new(1, 0)),
+                passage_proof: None,
                 authoring_namespace_id: Some(namespace),
                 source_document_key: Some(source_document_key),
                 imports: Some(imports),
@@ -1571,7 +1579,7 @@ mod tests {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let buffer = source_buffer(&limits, "roads/main");
         let mut bytes = buffer.as_bytes().to_vec();
-        for old in [1, 4, 5, 6, 7, 8, 9, 11] {
+        for old in [1, 4, 5, 6, 7, 8, 9, 10, 12] {
             overwrite_format_version(&mut bytes, old);
             let input = RoadEditingModuleInput::try_new("roads/main", &bytes, None).expect("input");
 
@@ -1581,7 +1589,7 @@ mod tests {
                 first_diagnostic(&error).payload(),
                 DiagnosticPayload::InvalidRoadEditingSource {
                     violation: RoadEditingSourceViolation::UnsupportedFormatVersion {
-                        expected: 10,
+                        expected: FORMAT_VERSION,
                         actual
                     },
                     ..

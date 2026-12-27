@@ -105,6 +105,7 @@ pub(crate) struct MirLaneEdgeConnection {
 
 /// 已冻结模块归属和连续连接区间的车道图边 MIR 记录。
 pub(crate) struct MirLaneEdge {
+    pub(crate) design_vehicle: laneflow_static_contract::DesignVehicle,
     /// 拥有声明的 MIR 模块；不能用原始值当作 HIR 模块键。
     pub(crate) module: MirModuleKey,
     /// 模块内稳定键；不由 MIR 致密下标派生。
@@ -227,6 +228,7 @@ pub(crate) struct MirManeuverPathEdge {
 }
 
 pub(crate) struct MirManeuverPath {
+    pub(crate) design_vehicle: laneflow_static_contract::DesignVehicle,
     pub(crate) module: MirModuleKey,
     pub(crate) stable_key: Arc<str>,
     pub(crate) stable_id: ManeuverPathId,
@@ -355,6 +357,7 @@ pub(crate) struct MirPathAnchor {
 }
 
 pub(crate) struct MirConflictPassage {
+    pub(crate) coverage: laneflow_static_contract::PassageCoverage,
     pub(crate) conflict_zone: MirConflictZoneKey,
     pub(crate) entry: MirPathAnchor,
     pub(crate) exit: MirPathAnchor,
@@ -579,6 +582,7 @@ pub(crate) type MirPolicyRecord = crate::policy::model::PolicyRecord<
 >;
 
 pub(crate) struct MirUnit {
+    pub(crate) minimums: laneflow_static_contract::VehicleMinimums,
     pub(crate) policies: crate::ledger::PayloadOwned<Frozen<MirPolicyRecord>>,
     pub(crate) geometry_profiles: Option<GeometryCompilationProfiles>,
     pub(crate) modules: Frozen<MirModule>,
@@ -1078,6 +1082,9 @@ pub(crate) fn lower_to_mir_in(
                 arena_overflow(overflow, &unit.limits, Some(edge.source_span.clone()))
             })?;
             lane_edges.push(MirLaneEdge {
+                design_vehicle: edge
+                    .design_vehicle
+                    .expect("HIR resolves all design vehicles"),
                 module,
                 stable_key: Arc::clone(&edge.stable_key),
                 stable_id: edge.stable_id,
@@ -1254,6 +1261,9 @@ pub(crate) fn lower_to_mir_in(
         let maneuver_paths =
             pass.try_collect::<_, DiagnosticBundle>(hir.maneuver_paths.iter().map(|path| {
                 Ok(MirManeuverPath {
+                    design_vehicle: path
+                        .design_vehicle
+                        .expect("HIR resolves all design vehicles"),
                     module: hir_module_to_mir[path.module.index()],
                     stable_key: Arc::clone(&path.stable_key),
                     stable_id: path.stable_id,
@@ -1490,6 +1500,7 @@ pub(crate) fn lower_to_mir_in(
                 hir.conflict_passages
                     .iter()
                     .map(|passage| MirConflictPassage {
+                        coverage: passage.coverage,
                         conflict_zone: conflict_zone_mapping[passage.conflict_zone.index()],
                         entry: remap_conflict_anchor(&passage.entry),
                         exit: remap_conflict_anchor(&passage.exit),
@@ -1823,6 +1834,7 @@ pub(crate) fn lower_to_mir_in(
         let policies = policies.freeze()?;
         let policies = policy_payloads.finish(policies)?;
         Ok(MirUnit {
+            minimums: hir.minimums,
             policies,
             geometry_profiles: hir.geometry_profiles,
             modules: modules.freeze()?,
@@ -1965,6 +1977,7 @@ mod tests {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = SourceModuleHeader::new(
             SourceModuleHeaderInput {
+                vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 authoring_namespace_id: namespace,
                 source_document_key: namespace,
                 generator_build_id: "git:0123456789abcdef",

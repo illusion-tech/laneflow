@@ -70,6 +70,7 @@ pub use kernel::conflict::{
 pub use kernel::conflict_tick::{
     ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, ConflictRouteAnchor,
 };
+pub use kernel::design_vehicle::{VehicleDesignError, VehicleDesignTarget};
 pub use kernel::error::{
     CommittedPoseSourceError, ConflictDownstreamClearanceError, DepartureStateError,
     DownstreamClearanceLimit, EntranceBodyError, ExecutionInitError, ExecutionPlanError,
@@ -88,6 +89,7 @@ pub use kernel::handoff::{
     RouteHandoffSampleReport, RouteHandoffTraffic, RouteHandoffTrafficError,
     RouteHandoffTravelTarget, RouteHandoffTrial, RouteHandoffTrialError,
 };
+pub use laneflow_static_contract::{DimensionError, DimensionField, DimensionLimit};
 
 pub use kernel::handoff::{
     ClearanceSpeedCurve, ClearanceSpeedCurveError, ClearanceSpeedPoint, ClearanceSpeedWindow,

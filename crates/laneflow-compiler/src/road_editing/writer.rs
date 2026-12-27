@@ -10,7 +10,7 @@ use crate::{
     GeometryDirectionProfile, RoadEditingInputViolation,
 };
 
-const FORMAT_VERSION: u32 = 10;
+use laneflow_static_contract::ROAD_EDITING_FRONTEND_VERSION as FORMAT_VERSION;
 mod boundary;
 mod policy;
 
@@ -21,6 +21,50 @@ pub struct OwnedRoadEditingSourceBuffer {
 }
 
 impl OwnedRoadEditingSourceBuffer {
+    /// 由完成通行段验证的工具将结论绑定到单模块的最终规范表。
+    /// 只允许填一次预留位置。调用方须独立核对完整的几何扫掠与发射后读回结果。
+    /// 对省略保护的路径对，工具也须核对分离、跟车接管或明确的作者担保。每条路径
+    /// 使用其工具通行段所保范围的交集，无工具通行段时使用本次规范的车宽及前后范围。
+    /// 原始模型和预计算状态均不参与后续重放。
+    ///
+    /// # Errors
+    /// 缺少预留记录、输入有误、无法得到完整规范表或超出预算时拒绝。
+    pub fn bind_verified_passages(
+        &mut self,
+        document: &str,
+        limits: &CompileProfile,
+    ) -> Result<[u8; 32], DiagnosticBundle> {
+        let invalid = || {
+            input_error(
+                "moduleHeader.passageProof",
+                RoadEditingInputViolation::InvalidCombination,
+            )
+        };
+        let input = super::RoadEditingModuleInput::try_new(document, self.as_bytes(), None)
+            .map_err(|_| invalid())?;
+        let slot = {
+            let ledger = crate::ledger::Ledger::new(limits.operation_budget());
+            let _buffer = ledger.adopt(self.storage.capacity() as u64);
+            let source = super::reader::verify_source_in(input, limits, 0, 0, &ledger)?;
+            let proof = source
+                .root()
+                .module_header()
+                .passage_proof()
+                .ok_or_else(invalid)?;
+            if proof.binding().0 != [0; 32] {
+                return Err(invalid());
+            }
+            self.storage
+                .subslice_range(&proof.binding().0)
+                .ok_or_else(invalid)?
+        };
+        let mut builder = crate::CompilationUnitBuilder::new(limits.clone());
+        builder.add_road_editing_module(input)?;
+        let binding = crate::compiler::pending_passage_binding(builder.build()?)?;
+        self.storage[slot].copy_from_slice(&binding);
+        Ok(binding)
+    }
+
     /// 返回有效的 size-prefixed `LFRE` 字节切片。
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
@@ -439,9 +483,28 @@ fn encode_module_header<'fbb>(
         .map(|value| fbb.create_string(value))
         .collect::<Vec<_>>();
     let imports = fbb.create_vector(&imports);
+    let passage_proof = value.passage_proof().map(|proof| {
+        let tool_version = fbb.create_string(proof.tool_version());
+        wire::PassageProof::create(
+            fbb,
+            &wire::PassageProofArgs {
+                tool_version: Some(tool_version),
+                rule_version: proof.rule_version(),
+                binding: Some(&wire::Digest256::new(proof.binding())),
+            },
+        )
+    });
     wire::ModuleHeader::create(
         fbb,
         &wire::ModuleHeaderArgs {
+            default_vehicle: Some(&super::design_vehicle::encode(
+                value.vehicle_design().default_vehicle,
+            )),
+            minimums: Some(&wire::VehicleMinimums::new(
+                value.vehicle_design().minimums.front_mm,
+                value.vehicle_design().minimums.rear_mm,
+            )),
+            passage_proof,
             authoring_namespace_id: Some(namespace),
             source_document_key: Some(source_document_key),
             imports: Some(imports),
@@ -614,6 +677,10 @@ fn encode_road_corridor<'fbb>(
     wire::RoadCorridor::create(
         fbb,
         &wire::RoadCorridorArgs {
+            design_vehicle: value
+                .design_vehicle()
+                .map(super::design_vehicle::encode)
+                .as_ref(),
             road_corridor_key: Some(key),
             road_alignment_key: Some(alignment),
             start_station_meters: value.start_station_meters(),
@@ -648,6 +715,10 @@ fn encode_road_section<'fbb>(
     wire::RoadSection::create(
         fbb,
         &wire::RoadSectionArgs {
+            design_vehicle: value
+                .design_vehicle()
+                .map(super::design_vehicle::encode)
+                .as_ref(),
             road_section_key: Some(key),
             boundary_extents: Some(extents),
             lane_gaps: Some(gaps),
@@ -706,6 +777,10 @@ fn encode_lane_edge<'fbb>(
     wire::LaneEdge::create(
         fbb,
         &wire::LaneEdgeArgs {
+            design_vehicle: value
+                .design_vehicle()
+                .map(super::design_vehicle::encode)
+                .as_ref(),
             lane_edge_key: Some(key),
             speed_limit_meters_per_second: value.speed_limit_meters_per_second(),
             successors: Some(successors),
@@ -774,6 +849,12 @@ fn encode_maneuver_path<'fbb>(
     wire::ManeuverPath::create(
         fbb,
         &wire::ManeuverPathArgs {
+            design_vehicle: value
+                .design_vehicle()
+                .map(super::design_vehicle::encode)
+                .as_ref(),
+            borrowed: 0,
+            steering: None,
             maneuver_path_key: Some(key),
             movement: Some(movement),
             entry_edge: Some(entry),
@@ -1259,6 +1340,7 @@ fn encode_participant_stream<'fbb>(
             wire::ConflictPassage::create(
                 fbb,
                 &wire::ConflictPassageArgs {
+                    coverage: Some(&super::design_vehicle::encode_coverage(passage.coverage())),
                     conflict_zone: Some(conflict_zone),
                     entry: Some(entry),
                     exit: Some(exit),
@@ -1314,6 +1396,7 @@ pub(super) mod tests {
 
     fn module_with_frames(limits: &CompileProfile, keys: &[&str]) -> RoadEditingSourceModule {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             Vec::new(),
@@ -1342,6 +1425,7 @@ pub(super) mod tests {
         approach_keys: &[&str],
     ) -> RoadEditingSourceModule {
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city",
             "road-editing",
             Vec::new(),
@@ -1409,6 +1493,7 @@ pub(super) mod tests {
     ) -> RoadEditingSourceModule {
         let mut builder = RoadEditingSourceModuleBuilder::new(
             RoadEditingModuleHeader::try_new(
+                crate::road_editing::NetworkVehicleDesign::PASSENGER,
                 "city",
                 "road-editing",
                 Vec::new(),
@@ -1734,6 +1819,7 @@ pub(super) mod tests {
     fn unordered_references_sort_by_resolved_namespace() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "z-city",
             "road-editing",
             vec!["a-city".into()],

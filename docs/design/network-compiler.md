@@ -20,10 +20,11 @@ related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015
 再由受检 LFCA 构建 `SharedNetworkRevision` 并供 `TrafficWorld` 与可选
 `SharedSpatialNetwork` 消费
 
-车辆配置移出路网由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时道路编辑与合成来源不再声明
-车辆配置，改为声明设计车辆。编译器解析每条车道边和机动路径的车体尺寸上限，核对冲突通行段的
-来源和范围、下一道门前的物理空间。§7.3 的 `VehicleProfile` 种类保留，由参与者配置集使用。见
-[参与者配置集与设计车辆][participant-profile-set] §3 和 §4。在此之前，本文仍指当前生产合同。
+按 [#1904][issue-1904] 和 [ADR 0036][adr-0036]，道路编辑与合成来源同时保存车型与设计车辆。
+编译器解析每条车道边和机动路径的车体尺寸上限，核对冲突通行段的来源及范围，再沿合法连接检查到下一道门的物理空间。
+冲突门之后能用的距离至少为到最远清空点的距离加沿途允许的最小总长上限。
+搜索遇下一道门即止，在到达该门前已满足要求时可提前结束。运行时仍按实际路线和车型检查净空。
+参与者配置集后续交付，见[参与者配置集与设计车辆][participant-profile-set] §3 和 §4。
 
 [借道转弯设计][borrowed-lane-turns] §3 至 §5、§8 规定涉及借道的路径对如何证明和读回核对，
 尚未实现。
@@ -162,6 +163,15 @@ SharedNetworkRevision ─┬─> Traffic Runtime: SharedTrafficNetwork + per-wor
 
 ### 4.1 数据编制正本（Authoring Authority）
 
+道路编辑来源中的通行段工具证明同时约束省略冲突保护的路径对。工具核对每一对路径时，
+各侧分别采用该路径全部工具通行段所保范围的交集。某侧没有工具通行段时，取其规范车宽上限、
+后轴到车头和后悬的上下限。不能用同路口其他路径的范围代替。工具须按[设计车辆][participant-profile-set]
+§3.3 核对省略依据，在这些范围内确认分离、跟车接管或允许的作者担保。
+
+编译器将规范路径及几何、各通行段的路径归属和所保范围、无工具通行段路径的上述五个值一并
+绑定到证明。这样可按路径集合重放，无须列出所有路径对。已有范围覆盖的调整可以复用，
+无记录路径的上述值改变则须重新证明。总长上限不参与矩形接触证明，仍参与门后净空检查。
+
 一个 compilation unit 的唯一 authoring authority 是显式、可重放的
 **authoritative source module graph**，不是某一种固定文档格式。每个 module 至少冻结：
 
@@ -216,7 +226,7 @@ SHA-256；`sourceDocumentSetDigest` 是对模块内按文档键排序的文档�
 
 - 道路编辑状态是 production 编辑器和程序化生成场景的主要 source language；可视化编辑器、
   第一方 Rust 构造面与 importer 共享有类型道路编辑模型，使用按模块的
-  `LF-ROAD-EDITING-SOURCE-v10` FlatBuffers 来源缓冲区持久化；
+  `LF-ROAD-EDITING-SOURCE-v11` FlatBuffers 来源缓冲区持久化；
 - Synthetic DSL source 是测试、fixture、benchmark 和示例 module 的正本输入；
 - import module 必须记录原始 source bytes/digest、importer build、选项和 provenance；
   选择 materialize 为道路编辑来源模块时，必须显式记录 authority 切换；
@@ -321,7 +331,7 @@ source buffer/document”应用同一规则。
 
 这不是第三方前端插件协议。公开面只使用 LaneFlow 拥有的具体入口以及它们进入共同
 私有接入的规则，不冻结 Geometry 公共签名。Road Editing 接口借用完整
-`LF-ROAD-EDITING-SOURCE-v10` bytes 的字段私有 `RoadEditingModuleInput` 和唯一原子
+`LF-ROAD-EDITING-SOURCE-v11` bytes 的字段私有 `RoadEditingModuleInput` 和唯一原子
 `add_road_editing_module`；wire DTO、typed module 和 descriptor 均保持私有。
 当前树不存在 JSON 迁移入口、相应特性、输入类型或导入器。
 通用 `add_module`、公共前端
@@ -330,7 +340,7 @@ source buffer/document”应用同一规则。
 ### 5.3 道路编辑与几何编制前端（Road Editing and Geometry Frontend）
 
 长期 production authoring frontend 使用
-`LF-ROAD-EDITING-SOURCE-v10`（按模块的 size-prefixed FlatBuffers 来源缓冲区）；道路编辑
+`LF-ROAD-EDITING-SOURCE-v11`（按模块的 size-prefixed FlatBuffers 来源缓冲区）；道路编辑
 状态、有类型道路编辑模型、公开 Rust 构造面、generated `unsafe` 审计边界、阶段
 生命周期、曲线细分、stationing、资源/诊断顺序、验证矩阵和性能门槛统一由
 `road-editing-source-and-geometry-frontend.md` 管理。本节只保留综合架构边界。目标模型包含：
@@ -823,13 +833,13 @@ backing；runtime-only 调用方可释放 LFCA，可编辑 session 所需 exact 
 
 ### 8.4 源映射与诊断（Source Map and Diagnostics）
 
-源映射线格式是 [LFSM 11][portable-lfsm]。发布 binding 的检查行为见 [后发射检查 §8][post-emission-lfcp]。
+源映射线格式是 [LFSM 12][portable-lfsm]。发布 binding 的检查行为见 [后发射检查 §8][post-emission-lfcp]。
 
 源映射不是一组可以脱离编译批次复用的裸记录。即使实体 `StableId128` 与 typed ordinal 都未变化，来源位置、来源模块或编译输入变化也必须生成新的 LFSM exact bytes。诊断使用稳定 code、severity、primary/secondary source location、原因和可执行建议；文本来源可把 location 渲染为 span。authoring error 指向 source 或画布；artifact corruption 或 version mismatch 面向运维，不返回 generated JSON 行号。
 
 ### 8.5 语义差异（Semantic Diff）
 
-语义差异线格式是 [LFSD 9][portable-lfsd]。
+语义差异线格式是 [LFSD 10][portable-lfsd]。
 
 语义差异不能脱离旧/新规范制品解释。Stable entity 按 `StableId128` 报告；owner-local derived record 在 owning `StableId128` 与 typed role 内按 canonical relation value 做确定性 sequence diff，报告 before/after `localIndex`，但不把位置当成跨编译标识：
 
@@ -1249,8 +1259,8 @@ compiler/format 反向依赖动态运行时。
 [post-emission]: compiler-post-emission-check-and-minimal-publication-closure.md
 
 [portable-lfcp]: portable-canonical-artifact.md#6-lfcp-2-与发布闭合
-[portable-lfsm]: portable-canonical-artifact.md#4-lfsm-11
-[portable-lfsd]: portable-canonical-artifact.md#5-lfsd-9
+[portable-lfsm]: portable-canonical-artifact.md#4-lfsm-12
+[portable-lfsd]: portable-canonical-artifact.md#5-lfsd-10
 [post-emission-lfcp]: compiler-post-emission-check-and-minimal-publication-closure.md#8-lfcp-v2
 [post-emission-matrix]: compiler-post-emission-check-and-minimal-publication-closure.md#11-验证矩阵
 [revision-cutover]: traffic-runtime-revision-cutover.md

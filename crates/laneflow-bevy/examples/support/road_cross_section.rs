@@ -15,6 +15,7 @@ fn taper_keeps_the_lane_and_facility_edges_coincident_including_the_zero_width_t
     };
     let profile = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "city",
         "median",
         vec![],

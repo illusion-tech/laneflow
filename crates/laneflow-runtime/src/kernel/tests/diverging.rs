@@ -884,3 +884,73 @@ fn a_managed_ring_of_merges_clears_and_an_unmanaged_one_may_wait() {
     scene.world.despawn_vehicle(gone.vehicle).unwrap();
     assert!(scene.finishes());
 }
+
+#[test]
+fn reachable_road_beyond_a_narrow_first_edge_governs_each_tick_in_both_directions() {
+    let network = |wide| {
+        compile_module(module_for_widths(
+            fan(vec![CAR]),
+            Some(2100),
+            &[("left", 1900), ("left-on", wide)],
+        ))
+    };
+    let normal = network(2100);
+    let wide = network(3200);
+    let relation = |revision, follower: Route, leader: Route| {
+        Scene::install(revision, (), 100, 1).relation("in", follower[1], leader[1])[0]
+    };
+    for (follower, leader) in [(LEFT, MID), (MID, LEFT)] {
+        let clearance = relation(Arc::clone(&wide), follower, leader);
+        assert!(clearance > relation(Arc::clone(&normal), follower, leader));
+        let at = FORK_MM + CAR_MM + clearance;
+        // 首边窄于远处的支路。当前两车的路线都在下一处分叉前结束。
+        for start in [FORK_MM - 5_000, at - 1, at, at + 1] {
+            let mut scene = Scene::install(Arc::clone(&wide), (), 100, 1);
+            scene.place((leader, 0, start, 0));
+            scene.place((follower, 0, FORK_MM - 20_000, 0));
+            let mut cold = reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();
+            // 快照只保存世界数据。两车都在途，按恢复后的在场顺序重建测试用里程表。
+            cold.cars = cold
+                .world
+                .state
+                .committed
+                .live_order
+                .iter()
+                .zip(&scene.cars)
+                .map(|(&vehicle, car)| Placed {
+                    vehicle,
+                    stations: car.stations.clone(),
+                })
+                .collect();
+            assert_eq!(cold.cars.len(), 2);
+            for _ in 0..500 {
+                for run in [&mut scene, &mut cold] {
+                    if run.completed(1) {
+                        continue;
+                    }
+                    let expected =
+                        (!run.completed(0) && run.front_mm(0) < at).then_some(run.cars[0].vehicle);
+                    let state = &mut run.world.state;
+                    state.ensure_current_occupancy().unwrap();
+                    let read = state.read_view();
+                    let car = read.vehicle_state(run.cars[1].vehicle).unwrap();
+                    let nearest =
+                        read.nearest_leader(car.handle, read.body_of(&car).unwrap(), 60_000);
+                    assert_eq!(
+                        nearest.map(|l| l.vehicle),
+                        expected,
+                        "{leader:?} {start} {}",
+                        run.world.tick_index()
+                    );
+                }
+                if scene.all_completed() {
+                    break;
+                }
+                scene.step();
+                cold.step();
+                assert_eq!(scene.digest(), cold.digest());
+            }
+            assert!(scene.all_completed());
+        }
+    }
+}

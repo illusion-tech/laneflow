@@ -129,6 +129,8 @@ mod tests {
             let start = passages.len();
             for offset in 0..count {
                 passages.push(super::super::super::MirConflictPassage {
+                    coverage: crate::road_editing::NetworkVehicleDesign::PASSENGER
+                        .author_coverage(),
                     conflict_zone: MirConflictZoneKey::from_raw(if offset == 0 {
                         0
                     } else {
@@ -190,6 +192,7 @@ mod tests {
             .start;
         let source = &mir.conflict_passages[source_index];
         let copy = |zone| super::super::super::MirConflictPassage {
+            coverage: crate::road_editing::NetworkVehicleDesign::PASSENGER.author_coverage(),
             conflict_zone: zone,
             entry: source.entry.clone(),
             exit: source.exit.clone(),

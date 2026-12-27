@@ -231,7 +231,8 @@ fn diff_every_registered_entity_and_static_rule_field_uses_its_frozen_change_cla
     let output = full_spatial_portable_fixture_output();
     for (kind, tags) in [
         (EntityKind::RoadSection, &[4_u16][..]),
-        (EntityKind::LaneEdge, &[3, 4][..]),
+        (EntityKind::LaneEdge, &[3, 4, 6, 7, 8, 9][..]),
+        (EntityKind::ManeuverPath, &[7, 8, 9, 10][..]),
         (EntityKind::ManeuverGate, &[4][..]),
         (EntityKind::StopLine, &[3][..]),
         (EntityKind::ParkingSpace, &[5, 7, 8, 9, 10, 11][..]),

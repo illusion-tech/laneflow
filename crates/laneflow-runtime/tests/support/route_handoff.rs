@@ -98,6 +98,7 @@ fn road_module_with_splits(
 ) -> RoadEditingSourceModule {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
+        laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
         "city/runtime-conflict",
         "runtime-conflict.lfre",
         vec![],

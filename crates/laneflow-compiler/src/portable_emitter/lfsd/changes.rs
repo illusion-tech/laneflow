@@ -160,11 +160,14 @@ pub(super) fn add(total: &mut usize, value: usize) -> Result<(), PortableEmissio
 /// LFSD 第 1 节差异绑定。
 pub(super) enum DiffHeader {
     Genesis {
+        minimums: laneflow_static_contract::VehicleMinimums,
         network_revision: NetworkRevisionId,
         artifact_digest: Sha256Digest,
         artifact_length: u64,
     },
     Artifact {
+        base_minimums: laneflow_static_contract::VehicleMinimums,
+        minimums: laneflow_static_contract::VehicleMinimums,
         base_network_revision: NetworkRevisionId,
         base_digest: Sha256Digest,
         base_length: u64,
@@ -224,6 +227,7 @@ pub(super) fn emit_lfsd(
     let staged = &changes.staged[..];
     let binding = match *header {
         DiffHeader::Genesis {
+            minimums,
             network_revision,
             artifact_digest,
             artifact_length,
@@ -237,8 +241,14 @@ pub(super) fn emit_lfsd(
             field(7, t.sha256(network_revision.into_digest().into_bytes())),
             field(8, t.sha256(artifact_digest.into_bytes())),
             field(9, Value::U64(artifact_length)),
+            field(10, Value::U32(0)),
+            field(11, Value::U32(0)),
+            field(12, Value::U32(minimums.front_mm)),
+            field(13, Value::U32(minimums.rear_mm)),
         ]),
         DiffHeader::Artifact {
+            base_minimums,
+            minimums,
             base_network_revision,
             base_digest,
             base_length,
@@ -258,6 +268,10 @@ pub(super) fn emit_lfsd(
             field(7, t.sha256(network_revision.into_digest().into_bytes())),
             field(8, t.sha256(artifact_digest.into_bytes())),
             field(9, Value::U64(artifact_length)),
+            field(10, Value::U32(base_minimums.front_mm)),
+            field(11, Value::U32(base_minimums.rear_mm)),
+            field(12, Value::U32(minimums.front_mm)),
+            field(13, Value::U32(minimums.rear_mm)),
         ]),
     };
     [

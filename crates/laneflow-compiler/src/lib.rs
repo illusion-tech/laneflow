@@ -7,6 +7,7 @@
 mod arena;
 mod canonical_usage;
 mod compiler;
+mod conflict_clearance;
 mod declaration;
 mod diagnostic;
 mod diverging_branch;

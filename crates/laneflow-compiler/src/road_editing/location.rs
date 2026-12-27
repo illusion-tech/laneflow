@@ -676,7 +676,7 @@ fn canvas_occurrence_count(root: wire::RoadEditingSource<'_>) -> usize {
 fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
     let tables = [
         (RoadEditingTableKind::RoadEditingSource, 29_u16),
-        (RoadEditingTableKind::ModuleHeader, 3),
+        (RoadEditingTableKind::ModuleHeader, 6),
         (RoadEditingTableKind::Provenance, 5),
         (RoadEditingTableKind::LineSegment, 0),
         (RoadEditingTableKind::CubicBezierSegment, 2),
@@ -684,13 +684,13 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         (RoadEditingTableKind::CurveProgram, 2),
         (RoadEditingTableKind::RoadAlignment, 3),
         (RoadEditingTableKind::CorridorElement, 1),
-        (RoadEditingTableKind::RoadCorridor, 11),
-        (RoadEditingTableKind::RoadSection, 6),
+        (RoadEditingTableKind::RoadCorridor, 12),
+        (RoadEditingTableKind::RoadSection, 7),
         (RoadEditingTableKind::AuthoringLane, 8),
-        (RoadEditingTableKind::LaneEdge, 4),
+        (RoadEditingTableKind::LaneEdge, 5),
         (RoadEditingTableKind::Junction, 3),
         (RoadEditingTableKind::Movement, 5),
-        (RoadEditingTableKind::ManeuverPath, 5),
+        (RoadEditingTableKind::ManeuverPath, 8),
         (RoadEditingTableKind::ManeuverGate, 6),
         (RoadEditingTableKind::WaitingZone, 5),
         (RoadEditingTableKind::StopLine, 2),
@@ -714,7 +714,7 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         (RoadEditingTableKind::CanonicalFrame, 1),
         (RoadEditingTableKind::ConflictZone, 2),
         (RoadEditingTableKind::PathAnchor, 4),
-        (RoadEditingTableKind::ConflictPassage, 2),
+        (RoadEditingTableKind::ConflictPassage, 3),
         (RoadEditingTableKind::ParticipantStream, 4),
         (RoadEditingTableKind::RightOfWayPolicySet, 6),
         (RoadEditingTableKind::PolicyEvidence, 2),
@@ -730,6 +730,7 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         (RoadEditingTableKind::Curb, 2),
         (RoadEditingTableKind::LaneGap, 3),
         (RoadEditingTableKind::GapSupport, 2),
+        (RoadEditingTableKind::PassageProof, 2),
     ];
     let mut paths = Vec::with_capacity(512);
     for (table, last_field_id) in tables {
@@ -740,6 +741,60 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         }
     }
     for (table, field_id, structure, members) in [
+        (
+            RoadEditingTableKind::ModuleHeader,
+            4,
+            RoadEditingStructKind::DesignVehicle,
+            4,
+        ),
+        (
+            RoadEditingTableKind::ModuleHeader,
+            5,
+            RoadEditingStructKind::VehicleMinimums,
+            2,
+        ),
+        (
+            RoadEditingTableKind::RoadCorridor,
+            12,
+            RoadEditingStructKind::DesignVehicle,
+            4,
+        ),
+        (
+            RoadEditingTableKind::RoadSection,
+            7,
+            RoadEditingStructKind::DesignVehicle,
+            4,
+        ),
+        (
+            RoadEditingTableKind::LaneEdge,
+            5,
+            RoadEditingStructKind::DesignVehicle,
+            4,
+        ),
+        (
+            RoadEditingTableKind::ManeuverPath,
+            6,
+            RoadEditingStructKind::DesignVehicle,
+            4,
+        ),
+        (
+            RoadEditingTableKind::ManeuverPath,
+            8,
+            RoadEditingStructKind::SteeringConditions,
+            4,
+        ),
+        (
+            RoadEditingTableKind::ConflictPassage,
+            3,
+            RoadEditingStructKind::PassageCoverage,
+            6,
+        ),
+        (
+            RoadEditingTableKind::PassageProof,
+            2,
+            RoadEditingStructKind::Digest256,
+            1,
+        ),
         (
             RoadEditingTableKind::Provenance,
             2,
@@ -823,6 +878,12 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
             5,
             RoadEditingTableKind::PolicyGateRule,
             7,
+        ),
+        (
+            RoadEditingTableKind::ModuleHeader,
+            6,
+            RoadEditingTableKind::PassageProof,
+            2,
         ),
         (
             RoadEditingTableKind::ModuleHeader,
@@ -944,6 +1005,41 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
                 },
                 RoadEditingPropertyStep::StructMember {
                     structure: RoadEditingStructKind::Vec3F64,
+                    member_id,
+                },
+            ])));
+        }
+    }
+    for (outer, reference, inner, field_id, structure, count) in [
+        (
+            RoadEditingTableKind::ModuleHeader,
+            6,
+            RoadEditingTableKind::PassageProof,
+            2,
+            RoadEditingStructKind::Digest256,
+            1,
+        ),
+        (
+            RoadEditingTableKind::ParticipantStream,
+            3,
+            RoadEditingTableKind::ConflictPassage,
+            3,
+            RoadEditingStructKind::PassageCoverage,
+            6,
+        ),
+    ] {
+        for member_id in 0..count {
+            paths.push(RoadEditingPropertyPath::new(Box::new([
+                RoadEditingPropertyStep::TableField {
+                    table: outer,
+                    field_id: reference,
+                },
+                RoadEditingPropertyStep::TableField {
+                    table: inner,
+                    field_id,
+                },
+                RoadEditingPropertyStep::StructMember {
+                    structure,
                     member_id,
                 },
             ])));
@@ -1211,6 +1307,7 @@ mod tests {
     fn factory_resolves_owner_address_property_and_canvas_after_wire_order_changes() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city/main",
             "roads/main",
             Vec::new(),
@@ -1261,6 +1358,7 @@ mod tests {
     fn factory_represents_module_import_as_module_owned_relation() {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let header = RoadEditingModuleHeader::try_new(
+            crate::road_editing::NetworkVehicleDesign::PASSENGER,
             "city/main",
             "roads/main",
             vec!["city/base".to_owned()],

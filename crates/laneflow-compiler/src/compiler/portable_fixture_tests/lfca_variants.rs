@@ -31,7 +31,7 @@ fn emit(output: &CompilationOutput, build_id: &str) -> crate::PortablePublicatio
 
 fn empty_output() -> CompilationOutput {
     Compiler::new()
-        .compile(unit(std::iter::empty::<SyntheticModule>()))
+        .compile(unit([provenance_module("min-headless.document")]))
         .unwrap()
 }
 

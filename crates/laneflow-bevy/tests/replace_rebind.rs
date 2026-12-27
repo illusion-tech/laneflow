@@ -101,6 +101,7 @@ fn virtual_parking_revision() -> Arc<laneflow_static_network::SharedNetworkRevis
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "bevy/virtual-parking-acceptance",
             source_document_key: "virtual-parking.document",
             generator_build_id: "git:0123456789abcdef",
@@ -723,6 +724,7 @@ fn speed_drop_revision() -> Arc<laneflow_static_network::SharedNetworkRevision> 
     let limits = CompileProfile::single_network_10k_stable_entities();
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
+            vehicle_design: laneflow_compiler::road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: "bevy/speed-drop-replace",
             source_document_key: "speed-drop.document",
             generator_build_id: "git:0123456789abcdef",

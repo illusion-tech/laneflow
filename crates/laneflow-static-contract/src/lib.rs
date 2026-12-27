@@ -6,6 +6,16 @@
 extern crate std;
 
 mod canonical_capacity;
+/// 道路编辑来源的精确版本。同一常量用于写入、验证及来源映射。
+pub const ROAD_EDITING_FRONTEND_VERSION: u32 = 11;
+/// 合成来源记录的精确版本。
+pub const SYNTHETIC_FRONTEND_VERSION: u32 = 8;
+
+mod design_vehicle;
+pub use design_vehicle::{
+    DesignVehicle, DimensionError, DimensionField, DimensionLimit, NetworkVehicleDesign,
+    PassageCoverage, PassageOrigin, VehicleDimensions, VehicleMinimums,
+};
 mod policy;
 mod portable;
 mod portable_registry;
