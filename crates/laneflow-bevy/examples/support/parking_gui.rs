@@ -1,114 +1,83 @@
-use bevy::{
-    camera::visibility::VisibilitySystems,
-    input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine},
-    mesh::Indices,
-    prelude::*,
-    window::PrimaryWindow,
-};
+//! 窗口部分：搭街景、摆车辆，按宿主给出的状态显示和隐藏它们。
+use bevy::{camera::visibility::VisibilitySystems, light::NotShadowCaster, prelude::*};
 use laneflow_bevy::LaneFlowSession;
 use laneflow_runtime::ParkingSpaceState;
 use laneflow_static_contract::ParkingSpaceOrdinal;
 
 use super::{
-    corridor_camera::Orbit,
-    parking_host::{
-        self as host, Fleet, Present, Presentation, Summary, VehicleModel, VehicleSlot,
-    },
-    parking_scene::{Role, Scene},
+    orbit::{Orbit, Shot},
+    parking_host::{Fleet, Present, Presentation, Summary, VehicleSlot},
+    parking_scene::{MARGIN, Role},
     parking_script::Script,
+    stage::{
+        self,
+        caption::Caption,
+        cars::Garage,
+        look::{Palette, Tint},
+        pin::{self, Pin},
+        scenery,
+    },
+    street::{Street, roads::PAINT_Y, surface::Surface},
 };
 
-const FOV: f32 = std::f32::consts::FRAC_PI_4;
-const VACANT: Color = Color::srgb(0.20, 0.62, 0.34);
-const RESERVED: Color = Color::srgb(0.90, 0.62, 0.12);
-const OCCUPIED: Color = Color::srgb(0.78, 0.20, 0.18);
+pub(super) const HINTS: &str = "1 street    2 the car that parks at the curb    3 the car that parks in the garage    N light or dark    drag to pan, right-drag to turn, scroll to zoom";
+/// 泊位里的色块四周让出的边（米）。
+const FILL_INSET: f32 = 0.25;
 
+/// 泊位里的色块；泊位被预留、车还没到时显示。
 #[derive(Component)]
-pub(super) struct Hud;
+struct Fill(ParkingSpaceOrdinal);
 
-#[derive(Component)]
-struct SpacePad {
-    space: ParkingSpaceOrdinal,
-    material: Handle<StandardMaterial>,
-}
-
-struct PadSpec {
-    space: ParkingSpaceOrdinal,
-    transform: Transform,
-    length: f32,
-    width: f32,
-}
+/// 车辆的实体，不含标记。
+type Car = (With<VehicleSlot>, Without<Pin>);
 
 #[derive(Resource)]
-struct Layout {
-    ribbon: Mesh,
-    pads: Vec<PadSpec>,
-    entry: Transform,
-    exit: Transform,
-    min: Vec3,
-    max: Vec3,
+struct Shots {
+    street: Shot,
+    /// 停在路边的车和停进车库的车，后一辆用强调色标出。
+    slots: [usize; 2],
+    /// 镜头跟着上面的哪一辆。
+    followed: Option<usize>,
 }
 
-/// 启动前从场景取出只用于画面的几何；泊位位姿不是表现正本。
-pub(super) struct SceneLayout(Layout);
+/// 启动前算好的色块，布景时取走。
+#[derive(Resource)]
+struct Fills(Vec<(ParkingSpaceOrdinal, Surface)>);
 
-pub(super) fn layout_from_scene(scene: &Scene) -> Result<SceneLayout, String> {
-    let mut pads = Vec::with_capacity(scene.pads.len());
-    for pad in &scene.pads {
-        pads.push(PadSpec {
-            space: pad.space,
-            transform: host::transform_from_pose(pad.pose)?,
-            length: pad.length,
-            width: pad.width,
+pub(super) fn install(app: &mut App, street: Street) {
+    let shots = Shots {
+        street: Shot::whole(street.low + MARGIN, street.high - MARGIN, 0.4),
+        slots: [Role::Explicit, Role::Virtual].map(|role| {
+            let actors = &app.world().resource::<Script>().actors;
+            let slot = actors.iter().position(|actor| actor.role == role);
+            slot.expect("脚本里有这两辆车")
+        }),
+        followed: None,
+    };
+    let fills = street.plan.bays.iter().map(|bay| {
+        let middle = bay.corners.iter().sum::<Vec3>() * 0.25;
+        let inner = bay.corners.map(|corner| {
+            let inward = (middle - corner).normalize() * FILL_INSET * std::f32::consts::SQRT_2;
+            corner + inward + Vec3::Y * PAINT_Y
         });
-    }
-    Ok(SceneLayout(Layout {
-        ribbon: ribbon_from_scene(scene),
-        pads,
-        entry: host::transform_from_pose(scene.garage_entry)?,
-        exit: host::transform_from_pose(scene.garage_exit)?,
-        min: scene.min,
-        max: scene.max,
-    }))
-}
-
-fn ribbon_from_scene(scene: &Scene) -> Mesh {
-    let mut positions = Vec::new();
-    let mut indices = Vec::new();
-    for points in &scene.lanes {
-        let first = positions.len() as u32;
-        for (index, point) in points.iter().enumerate() {
-            let before = points[index.saturating_sub(1)];
-            let after = points[(index + 1).min(points.len() - 1)];
-            let side = (after - before).normalize().cross(Vec3::Y) * scene.lane_width * 0.5;
-            positions.extend([(*point - side).to_array(), (*point + side).to_array()]);
-            if index + 1 < points.len() {
-                let base = first + index as u32 * 2;
-                indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
-            }
-        }
-    }
-    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
-    Mesh::new(
-        bevy::mesh::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_indices(Indices::U32(indices))
-}
-
-pub(super) fn install(app: &mut App, layout: SceneLayout) {
-    app.insert_resource(ClearColor(Color::srgb(0.055, 0.08, 0.105)))
-        .insert_resource(layout.0)
-        .add_systems(Startup, setup)
-        .add_systems(Update, camera_input)
+        let mut fill = Surface::default();
+        fill.polygon(&inner, Vec3::Y);
+        (bay.space, fill)
+    });
+    let fills = Fills(fills.collect());
+    let orbit = Orbit::new(shots.street, street.low, street.high);
+    stage::install(app, street, orbit, HINTS);
+    app.insert_resource(shots)
+        .insert_resource(fills)
+        .add_systems(Startup, setup.after(stage::Built))
+        .add_systems(Update, fly.before(stage::Framed))
+        .configure_sets(PostUpdate, stage::Placed.after(Present))
         .add_systems(
             PostUpdate,
-            (update_pads, update_hud)
-                .chain()
-                .after(Present)
-                .before(bevy::ui::UiSystems::Prepare),
+            (
+                (show_fills, track.after(show_cars)).in_set(stage::Placed),
+                (write_caption.in_set(stage::Captioned), log).after(Present),
+            ),
         );
     install_visibility(app);
 }
@@ -117,216 +86,138 @@ pub(super) fn install(app: &mut App, layout: SceneLayout) {
 fn install_visibility(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        apply_visibility
+        show_cars
             .after(Present)
             .before(VisibilitySystems::VisibilityPropagate),
     );
 }
 
-fn role_color(role: Role) -> Color {
-    match role {
-        Role::Explicit => Color::srgb(0.15, 0.73, 0.97),
-        Role::Virtual => Color::srgb(0.98, 0.48, 0.16),
-        Role::Blocker => Color::srgb(0.90, 0.84, 0.38),
-        Role::Removal => Color::srgb(0.63, 0.50, 0.96),
-        Role::Through => Color::srgb(0.82, 0.85, 0.88),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
-    layout: Res<Layout>,
     fleet: Res<Fleet>,
-    script: Res<Script>,
-    models: Query<(Entity, &ChildOf), With<VehicleModel>>,
-    slots: Query<&VehicleSlot>,
+    fills: Res<Fills>,
+    mut palette: ResMut<Palette>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let extent = (layout.max - layout.min).max_element();
-    let center = (layout.min + layout.max) * 0.5;
-    commands.spawn((
-        Mesh3d(
-            meshes.add(
-                Plane3d::default()
-                    .mesh()
-                    .size(extent + 400.0, extent + 400.0),
-            ),
-        ),
-        MeshMaterial3d(materials.add(Color::srgb(0.12, 0.20, 0.18))),
-        Transform::from_translation(center - Vec3::Y * 0.05),
-    ));
-    commands.spawn((
-        Mesh3d(meshes.add(layout.ribbon.clone())),
-        MeshMaterial3d(materials.add(Color::srgb(0.20, 0.23, 0.27))),
-    ));
-    for pad in &layout.pads {
-        let material = materials.add(VACANT);
-        // 位姿在泊位前端，车身向后延伸；矩形中心相应后移半个泊位。
-        let transform = pad.transform * Transform::from_xyz(0.0, 0.02, pad.length * 0.5);
-        commands.spawn((
-            SpacePad {
-                space: pad.space,
-                material: material.clone(),
-            },
-            Mesh3d(meshes.add(Cuboid::new(pad.width, 0.04, pad.length))),
-            MeshMaterial3d(material),
-            transform,
-        ));
-    }
-    let marker = meshes.add(Cuboid::new(1.2, 1.6, 1.2));
-    for (transform, color) in [
-        (layout.entry, Color::srgb(0.10, 0.85, 0.90)),
-        (layout.exit, Color::srgb(0.90, 0.20, 0.80)),
-    ] {
-        // 虚拟池没有几何，只标出入口和出口，放在车道外侧不挡车。
-        commands.spawn((
-            Mesh3d(marker.clone()),
-            MeshMaterial3d(materials.add(color)),
-            transform * Transform::from_xyz(3.5, 0.8, 0.0),
-        ));
-    }
-    let mut orbit = Orbit::new(layout.min, layout.max);
-    orbit.distance = extent * 1.15;
-    // 环路整体下移，让出左上角的 HUD。
-    orbit.focus.z -= 12.0;
-    commands.spawn((
-        Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection {
-            fov: FOV,
-            near: 0.5,
-            far: extent * 8.0,
-            ..default()
-        }),
-        orbit.transform(),
-        orbit,
-    ));
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 15_000.0,
-            ..default()
-        },
-        Transform::from_xyz(-100.0, 300.0, 180.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.entity(fleet.root).insert(Visibility::default());
+) -> Result {
     let length = fleet.vehicle_length;
-    let body = meshes.add(Cuboid::new(1.8, 1.2, length));
-    let nose = meshes.add(Cuboid::new(1.7, 0.1, 0.18));
-    let headlight = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.95, 0.68),
-        emissive: LinearRgba::rgb(1.4, 1.3, 0.8),
-        ..default()
-    });
-    for &entity in &fleet.entities {
-        // 启动时全部隐藏，首次收到位姿才显示，不闪现初始 Transform。
+    let garage = Garage::new(length, &mut meshes, &mut materials, &mut palette)?;
+    commands.entity(fleet.root).insert(Visibility::default());
+    for (slot, &entity) in fleet.entities.iter().enumerate() {
+        // 收到第一批位姿才显示，不闪现初始 Transform。
         commands.entity(entity).insert(Visibility::Hidden);
+        garage.dress(&mut commands, entity, slot);
     }
-    for (model, parent) in &models {
-        let slot = slots.get(parent.parent()).expect("车辆模型的父实体").0;
-        let color = role_color(script.actors[slot].role);
-        commands.entity(model).insert((
-            Mesh3d(body.clone()),
-            MeshMaterial3d(materials.add(color)),
-            Visibility::default(),
+    commands.insert_resource(garage);
+    let accent = palette.flat(Tint::Accent, &mut materials);
+    for (space, fill) in &fills.0 {
+        commands.spawn((
+            Fill(*space),
+            Mesh3d(meshes.add(scenery::mesh(fill))),
+            MeshMaterial3d(accent.clone()),
+            NotShadowCaster,
+            Visibility::Hidden,
         ));
-        commands.entity(parent.parent()).with_children(|children| {
-            children.spawn((
-                Mesh3d(nose.clone()),
-                MeshMaterial3d(headlight.clone()),
-                Transform::from_xyz(0.0, 0.9, 0.10),
-            ));
-        });
     }
-    commands.spawn((
-        Text::new(String::new()),
-        Hud,
-        TextFont {
-            font_size: FontSize::Px(18.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.88, 0.94, 0.98)),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(18),
-            top: px(16),
-            padding: UiRect::all(px(14)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.025, 0.045, 0.065, 0.93)),
-    ));
+    for is_accent in [true, false] {
+        pin::spawn(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut palette,
+            is_accent,
+        );
+    }
+    Ok(())
 }
 
-fn camera_input(
-    mut cursor: MessageReader<CursorMoved>,
-    primary: Query<Entity, With<PrimaryWindow>>,
-    scroll: Res<AccumulatedMouseScroll>,
-    conversion: Res<MouseScrollPixelsPerLine>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    mut cameras: Query<(&mut Orbit, &mut Transform)>,
-) {
-    let window = primary.single().ok();
-    let motion: Vec2 = cursor
-        .read()
-        .filter(|event| Some(event.window) == window)
-        .filter_map(|event| event.delta)
-        .sum();
-    for (mut orbit, mut transform) in &mut cameras {
-        let pan = if buttons.pressed(MouseButton::Left) {
-            motion
-        } else {
-            Vec2::ZERO
-        };
-        let rotate = if buttons.pressed(MouseButton::Right) {
-            motion
-        } else {
-            Vec2::ZERO
-        };
-        orbit.apply(pan, rotate, scroll.to_lines(&conversion).delta.y);
-        *transform = orbit.transform();
+fn fly(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut shots: ResMut<Shots>,
+    fleet: Res<Fleet>,
+    vehicles: Query<&Transform, Without<Orbit>>,
+    mut cameras: Query<&mut Orbit>,
+) -> Result {
+    let mut orbit = cameras.single_mut()?;
+    if keys.just_pressed(KeyCode::Digit1) {
+        shots.followed = None;
+        orbit.fly_to(shots.street);
     }
+    let cars = [(KeyCode::Digit2, 0), (KeyCode::Digit3, 1)];
+    if let Some((_, index)) = cars.into_iter().find(|(key, _)| keys.just_pressed(*key)) {
+        let slot = shots.slots[index];
+        shots.followed = Some(slot);
+        let car = vehicles.get(fleet.entities[slot])?;
+        orbit.follow(car.translation, *car.forward());
+    }
+    Ok(())
 }
 
-fn apply_visibility(
+fn show_cars(
     presentation: Res<Presentation>,
     mut vehicles: Query<(&VehicleSlot, &mut Visibility)>,
 ) {
     for (slot, mut visibility) in &mut vehicles {
-        let target = if presentation.visible[slot.0] {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        visibility.set_if_neq(target);
+        visibility.set_if_neq(shown(presentation.visible[slot.0]));
     }
 }
 
-fn update_pads(
-    session: Res<LaneFlowSession>,
-    pads: Query<&SpacePad>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    for pad in &pads {
-        let color = match session.world().parking_space_state(pad.space) {
-            Some(ParkingSpaceState::Vacant) | None => VACANT,
-            Some(ParkingSpaceState::Reserved(_)) => RESERVED,
-            Some(ParkingSpaceState::Occupied(_)) => OCCUPIED,
-        };
-        let unchanged = materials
-            .get(&pad.material)
-            .is_some_and(|material| material.base_color == color);
-        if !unchanged && let Some(mut material) = materials.get_mut(&pad.material) {
-            material.base_color = color;
-        }
+fn show_fills(session: Res<LaneFlowSession>, mut fills: Query<(&Fill, &mut Visibility)>) {
+    for (fill, mut visibility) in &mut fills {
+        let state = session.world().parking_space_state(fill.0);
+        let is_reserved = matches!(state, Some(ParkingSpaceState::Reserved(_)));
+        visibility.set_if_neq(shown(is_reserved));
     }
 }
 
-pub(super) fn update_hud(summary: Res<Summary>, mut text: Query<&mut Text, With<Hud>>) {
+/// 镜头跟着选中的车，标记跟着两辆车；停进车库的车看不见，标记也收起来。
+fn track(
+    shots: Res<Shots>,
+    fleet: Res<Fleet>,
+    vehicles: Query<(&Transform, &Visibility), Car>,
+    mut cameras: Query<&mut Orbit>,
+    mut pins: Query<(&Pin, &mut Transform, &mut Visibility)>,
+) -> Result {
+    if let Some(slot) = shots.followed {
+        let (vehicle, _) = vehicles.get(fleet.entities[slot])?;
+        let mut orbit = cameras.single_mut()?;
+        orbit.track(vehicle.translation, *vehicle.forward());
+    }
+    for (pin, mut place, mut is_shown) in &mut pins {
+        let slot = shots.slots[usize::from(pin.is_accent)];
+        let (vehicle, &visibility) = vehicles.get(fleet.entities[slot])?;
+        *place = pin::above(vehicle, fleet.vehicle_length);
+        is_shown.set_if_neq(visibility);
+    }
+    Ok(())
+}
+
+fn shown(is_shown: bool) -> Visibility {
+    if is_shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+pub(super) fn write_caption(summary: Res<Summary>, mut text: Query<&mut Text, With<Caption>>) {
     let Some(summary) = &summary.current else {
         return;
     };
     for mut text in &mut text {
-        text.0 = summary.hud();
+        text.set_if_neq(Text(summary.hud()));
+    }
+}
+
+/// 有车换了阶段或命令被拒时写一行。
+fn log(summary: Res<Summary>, mut last: Local<String>) {
+    let Some(summary) = &summary.current else {
+        return;
+    };
+    let line = summary.log();
+    if *last != line {
+        println!("tick={} {line}", summary.tick);
+        *last = line;
     }
 }
 
@@ -342,7 +233,10 @@ mod tests {
         transform::TransformPlugin,
     };
 
-    use super::super::parking_scene::{self, SceneConfig};
+    use super::super::{
+        parking_host as host,
+        parking_scene::{self, SceneConfig},
+    };
     use super::*;
 
     #[test]
@@ -368,11 +262,11 @@ mod tests {
         install_visibility(&mut app);
         app.add_systems(
             PostUpdate,
-            update_hud
+            write_caption
                 .after(Present)
                 .before(bevy::ui::UiSystems::Prepare),
         );
-        let hud = app.world_mut().spawn((Text::new(""), Hud)).id();
+        let hud = app.world_mut().spawn((Text::new(""), Caption)).id();
         let root = app.world().resource::<Fleet>().root;
         let entities = app.world().resource::<Fleet>().entities.clone();
         app.world_mut()
@@ -405,16 +299,28 @@ mod tests {
         assert!(changes >= 3, "changes={changes}");
     }
 
+    #[test]
+    fn the_fills_and_the_pin_are_in_place_before_the_frame_is_drawn() {
+        let install = |app: &mut App| {
+            let scene = parking_scene::build(SceneConfig::new()).unwrap();
+            let street = scene.street().unwrap();
+            host::install(app, scene).unwrap();
+            super::install(app, street);
+        };
+        stage::assert_placed(install, show_fills);
+        stage::assert_placed(install, track);
+    }
+
     /// 上一个测试只覆盖调度器恰好选中的一种顺序；反向约束成环才说明顺序是强制的。
     #[test]
-    fn apply_visibility_is_ordered_before_visibility_propagation() {
+    fn show_cars_is_ordered_before_visibility_propagation() {
         let mut ordered = App::new();
         install_visibility(&mut ordered);
         let mut reversed = App::new();
         install_visibility(&mut reversed);
         reversed.configure_sets(
             PostUpdate,
-            VisibilitySystems::VisibilityPropagate.before(apply_visibility),
+            VisibilitySystems::VisibilityPropagate.before(show_cars),
         );
         let build = |app: &mut App| {
             let world = app.world_mut();

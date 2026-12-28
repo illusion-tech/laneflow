@@ -1,4 +1,5 @@
-//! 用三张路网检验同一套画法：连通城区、复杂路口和信号走廊。
+//! 用各示例的路网检验同一套画法：连通城区、复杂路口、信号走廊、小路口、停车的街道，
+//! 以及新修支路前后的街道。
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, LazyLock},
@@ -9,12 +10,10 @@ use laneflow_static_contract::{LaneEdgeOrdinal, ManeuverPathOrdinal};
 use laneflow_static_network::SharedNetworkRevision;
 
 use super::{
-    district, scene_loader,
+    cutover_scene, district, parking_scene, quickstart_network, scene_loader,
     street::{
-        Street, line,
+        Setting, Street, line,
         plan::{Go, Plan, Turn},
-        roads::Roads,
-        signals::Signals,
         surface::Surface,
     },
     vehicle_body::VehicleBody,
@@ -27,14 +26,12 @@ const BODY: f32 = 1.0;
 struct Drawn {
     name: &'static str,
     revision: Arc<SharedNetworkRevision>,
-    plan: Plan,
-    roads: Roads,
-    signals: Signals,
+    street: Street,
 }
 
-static DRAWN: LazyLock<[Drawn; 3]> = LazyLock::new(|| {
+static DRAWN: LazyLock<Vec<Drawn>> = LazyLock::new(|| {
     let load = |bytes: &[u8]| scene_loader::shared_revision(bytes).unwrap();
-    [
+    let plain = [
         (
             "district",
             district::network(district::Size::Small).unwrap().revision,
@@ -51,22 +48,36 @@ static DRAWN: LazyLock<[Drawn; 3]> = LazyLock::new(|| {
                 "../../../../examples/data/v0.2-signalized-corridor.lfca"
             )),
         ),
-    ]
-    .map(|(name, revision)| {
-        let Street {
-            plan,
-            roads,
-            signals,
-            ..
-        } = Street::read(&revision, WIDTH).unwrap();
-        Drawn {
+        ("quickstart", quickstart_network::revision().unwrap()),
+    ];
+    let mut drawn: Vec<_> = plain
+        .map(|(name, revision)| Drawn {
             name,
+            street: Street::read(&revision, WIDTH).unwrap(),
             revision,
-            plan,
-            roads,
-            signals,
-        }
-    })
+        })
+        .into();
+    let parking = parking_scene::build(parking_scene::SceneConfig::new()).unwrap();
+    drawn.push(Drawn {
+        name: "parking",
+        street: parking.street().unwrap(),
+        revision: parking.session.world().revision(),
+    });
+    let cutover = cutover_scene::build().unwrap();
+    let before = cutover.street().unwrap();
+    let mut after = before.clone();
+    after.repave(&cutover.r2.root, &[]).unwrap();
+    drawn.push(Drawn {
+        name: "cutover R1",
+        street: before,
+        revision: cutover.r1.root,
+    });
+    drawn.push(Drawn {
+        name: "cutover R2",
+        street: after,
+        revision: cutover.r2.root,
+    });
+    drawn
 });
 
 /// 点是否在多边形轮廓之内。
@@ -141,9 +152,9 @@ fn swept(plan: &Plan) -> impl Iterator<Item = (usize, Vec3)> + '_ {
 #[test]
 fn vehicles_always_drive_on_asphalt_and_never_over_kerbs_or_islands() {
     for drawn in &*DRAWN {
-        let asphalt = Cover::new(&[&drawn.roads.asphalt]);
-        let raised = Cover::new(&[&drawn.roads.walks, &drawn.roads.islands]);
-        for (lane, point) in swept(&drawn.plan) {
+        let asphalt = Cover::new(&[&drawn.street.roads.asphalt]);
+        let raised = Cover::new(&[&drawn.street.roads.walks, &drawn.street.roads.islands]);
+        for (lane, point) in swept(&drawn.street.plan) {
             assert!(
                 asphalt.covers(point),
                 "{} 车道 {lane} 离开路面：{point}",
@@ -184,14 +195,14 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
         marks
     };
     for drawn in &*DRAWN {
-        let asphalt = Cover::new(&[&drawn.roads.asphalt]);
-        let raised = Cover::new(&[&drawn.roads.walks, &drawn.roads.islands]);
+        let asphalt = Cover::new(&[&drawn.street.roads.asphalt]);
+        let raised = Cover::new(&[&drawn.street.roads.walks, &drawn.street.roads.islands]);
         let maneuvers = drawn.revision.traffic().maneuvers();
         for raw in 0..maneuvers.maneuver_path_count() {
             let path = maneuvers.maneuver_path(ManeuverPathOrdinal::from_raw(raw));
             let edges = path.unwrap().edges().iter();
             let mut way: Vec<_> = edges
-                .flat_map(|edge| drawn.plan.lanes[edge.index()].line.iter().copied())
+                .flat_map(|edge| drawn.street.plan.lanes[edge.index()].line.iter().copied())
                 .collect();
             way.dedup_by(|a, b| a.distance(*b) < 1.0e-3);
             let way = line::resample(&way, 0.25);
@@ -225,9 +236,25 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
 #[test]
 fn every_junction_in_the_data_gets_one_closed_outline() {
     for (drawn, expected) in DRAWN.iter().zip([20, 1, 2]) {
-        assert_eq!(drawn.plan.junctions.len(), expected, "{}", drawn.name);
-        assert_eq!(drawn.roads.outlines.len(), expected, "{}", drawn.name);
-        for (junction, outline) in drawn.plan.junctions.iter().zip(&drawn.roads.outlines) {
+        assert_eq!(
+            drawn.street.plan.junctions.len(),
+            expected,
+            "{}",
+            drawn.name
+        );
+        assert_eq!(
+            drawn.street.roads.outlines.len(),
+            expected,
+            "{}",
+            drawn.name
+        );
+        for (junction, outline) in drawn
+            .street
+            .plan
+            .junctions
+            .iter()
+            .zip(&drawn.street.roads.outlines)
+        {
             assert!(contains(outline, junction.centre), "{}", drawn.name);
             for crossing in &junction.crossings {
                 let middle =
@@ -238,6 +265,7 @@ fn every_junction_in_the_data_gets_one_closed_outline() {
     }
     let arms = |drawn: &Drawn| -> Vec<usize> {
         drawn
+            .street
             .plan
             .junctions
             .iter()
@@ -286,7 +314,7 @@ fn every_stop_line_has_the_lamps_that_control_it() {
     for drawn in &*DRAWN {
         let paths = stop_lines_along_each_path(&drawn.revision);
         let expected: BTreeSet<_> = paths.iter().flatten().copied().collect();
-        let heads = &drawn.signals.heads;
+        let heads = &drawn.street.signals.heads;
         let shown = heads
             .iter()
             .flat_map(|head| head.stops.iter().map(|&lane| (lane, head.group)));
@@ -295,7 +323,7 @@ fn every_stop_line_has_the_lamps_that_control_it() {
         assert_eq!(shown.count(), expected.len(), "{}", drawn.name);
         for (index, head) in heads.iter().enumerate() {
             for &lane in &head.stops {
-                let lane = &drawn.plan.lanes[lane];
+                let lane = &drawn.street.plan.lanes[lane];
                 let end = lane.line[lane.line.len() - 1];
                 // 灯在它管的每道停止线前方，面向来车。
                 assert!((head.at - end).dot(-head.facing) > 5.0, "{}", drawn.name);
@@ -315,7 +343,8 @@ fn every_stop_line_has_the_lamps_that_control_it() {
 /// 经过等待区要过三道停止线、看两盏灯：前两道归准入信号组，共用一盏；尽头那道归放行信号组。
 #[test]
 fn a_waiting_area_has_its_own_lamp_apart_from_the_one_at_the_entry() {
-    for (drawn, count) in DRAWN.iter().zip([4, 1, 0]) {
+    let counts = [4, 1].into_iter().chain(std::iter::repeat(0));
+    for (drawn, count) in DRAWN.iter().zip(counts) {
         let mut paths = stop_lines_along_each_path(&drawn.revision);
         paths.retain(|stops| stops.len() > 1);
         assert_eq!(paths.len(), count, "{}", drawn.name);
@@ -325,10 +354,10 @@ fn a_waiting_area_has_its_own_lamp_apart_from_the_one_at_the_entry() {
             };
             assert_eq!(entry.1, admission.1);
             assert_ne!(entry.1, release.1);
-            assert!(!drawn.plan.lanes[entry.0].is_inner);
-            assert!(drawn.plan.lanes[admission.0].is_inner);
-            assert!(drawn.plan.lanes[release.0].is_inner);
-            let mouths = drawn.plan.junctions.iter().flat_map(|one| &one.arms);
+            assert!(!drawn.street.plan.lanes[entry.0].is_inner);
+            assert!(drawn.street.plan.lanes[admission.0].is_inner);
+            assert!(drawn.street.plan.lanes[release.0].is_inner);
+            let mouths = drawn.street.plan.junctions.iter().flat_map(|one| &one.arms);
             let mouth = mouths
                 .flat_map(|arm| &arm.mouths)
                 .find(|mouth| mouth.is_entry && mouth.lane == entry.0)
@@ -339,20 +368,26 @@ fn a_waiting_area_has_its_own_lamp_apart_from_the_one_at_the_entry() {
                 BTreeSet::from([Go::Turn(Turn::Left)])
             );
             let head = |(lane, group): (usize, u32)| {
-                let mut heads = drawn.signals.heads.iter();
+                let mut heads = drawn.street.signals.heads.iter();
                 heads
                     .position(|head| head.group == group && head.stops.contains(&lane))
                     .unwrap()
             };
             assert_eq!(head(entry), head(admission));
             // 尽头的灯在进口那盏的左边，正对等待区。
-            let [entry, release] = [entry, release].map(|one| &drawn.signals.heads[head(one)]);
+            let [entry, release] =
+                [entry, release].map(|one| &drawn.street.signals.heads[head(one)]);
             let left = -line::right_of(-entry.facing);
             assert!((release.at - entry.at).dot(left) > 1.0);
         }
+        // 只有要看几盏灯的车道才挂牌。
+        let arms = drawn.street.plan.junctions.iter().flat_map(|one| &one.arms);
+        let mut mouths = arms.flat_map(|arm| &arm.mouths);
         assert_eq!(
-            drawn.signals.marks.indices.is_empty(),
-            drawn.name == "corridor"
+            drawn.street.signals.marks.indices.is_empty(),
+            mouths.all(|mouth| mouth.signals.len() < 2),
+            "{}",
+            drawn.name
         );
     }
 }
@@ -361,10 +396,13 @@ fn a_waiting_area_has_its_own_lamp_apart_from_the_one_at_the_entry() {
 fn surfaces_are_finite_and_flat_parts_face_up() {
     for drawn in &*DRAWN {
         for (name, surface) in [
-            ("asphalt", &drawn.roads.asphalt),
-            ("paint", &drawn.roads.paint),
+            ("asphalt", &drawn.street.roads.asphalt),
+            ("paint", &drawn.street.roads.paint),
         ] {
-            assert!(!surface.indices.is_empty(), "{} {name}", drawn.name);
+            // 单车道的街道没有标线。
+            if name == "asphalt" || !drawn.street.plan.junctions.is_empty() {
+                assert!(!surface.indices.is_empty(), "{} {name}", drawn.name);
+            }
             assert!(surface.positions.iter().all(|point| point.is_finite()));
             assert!(
                 surface.normals.iter().all(|normal| normal.y > 0.99),
@@ -378,12 +416,33 @@ fn surfaces_are_finite_and_flat_parts_face_up() {
     }
 }
 
+/// 路缘外面都接着人行道，拐角和分岔的尖端也不缺一块；只有车库和园区的坡道通到楼里。
+#[test]
+fn every_kerb_has_a_walk_behind_it() {
+    for drawn in &*DRAWN {
+        let roads = &drawn.street.roads;
+        let walks = Cover::new(&[&roads.walks]);
+        for kerb in &roads.kerbs {
+            for (pair, outer) in kerb.line.windows(2).zip(kerb.outer.windows(2)) {
+                let ahead = (pair[1] - pair[0]).normalize_or_zero();
+                let middle = pair[0].midpoint(pair[1]);
+                let is_drive = pair.iter().zip(outer).all(|(a, b)| a.distance(*b) < 0.01);
+                if is_drive {
+                    continue;
+                }
+                let behind = middle + line::right_of(ahead) * kerb.side * 0.1;
+                assert!(walks.covers(behind), "{} {behind}", drawn.name);
+            }
+        }
+    }
+}
+
 /// 标线都画在路面上。
 #[test]
 fn paint_stays_on_the_asphalt() {
     for drawn in &*DRAWN {
-        let asphalt = Cover::new(&[&drawn.roads.asphalt]);
-        for triangle in drawn.roads.paint.triangles() {
+        let asphalt = Cover::new(&[&drawn.street.roads.asphalt]);
+        for triangle in drawn.street.roads.paint.triangles() {
             let middle = triangle.iter().sum::<Vec3>() / 3.0;
             assert!(asphalt.covers(middle), "{} {middle}", drawn.name);
         }
@@ -395,6 +454,7 @@ fn background_keeps_clear_of_roads_and_repeats_exactly() {
     use super::street::city;
     let drawn = &DRAWN[0];
     let (low, high) = drawn
+        .street
         .plan
         .lanes
         .iter()
@@ -403,12 +463,22 @@ fn background_keeps_clear_of_roads_and_repeats_exactly() {
             (low.min(point), high.max(point))
         });
     let flat = |point: Vec3| bevy_math::Vec2::new(point.x, point.z);
-    let build = || city::build(&drawn.roads, flat(low), flat(high));
+    let build = || {
+        city::build(
+            &[&drawn.street.roads],
+            flat(low),
+            flat(high),
+            &Setting::default(),
+        )
+    };
     let (first, second) = (build(), build());
     assert_eq!(first.buildings.positions, second.buildings.positions);
     assert_eq!(first.trees.len(), second.trees.len());
-    assert!(first.buildings.indices.len() > 10_000 && first.trees.len() > 500);
-    let streets = Cover::new(&[&drawn.roads.asphalt, &drawn.roads.walks]);
+    assert!(
+        first.buildings.indices.len() > 10_000
+            && first.trees.len() + first.street_trees.len() > 500
+    );
+    let streets = Cover::new(&[&drawn.street.roads.asphalt, &drawn.street.roads.walks]);
     for &corner in &first.buildings.positions {
         assert!(!streets.covers(corner), "楼压到街道：{corner}");
     }

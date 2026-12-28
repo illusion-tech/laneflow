@@ -1,136 +1,150 @@
-//! 同根 Spatial 车道、两辆已绑定车辆与完整位姿同步；关闭窗口结束。
-#[path = "support/quickstart_presentation.rs"]
-mod presentation;
-#[path = "support/quickstart_scene.rs"]
-mod quickstart_scene;
+//! 接进 Bevy 分三步，都在这个文件里：装好交通世界并放上车，装上插件，每帧把车的位姿写进
+//! `Transform`。路网在 `quickstart_network.rs` 里现编，检查和安装它的固定写法在
+//! `scene_loader.rs`，街景和车的模型在 `quickstart_window.rs`。
+#[path = "support/authoring.rs"]
+mod authoring;
+#[path = "support/bends.rs"]
+mod bends;
+#[path = "support/quickstart_network.rs"]
+mod network;
+#[path = "support/scene_loader.rs"]
+mod scene_loader;
+#[cfg(not(test))]
+#[path = "support/quickstart_window.rs"]
+mod window;
 
-use std::error::Error;
+use std::{error::Error, num::NonZeroU32};
 
-use bevy::{mesh::Indices, prelude::*};
-use laneflow_bevy::LaneFlowSession;
-use laneflow_static_contract::{LaneEdgeOrdinal, VehicleProfileOrdinal};
+use bevy::{prelude::*, transform::TransformSystems};
+use laneflow_bevy::{LaneFlowCommittedPoseBatch, LaneFlowPlugin, LaneFlowSession};
+use laneflow_runtime::{
+    RouteRegisterInput, TrafficWorld, VehicleSpawnInput, WorldConfig, WorldConfigInput,
+    WorldPolicySelection,
+};
+use laneflow_spatial::FramePlacementToken;
 
+/// 交通每拍 16 毫秒；画面卡住之后，一帧最多补这么多拍。
+const TICK_MS: u64 = 16;
+const MAX_CATCH_UP_STEPS: NonZeroU32 = NonZeroU32::new(8).expect("non-zero");
+const LAPS: usize = 250;
+/// 每条环线上的车从哪里出发：路线上的第几条车道，和离它起点多远（米）。
+const STARTS: [(u32, u32); 5] = [(1, 75), (1, 20), (0, 40), (3, 90), (3, 20)];
+
+/// 位姿所在的坐标系由宿主编号；这里只有世界坐标一个。
+const PLACEMENT: FramePlacementToken = FramePlacementToken::new(1);
+
+#[cfg(not(test))]
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "LaneFlow | quickstart".into(),
-            resolution: (1_100, 700).into(),
-            ..default()
-        }),
-        ..default()
-    }));
-    app.insert_resource(ClearColor(Color::srgb(0.08, 0.12, 0.16)));
-    presentation::install(&mut app, quickstart_scene::session()?)?;
-    app.add_systems(Startup, setup_scene).run();
+    let session = session()?;
+    if let Some(mut app) = window::open(&session)? {
+        install(&mut app, session)?;
+        app.run();
+    }
     Ok(())
 }
 
-fn setup_scene(
-    mut commands: Commands,
-    session: Res<LaneFlowSession>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let revision = session.world().revision();
-    let lanes = revision
-        .spatial()
-        .and_then(|spatial| spatial.lane_pose())
-        .expect("fixture lane geometry");
-    let road = materials.add(Color::srgb(0.18, 0.21, 0.25));
-    let mut min = Vec3::splat(f32::INFINITY);
-    let mut max = Vec3::splat(f32::NEG_INFINITY);
-    for index in 0..lanes.lane_edge_count() {
-        let geometry = lanes
-            .lane_geometry(LaneEdgeOrdinal::from_raw(index))
-            .expect("fixture lane");
-        let points: Vec<_> = geometry
-            .points()
-            .iter()
-            .map(|p| Vec3::new(p.x, p.y, p.z))
-            .collect();
-        for point in &points {
-            min = min.min(*point);
-            max = max.max(*point);
+/// 一、装好路网和车型，登记路线，放上车。
+pub fn world() -> Result<TrafficWorld, Box<dyn Error>> {
+    let revision = network::revision()?;
+    let (profiles, car) = network::car()?;
+    let config = WorldConfig::try_new(WorldConfigInput {
+        vehicle_capacity: 16,
+        route_capacity: 2,
+        route_edge_occurrence_capacity: 4_096,
+        route_conflict_occurrence_capacity: 4_096,
+        fixed_delta_time_ms: TICK_MS,
+    })?;
+    let policy = WorldPolicySelection::Pinned(network::policy()?);
+    let mut world =
+        scene_loader::install_world(&revision, profiles, "scenario://quickstart", config, policy)?;
+    for edges in network::routes(&revision, LAPS)? {
+        let route = world.register_route(RouteRegisterInput::new(edges))?;
+        for (lane, metres) in STARTS {
+            let start = VehicleSpawnInput::new(car, route, lane, metres * 1_000, 0);
+            world.spawn_vehicle(start.with_open_entrance())?;
         }
-        commands.spawn((
-            Mesh3d(meshes.add(ribbon(&points))),
-            MeshMaterial3d(road.clone()),
-        ));
     }
-    let center = (min + max) * 0.5;
-    let extent = (max - min).max_element().max(10.0);
-    commands.spawn((
-        Camera3d::default(),
-        Transform::from_translation(center + Vec3::new(0.35, 0.85, 0.9) * extent)
-            .looking_at(center, Vec3::Y),
-    ));
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 12_000.0,
-            ..default()
-        },
-        Transform::from_xyz(4.0, 8.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(extent + 12.0, extent + 12.0))),
-        MeshMaterial3d(materials.add(Color::srgb(0.25, 0.34, 0.29))),
-        Transform::from_translation(center - Vec3::Y * 0.02),
-    ));
-    let profile = session
-        .world()
-        .profiles()
-        .get(VehicleProfileOrdinal::from_raw(0))
-        .expect("fixture profile");
-    let length = profile.length_mm() as f32 / 1_000.0;
-    let body = meshes.add(Cuboid::new(1.5, 0.8, length));
-    let nose = meshes.add(Cuboid::new(1.4, 0.08, 0.2));
-    let marker = materials.add(Color::srgb(1.0, 0.94, 0.64));
-    for (index, (vehicle, _)) in session.world().committed_pose_sources().enumerate() {
-        let entity = session
-            .vehicle_entity(vehicle)
-            .expect("every vehicle is bound");
-        let color = [Color::srgb(0.95, 0.4, 0.12), Color::srgb(0.12, 0.55, 0.95)][index % 2];
-        commands
-            .entity(entity)
-            .insert(Visibility::default())
-            .with_children(|children| {
-                // 代理位于前保险杠；尺寸、抬升与车头标记只放在表现子实体。
-                children.spawn((
-                    Mesh3d(body.clone()),
-                    MeshMaterial3d(materials.add(color)),
-                    Transform::from_xyz(0.0, 0.42, length * 0.5),
-                ));
-                children.spawn((
-                    Mesh3d(nose.clone()),
-                    MeshMaterial3d(marker.clone()),
-                    Transform::from_xyz(0.0, 0.86, 0.15),
-                ));
-            });
+    Ok(world)
+}
+
+/// 世界和取位姿用的空间数据配成一对，交给 Bevy。
+pub fn session() -> Result<LaneFlowSession, Box<dyn Error>> {
+    scene_loader::paired_session(world()?, MAX_CATCH_UP_STEPS)
+}
+
+/// 二、给每辆车绑定一个实体，装上插件。插件按固定的拍长推进交通。
+pub fn install(app: &mut App, mut session: LaneFlowSession) -> Result<(), Box<dyn Error>> {
+    let cars = session.world().committed_pose_sources();
+    let cars: Vec<_> = cars.map(|(vehicle, _)| vehicle).collect();
+    for vehicle in cars {
+        let entity = app.world_mut().spawn(Transform::IDENTITY).id();
+        session.bind_vehicle_entity(vehicle, entity)?;
+    }
+    app.add_plugins(LaneFlowPlugin)
+        .insert_resource(session)
+        .init_resource::<Poses>()
+        .add_systems(PostUpdate, sync.before(TransformSystems::Propagate));
+    Ok(())
+}
+
+#[derive(Resource, Default)]
+pub struct Poses {
+    batch: LaneFlowCommittedPoseBatch,
+    staged: Vec<(Entity, Transform)>,
+    /// 这一帧没有写成的原因。
+    pub error: Option<String>,
+}
+
+/// 三、每帧取出全部车的位姿，写进各自的 `Transform`。
+pub fn sync(
+    mut session: ResMut<LaneFlowSession>,
+    mut poses: ResMut<Poses>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let result = stage(&mut session, &mut poses, &transforms);
+    // 全部车都查过没有问题才写，出错时整批保持上一帧的样子。
+    if result.is_ok() {
+        for &(entity, place) in &poses.staged {
+            if let Ok(mut transform) = transforms.get_mut(entity) {
+                *transform = place;
+            }
+        }
+    }
+    let error = result.err();
+    if error != poses.error {
+        poses.error = error.inspect(|error| eprintln!("位姿没有写入：{error}"));
     }
 }
 
-fn ribbon(points: &[Vec3]) -> Mesh {
-    let mut positions = Vec::with_capacity(points.len() * 2);
-    let mut indices = Vec::with_capacity((points.len() - 1) * 6);
-    for (index, point) in points.iter().enumerate() {
-        let before = points[index.saturating_sub(1)];
-        let after = points[(index + 1).min(points.len() - 1)];
-        let side = (after - before).normalize().cross(Vec3::Y) * 1.75;
-        positions.extend([(*point - side).to_array(), (*point + side).to_array()]);
-        if index + 1 < points.len() {
-            let base = index as u32 * 2;
-            indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+fn stage(
+    session: &mut LaneFlowSession,
+    poses: &mut Poses,
+    transforms: &Query<&mut Transform>,
+) -> Result<(), String> {
+    let Poses { batch, staged, .. } = poses;
+    staged.clear();
+    session
+        .extract_committed_pose_batch(PLACEMENT, batch)
+        .map_err(|error| format!("{error:?}"))?;
+    for (&vehicle, record) in batch.vehicles().iter().zip(batch.batch().records()) {
+        let entity = session.vehicle_entity(vehicle).ok_or("车辆没有绑定实体")?;
+        if !transforms.contains(entity) {
+            return Err(format!("{entity} 没有 Transform"));
         }
+        // 位置是前保险杠的中点，切向是车头的朝向。
+        let (at, ahead, up) = (
+            record.pose().position(),
+            record.pose().tangent(),
+            record.pose().up(),
+        );
+        let place = Transform::from_xyz(at.x(), at.y(), at.z()).looking_to(
+            Vec3::new(ahead.x(), ahead.y(), ahead.z()),
+            Vec3::new(up.x(), up.y(), up.z()),
+        );
+        if !place.is_finite() {
+            return Err(format!("{entity} 的位姿不是有限值"));
+        }
+        staged.push((entity, place));
     }
-    Mesh::new(
-        bevy::mesh::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_NORMAL,
-        vec![[0.0, 1.0, 0.0]; points.len() * 2],
-    )
-    .with_inserted_indices(Indices::U32(indices))
+    Ok(())
 }

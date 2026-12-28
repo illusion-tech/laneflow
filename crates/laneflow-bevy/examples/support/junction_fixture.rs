@@ -1,4 +1,4 @@
-//! quickstart 与无窗口 smoke 共用的完整初始化路径。
+//! 路口观测测试用的世界：编译器测试夹具里的一个路口，带待行区，一条路线，两辆车。
 use std::{error::Error, num::NonZeroU32};
 
 use laneflow_bevy::LaneFlowSession;
@@ -37,7 +37,7 @@ pub fn world() -> Result<TrafficWorld, Box<dyn Error>> {
     let mut world = scene_loader::install_world(
         &revision,
         profiles.clone(),
-        "scenario://quickstart",
+        "scenario://junction-observation",
         WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
             route_capacity: 4,

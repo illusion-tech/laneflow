@@ -59,6 +59,28 @@ impl Shot {
         }
     }
 
+    /// 从 `yaw` 一侧看，把 `low` 到 `high` 的范围全部放进画面，适合只有一两条街的场景。
+    pub fn whole(low: Vec2, high: Vec2, yaw: f32) -> Self {
+        /// 窗口的宽高比，和近处放大所需的余量。
+        const ASPECT: f32 = 1.6;
+        const ROOM: f32 = 1.1;
+        let shot = Self {
+            yaw,
+            elevation: 0.86,
+            ..Self::over(low, high)
+        };
+        let size = high - low;
+        let (sin, cos) = (libm::sinf(shot.yaw), libm::cosf(shot.yaw));
+        let (sin, cos) = (sin.abs(), cos.abs());
+        let across = size.x * cos + size.y * sin;
+        let deep = (size.x * sin + size.y * cos) * libm::sinf(shot.elevation);
+        let span = (across / ASPECT).max(deep) * ROOM;
+        Self {
+            distance: span / (2.0 * libm::tanf(FOV * 0.5)),
+            ..shot
+        }
+    }
+
     /// 近看 `at` 处的路口。
     pub fn near(at: Vec3) -> Self {
         Self {

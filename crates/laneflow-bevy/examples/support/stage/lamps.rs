@@ -3,7 +3,7 @@ use bevy::{light::NotShadowCaster, prelude::*};
 use laneflow_bevy::LaneFlowSession;
 use laneflow_static_contract::SignalAspect;
 
-use super::super::street::signals::Head;
+use super::{super::street::signals::Head, scenery::Paving};
 
 const ORDER: [SignalAspect; 3] = [SignalAspect::Red, SignalAspect::Yellow, SignalAspect::Green];
 /// 相邻两盏灯的间隔与灯的半径（米）。
@@ -51,6 +51,7 @@ pub(super) fn spawn(
                     group: head.group,
                     aspect,
                 },
+                Paving,
                 Mesh3d(disc.clone()),
                 MeshMaterial3d(glass.out.clone()),
                 place.with_translation(head.at + up),

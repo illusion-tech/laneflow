@@ -1,144 +1,137 @@
-#[path = "quickstart_presentation.rs"]
-mod presentation;
-#[path = "quickstart_scene.rs"]
-mod quickstart_scene;
+//! 无窗口运行 `quickstart.rs` 里的同一份代码。
+//!
+//! 示例照用户的写法用 `bevy::prelude`；这里不编译整个 Bevy，由下面两个模块给出同名的部分。
+extern crate self as bevy;
+
+mod prelude {
+    pub use bevy_app::{App, PostUpdate};
+    pub use bevy_ecs::{
+        entity::Entity,
+        resource::Resource,
+        schedule::IntoScheduleConfigs,
+        system::{Query, ResMut},
+    };
+    pub use bevy_math::Vec3;
+    pub use bevy_transform::components::Transform;
+}
+
+mod transform {
+    pub use bevy_transform::TransformSystems;
+}
+
+#[path = "../quickstart.rs"]
+mod quickstart;
 
 use std::{num::NonZeroU32, time::Duration};
 
-use bevy_app::App;
-use bevy_math::Vec3;
 use bevy_time::{TimePlugin, TimeUpdateStrategy};
-use bevy_transform::{TransformPlugin, components::Transform};
-use laneflow_bevy::{
-    LaneFlowAdapterError, LaneFlowCommittedPoseBatch, LaneFlowSession, LaneFlowSessionConfig,
-};
+use bevy_transform::TransformPlugin;
+use laneflow_bevy::{LaneFlowCommittedPoseBatch, LaneFlowSession, LaneFlowSessionConfig};
+use laneflow_runtime::VehicleHandle;
 use laneflow_spatial::FramePlacementToken;
-use presentation::{Presentation, PresentationError};
+use prelude::{App, Entity, Transform, Vec3};
+use quickstart::Poses;
 
 fn app(session: LaneFlowSession) -> App {
     let mut app = App::new();
     app.add_plugins((TimePlugin, TransformPlugin));
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-        100,
+        16,
     )));
-    presentation::install(&mut app, session).expect("shared presentation setup");
+    quickstart::install(&mut app, session).unwrap();
     app
 }
 
+fn cars(app: &App) -> Vec<(VehicleHandle, Entity)> {
+    let session = app.world().resource::<LaneFlowSession>();
+    let vehicles = session.world().committed_pose_sources();
+    let bound = |(vehicle, _)| (vehicle, session.vehicle_entity(vehicle).unwrap());
+    vehicles.map(bound).collect()
+}
+
+fn places(app: &App) -> Vec<Transform> {
+    let place = |(_, entity)| *app.world().get::<Transform>(entity).unwrap();
+    cars(app).into_iter().map(place).collect()
+}
+
+fn error(app: &App) -> Option<&str> {
+    app.world().resource::<Poses>().error.as_deref()
+}
+
 #[test]
-fn every_vehicle_is_bound_and_receives_its_complete_committed_pose() {
-    let mut app = app(quickstart_scene::session().expect("shared scene setup"));
-    let vehicles: Vec<_> = app
-        .world()
-        .resource::<LaneFlowSession>()
-        .world()
-        .committed_pose_sources()
-        .map(|(vehicle, _)| vehicle)
-        .collect();
-    assert_eq!(vehicles.len(), 2, "fixture vehicle count");
-    let entities: Vec<_> = vehicles
-        .iter()
-        .map(|vehicle| {
-            app.world()
-                .resource::<LaneFlowSession>()
-                .vehicle_entity(*vehicle)
-                .expect("all vehicles bound")
-        })
-        .collect();
-    assert_ne!(entities[0], entities[1], "distinct vehicle proxies");
+fn every_vehicle_moves_at_once_and_follows_its_committed_pose() {
+    let mut app = app(quickstart::session().unwrap());
     app.update();
-    let before: Vec<_> = entities
-        .iter()
-        .map(|entity| *app.world().get::<Transform>(*entity).unwrap())
-        .collect();
-    for _ in 0..16 {
+    let before = places(&app);
+    assert_eq!(before.len(), 10);
+    // 打开窗口后 1 秒之内，每辆车都在动。
+    for _ in 0..60 {
         app.update();
     }
-    assert!(app.world().resource::<Presentation>().last_error.is_none());
+    assert_eq!(error(&app), None);
     let mut poses = LaneFlowCommittedPoseBatch::new();
-    let mut session = app.world_mut().resource_mut::<LaneFlowSession>();
-    assert!(session.frame_report().steps_run() > 0);
-    session
+    app.world_mut()
+        .resource_mut::<LaneFlowSession>()
         .extract_committed_pose_batch(FramePlacementToken::new(1), &mut poses)
-        .expect("committed oracle");
+        .unwrap();
+    let vehicles: Vec<_> = cars(&app).into_iter().map(|(vehicle, _)| vehicle).collect();
     assert_eq!(poses.vehicles(), vehicles);
-    for ((entity, before), record) in entities.iter().zip(before).zip(poses.batch().records()) {
-        let after = app.world().get::<Transform>(*entity).unwrap();
+    let after = places(&app);
+    for ((before, after), record) in before.iter().zip(&after).zip(poses.batch().records()) {
+        assert!(before.translation.distance(after.translation) > 0.3);
         let pose = record.pose();
-        let position = pose.position();
-        let tangent = pose.tangent();
-        let up = pose.up();
-        assert_ne!(after.translation, before.translation, "every vehicle moves");
-        assert_eq!(
-            after.translation,
-            Vec3::new(position.x(), position.y(), position.z())
-        );
-        assert!(after.translation.is_finite() && after.rotation.is_finite());
-        assert!(
-            after
-                .forward()
-                .dot(Vec3::new(tangent.x(), tangent.y(), tangent.z()))
-                > 0.999_99,
-            "forward follows tangent"
-        );
-        assert!(
-            after.up().dot(Vec3::new(up.x(), up.y(), up.z())) > 0.999_99,
-            "up follows canonical up"
-        );
+        let (at, ahead, up) = (pose.position(), pose.tangent(), pose.up());
+        assert_eq!(after.translation, Vec3::new(at.x(), at.y(), at.z()));
+        let ahead = Vec3::new(ahead.x(), ahead.y(), ahead.z());
+        assert!(after.forward().dot(ahead) > 0.999_99);
+        assert!(after.up().dot(Vec3::new(up.x(), up.y(), up.z())) > 0.999_99);
     }
 }
 
+/// 红灯前有车停下，绿灯后又开走；两个方向的车不会同时在路口里。
 #[test]
-fn a_missing_second_transform_rejects_the_whole_presentation_batch() {
-    let mut app = app(quickstart_scene::session().unwrap());
-    app.update();
-    let session = app.world().resource::<LaneFlowSession>();
-    let vehicles: Vec<_> = session
-        .world()
-        .committed_pose_sources()
-        .map(|(vehicle, _)| vehicle)
-        .collect();
-    let first = session.vehicle_entity(vehicles[0]).unwrap();
-    let second = session.vehicle_entity(vehicles[1]).unwrap();
-    let before = *app.world().get::<Transform>(first).unwrap();
-    app.world_mut().entity_mut(second).remove::<Transform>();
-    app.update();
-    assert_eq!(
-        *app.world().get::<Transform>(first).unwrap(),
-        before,
-        "no partial write"
-    );
-    assert_eq!(
-        app.world().resource::<Presentation>().last_error,
-        Some(PresentationError::MissingTransform {
-            vehicle: vehicles[1],
-            entity: second
-        })
-    );
+fn cars_wait_at_red_and_cross_on_green() {
+    let mut app = app(quickstart::session().unwrap());
+    let (mut has_stopped, mut has_left) = (vec![false; 10], 0);
+    for _ in 0..60_000 / 16 {
+        app.update();
+        let crossing: Vec<bool> = places(&app)
+            .iter()
+            .filter(|place| place.translation.abs().max_element() < 4.0)
+            .map(|place| place.forward().x.abs() > 0.5)
+            .collect();
+        assert!(crossing.windows(2).all(|pair| pair[0] == pair[1]));
+        let session = app.world().resource::<LaneFlowSession>();
+        for (stopped, (vehicle, _)) in has_stopped.iter_mut().zip(cars(&app)) {
+            let is_still = session.world().vehicle(vehicle).unwrap().speed_mm_s() == 0;
+            has_left += u32::from(*stopped && !is_still);
+            *stopped = is_still;
+        }
+    }
+    assert_eq!(error(&app), None);
+    assert!(has_left >= 5, "停下后又开走的次数：{has_left}");
 }
 
 #[test]
-fn extraction_failure_is_recorded_and_does_not_update_proxies() {
-    let session = LaneFlowSession::new(
-        quickstart_scene::world().unwrap(),
-        None,
-        LaneFlowSessionConfig::new(NonZeroU32::MIN),
-    )
-    .unwrap();
-    let mut app = app(session);
+fn a_missing_transform_leaves_every_vehicle_where_it_was() {
+    let mut app = app(quickstart::session().unwrap());
     app.update();
-    assert_eq!(
-        app.world().resource::<Presentation>().last_error,
-        Some(PresentationError::Extraction(
-            LaneFlowAdapterError::PoseExtractionWithoutSpatial
-        ))
-    );
-    let session = app.world().resource::<LaneFlowSession>();
-    for (vehicle, _) in session.world().committed_pose_sources() {
-        let entity = session.vehicle_entity(vehicle).unwrap();
-        assert_eq!(
-            *app.world().get::<Transform>(entity).unwrap(),
-            Transform::IDENTITY
-        );
-    }
+    let last = cars(&app)[9].1;
+    let before = places(&app);
+    app.world_mut().entity_mut(last).remove::<Transform>();
+    app.update();
+    assert!(error(&app).unwrap().contains("没有 Transform"));
+    app.world_mut().entity_mut(last).insert(before[9]);
+    assert_eq!(places(&app), before);
+}
+
+#[test]
+fn an_extraction_error_is_recorded_and_moves_nothing() {
+    let world = quickstart::world().unwrap();
+    let config = LaneFlowSessionConfig::new(NonZeroU32::MIN);
+    let mut app = app(LaneFlowSession::new(world, None, config).unwrap());
+    app.update();
+    assert!(error(&app).unwrap().contains("WithoutSpatial"));
+    let mut places = places(&app).into_iter();
+    assert!(places.all(|place| place == Transform::IDENTITY));
 }

@@ -11,7 +11,6 @@ use bevy_ecs::{
     schedule::{IntoScheduleConfigs, SystemSet},
     world::{Mut, World},
 };
-use bevy_math::Vec3;
 use bevy_transform::{TransformSystems, components::Transform};
 use laneflow_bevy::{
     LaneFlowCommittedPoseBatch, LaneFlowConsumptionContext, LaneFlowFixed, LaneFlowFixedSet,
@@ -20,20 +19,21 @@ use laneflow_bevy::{
 use laneflow_runtime::{
     ParkingBinding, ParkingError, ParkingPoolCounts, ParkingTarget, PoseSource, VehicleStatus,
 };
-use laneflow_spatial::{CanonicalPoseF32, FramePlacementToken};
+use laneflow_spatial::FramePlacementToken;
 use laneflow_static_contract::ParkingFacilityOrdinal;
 
 use super::{
     parking_scene::{Role, Scene},
     parking_script::{self as script, Phase, Rejection, Script},
+    pose::transform_from_pose,
 };
+
+/// 命令被拒后，屏幕上说明原因的时长：250 拍约 4 秒。
+const REASON_TICKS: u64 = 250;
 
 /// `Script.actors` 内的稳定下标，不是 Runtime 或 Spatial 数组下标。
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct VehicleSlot(pub usize);
-
-#[derive(Component)]
-pub(super) struct VehicleModel;
 
 #[derive(Component)]
 pub(super) struct Placement(pub FramePlacementToken);
@@ -102,53 +102,52 @@ pub(super) struct FrameSummary {
     pub rejection: Option<Rejection>,
 }
 
-fn pool_line(name: &str, counts: ParkingPoolCounts) -> String {
-    format!(
-        "{name:<8} vacant {}  reserved {}  occupied {}\n",
-        counts.vacant, counts.reserved, counts.occupied
-    )
-}
-
-fn rejection_line(rejection: Option<Rejection>) -> String {
-    let Some(rejection) = rejection else {
-        return "last rejected: none\n".into();
-    };
-    let reason = match rejection.error {
-        ParkingError::NotArrived => "not arrived",
-        ParkingError::LeavePhysicalOverlap { .. } => "physical overlap",
-        ParkingError::LeaveUnsafeFollower { .. } => "unsafe follower",
+/// 命令为什么被拒。脚本紧接着就会重试，所以都说成已经过去的事。
+fn reason(rejection: Rejection) -> &'static str {
+    match rejection.error {
+        ParkingError::NotArrived => "the car had not reached the entrance",
+        ParkingError::LeavePhysicalOverlap { .. } => "a car was blocking the exit",
+        ParkingError::LeaveUnsafeFollower { .. } => "the car behind was too close to stop",
         _ => "other",
-    };
-    format!(
-        "last rejected: {} {}: {} @ tick {}\n",
-        role_label(rejection.role),
-        rejection.command,
-        reason,
-        rejection.tick
-    )
+    }
 }
 
 impl FrameSummary {
     pub fn hud(&self) -> String {
-        let mut text = String::from("LaneFlow | parking lifecycle\n");
-        for row in &self.rows {
-            let shown = if row.stage == "removed" {
-                ""
-            } else if row.visible {
-                "visible"
-            } else {
-                "hidden"
-            };
-            text.push_str(&format!("{:<17}{:<19}{shown}\n", row.label, row.stage));
+        if let Some(rejection) = self.rejection
+            && self.tick - rejection.tick < REASON_TICKS
+        {
+            return format!("{} refused: {}", rejection.command, reason(rejection));
         }
-        text.push_str(&pool_line("spaces", self.explicit));
-        text.push_str(&pool_line("virtual", self.virtual_pool));
-        text.push_str(&rejection_line(self.rejection));
-        text.push_str(&format!(
-            "tick {}   steps {}\nPad: green vacant | amber reserved | red occupied\nMarker: cyan garage entry | magenta garage exit\nWheel: zoom | LMB: pan | RMB: orbit",
-            self.tick, self.steps
-        ));
-        text
+        let taken = |pool: ParkingPoolCounts| {
+            let size = pool.vacant + pool.reserved + pool.occupied;
+            format!("{} of {size}", pool.occupied)
+        };
+        let is_driving = |row: &&ActorRow| DRIVING.contains(&row.stage);
+        format!(
+            "{} in the garage    {} at the curb    {} on the road",
+            taken(self.virtual_pool),
+            taken(self.explicit),
+            self.rows.iter().filter(is_driving).count()
+        )
+    }
+
+    /// 写到日志里的诊断：每辆车的阶段，看不见的车也在内。
+    pub fn log(&self) -> String {
+        let rows = self.rows.iter().map(|row| {
+            let shown = if row.visible { "" } else { " (hidden)" };
+            format!("{}: {}{shown}", row.label, row.stage)
+        });
+        let rejection = self.rejection.map_or_else(
+            || "none".to_owned(),
+            |rejection| {
+                let role = role_label(rejection.role);
+                let (command, tick) = (rejection.command, rejection.tick);
+                format!("{role} {command} at tick {tick}: {}", reason(rejection))
+            },
+        );
+        let rows: Vec<_> = rows.collect();
+        format!("{}; last rejected: {rejection}", rows.join(", "))
     }
 }
 
@@ -189,11 +188,6 @@ pub(super) fn install(app: &mut App, scene: Scene) -> Result<(), String> {
             .world_mut()
             .spawn((VehicleSlot(slot), Transform::IDENTITY, ChildOf(root)))
             .id();
-        app.world_mut().spawn((
-            VehicleModel,
-            Transform::from_xyz(0.0, 0.65, vehicle_length * 0.5),
-            ChildOf(entity),
-        ));
         session
             .bind_vehicle_entity(cast.vehicle, entity)
             .map_err(|error| format!("{error:?}"))?;
@@ -252,29 +246,6 @@ fn collect_adapter_error(world: &mut World) {
     if let Some(error) = error {
         fail(world, error);
     }
-}
-
-pub(super) fn transform_from_pose(pose: CanonicalPoseF32) -> Result<Transform, &'static str> {
-    let p = pose.position();
-    let t = pose.tangent();
-    let u = pose.up();
-    let position = Vec3::new(p.x(), p.y(), p.z());
-    let tangent = Vec3::new(t.x(), t.y(), t.z());
-    let up = Vec3::new(u.x(), u.y(), u.z());
-    if !position.is_finite()
-        || !tangent.is_finite()
-        || !up.is_finite()
-        || tangent.length_squared() <= f32::EPSILON
-        || up.length_squared() <= f32::EPSILON
-        || tangent.cross(up).length_squared() <= f32::EPSILON
-    {
-        return Err("位姿 position/tangent/up 非有限或退化");
-    }
-    let transform = Transform::from_translation(position).looking_to(tangent, up);
-    if !transform.rotation.is_finite() {
-        return Err("转换后旋转非有限");
-    }
-    Ok(transform)
 }
 
 /// 可见性由 typed 状态决定，批次只提供位姿；见设计 §18.4。
@@ -426,16 +397,8 @@ pub(super) fn role_label(role: Role) -> &'static str {
     }
 }
 
-/// 车身颜色写进 HUD，画面上的车才能对应到行。
-fn row_label(role: Role) -> &'static str {
-    match role {
-        Role::Explicit => "explicit (blue)",
-        Role::Virtual => "virtual (orange)",
-        Role::Blocker => "blocker (yellow)",
-        Role::Removal => "removal (violet)",
-        Role::Through => "through (white)",
-    }
-}
+/// 在路上的几个阶段。
+const DRIVING: [&str; 3] = ["driving", "approaching", "arrived"];
 
 fn stage(
     session: &LaneFlowSession,
@@ -482,7 +445,7 @@ fn summarize(world: &mut World) {
         .iter()
         .zip(&presentation.visible)
         .map(|(actor, &visible)| ActorRow {
-            label: row_label(actor.role),
+            label: role_label(actor.role),
             stage: stage(session, actor.phase, actor.vehicle),
             visible,
         })

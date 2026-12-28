@@ -118,7 +118,7 @@ fn setup(
     for (tint, is_accent) in [(Tint::Ink, false), (Tint::Accent, true)] {
         commands.spawn((
             Layer { is_accent },
-            Mesh3d(meshes.add(scenery::mesh(Surface::default()))),
+            Mesh3d(meshes.add(scenery::mesh(&Surface::default()))),
             MeshMaterial3d(palette.flat(tint, &mut materials)),
             NotShadowCaster,
             // 网格每帧在变，不按旧的范围剔除。
@@ -211,7 +211,7 @@ fn show_marks(
         let has_marks = !surface.positions.is_empty();
         visibility.set_if_neq(shown(has_marks));
         if has_marks {
-            meshes.insert(&shape.0, scenery::mesh(surface.clone()))?;
+            meshes.insert(&shape.0, scenery::mesh(surface))?;
         }
     }
     Ok(())

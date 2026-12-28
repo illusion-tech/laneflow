@@ -44,7 +44,7 @@ import '../styles/guide.css';
       Scroll to zoom, drag with the left button to pan, and with the right button to orbit. For more or
       fewer cars, from 50 to 200, add <code class="keep">-- --vehicles 200</code> to the command.
     </p>
-    <p>There are five more. Swap <code>corridor_traffic</code> for any of these names:</p>
+    <p>There are six more. Swap <code>corridor_traffic</code> for any of these names:</p>
     <dl>
       <dt><a href={source('junctionDebug')}><code>junction_debug</code></a></dt>
       <dd>
@@ -58,13 +58,24 @@ import '../styles/guide.css';
         around it. The traffic does not stop.
       </dd>
       <dt><a href={source('parkingLifecycle')}><code>parking_lifecycle</code></a></dt>
-      <dd>Six cars on a loop. Some of them park and pull out again.</dd>
+      <dd>
+        Six cars on a city street. Some park at the curb, others in a garage, and after a while they pull
+        out again. Press 2 to follow a car that parks at the curb, or 3 for one that uses the garage.
+      </dd>
       <dt><a href={source('revisionCutover')}><code>revision_cutover</code></a></dt>
-      <dd>Press C to switch road networks while the cars keep driving.</dd>
+      <dd>
+        Press C to open a side road into a campus, and again to take it away. The cars keep driving
+        through the change.
+      </dd>
+      <dt><a href={source('roadCrossSection')}><code>road_cross_section</code></a></dt>
+      <dd>
+        A bend with a median and a guardrail, and no traffic. Move the orange line with the left and right
+        arrow keys to see where each lane, the median and the sidewalks begin and end.
+      </dd>
       <dt><a href={source('quickstart')}><code>quickstart</code></a></dt>
       <dd>
-        The shortest one to read, with two cars. They stand still for up to half a minute at a time,
-        waiting for a red light that this example does not draw.
+        The shortest one to read: ten cars and a small junction with traffic lights. Start here if you
+        want to use LaneFlow in your own Bevy project.
       </dd>
     </dl>
 

@@ -15,12 +15,16 @@ use laneflow_static_contract::{
 use laneflow_static_network::SharedNetworkRevision;
 
 use super::{
+    authoring::LANE_WIDTH,
     cutover_cli::{self, Cli},
     cutover_host::{
         self as host, Cutover, CutoverState, Fleet, Health, Presentation, RefusalReason, RoadData,
         SPUR_SLOT, Summary, classify,
     },
     cutover_scene::{self as scene, RevisionName},
+    options::Options,
+    pose::transform_from_pose,
+    street::Street,
 };
 
 const DELTA: Duration = Duration::from_millis(16);
@@ -161,7 +165,7 @@ fn sampled(
             &mut batch,
         )
         .unwrap();
-    host::transform_from_pose(batch.records()[0].pose()).unwrap()
+    transform_from_pose(batch.records()[0].pose()).unwrap()
 }
 
 /// 零步进帧切到 `R2`。
@@ -207,11 +211,10 @@ fn r01_startup_binds_the_ring_and_prepares_both_diffs() {
         [true, true, true, true, false]
     );
     assert!(fleet(&app).vehicle_length > 0.0);
-    assert!(app.world().resource::<RoadData>().lane_width > 0.0);
-    // 初始视角依据的范围必须同时覆盖环路和只在 `R2` 存在的支路。
-    let bounds = scene::build().unwrap();
-    assert_eq!((bounds.min.x, bounds.max.x), (0.0, 180.0));
-    assert_eq!((bounds.min.z, bounds.max.z), (-140.0, 0.0));
+    // 地面从一开始就容得下只在 `R2` 存在的支路。
+    let street = &app.world().resource::<RoadData>().street;
+    let later = Street::read(&root(&app, RevisionName::R2), LANE_WIDTH).unwrap();
+    assert!(street.low.cmple(later.low).all() && street.high.cmpge(later.high).all());
 }
 
 #[test]
@@ -223,14 +226,16 @@ fn r01_command_line_is_validated() {
         parse(&[]),
         Ok(Cli::Run {
             cutovers: Vec::new(),
-            capture: None
+            options: Options::default()
         })
     );
-    let Ok(Cli::Run { cutovers, capture }) = parse(&[
+    let Ok(Cli::Run { cutovers, options }) = parse(&[
         "--cutover-at-tick",
         "900",
         "--cutover-at-tick",
         "300",
+        "--look",
+        "dark",
         "--screenshot",
         "out.png",
         "--at-tick",
@@ -239,7 +244,8 @@ fn r01_command_line_is_validated() {
         panic!("合法参数被拒绝");
     };
     assert_eq!(cutovers, [300, 900]);
-    assert_eq!(capture.unwrap().tick, 1_000);
+    assert!(options.is_dark);
+    assert_eq!(options.capture.unwrap().tick, 1_000);
     for args in [
         &["--unknown"][..],
         &["--at-tick", "10"],
@@ -270,12 +276,11 @@ fn r02_cutover_keeps_identity_and_updates_world_and_road_in_one_frame() {
     assert_eq!(world_revision(&app), target);
     assert_eq!(app.world().resource::<RoadData>().revision, target);
     assert_eq!(app.world().resource::<RoadData>().version, 1);
-    let lanes = &app.world().resource::<RoadData>().lanes;
-    assert_eq!(
-        *lanes,
-        scene::centerlines(&root(&app, RevisionName::R2)).unwrap()
-    );
-    assert_eq!(lanes.len(), 5);
+    let paved = &app.world().resource::<RoadData>().street;
+    let fresh = |name| Street::read(&root(&app, name), LANE_WIDTH).unwrap();
+    let asphalt = |street: &Street| street.roads.asphalt.positions.clone();
+    assert_eq!(asphalt(paved), asphalt(&fresh(RevisionName::R2)));
+    assert_ne!(asphalt(paved), asphalt(&fresh(RevisionName::R1)));
     assert_eq!(generation(&app), before + 1);
     assert_eq!(ring(&app), cars);
     for (index, &vehicle) in cars.iter().enumerate() {
@@ -434,20 +439,16 @@ fn r07_r08_back_cutover_is_refused_then_succeeds_after_clearing() {
     assert_eq!(app.world().resource::<RoadData>().version, road_version);
     assert!(session(&app).consumption_context_is_current(context));
     assert_eq!(tick(&app), before_tick + 1);
-    let hud = app
-        .world()
-        .resource::<Summary>()
-        .current
-        .as_ref()
-        .unwrap()
-        .hud();
+    let summary = app.world().resource::<Summary>().current.clone().unwrap();
     assert!(
-        hud.contains(&format!(
-            "cutover refused: unmappable lane edge @ tick {before_tick}"
-        )),
-        "{hud}"
+        summary.hud().contains("was removed first"),
+        "{}",
+        summary.hud()
     );
-    assert!(hud.contains("waiting for clear -> R1"), "{hud}");
+    let log = summary.log();
+    let refused = format!("refused=unmappable lane edge at tick {before_tick}");
+    assert!(log.contains(&refused), "{log}");
+    assert!(log.contains("AwaitingClear -> R1"), "{log}");
     // R08：同一帧已清场，下一帧重试成功。
     assert_eq!(fleet(&app).vehicles[SPUR_SLOT], None);
     assert_eq!(fleet(&app).spur_route, None);
@@ -706,39 +707,26 @@ fn classification_rejects_combinations_outside_the_table() {
 }
 
 #[test]
-fn hud_reports_revision_state_and_counters() {
+fn text_and_log_report_the_revision_and_counters() {
     let mut app = app();
-    let hud = |app: &App| {
-        app.world()
-            .resource::<Summary>()
-            .current
-            .as_ref()
-            .unwrap()
-            .hud()
-    };
-    let text = hud(&app);
-    let prefix: String = revision_id(&app, RevisionName::R1).as_digest().as_bytes()[..4]
+    let summary = |app: &App| app.world().resource::<Summary>().current.clone().unwrap();
+    let digest: String = revision_id(&app, RevisionName::R1).as_digest().as_bytes()[..4]
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    for expected in [
-        format!("revision R1  {prefix}  generation"),
-        "cutover: idle".into(),
-        "cutovers 0  events 0  stale batches rejected 0".into(),
-        "cutover refused: none".into(),
-        "ring (white) 4 visible".into(),
-        "spur (orange) none".into(),
-        "C: cutover".into(),
-    ] {
-        assert!(text.contains(&expected), "{expected}\n{text}");
-    }
+    let start = summary(&app);
+    assert_eq!(start.hud(), "Roads R1    4 cars    0 switches");
+    let log = start.log();
+    assert!(log.starts_with(&format!("revision=R1 {digest} ")), "{log}");
+    assert!(log.contains("cutover=idle cutovers=0 events=0 stale_batches_rejected=0 refused=none ring=4 spur=none"), "{log}");
     frames(&mut app, 3);
     enter_r2(&mut app);
-    let text = hud(&app);
-    assert!(text.contains("revision R2"), "{text}");
+    let entered = summary(&app);
+    assert_eq!(entered.hud(), "Roads R2    5 cars    1 switch");
+    let log = entered.log();
     assert!(
-        text.contains("cutovers 1  events 1  stale batches rejected 1"),
-        "{text}"
+        log.contains("cutovers=1 events=1 stale_batches_rejected=1"),
+        "{log}"
     );
-    assert!(text.contains("spur (orange) driving"), "{text}");
+    assert!(log.contains("spur=driving"), "{log}");
 }

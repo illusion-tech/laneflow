@@ -50,3 +50,14 @@ pub(super) fn spawn(commands: &mut Commands, hints: &str) {
         },
     ));
 }
+
+/// 没有数字可写时，连同底色一起收起。
+pub(super) fn hide_when_empty(mut captions: Query<(&Text, &mut Visibility), Changed<Text>>) {
+    for (text, mut visibility) in &mut captions {
+        visibility.set_if_neq(if text.is_empty() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+}

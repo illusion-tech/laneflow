@@ -1,4 +1,5 @@
-use std::{error::Error, path::Path, sync::Arc};
+//! 读入路网，绑定其中一条走廊的路面。
+use std::{error::Error, sync::Arc};
 
 use laneflow_bevy::LaneFlowRoadSurface;
 use laneflow_compiler::{
@@ -11,16 +12,6 @@ use laneflow_static_network::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
     build_shared_network_revision,
 };
-
-/// 默认展示仓库内跨语言 LFRE fixture，也可用指定的 LFCA。
-pub fn revision(path: Option<&Path>) -> Result<Arc<SharedNetworkRevision>, Box<dyn Error>> {
-    if let Some(path) = path {
-        return from_lfca(&std::fs::read(path)?);
-    }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../laneflow-compiler/tests/fixtures/lfre-crosslang/cpp_writer_complete.lfre");
-    from_lfre("roads/crosslang-writer", &std::fs::read(path)?)
-}
 
 pub fn from_lfre(
     document: &str,
@@ -44,7 +35,7 @@ pub fn from_lfre(
     from_lfca(candidate.canonical_artifact().bytes())
 }
 
-fn from_lfca(bytes: &[u8]) -> Result<Arc<SharedNetworkRevision>, Box<dyn Error>> {
+pub fn from_lfca(bytes: &[u8]) -> Result<Arc<SharedNetworkRevision>, Box<dyn Error>> {
     let checked =
         check_canonical_network_input(bytes, FormatLimits::HARD).map_err(|e| format!("{e:?}"))?;
     Ok(build_shared_network_revision(

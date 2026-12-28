@@ -1,6 +1,8 @@
-//! 运行中切换路网修订：保持车辆身份、丢弃旧批次、重建路面表现。
-#[path = "support/corridor_camera.rs"]
-mod corridor_camera;
+//! 程序运行时换一张路网：路上的车接着开，身份不变；路面换成新的。
+#[path = "support/authoring.rs"]
+mod authoring;
+#[path = "support/bends.rs"]
+mod bends;
 #[path = "support/cutover_capture.rs"]
 mod cutover_capture;
 #[path = "support/cutover_cli.rs"]
@@ -11,33 +13,41 @@ mod cutover_gui;
 mod cutover_host;
 #[path = "support/cutover_scene.rs"]
 mod cutover_scene;
+#[path = "support/options.rs"]
+mod options;
+#[path = "support/orbit.rs"]
+mod orbit;
+#[path = "support/pose.rs"]
+mod pose;
+#[path = "support/random.rs"]
+#[allow(dead_code)]
+mod random;
+#[path = "support/ring.rs"]
+mod ring;
+#[path = "support/scene_loader.rs"]
+mod scene_loader;
+#[path = "support/stage/mod.rs"]
+mod stage;
+#[path = "support/street/mod.rs"]
+mod street;
+#[path = "support/vehicle_body.rs"]
+mod vehicle_body;
+#[path = "support/vehicle_models.rs"]
+mod vehicle_models;
 
 use bevy::prelude::*;
 use std::error::Error;
 
 fn main() -> Result<AppExit, Box<dyn Error>> {
-    let (cutovers, capture) = match cutover_cli::parse(std::env::args().skip(1))? {
-        cutover_cli::Cli::Help => {
-            println!("{}", cutover_cli::HELP);
-            return Ok(AppExit::Success);
-        }
-        cutover_cli::Cli::Run { cutovers, capture } => (cutovers, capture),
+    let cutover_cli::Cli::Run { cutovers, options } = cutover_cli::parse(std::env::args().skip(1))?
+    else {
+        println!("{}", cutover_cli::HELP);
+        return Ok(AppExit::Success);
     };
-    let scene = cutover_scene::build()?;
-    let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "LaneFlow | revision_cutover".into(),
-            resolution:
-                bevy::window::WindowResolution::new(1_600, 1_000).with_scale_factor_override(1.0),
-            ..default()
-        }),
-        ..default()
-    }));
-    let (min, max) = (scene.min, scene.max);
-    cutover_host::install(&mut app, scene, cutovers)?;
-    cutover_gui::install(&mut app, min, max);
-    if let Some(capture) = capture {
+    let mut app = stage::window("revision_cutover", &options);
+    cutover_host::install(&mut app, cutover_scene::build()?, cutovers)?;
+    cutover_gui::install(&mut app);
+    if let Some(capture) = options.capture {
         cutover_capture::install(&mut app, capture);
     }
     Ok(app.run())

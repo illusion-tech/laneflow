@@ -85,6 +85,8 @@ pub(crate) enum Tint {
     Building,
     /// 亮着的窗，只在深色外观下出现。
     Window,
+    /// 楼的门洞；夜里里面亮着灯。
+    Gate,
     Tree,
     /// 信号灯杆和灯箱。
     Pole,
@@ -112,6 +114,7 @@ impl Tint {
             Self::Marking => shades(0xffffff, 0xe6e9ee),
             Self::Building => shades(0xf7f8f9, 0x565c66),
             Self::Window => shades(0xf7f8f9, 0xe9cf9f),
+            Self::Gate => shades(0x4b5058, 0xe9cf9f),
             Self::Tree => shades(0xeceeed, 0x53645b),
             Self::Pole => shades(0x4b5058, 0x2b2f36),
             Self::Accent => shades(0xff5a1f, 0xff5a1f),
@@ -147,7 +150,23 @@ impl Tint {
 /// 各种东西的材质；切换外观时逐个改色。
 #[derive(Resource, Default)]
 pub(crate) struct Palette {
-    materials: Vec<(Tint, Handle<StandardMaterial>)>,
+    paints: Vec<Paint>,
+    /// 现在的外观和远近，后来才加进来的材质按它上色。
+    look: Look,
+    haze: f32,
+}
+
+struct Paint {
+    tint: Tint,
+    /// 颜色和质地都相同的东西共用一个材质；单独调的没有质地，不共用。
+    finish: Option<Finish>,
+    handle: Handle<StandardMaterial>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    Matte,
+    Flat,
 }
 
 impl Palette {
@@ -157,15 +176,7 @@ impl Palette {
         tint: Tint,
         materials: &mut Assets<StandardMaterial>,
     ) -> Handle<StandardMaterial> {
-        self.custom(
-            tint,
-            materials,
-            StandardMaterial {
-                perceptual_roughness: 0.95,
-                reflectance: 0.12,
-                ..default()
-            },
-        )
+        self.shared(tint, Finish::Matte, materials)
     }
 
     /// 不受光照，颜色照原样显示。
@@ -174,14 +185,32 @@ impl Palette {
         tint: Tint,
         materials: &mut Assets<StandardMaterial>,
     ) -> Handle<StandardMaterial> {
-        self.custom(
-            tint,
-            materials,
-            StandardMaterial {
+        self.shared(tint, Finish::Flat, materials)
+    }
+
+    fn shared(
+        &mut self,
+        tint: Tint,
+        finish: Finish,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        let mut known = self.paints.iter();
+        let known = known.find(|paint| paint.tint == tint && paint.finish == Some(finish));
+        if let Some(known) = known {
+            return known.handle.clone();
+        }
+        let material = match finish {
+            Finish::Matte => StandardMaterial {
+                perceptual_roughness: 0.95,
+                reflectance: 0.12,
+                ..default()
+            },
+            Finish::Flat => StandardMaterial {
                 unlit: true,
                 ..default()
             },
-        )
+        };
+        self.add(tint, Some(finish), materials, material)
     }
 
     pub fn custom(
@@ -190,8 +219,25 @@ impl Palette {
         materials: &mut Assets<StandardMaterial>,
         material: StandardMaterial,
     ) -> Handle<StandardMaterial> {
-        let handle = materials.add(material);
-        self.materials.push((tint, handle.clone()));
+        self.add(tint, None, materials, material)
+    }
+
+    fn add(
+        &mut self,
+        tint: Tint,
+        finish: Option<Finish>,
+        materials: &mut Assets<StandardMaterial>,
+        material: StandardMaterial,
+    ) -> Handle<StandardMaterial> {
+        let handle = materials.add(StandardMaterial {
+            base_color: tint.color(self.look, self.haze),
+            ..material
+        });
+        self.paints.push(Paint {
+            tint,
+            finish,
+            handle: handle.clone(),
+        });
         handle
     }
 }
@@ -229,7 +275,7 @@ pub(super) fn switch(keys: Res<ButtonInput<KeyCode>>, mut look: ResMut<Look>) {
 /// 材质的颜色随外观和镜头远近变。
 pub(super) fn repaint(
     look: Res<Look>,
-    palette: Res<Palette>,
+    mut palette: ResMut<Palette>,
     cameras: Query<&Orbit>,
     mut last: Local<Option<f32>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -239,9 +285,10 @@ pub(super) fn repaint(
         return;
     }
     *last = Some(haze);
-    for (tint, handle) in &palette.materials {
-        if let Some(mut material) = materials.get_mut(handle) {
-            material.base_color = tint.color(*look, haze);
+    (palette.look, palette.haze) = (*look, haze);
+    for paint in &palette.paints {
+        if let Some(mut material) = materials.get_mut(&paint.handle) {
+            material.base_color = paint.tint.color(*look, haze);
         }
     }
 }
@@ -289,5 +336,26 @@ pub(super) fn reink(
     for (tint, mut ink, mut paper) in &mut texts {
         ink.0 = tint.0.color(*look, 0.0);
         paper.0 = Tint::Page.color(*look, 0.0).with_alpha(0.86);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_material_added_later_has_its_colour_at_once_and_is_shared() {
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut palette = Palette {
+            look: Look::Dark,
+            haze: 0.5,
+            ..default()
+        };
+        let flat = palette.flat(Tint::FaintInk, &mut materials);
+        let wanted = Tint::FaintInk.color(Look::Dark, 0.5);
+        assert_eq!(materials.get(&flat).unwrap().base_color, wanted);
+        assert_eq!(palette.flat(Tint::FaintInk, &mut materials), flat);
+        assert_ne!(palette.matte(Tint::FaintInk, &mut materials), flat);
+        assert_eq!(materials.len(), 2);
     }
 }
