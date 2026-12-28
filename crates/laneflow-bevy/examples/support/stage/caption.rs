@@ -1,0 +1,52 @@
+//! 屏幕文字：左上角一行数字，左下角一行按键提示。完整的诊断写到日志里。
+use bevy::prelude::*;
+
+use super::look::{Tint, Tinted};
+
+/// 左上角的数字，由示例填写。
+#[derive(Component)]
+pub(crate) struct Caption;
+
+pub(super) fn spawn(commands: &mut Commands, hints: &str) {
+    let line = |text: &str, size: f32, tint, place: Node| {
+        (
+            Text::new(text),
+            TextFont {
+                font_size: FontSize::Px(size),
+                ..default()
+            },
+            TextColor::default(),
+            Tinted(tint),
+            BackgroundColor::default(),
+            place,
+        )
+    };
+    let corner = Node {
+        position_type: PositionType::Absolute,
+        left: px(20),
+        padding: UiRect::axes(px(14), px(9)),
+        border_radius: BorderRadius::all(px(10)),
+        ..default()
+    };
+    commands.spawn((
+        line(
+            "",
+            22.0,
+            Tint::Ink,
+            Node {
+                top: px(20),
+                ..corner.clone()
+            },
+        ),
+        Caption,
+    ));
+    commands.spawn(line(
+        hints,
+        14.0,
+        Tint::FaintInk,
+        Node {
+            bottom: px(20),
+            ..corner
+        },
+    ));
+}

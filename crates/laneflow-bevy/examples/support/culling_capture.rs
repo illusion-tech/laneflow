@@ -9,8 +9,9 @@ use bevy::{
 
 use super::{
     culling_cli::CaptureRequest,
-    culling_gui::{self, Hud},
+    culling_gui,
     culling_host::{self as host, Summary},
+    stage::caption::Caption,
 };
 
 const WARMUP_FRAMES: u64 = 150;
@@ -66,7 +67,7 @@ fn request_capture(world: &mut World) {
     if summary.tick != target || summary.steps != 0 || !summary.backlog.is_zero() {
         return;
     }
-    let mut text = world.query_filtered::<&Text, With<Hud>>();
+    let mut text = world.query_filtered::<&Text, With<Caption>>();
     if text.single(world).map(|text| &text.0).ok() != Some(&summary.hud()) {
         host::fail(world, "截图 HUD 与同帧摘要不符");
         host::exit_on_failure(world);

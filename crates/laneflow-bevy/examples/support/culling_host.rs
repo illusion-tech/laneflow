@@ -34,9 +34,6 @@ const AUDIT_INTERVAL_FRAMES: u64 = 60;
 pub(super) struct VehicleSlot(pub usize);
 
 #[derive(Component)]
-pub(super) struct VehicleModel;
-
-#[derive(Component)]
 pub(super) struct Placement(pub FramePlacementToken);
 
 #[derive(Resource)]
@@ -115,27 +112,43 @@ pub(super) struct FrameSummary {
 }
 
 impl FrameSummary {
+    /// 屏幕上的文字。
     pub fn hud(&self) -> String {
+        let output = grouped(self.output);
+        let total = grouped(self.total);
+        let state = if self.frozen { "\nview frozen" } else { "" };
+        format!("{output} of {total} vehicles extracted{state}")
+    }
+
+    /// 写到日志里的诊断。
+    pub fn log(&self) -> String {
         let full = self
             .full_time
             .map_or_else(|| "-".to_owned(), |time| time.as_micros().to_string());
-        let view = if self.frozen {
-            "FROZEN (F: resume)"
-        } else {
-            "follows camera (F: freeze)"
-        };
         format!(
-            "LaneFlow | culling extraction\nvehicles {}   selected {}   output {}\nselection view: {}\ntick {}   steps {}\nselected path {} us   full extract {} us\n(observation only, not performance evidence)\nWheel: zoom | LMB: pan | RMB: orbit",
+            "tick={} steps={} vehicles={} selected={} output={} selected_us={} full_us={} (observation only, not performance evidence)",
+            self.tick,
+            self.steps,
             self.total,
             self.selected,
             self.output,
-            view,
-            self.tick,
-            self.steps,
             self.selected_time.as_micros(),
             full,
         )
     }
+}
+
+/// 每三位加一个逗号。
+fn grouped(value: usize) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
 }
 
 #[derive(Resource, Default)]
@@ -157,7 +170,6 @@ pub(super) fn install(app: &mut App, scene: Scene, view: ViewVolume) -> Result<(
         lane_lengths_mm,
         vehicle_length,
         lane_width,
-        ..
     } = scene;
     // 车身从前保险杠向后延伸；余量覆盖车长、半个车道宽和模型高度。
     let chunks = LaneChunks::build(&lanes, &lane_lengths_mm, vehicle_length + lane_width * 0.5)?;
@@ -172,11 +184,6 @@ pub(super) fn install(app: &mut App, scene: Scene, view: ViewVolume) -> Result<(
             .world_mut()
             .spawn((VehicleSlot(slot), Transform::IDENTITY, ChildOf(root)))
             .id();
-        app.world_mut().spawn((
-            VehicleModel,
-            Transform::from_xyz(0.0, 0.65, vehicle_length * 0.5),
-            ChildOf(entity),
-        ));
         session
             .bind_vehicle_entity(vehicle, entity)
             .map_err(|error| format!("{error:?}"))?;
