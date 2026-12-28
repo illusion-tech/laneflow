@@ -1,13 +1,14 @@
 //! 布景：底板、路面、楼和树，以及日光。
 use bevy::{
     asset::RenderAssetUsages,
+    ecs::system::{EntityCommands, SystemParam},
     light::{DirectionalLightShadowMap, NotShadowCaster},
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
 
 use super::{
-    super::street::{city::Tree, surface::Surface},
+    super::street::{Street, city::Tree, surface::Surface},
     Script, lamps,
     look::{AtNight, Palette, Tint},
 };
@@ -16,65 +17,117 @@ use super::{
 const SLAB: f32 = 7.0;
 const SLAB_CORNER: f32 = 40.0;
 
-pub(crate) fn mesh(surface: Surface) -> Mesh {
+pub(crate) fn mesh(surface: &Surface) -> Mesh {
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, surface.positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, surface.normals)
-    .with_inserted_indices(Indices::U32(surface.indices))
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, surface.positions.clone())
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, surface.normals.clone())
+    .with_inserted_indices(Indices::U32(surface.indices.clone()))
 }
 
-pub(super) fn build(
-    mut commands: Commands,
-    mut script: ResMut<Script>,
-    mut palette: ResMut<Palette>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let Some(street) = script.0.take() else {
-        return;
-    };
-    let mut place = |tint, surface| {
-        let material = palette.matte(tint, &mut materials);
-        (Mesh3d(meshes.add(mesh(surface))), MeshMaterial3d(material))
-    };
-    let (top, section) = slab(street.low, street.high);
-    // 平铺的东西不投影，远看时路边才不会出现锯齿状的影子。
-    for (tint, surface) in [
-        (Tint::Plot, top),
-        (Tint::Section, section),
-        (Tint::Road, street.roads.asphalt),
-        (Tint::Walk, street.roads.walks),
-        (Tint::Island, street.roads.islands),
-        (Tint::Marking, street.roads.paint),
-        (Tint::Marking, street.signals.marks),
-    ] {
-        commands.spawn((place(tint, surface), NotShadowCaster));
+/// 随路网更换的布景：路面、标线、沿路的树和信号灯。
+#[derive(Component)]
+pub(crate) struct Paving;
+
+/// 取用网格、材质和调色板，往场景里放东西。
+#[derive(SystemParam)]
+pub(crate) struct Props<'w, 's> {
+    commands: Commands<'w, 's>,
+    palette: ResMut<'w, Palette>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    paving: Query<'w, 's, Entity, With<Paving>>,
+}
+
+impl Props<'_, '_> {
+    /// 放下一样东西；什么都没有时返回 `None`。
+    pub fn put(&mut self, tint: Tint, surface: &Surface) -> Option<EntityCommands<'_>> {
+        let is_empty = surface.indices.is_empty();
+        (!is_empty).then(|| self.put_mesh(tint, mesh(surface)))
     }
-    commands.spawn(place(Tint::Building, street.city.buildings));
-    commands.spawn(place(Tint::Pole, street.signals.poles));
-    let windows = mesh(street.city.windows);
-    let lit = palette.flat(Tint::Window, &mut materials);
-    commands.spawn((
-        Mesh3d(meshes.add(windows)),
-        MeshMaterial3d(lit),
-        NotShadowCaster,
-        AtNight,
-    ));
-    if let Some(trees) = grove(&street.city.trees) {
-        commands.spawn((
-            Mesh3d(meshes.add(trees)),
-            MeshMaterial3d(palette.matte(Tint::Tree, &mut materials)),
-        ));
+
+    fn put_mesh(&mut self, tint: Tint, shape: Mesh) -> EntityCommands<'_> {
+        // 窗、门洞和示例要强调的东西不受日光影响，夜里也一样亮。
+        let is_lit = matches!(tint, Tint::Window | Tint::Gate | Tint::Accent);
+        let material = if is_lit {
+            self.palette.flat(tint, &mut self.materials)
+        } else {
+            self.palette.matte(tint, &mut self.materials)
+        };
+        let mut thing = self
+            .commands
+            .spawn((Mesh3d(self.meshes.add(shape)), MeshMaterial3d(material)));
+        // 平铺的东西不投影，远看时路边才不会出现锯齿状的影子。
+        if !matches!(tint, Tint::Building | Tint::Pole | Tint::Tree) {
+            thing.insert(NotShadowCaster);
+        }
+        thing
     }
-    lamps::spawn(
-        &mut commands,
-        &mut meshes,
-        &mut materials,
-        &street.signals.heads,
-    );
+
+    /// 铺好范围为 `low` 到 `high` 的底板，顶面高度为 `level`。
+    pub fn ground(&mut self, low: Vec2, high: Vec2, level: f32) {
+        let (top, section) = slab(low, high);
+        for (tint, surface) in [(Tint::Plot, &top), (Tint::Section, &section)] {
+            if let Some(mut part) = self.put(tint, surface) {
+                part.insert(Transform::from_xyz(0.0, level, 0.0));
+            }
+        }
+    }
+
+    /// 地面、楼和空地上的树。
+    fn settle(&mut self, street: &Street) {
+        self.ground(street.low, street.high, 0.0);
+        let city = &street.city;
+        for (tint, surface) in [
+            (Tint::Building, &city.buildings),
+            (Tint::Gate, &city.signs),
+            (Tint::Gate, &city.gates),
+        ] {
+            self.put(tint, surface);
+        }
+        if let Some(mut windows) = self.put(Tint::Window, &city.windows) {
+            windows.insert(AtNight);
+        }
+        if let Some(trees) = grove(&city.trees) {
+            self.put_mesh(Tint::Tree, trees);
+        }
+    }
+
+    /// 按 `street` 铺路，换掉原来的。
+    pub fn pave(&mut self, street: &Street) {
+        for old in &self.paving {
+            self.commands.entity(old).despawn();
+        }
+        let roads = &street.roads;
+        for (tint, surface) in [
+            (Tint::Road, &roads.asphalt),
+            (Tint::Walk, &roads.walks),
+            (Tint::Island, &roads.islands),
+            (Tint::Marking, &roads.paint),
+            (Tint::Marking, &street.signals.marks),
+            (Tint::Pole, &street.signals.poles),
+        ] {
+            if let Some(mut part) = self.put(tint, surface) {
+                part.insert(Paving);
+            }
+        }
+        if let Some(trees) = grove(&street.city.street_trees) {
+            self.put_mesh(Tint::Tree, trees).insert(Paving);
+        }
+        let heads = &street.signals.heads;
+        lamps::spawn(
+            &mut self.commands,
+            &mut self.meshes,
+            &mut self.materials,
+            heads,
+        );
+    }
+}
+
+/// 日光。
+pub(super) fn shine(mut commands: Commands) {
     commands.insert_resource(DirectionalLightShadowMap { size: 4_096 });
     commands.spawn((
         DirectionalLight {
@@ -83,6 +136,13 @@ pub(super) fn build(
         },
         Transform::from_xyz(-0.55, 1.0, 0.35).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+}
+
+pub(super) fn build(mut script: ResMut<Script>, mut props: Props) {
+    if let Some(street) = script.0.take() {
+        props.settle(&street);
+        props.pave(&street);
+    }
 }
 
 /// 圆角底板的顶面与侧面。

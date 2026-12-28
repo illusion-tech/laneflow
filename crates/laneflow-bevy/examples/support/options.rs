@@ -1,4 +1,7 @@
 //! 各示例共用的命令行选项：外观，以及在指定 Tick 出图。
+// 各示例用其中一部分。
+#![allow(dead_code)]
+
 use std::path::PathBuf;
 
 const MAX_CAPTURE_TICK: u64 = 50_000;
@@ -64,6 +67,45 @@ impl Reader {
             capture: self.path.map(|path| CaptureRequest { path, tick }),
         })
     }
+}
+
+/// 只有共用选项的示例用它读命令行；要看帮助时打印出来，返回 `None`。
+pub(super) fn from_command_line(
+    name: &str,
+    keys: &str,
+    default_tick: u64,
+) -> Result<Option<Options>, String> {
+    let options = parse(std::env::args().skip(1), default_tick)?;
+    if options.is_none() {
+        println!(
+            "LaneFlow {name}
+  --look LOOK        light | dark (default: light)
+  --screenshot PATH  save a .png at --at-tick and exit
+  --at-tick T        capture tick, requires --screenshot (default: {default_tick})
+  --help
+Mouse: wheel zoom; left drag pan; right drag orbit
+{keys}"
+        );
+    }
+    Ok(options)
+}
+
+pub(super) fn parse(
+    args: impl IntoIterator<Item = String>,
+    default_tick: u64,
+) -> Result<Option<Options>, String> {
+    let mut args = args.into_iter();
+    let mut reader = Reader::default();
+    let mut is_help = false;
+    while let Some(arg) = args.next() {
+        if arg == "--help" && !is_help {
+            is_help = true;
+        } else {
+            reader.read(&arg, &mut args)?;
+        }
+    }
+    let options = reader.finish(default_tick)?;
+    Ok((!is_help).then_some(options))
 }
 
 /// 值必须是列出的几个名称之一。

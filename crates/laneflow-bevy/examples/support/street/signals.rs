@@ -30,7 +30,7 @@ pub(crate) struct Head {
     pub stops: BTreeSet<usize>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Signals {
     pub poles: Surface,
     /// 指路牌上的箭头。

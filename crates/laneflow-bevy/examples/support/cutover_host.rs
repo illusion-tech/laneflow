@@ -11,7 +11,6 @@ use bevy_ecs::{
     schedule::{IntoScheduleConfigs, SystemSet},
     world::{Mut, World},
 };
-use bevy_math::Vec3;
 use bevy_transform::{TransformSystems, components::Transform};
 use laneflow_bevy::{
     LaneFlowAdapterError, LaneFlowCommittedPoseBatch, LaneFlowConsumptionContext,
@@ -22,21 +21,24 @@ use laneflow_runtime::{
     CutoverError, CutoverPreflightLimits, CutoverTransactionLimits, ParkingBinding, PoseSource,
     RouteHandle, RouteRegisterInput, VehicleHandle, VehicleSpawnInput, VehicleStatus,
 };
-use laneflow_spatial::{CanonicalPoseF32, FramePlacementToken, SpatialSession};
+use laneflow_spatial::{FramePlacementToken, SpatialSession};
 use laneflow_static_contract::NetworkRevisionId;
 
-use super::cutover_scene::{self as scene, RevisionName, SPUR_START_MM, Scene, Target};
+use super::{
+    cutover_scene::{self as scene, RevisionName, SPUR_START_MM, Scene, Target},
+    pose::transform_from_pose,
+    street::Street,
+};
 
 /// 支路车的代理实体在 `Fleet.entities` 内的下标。
 pub(super) const SPUR_SLOT: usize = 4;
+/// 切换被拒后，屏幕上说明原因的时长：250 拍约 4 秒。
+const REASON_TICKS: u64 = 250;
 const PREFLIGHT: CutoverPreflightLimits = CutoverPreflightLimits::new(16 * 1_024 * 1_024);
 
 /// `Fleet.entities` 内的稳定下标，不是 Runtime 或 Spatial 数组下标。
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct VehicleSlot(pub usize);
-
-#[derive(Component)]
-pub(super) struct VehicleModel;
 
 #[derive(Component)]
 pub(super) struct Placement(pub FramePlacementToken);
@@ -52,13 +54,12 @@ pub(super) struct Fleet {
     pub vehicle_length: f32,
 }
 
-/// 路面表现数据。`version` 随每次成功切换递增，GUI 据此替换网格。
+/// 当前修订的街景。`version` 随每次成功切换递增，GUI 据此重新铺路。
 #[derive(Resource)]
 pub(super) struct RoadData {
     pub revision: NetworkRevisionId,
-    pub lanes: Vec<Vec<Vec3>>,
+    pub street: Street,
     pub version: u64,
-    pub lane_width: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +80,18 @@ impl RefusalReason {
         match self {
             Self::UnmappableLaneEdge => "unmappable lane edge",
             Self::VehicleRevalidation => "vehicle past target edge",
+        }
+    }
+
+    /// 写在屏幕上的一句话：为什么没有马上换。不久就会换成，所以说成已经过去的事。
+    const fn sentence(self) -> &'static str {
+        match self {
+            Self::UnmappableLaneEdge => {
+                "The old roads have no side road, so the car on it was removed first"
+            }
+            Self::VehicleRevalidation => {
+                "Had to wait: a car was on a stretch that the old roads do not have"
+            }
         }
     }
 }
@@ -177,58 +190,44 @@ pub(super) struct FrameSummary {
     pub spur: &'static str,
 }
 
-fn state_line(state: CutoverState, target: Option<RevisionName>) -> String {
-    let Some(target) = target else {
-        return "cutover: idle\n".into();
-    };
-    let state = match state {
-        CutoverState::Idle => "requested",
-        CutoverState::AwaitingClear => "waiting for clear",
-        CutoverState::AwaitingRetry => "waiting for retry",
-    };
-    format!("cutover: {state} -> {}\n", target.label())
-}
-
-fn refusal_line(refusal: Option<Refusal>) -> String {
-    let Some(refusal) = refusal else {
-        return "cutover refused: none\n".into();
-    };
-    format!(
-        "cutover refused: {} @ tick {}\n",
-        refusal.reason.label(),
-        refusal.tick
-    )
-}
-
 impl FrameSummary {
     pub fn hud(&self) -> String {
-        let prefix: String = self.revision_id.as_digest().as_bytes()[..4]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        let mut text = String::from("LaneFlow | revision cutover\n");
-        text.push_str(&format!(
-            "revision {}  {prefix}  generation {}\n",
+        if let Some(refusal) = self.refusal
+            && self.tick - refusal.tick < REASON_TICKS
+        {
+            return refusal.reason.sentence().into();
+        }
+        let cars = self.ring_visible + usize::from(self.spur == "driving");
+        let ending = if self.successes == 1 { "" } else { "es" };
+        format!(
+            "Roads {}    {cars} cars    {} switch{ending}",
             self.revision.label(),
-            self.generation
-        ));
-        text.push_str(&state_line(self.state, self.target));
-        text.push_str(&format!(
-            "cutovers {}  events {}  stale batches rejected {}\n",
-            self.successes, self.events, self.stale_rejected
-        ));
-        text.push_str(&refusal_line(self.refusal));
-        text.push_str(&format!(
-            "ring (white) {} visible\nspur (orange) {}\n",
-            self.ring_visible, self.spur
-        ));
-        text.push_str(&format!(
-            "tick {}   steps {}   backlog {} ms\nC: cutover\nWheel: zoom | LMB: pan | RMB: orbit",
-            self.tick,
-            self.steps,
-            self.backlog.as_millis()
-        ));
-        text
+            self.successes
+        )
+    }
+
+    /// 写到日志里的诊断，只含切换时才变的内容。
+    pub fn log(&self) -> String {
+        let digest = &self.revision_id.as_digest().as_bytes()[..4];
+        let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        let state = match (self.target, self.state) {
+            (None, _) => "idle".to_owned(),
+            (Some(target), state) => format!("{state:?} -> {}", target.label()),
+        };
+        let refusal = self.refusal.map_or_else(
+            || "none".to_owned(),
+            |refusal| format!("{} at tick {}", refusal.reason.label(), refusal.tick),
+        );
+        format!(
+            "revision={} {digest} generation={} cutover={state} cutovers={} events={} stale_batches_rejected={} refused={refusal} ring={} spur={}",
+            self.revision.label(),
+            self.generation,
+            self.successes,
+            self.events,
+            self.stale_rejected,
+            self.ring_visible,
+            self.spur
+        )
     }
 }
 
@@ -248,14 +247,13 @@ pub(super) fn install(app: &mut App, scene: Scene, plan: Vec<u64>) -> Result<(),
     if app.world().contains_resource::<LaneFlowSession>() {
         return Err("宿主已安装，禁止复用另一世界的 Session".into());
     }
+    let street = scene.street()?;
     let Scene {
         mut session,
         r1,
         r2,
         ring,
         vehicle_length,
-        lane_width,
-        ..
     } = scene;
     let token = FramePlacementToken::new(1);
     let root = app
@@ -268,11 +266,6 @@ pub(super) fn install(app: &mut App, scene: Scene, plan: Vec<u64>) -> Result<(),
             .world_mut()
             .spawn((VehicleSlot(slot), Transform::IDENTITY, ChildOf(root)))
             .id();
-        app.world_mut().spawn((
-            VehicleModel,
-            Transform::from_xyz(0.0, 0.65, vehicle_length * 0.5),
-            ChildOf(entity),
-        ));
         entities.push(entity);
     }
     if ring.len() != SPUR_SLOT {
@@ -289,9 +282,8 @@ pub(super) fn install(app: &mut App, scene: Scene, plan: Vec<u64>) -> Result<(),
     let slots = entities.len();
     let road = RoadData {
         revision: r1.root.canonical_origin().network_revision(),
-        lanes: scene::centerlines(&r1.root)?,
+        street,
         version: 0,
-        lane_width,
     };
     app.add_plugins(LaneFlowPlugin)
         .insert_resource(session)
@@ -485,10 +477,9 @@ fn finish(
     }
     drop(retired);
     let revision = session.world().revision();
-    let lanes = scene::centerlines(&revision)?;
     let mut road = world.resource_mut::<RoadData>();
+    road.street.repave(&revision, &[])?;
     road.revision = revision.canonical_origin().network_revision();
-    road.lanes = lanes;
     road.version += 1;
     let mut cutover = world.resource_mut::<Cutover>();
     cutover.current = name;
@@ -524,29 +515,6 @@ fn spawn_spur(world: &mut World) -> Result<(), String> {
     fleet.vehicles[SPUR_SLOT] = Some(vehicle);
     fleet.spur_route = Some(route);
     Ok(())
-}
-
-pub(super) fn transform_from_pose(pose: CanonicalPoseF32) -> Result<Transform, &'static str> {
-    let p = pose.position();
-    let t = pose.tangent();
-    let u = pose.up();
-    let position = Vec3::new(p.x(), p.y(), p.z());
-    let tangent = Vec3::new(t.x(), t.y(), t.z());
-    let up = Vec3::new(u.x(), u.y(), u.z());
-    if !position.is_finite()
-        || !tangent.is_finite()
-        || !up.is_finite()
-        || tangent.length_squared() <= f32::EPSILON
-        || up.length_squared() <= f32::EPSILON
-        || tangent.cross(up).length_squared() <= f32::EPSILON
-    {
-        return Err("位姿 position/tangent/up 非有限或退化");
-    }
-    let transform = Transform::from_translation(position).looking_to(tangent, up);
-    if !transform.rotation.is_finite() {
-        return Err("转换后旋转非有限");
-    }
-    Ok(transform)
 }
 
 /// 场景没有停车位，出现 `Parking` 来源或停车绑定都按失败处理；见设计 §19.6。

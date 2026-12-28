@@ -17,13 +17,17 @@ use laneflow_runtime::{
     PoseSource, PublishedLfcaReference, TrafficWorld, VehicleHandle, VehicleStatus, WorldConfig,
     WorldConfigInput, WorldId, WorldInstallInput,
 };
-use laneflow_static_contract::LaneEdgeOrdinal;
+use laneflow_spatial::{
+    CanonicalPoseBatch, FramePlacementToken, PoseInput, PoseRecordId, SpatialSession,
+};
+use laneflow_static_contract::{LaneEdgeOrdinal, ParkingSpaceOrdinal};
 
 use super::{
-    parking_cli::{self, Cli},
+    authoring, options,
     parking_host::{self as host, classify},
-    parking_scene::{self as scene, Role, SceneConfig},
+    parking_scene::{self as scene, Role, Scene, SceneConfig},
     parking_script::{Phase, Script},
+    pose::transform_from_pose,
 };
 
 const DELTA: Duration = Duration::from_millis(16);
@@ -149,22 +153,22 @@ fn parked_virtual(app: &App) -> bool {
 
 #[test]
 fn p01_cli_accepts_bounds_and_rejects_invalid_arguments() {
-    let parse = |args: &[&str]| parking_cli::parse(args.iter().map(|arg| (*arg).to_owned()));
-    assert_eq!(parse(&[]).unwrap(), Cli::Run { capture: None });
-    assert_eq!(parse(&["--help"]).unwrap(), Cli::Help);
-    assert!(parking_cli::HELP.contains("--at-tick"));
-    assert!(matches!(
-        parse(&["--screenshot", "a.png", "--at-tick", "50000"]).unwrap(),
-        Cli::Run {
-            capture: Some(request)
-        } if request.tick == 50_000
-    ));
+    let parse = |args: &[&str]| options::parse(args.iter().map(|arg| (*arg).to_owned()), 1_500);
+    let plain = parse(&[]).unwrap().unwrap();
+    assert!(!plain.is_dark && plain.capture.is_none());
+    assert_eq!(parse(&["--help"]).unwrap(), None);
+    assert!(parse(&["--look", "dark"]).unwrap().unwrap().is_dark);
+    let capture = |args: &[&str]| parse(args).unwrap().unwrap().capture.unwrap();
+    assert_eq!(capture(&["--screenshot", "a.png"]).tick, 1_500);
+    let last = capture(&["--screenshot", "a.png", "--at-tick", "50000"]);
+    assert_eq!(last.tick, 50_000);
     for invalid in [
         &["--at-tick", "1"][..],
         &["--screenshot", "a.jpg"],
         &["--screenshot"],
         &["--screenshot", "a.png", "--at-tick", "50001"],
         &["--screenshot", "a.png", "--at-tick", "-1"],
+        &["--look", "dim"],
         &["--cells", "1"],
         &["--help", "--help"],
     ] {
@@ -193,32 +197,18 @@ fn p01_startup_binds_every_vehicle_and_repeats_the_same_plan() {
         assert_eq!(transform(&first, role), transform(&second, role));
         assert!(visible(&first, role));
     }
-    let layout = scene::build(short()).unwrap();
-    assert_eq!(layout.lanes.len(), 4);
-    assert_eq!(layout.pads.len(), 2);
-    assert!(layout.max.x - layout.min.x >= 120.0);
-    assert!(
-        layout
-            .pads
-            .iter()
-            .all(|pad| pad.length > layout.vehicle_length)
-    );
-    assert!(layout.pads.iter().all(|pad| pad.width > 0.0));
-    assert!(layout.lane_width > 0.0);
-    assert_ne!(layout.pads[0].space, layout.pads[1].space);
+    let vehicle_length = world.resource::<host::Fleet>().vehicle_length;
     assert_eq!(
-        world.resource::<host::Fleet>().vehicle_length,
-        layout.vehicle_length
+        scene::build(short()).unwrap().vehicle_length,
+        vehicle_length
     );
-    host::transform_from_pose(layout.garage_entry).unwrap();
-    host::transform_from_pose(layout.garage_exit).unwrap();
 }
 
 #[test]
 fn p02_explicit_vehicle_parks_on_its_space_and_returns_to_the_lane_with_the_same_entity() {
     let mut app = app(short());
     let body = entity(&app, Role::Explicit);
-    let pad = scene::build(short()).unwrap().pads[0].pose;
+    let space = parked_poses(&scene::build(short()).unwrap())[0];
     until(&mut app, 2_000, "显式车到达", |app| {
         let binding = binding(app, Role::Explicit);
         binding.is_some_and(|binding| {
@@ -241,10 +231,7 @@ fn p02_explicit_vehicle_parks_on_its_space_and_returns_to_the_lane_with_the_same
         Some(PoseSource::Parking { .. })
     ));
     assert!(visible(&app, Role::Explicit));
-    assert_eq!(
-        transform(&app, Role::Explicit),
-        host::transform_from_pose(pad).unwrap()
-    );
+    assert_eq!(transform(&app, Role::Explicit), space);
     assert_eq!(
         session(&app).vehicle_entity(vehicle(&app, Role::Explicit)),
         Some(body)
@@ -322,7 +309,7 @@ fn p05_early_park_is_rejected_and_changes_nothing() {
     });
     let rejection = app.world().resource::<Script>().last_rejection.unwrap();
     assert_eq!(rejection.role, Role::Virtual);
-    assert_eq!(rejection.command, "park");
+    assert_eq!(rejection.command, "Park");
     assert_eq!(rejection.error, ParkingError::NotArrived);
     assert_eq!(status(&app, Role::Virtual), VehicleStatus::Active);
     assert!(matches!(
@@ -344,7 +331,7 @@ fn p06_p07_blocked_leave_stays_hidden_then_retries_and_reappears_in_the_same_fra
         app.world()
             .resource::<Script>()
             .last_rejection
-            .is_some_and(|rejection| rejection.command == "leave")
+            .is_some_and(|rejection| rejection.command == "Leave")
     });
     let rejection = app.world().resource::<Script>().last_rejection.unwrap();
     assert_eq!(rejection.role, Role::Virtual);
@@ -382,7 +369,7 @@ fn p06_p07_blocked_leave_stays_hidden_then_retries_and_reappears_in_the_same_fra
     let pose = presentation.poses.batch().records()[row].pose();
     assert_eq!(
         transform(&app, Role::Virtual),
-        host::transform_from_pose(pose).unwrap()
+        transform_from_pose(pose).unwrap()
     );
     assert_ne!(transform(&app, Role::Virtual), hidden_at);
 }
@@ -649,38 +636,86 @@ fn p13_script_results_do_not_depend_on_the_frame_length() {
 }
 
 #[test]
-fn p14_hud_names_the_stage_of_a_hidden_vehicle_and_the_rejected_command() {
+fn p14_text_counts_hidden_vehicles_and_explains_a_rejected_command() {
     let mut app = app(short());
-    let hud = |app: &App| {
-        app.world()
-            .resource::<host::Summary>()
-            .current
-            .as_ref()
-            .unwrap()
-            .hud()
+    let summary = |app: &App| {
+        let summary = &app.world().resource::<host::Summary>().current;
+        summary.clone().unwrap()
     };
-    assert!(hud(&app).contains("last rejected: none"));
-    until(&mut app, 2_000, "虚拟车停入", parked_virtual);
-    let text = hud(&app);
-    assert!(text.contains("parked (virtual)"), "{text}");
-    assert!(text.contains("hidden"), "{text}");
-    assert!(
-        text.contains("last rejected: virtual park: not arrived"),
-        "{text}"
+    let start = summary(&app);
+    assert_eq!(
+        start.hud(),
+        "0 of 2 in the garage    0 of 2 at the curb    6 on the road"
     );
+    assert!(start.log().ends_with("last rejected: none"));
+    until(&mut app, 2_000, "过早停入被拒", |app| {
+        app.world().resource::<Script>().last_rejection.is_some()
+    });
+    assert_eq!(
+        summary(&app).hud(),
+        "Park refused: the car had not reached the entrance"
+    );
+    until(&mut app, 2_000, "虚拟车停入", parked_virtual);
+    let log = summary(&app).log();
+    assert!(log.contains("virtual: parked (virtual) (hidden)"), "{log}");
     until(&mut app, 2_000, "虚拟离场被拒", |app| {
         app.world()
             .resource::<Script>()
             .last_rejection
-            .is_some_and(|rejection| rejection.command == "leave")
+            .is_some_and(|rejection| rejection.command == "Leave")
     });
-    let text = hud(&app);
+    let refused = summary(&app);
+    assert_eq!(refused.hud(), "Leave refused: a car was blocking the exit");
+    let log = refused.log();
     assert!(
-        text.contains("last rejected: virtual leave: physical overlap"),
-        "{text}"
+        log.contains("last rejected: virtual Leave at tick"),
+        "{log}"
     );
+    // 说明只停留几秒，之后换回数量。
+    until(&mut app, 300, "换回数量", |app| {
+        summary(app).hud().contains("in the garage")
+    });
     until(&mut app, 2_000, "移除", |app| {
         phase(app, Role::Removal) == Phase::Removed
     });
-    assert!(hud(&app).contains("removed"));
+    assert!(summary(&app).log().contains("removal: removed"));
+}
+
+/// 停在两个泊位上的车的位姿。
+fn parked_poses(scene: &Scene) -> [Transform; 2] {
+    let mut spatial = SpatialSession::bind(scene.session.world().revision())
+        .unwrap()
+        .unwrap();
+    let inputs = [0, 1]
+        .map(|raw| PoseInput::parking(PoseRecordId::new(raw), ParkingSpaceOrdinal::from_raw(raw)));
+    let mut batch = CanonicalPoseBatch::new();
+    spatial
+        .extract_pose_batch(FramePlacementToken::new(1), &inputs, &mut batch)
+        .unwrap();
+    [0, 1].map(|index| transform_from_pose(batch.records()[index].pose()).unwrap())
+}
+
+/// 画面与数据对得上：停好的车在自己的泊位里，车库的坡道接在数据给出的出入口上。
+#[test]
+fn p15_street_draws_both_spaces_and_the_garage_where_the_data_puts_them() {
+    let scene = scene::build(short()).unwrap();
+    let street = scene.street().unwrap();
+    assert_eq!(street.plan.bays.len(), 2);
+    for (car, bay) in parked_poses(&scene).iter().zip(&street.plan.bays) {
+        let [near, far, rear, _] = bay.corners;
+        // 位姿在泊位前边的正中，车身向后停在框里。
+        assert!((car.translation - (near + far) * 0.5).length() < 0.01);
+        assert!((far - near).normalize().dot(*car.forward()).abs() < 1.0e-3);
+        assert!((far - rear).normalize().dot(*car.forward()) > 0.999);
+        assert!((near.distance(far) - scene::SPACE_WIDTH).abs() < 0.01);
+        assert!((far.distance(rear) - scene::SPACE_LENGTH).abs() < 0.01);
+    }
+    const { assert!(scene::SPACE_LENGTH > authoring::VEHICLE_LENGTH) };
+    // 两个泊位和两条坡道处，人行道都让出了地方。
+    assert_eq!(street.roads.clearings.len(), 4);
+    for pose in [scene.garage_entry, scene.garage_exit] {
+        let car = transform_from_pose(pose).unwrap();
+        let mut clearings = street.roads.clearings.iter();
+        assert!(clearings.any(|(at, radius)| at.distance(car.translation) < radius + 6.0));
+    }
 }

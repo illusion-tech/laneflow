@@ -1,7 +1,12 @@
 #[path = "cross_section_geometry.rs"]
 mod geometry;
+#[path = "cross_section_road.rs"]
+mod road;
 #[path = "cross_section_scene.rs"]
 mod scene;
+#[path = "street/surface.rs"]
+#[allow(dead_code)]
+mod surface;
 
 use bevy_math::Vec3;
 use laneflow_bevy::{LaneFlowRoadSurface, RoadStrip};
@@ -120,13 +125,59 @@ fn taper_keeps_the_lane_and_facility_edges_coincident_including_the_zero_width_t
         assert!((a - b - 0.5 * s as f64 / 10_000.).abs() < 1e-12);
     }
     let display = geometry::build(&surface).unwrap();
-    assert!(!display.facilities.is_empty());
-    assert!(display.facilities.iter().all(|p| display.lanes.contains(p)));
+    let [(_, left), (_, median), (_, right)] = &display.strips[..] else {
+        panic!("two lanes and one median")
+    };
+    assert!(!median.positions.is_empty());
+    let lanes = [&left.positions, &right.positions];
+    let is_shared = |p| lanes.iter().any(|lane| lane.contains(p));
+    assert!(median.positions.iter().all(is_shared));
+}
+
+/// 仓库内由 C++ 写出的 LFRE 夹具：带路缘、护栏和车道间隔的一小段弯道。
+fn fixture() -> std::sync::Arc<laneflow_static_network::SharedNetworkRevision> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../laneflow-compiler/tests/fixtures/lfre-crosslang/cpp_writer_complete.lfre");
+    scene::from_lfre("roads/crosslang-writer", &std::fs::read(path).unwrap()).unwrap()
+}
+
+/// 示例自带的路：剖线在每个站位都立在每条带的边界上，分隔带由窄变宽，护栏全在绿化带里。
+#[test]
+fn the_built_in_road_shows_every_strip_and_boundary_at_every_station() {
+    let root = road::revision().unwrap();
+    let surface = scene::bind(&root, 0, 0).unwrap();
+    let display = geometry::build(&surface).unwrap();
+    assert_eq!(display.strips.len(), 8);
+    let end = surface.spans().last().unwrap().stations_mm[1].0;
+    let median = surface.strips().nth(3).unwrap();
+    let width = |s| surface.offsets_m(median, s).map(|[l, r]| l - r).unwrap();
+    assert!((width(0) - 0.8).abs() < 0.002 && (width(end) - 4.0).abs() < 0.002);
+    let verge = surface.strips().nth(6).unwrap();
+    assert!(matches!(verge, RoadStrip::Facility(_)));
+    for s in [0, end / 3, end / 2, end] {
+        let cut = geometry::cut(&surface, s).unwrap();
+        let frame = surface.sample(s).unwrap();
+        for strip in surface.strips() {
+            for side in surface.offsets_m(strip, s).unwrap() {
+                let top = Vec3::from_array(frame.offset(side, 1.8).map(|v| v as f32));
+                assert!(cut.positions.iter().any(|p| p.distance(top) < 0.13));
+            }
+        }
+    }
+    for rail in surface
+        .boundaries()
+        .filter(|b| b.local_key().starts_with("rail"))
+    {
+        let s = rail.stations_mm[0];
+        let [left, right] = surface.offsets_m(verge, s).unwrap();
+        let seam = surface.boundary_offset_m(rail, s).unwrap();
+        assert!(left >= seam - 1e-9 && seam - 0.72 > right);
+    }
 }
 
 #[test]
 fn compiled_bend_renders_the_checked_surface_and_finite_rail_in_its_frame() {
-    let root = scene::revision(None).unwrap();
+    let root = fixture();
     let map = root.station_mapping();
     let rail = map
         .boundary_extents()
@@ -160,9 +211,13 @@ fn compiled_bend_renders_the_checked_surface_and_finite_rail_in_its_frame() {
             .is_none()
     );
     let display = geometry::build(&surface).unwrap();
-    assert!(!display.rules.is_empty());
-    assert!(!display.lanes.is_empty());
-    assert!(display.obstacles.iter().all(|p| p.is_finite()));
+    assert!(!display.paint.positions.is_empty());
+    assert_eq!(display.strips.len(), 2);
+    let solid = [&display.kerbs, &display.rails];
+    for part in solid {
+        assert!(!part.positions.is_empty());
+        assert!(part.positions.iter().all(|p| p.is_finite()));
+    }
     // 已发布的高站位帽沿水平切向向低站位伸出 2 m，半径 0.15 m，顶高 0.85 m。
     let s = rail.stations_mm[1];
     let section = surface.sample(s).unwrap();
@@ -174,14 +229,15 @@ fn compiled_bend_renders_the_checked_surface_and_finite_rail_in_its_frame() {
         for height in [0., 0.85] {
             assert!(
                 display
-                    .obstacles
+                    .rails
+                    .positions
                     .iter()
                     .any(|p| p.distance(end + Vec3::Y * height) < 0.001)
             );
         }
     }
     assert!(surface.boundary_offset_m(rail, s + 1).is_none());
-    let other = scene::revision(None).unwrap();
+    let other = fixture();
     assert!(
         surface
             .boundary_offset_m(

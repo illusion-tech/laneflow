@@ -1,4 +1,4 @@
-//! example 与无窗口 smoke 共用的宿主装载路径：检入 LFCA → 共享路网修订 →
+//! example 与无窗口 smoke 共用的宿主装载路径：LFCA → 共享路网修订 →
 //! `TrafficWorld` → 配对 `LaneFlowSession`。
 //!
 //! 只服务仓库 example；不是 `laneflow-bevy` 公开 API。
@@ -48,7 +48,7 @@ pub fn shared_profiles(
     ))
 }
 
-/// 以检入制品作为已发布来源安装单线程世界；`scenario_key` 是宿主资产键。
+/// 以制品本身作为已发布来源安装单线程世界；`scenario_key` 是宿主资产键。
 pub fn install_world(
     revision: &Arc<SharedNetworkRevision>,
     profiles: std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,

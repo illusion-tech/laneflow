@@ -199,17 +199,24 @@ opt-in。渲染、文本与模型的耗时不得混作 Runtime 性能。
 
 ## 9. 最小 native example
 
-现行最小 native example 是 `quickstart`：从带策略的 compiler 空间 fixture 安装
-`TrafficWorld` 与配对 `SpatialSession`，以相机、灯光和同根 Spatial 中心线生成的
-车道 ribbon 展示两辆车。所有车辆通过 `bind_vehicle_entity` 绑定；宿主按
-`vehicles()` 与 pose records 的对应顺序同步位置和朝向，Bevy forward 对应切向量。
-模型尺寸、抬升与车头标记位于代理的表现子实体，不修改规范位姿。
+现行最小 native example 是 `quickstart`，回答一个问题：接进 Bevy 要写什么。一共三步，都在主文件
+`quickstart.rs` 里，全文不超过 150 行：
 
-GUI 与 `quickstart_smoke` 共用 `quickstart_scene.rs` 初始化和
-`quickstart_presentation.rs` 绑定/同步路径。同步在 `PostUpdate`、Transform 传播前运行；
-提取失败、绑定缺失、Transform 不可用或非有限变换都会记录结构化错误，并保留整批旧变换。
-无窗口测试覆盖全部车辆的绑定、移动与完整朝向，以及失败时不产生半批更新。
-本例不扩展 Runtime 或 Adapter API，也不承担持续人口回流或性能认证。
+1. 装好路网和车型，登记路线，放上车；
+2. 用 `bind_vehicle_entity` 给每辆车绑定 Entity，装上 `LaneFlowPlugin`；
+3. 每帧用 `extract_committed_pose_batch` 取出全部位姿，写进各自的 `Transform`，Bevy forward
+   对应切向量。
+
+路网和车型由示例自带：`support/quickstart_network.rs` 在启动时用 `laneflow-compiler` 编出一个信号
+路口和两个街区，另编一份只有一种小客车的参与者配置集，不借用编译器的测试夹具；检查 LFCA 与
+LFPS、安装世界和绑定 Spatial 的固定写法在各示例共用的 `support/scene_loader.rs`。两条环线方向相反，共 10 辆车，打开窗口后 1 秒之内都在动，
+之后遇红灯停、绿灯走。路线各绕 250 圈，本例不演示回流。画面在
+`support/quickstart_window.rs`，用 [§20][shared-drawing] 的共用画法；接入自己的项目时整个换掉。
+
+同步在 `PostUpdate`、Transform 传播前运行。提取失败、绑定缺失、Transform 不可用或位姿不是有限值时，
+记录原因，并保留整批旧变换。`quickstart_smoke` 直接编译同一个主文件，在无窗口的 `App` 中验证：
+全部车辆在 1 秒内移动且与批次一致；有车在红灯前停下、绿灯后开走，两个方向的车不同时在路口里；
+失败时不产生半批更新。本例不扩展 Runtime 或 Adapter API，也不作性能认证。
 
 ```powershell
 cargo run --locked -p laneflow-bevy --example quickstart --features native-example
@@ -710,12 +717,13 @@ cargo test --locked -p laneflow-bevy --test culling_extraction_smoke
 
 ### 18.2 场景
 
-本例要讲清的是语义，不是规模，因此场景是一条可以在一个视角内看完的环路，启动时由
-`laneflow-compiler` 在进程内编译：
+本例要讲清的是语义，不是规模，因此场景是一条可以在一个视角内看完的环路。路网和参与者配置集
+启动时由 `laneflow-compiler` 在进程内分别编译：
 
-- 单一 canonical frame，四条直线车道首尾相接，约 `120 m × 60 m`，路线沿环路重复多圈。
-- 一个停车设施，含两个显式泊位 `space-a`、`space-b` 和容量为 `2` 的虚拟池。显式泊位位于
-  环路内侧，虚拟池有一个入口和一个出口。
+- 单一 canonical frame，四条车道首尾相接，约 `120 m × 60 m`，拐角是圆弧，路线沿环路重复多圈。
+- 一个停车设施，含两个显式泊位 `space-a`、`space-b` 和容量为 `2` 的虚拟池，虚拟池有一个入口和
+  一个出口。画面里它们是两个路边泊位和一座车库：`space-a` 在环路内侧，`space-b` 在外侧，
+  不占车库出口的坡道。
 - `space-b` 的入口与虚拟池出口位于同一车道且足够接近：车辆停在 `space-b` 入口时，车身与
   虚拟离场的插入位置重叠。§18.4 的离场失败由这个几何关系确定性产生。
 
@@ -783,21 +791,18 @@ cargo test --locked -p laneflow-bevy --test culling_extraction_smoke
 
 ### 18.5 画面与 HUD
 
-GUI 用同修订 Spatial 中心线生成车道带，用泊位位姿和几何尺寸生成泊位矩形，按
-`parking_space_state` 区分空闲、已预留和已占用。泊位位姿由启动时绑定的只读
-`SpatialSession` 采样，不属于表现正本。虚拟池没有几何，只在入口和出口画标记，
-不虚构车辆位置。车身按角色着色。相机可以缩放、平移和旋转，初始视角覆盖整条环路，且不被
-HUD 遮挡。
+街景用 [§20][shared-drawing] 的共用画法，画成一段街道。路边泊位由泊位的位姿和尺寸推出，路缘在这里
+向外让开。虚拟池没有几何，路网里只有它在车道上的入口和出口；示例在两处之后盖一座车库，两个门洞
+正对入口和出口。虚拟停入的车在入口处消失，离场时在出口处出现，画面不虚构它在楼里的位置。
 
-虚拟停车的车辆在画面上看不见，因此 HUD 必须说明它的状态。HUD 由同帧摘要格式化，显示：
+已预留、还没有车的泊位填上强调色，数据取自 `parking_space_state`。两个标记分别跟着显式车和虚拟车，
+被标记的车隐藏时标记一起隐藏。屏幕上平时是三个计数，例如
+`0 of 2 in the garage    1 of 2 at the curb    5 on the road`；命令被拒绝后换成一句原因，停留约 4 秒，
+例如 `Leave refused: a car was blocking the exit`。
 
-- 每个角色的车身颜色、当前阶段和是否可见，例如 `virtual (orange)  parked (virtual)  hidden`；
-  移除后显示 `removed`；
-- 设施的显式和虚拟计数（已预留、已占用、空闲）；
-- 最近一次被拒绝的命令、错误种类和 Tick，例如 `leave rejected: physical overlap`；
-- 当前 Tick 和本帧步数。
+每个角色的阶段、是否隐藏，和最近一次被拒绝的命令、错误种类与 Tick 写到日志里，由同帧摘要格式化。
 
-命令行支持 `--screenshot PATH`、`--at-tick T` 和 `--help`。不提供人口或路网参数，场景只有一种。
+命令行只有 §20 的共用参数和 `--help`。不提供人口或路网参数，场景只有一种。
 
 ### 18.6 验收矩阵
 
@@ -820,12 +825,13 @@ renderer。测试可以缩短路线圈数和停留时长，这只改变规模，
 | P12 整批拒绝         | 过期消费上下文、过期 placement token       | Transform 与可见状态保持旧值，记录首个错误并非零退出                                             |
 | P13 帧率无关         | 同一脚本用不同帧长驱动                     | 按 Tick 比较车辆状态、绑定和设施计数，完全一致                                                   |
 | P14 同帧可见性与 HUD | 接入 Bevy 可见性传播；检查调度顺序         | 选择变化在同一帧到达 `InheritedVisibility`；反向约束使调度图成环；HUD 与同帧摘要一致             |
-| P15 GUI              | Windows 默认参数，在各阶段的固定 Tick 出图 | 可辨认车道、泊位状态和入口出口标记；车辆停放与隐藏、重现与 HUD 一致；结论注明环境与限制          |
+| P15 街景             | 由路网画出街景                             | 画出的泊位与 Spatial 采样的泊位位姿重合；车库的门洞正对虚拟池的入口和出口，坡道不与泊位重叠      |
+| P16 GUI              | Windows 默认参数，在各阶段的固定 Tick 出图 | 可辨认车道、泊位状态、车库的入口和出口；车辆停放与隐藏、重现与 HUD 一致；结论注明环境与限制      |
 
 P11 和 P12 无法或不必经过脚本主流程触发：分类失败在纯函数层验证，上下文失效沿用 §17.6 的
 做法，用另一世界的消费上下文制造。
 
-P14 依赖 `native-example`，测试放在示例目标内。CI 只编译示例，不运行这些测试，因此 P14 由
+P14 的调度检查依赖 `native-example`，测试放在示例目标内。CI 只编译示例，不运行这些测试，因此 P14 由
 本地运行并在 PR 中记录结果；其余 headless 用例在无该特性的 smoke 目标中运行。
 
 ```powershell
@@ -851,12 +857,13 @@ cargo test --locked -p laneflow-bevy --features native-example --example parking
 ### 19.2 场景与修订
 
 两个修订都由 `laneflow-compiler` 在进程内编译，不写文件，不新增检入制品。稳定键相同的实体
-在两个修订之间是同一实体，序号可能不同，因此边序号按稳定身份逐修订解析：
+在两个修订之间是同一实体，序号可能不同，因此边序号按稳定身份逐修订解析。车型来自安装世界时
+绑定的参与者配置集，不随修订切换：
 
-| 修订 | 内容                                                                                |
-| ---- | ----------------------------------------------------------------------------------- |
-| `R1` | 约 `120 m × 60 m` 的四边环路，路线沿环路重复多圈                                    |
-| `R2` | 在 `R1` 上增加一条从环路分出的尽头支路，并把 `north` 边弯折后相应加长到约 `123.7 m` |
+| 修订 | 内容                                                                                      |
+| ---- | ----------------------------------------------------------------------------------------- |
+| `R1` | 约 `120 m × 60 m` 的四边环路，拐角是圆弧，路线沿环路重复多圈                              |
+| `R2` | 在 `R1` 上增加一条从环路分出、通向园区的支路，并把 `north` 边向外绕开，加长到约 `123.9 m` |
 
 支路没有后继，不与环路汇合，避免把汇入规则带进本例。声明长度必须与中心线相符，否则目标修订
 无法编译，因此改形必须同时改变长度。启动时生成 `R1 → R2` 和 `R2 → R1` 两个方向的差分制品；
@@ -885,7 +892,8 @@ cargo test --locked -p laneflow-bevy --features native-example --example parking
 2. **交付事件：** 从 `LaneFlowCutoverRecord` 读取事件批次并恰好处理一次，写入摘要。
 3. **交还旧 Spatial：** 取走 `retired_spatial` 后释放，结果不进入当前表现。
 4. **重建路面：** 用目标修订的 Spatial 中心线重建路面数据，并记录其修订标识。
-5. **进入 `R2` 时：** 注册支路路线，生成并绑定支路车。
+5. **进入 `R2` 时：** 注册支路路线，生成并绑定支路车。它的起点离分叉处 `20 m`：车尾要越过支路与
+   `north` 重叠的一段，否则会因车尾的位置不明确（`BranchOriginMissing`）被拒绝。
 
 失败时，Runtime 状态、映射、路面和当前消费上下文都保持不变，世界继续推进。错误按以下规则
 处理，其余任何错误都使示例失败停止：
@@ -921,20 +929,18 @@ catch-up 上限时按 Session 规则保留 backlog，并在 HUD 显示。切换�
 
 ### 19.7 画面与 HUD
 
-GUI 在切换当帧替换路面网格，支路和改形边立即可见。车身按角色着色。相机可以缩放、平移和旋转，
-初始视角同时覆盖两个修订的路面，且不被 HUD 遮挡。
+街景用 [§20][shared-drawing] 的共用画法，画成一段街道。园区的楼从一开始就在，`R1` 时没有路通过去；
+切换当帧重画路面，支路和绕开的 `north` 边立即可见，楼和空地上的树不动。初始视角同时覆盖两个修订的
+路面。两个标记分别跟着一辆环路车和支路车。
 
-切换结果必须能从 HUD 直接确认。HUD 由同帧摘要格式化，显示：
+切换结果必须能从 HUD 直接确认。HUD 由同帧摘要格式化，平时是当前修订名、车数和成功切换次数，例如
+`Roads R2    5 cars    1 switch`；回切被拒绝后换成一句原因，例如
+`The old roads have no side road, so the car on it was removed first`。
 
-- 当前修订名（`R1` / `R2`）、修订标识前缀和世界世代；
-- 切换状态：空闲、等待清场或等待重试，以及目标修订；
-- 成功切换次数、累计交付的事件数、已拒绝的旧批次数；
-- 最近一次切换错误及其 Tick，例如 `cutover refused: unmappable lane edge @ tick 1200`；
-- 当前 Tick、本帧步数和 backlog；
-- 按键提示 `C: cutover`。
+修订标识前缀、世界世代、切换状态与目标修订、累计交付的事件数、已拒绝的旧批次数，和最近一次切换错误
+及其 Tick 写到日志里。按键提示包括 `C` 切换路网。
 
-命令行支持 `--cutover-at-tick T`（可重复，用于确定性出图）、`--screenshot PATH`、`--at-tick T` 和
-`--help`。
+除 §20 的共用参数外，命令行支持 `--cutover-at-tick T`（可重复，用于确定性出图）和 `--help`。
 
 ### 19.8 验收矩阵
 
@@ -974,8 +980,8 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 ## 20. 示例共用的画法
 
 各示例的街景由同一套代码画出，位于 `crates/laneflow-bevy/examples/support/`。它是示例代码，
-不是 Adapter 公开 API；真实项目用自己的资产表现道路。目前 `culling_extraction`、
-`junction_debug` 和 `corridor_traffic` 使用它，其余示例逐个改用后删除各自的画法。
+不是 Adapter 公开 API；真实项目用自己的资产表现道路。七个示例都用它；`road_cross_section` 的路按
+已发布的横断面画（§21），只用其中的外观、镜头和屏幕文字。
 
 - `street/` 只做几何计算，输入是共享路网修订和车道宽，不认识任何具体场景。路面、路缘、
   人行道、分隔带、标线、停止线、转向箭头、等待区和信号灯位置都由车道中心线、机动路径、
@@ -988,6 +994,10 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 - 经过等待区的路径要过三道停止线、看两盏灯：进口与等待区入口归准入信号组，共用一盏；等待区尽头归
   放行信号组，另有一盏，两盏可以不同色。从同一条车道出发要看几盏灯时，灯下挂牌写明各管哪里：
   箭头指去向，箭头前有一道横线的只放行到等待区。灯一律是圆灯，不表示放行是否受保护。
+- 数据里不是路口、只是一条车道后面接着几条的分岔，也在各条去路彼此分开之前画成路口，中间收成圆头。
+  显式泊位由位姿和尺寸推出，路缘在这里让开。
+- 示例可以指定地标：楼的位置、大小和门洞。路缘在门洞前断开，铺一条坡道通进去。只有车库和园区
+  用到它。
 - `stage/` 把街景交给 Bevy：深浅两种外观、镜头、日光、信号灯、车辆模型和屏幕文字。
   灯色每帧读取 `committed_signal_groups()`。车辆实体的 Transform 仍由宿主按批提交，舞台只在
   它的子实体上推算车身朝向：LaneFlow 给出前保险杠的位置与车道方向，车身绕后轴转。
@@ -999,14 +1009,17 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
   不来自路网，也不影响交通；画面里有颜色的只有车辆、信号灯和诊断标记。
 - 屏幕上最多三个数字或一句话，加一行按键提示；诊断写到日志里。
 - 各示例的外观与定时出图参数一致：`--look light|dark`、`--screenshot PATH`、`--at-tick T`。
+  `road_cross_section` 没有交通，不接受 `--at-tick`。
   定时出图先核对屏幕文字，再存图；缺参数、重复或未知参数在创建窗口之前失败。
 
-`street_drawing` 用连通城区、复杂路口和信号走廊三张路网检验同一套画法：
+`street_drawing` 用各示例的路网检验同一套画法：连通城区、复杂路口、信号走廊、`quickstart` 的
+小路口、停车的街道，以及切换前后的两个修订。
 
 - 全部车道中心线两侧各 1 米以内都在路面上，不压路缘和分隔带。
-- 一辆 4.5 米的车开过全部机动路径，每走 1 米检查一次车身（不含后视镜）。城区和复杂路口的
-  全部取样都在路面上；信号走廊的右转半径只有 5.25 米，车身内侧会越过路缘，不到 0.25 米；这一容差
-  只用在这些弯上。
+- 一辆 4.5 米的车开过全部机动路径，每走 1 米检查一次车身（不含后视镜）。只有信号走廊的右转
+  例外：半径只有 5.25 米，车身内侧会越过路缘，不到 0.25 米，这一容差只用在这些弯上；其余取样都在
+  路面上。
+- 路缘外面都接着人行道。
 - 路口和臂的数量与路网一致；从全部机动门取出停止线与信号组，每一对都恰好由一个灯头管。
 - 路面标线都落在路面上；陪衬不占道路，且每次结果相同。
 
@@ -1015,6 +1028,29 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 
 ```powershell
 cargo test --locked -p laneflow-bevy --test street_drawing
+```
+
+## 21. road_cross_section 横断面的边界
+
+`road_cross_section` 回答一个问题：车道、设施带和护栏的边界从哪里读。横断面在源头声明一次，编译后随
+路网一起发布；宿主用 `LaneFlowRoadSurface::bind` 绑定一条走廊，按站位取回每条带的左右两边、命名边界的
+位置和它的载荷。车道中心线不参与，因此修订可以没有 Spatial。
+
+示例自带一段双向四车道的弯道，启动时用 LFRE 编制接口声明：两侧人行道、宽度沿路变化的中央分隔带、
+绿化带、路缘，弯道外侧 18 节护栏，和由允许变道转为禁止变道的标线。路面、路缘、护栏和标线全部按取回的
+数据画，允许变道画虚线，禁止变道画实线。一条剖线横切整条路，在每条边界上立一根标杆，用左右方向键
+移动；屏幕上是剖线的位置，和这一处车道与设施带各自的总宽。每条带两端的边界和每段命名边界的载荷写到
+日志里。
+
+命令行支持 `--network FILE`（带完整横断面的 LFCA）、`--corridor N`、`--frame N`、`--look`、`--screenshot`
+和 `--help`。不指定走廊时取第一条有完整横断面的走廊。
+
+同名的无窗口测试验证：相邻的带在每个站位共用同一条边，宽度收到零时也不留缝；护栏的位置、长度和高度
+与声明一致；示例自带的路在各站位的剖线都落在边界上；修订、框架不符时拒绝绑定。
+
+```powershell
+cargo run --locked -p laneflow-bevy --example road_cross_section --features native-example
+cargo test --locked -p laneflow-bevy --test road_cross_section
 ```
 
 [issue-285]: https://github.com/illusion-tech/laneflow/issues/285

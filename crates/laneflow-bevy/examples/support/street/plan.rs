@@ -2,8 +2,10 @@
 //! 每条进口车道往哪里走、由哪个信号组放行。
 use std::collections::{BTreeMap, BTreeSet};
 
-use bevy_math::Vec3;
-use laneflow_static_contract::{LaneEdgeOrdinal, ManeuverPathOrdinal};
+use bevy_math::{Quat, Vec3};
+use laneflow_static_contract::{
+    EntityKind, LaneEdgeOrdinal, ManeuverPathOrdinal, ParkingSpaceOrdinal,
+};
 use laneflow_static_network::SharedNetworkRevision;
 
 use super::line;
@@ -14,6 +16,8 @@ const SAME_ARM_COS: f32 = 0.9;
 const ARM_GAP: f32 = 20.0;
 /// 路口内连接两条路径的车道不超过这么长（米）；更长的是绕回同一路口的路。
 const LONGEST_LINK: f32 = 10.0;
+/// 分岔的两条车道边线相距这么远（米）之后，才各自成路。
+const FORK_GAP: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Turn {
@@ -38,7 +42,7 @@ pub(crate) struct Lamp {
     pub goes: BTreeSet<Go>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Lane {
     pub line: Vec<Vec3>,
     /// 在路口里面，不属于任何一条路。
@@ -69,7 +73,7 @@ impl Mouth {
 }
 
 /// 路口的一条臂：同一方向上的全部进口与出口车道，按横向位置从小到大排列。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Arm {
     /// 离开路口的方向。
     pub out: Vec3,
@@ -90,14 +94,14 @@ impl Arm {
 }
 
 /// 穿过路口的一条机动路径，只含路口内的部分。
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Crossing {
     pub from: usize,
     pub to: usize,
     pub line: Vec<Vec3>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Junction {
     /// 按方位角排列，相邻两条臂之间是一段路缘。
     pub arms: Vec<Arm>,
@@ -107,11 +111,21 @@ pub(crate) struct Junction {
     pub centre: Vec3,
 }
 
-#[derive(Debug)]
+/// 车道旁的一个显式停车位。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bay {
+    pub space: ParkingSpaceOrdinal,
+    pub lane: usize,
+    /// 地面上的四角，按「前、后」与「近车道、远车道」排列：前近、前远、后远、后近。
+    pub corners: [Vec3; 4],
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct Plan {
-    /// 与路网的车道边一一对应。
+    /// 前面的与路网的车道边一一对应；从分岔切下来的部分接在后面。
     pub lanes: Vec<Lane>,
     pub junctions: Vec<Junction>,
+    pub bays: Vec<Bay>,
 }
 
 /// 从进口车道到出口车道的一次通过。
@@ -134,12 +148,14 @@ struct Draft {
 }
 
 impl Plan {
-    pub fn read(revision: &SharedNetworkRevision) -> Result<Self, String> {
+    pub fn read(revision: &SharedNetworkRevision, lane_width: f32) -> Result<Self, String> {
         let mut lanes = lanes(revision)?;
-        let (links, passages) = join(passages(revision)?, &lanes);
+        let bays = bays(revision, &lanes);
+        let (links, mut passages) = join(passages(revision)?, &lanes);
         for link in links {
             lanes[link].is_inner = true;
         }
+        passages.extend(forks(revision, &mut lanes, &passages, lane_width));
         let mut drafts: BTreeMap<u32, (Draft, Vec<usize>)> = BTreeMap::new();
         for passage in passages {
             let (draft, inside) = drafts.entry(passage.junction).or_default();
@@ -158,7 +174,11 @@ impl Plan {
                 lanes[lane].is_inner = false;
             }
         }
-        Ok(Self { lanes, junctions })
+        Ok(Self {
+            lanes,
+            junctions,
+            bays,
+        })
     }
 }
 
@@ -242,6 +262,106 @@ fn join(passages: Vec<Passage>, lanes: &[Lane]) -> (BTreeSet<usize>, Vec<Passage
         })
         .collect();
     (links, joined)
+}
+
+/// 有的分岔在数据里不是路口，只是一条车道后面接着几条。各条去路还没有彼此分开的一段
+/// 切下来当成路口内部，画法就与路口相同。
+fn forks(
+    revision: &SharedNetworkRevision,
+    lanes: &mut Vec<Lane>,
+    known: &[Passage],
+    lane_width: f32,
+) -> Vec<Passage> {
+    const STEP: f32 = 0.5;
+    let traffic = revision.traffic();
+    let entries: BTreeSet<usize> = known.iter().map(|one| one.lanes[0]).collect();
+    let first_new = known.iter().map(|one| one.junction + 1).max().unwrap_or(0);
+    let mut passages = Vec::new();
+    for from in 0..lanes.len() {
+        let after = LaneEdgeOrdinal::try_from_usize(from)
+            .ok()
+            .and_then(|edge| traffic.successors(edge));
+        let after: Vec<usize> = after
+            .unwrap_or_default()
+            .iter()
+            .map(|e| e.index())
+            .collect();
+        if after.len() < 2 || entries.contains(&from) || lanes[from].is_inner {
+            continue;
+        }
+        // 从哪里起与其余各条都离得够远；并排同行的几条始终不会。
+        let parted = |own: usize| {
+            let line = &lanes[own].line;
+            let others = after.iter().filter(|&&other| other != own);
+            let others: Vec<_> = others.map(|&other| &lanes[other].line).collect();
+            let is_clear = |along: &f32| {
+                let at = line::at(line, *along).0;
+                let far = |other: &&Vec<Vec3>| line::nearest(other, at).1 >= lane_width + FORK_GAP;
+                others.iter().all(far)
+            };
+            let steps = (line::length(line) / STEP) as usize;
+            let mut steps = (1..steps).map(|step| step as f32 * STEP);
+            Some((own, steps.find(is_clear)?))
+        };
+        let Some(cuts) = after
+            .iter()
+            .map(|&lane| parted(lane))
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        let junction = first_new + passages.len() as u32;
+        for (lane, cut) in cuts {
+            let whole = std::mem::take(&mut lanes[lane].line);
+            lanes[lane].line = line::spaced(&line::slice(&whole, cut, f32::MAX));
+            lanes.push(Lane {
+                line: line::spaced(&line::slice(&whole, 0.0, cut)),
+                is_inner: true,
+                has_stop: false,
+            });
+            passages.push(Passage {
+                junction,
+                lanes: vec![from, lanes.len() - 1, lane],
+                stops: Vec::new(),
+                waiting: Vec::new(),
+            });
+        }
+    }
+    passages
+}
+
+/// 停车位的位姿以入口处的车道为基准：横向以行进方向的左侧为正，车头在前，车身向后。
+fn bays(revision: &SharedNetworkRevision, lanes: &[Lane]) -> Vec<Bay> {
+    let relations = revision.traffic().relations();
+    let count = revision
+        .traffic()
+        .entity_counts()
+        .count(EntityKind::ParkingSpace);
+    let bay = |space| {
+        let view = relations.parking_space(space)?;
+        let ((edge, progress), (lateral, turn, length, width)) = (view.entry(), view.geometry());
+        let metres = |mm: u32| mm as f32 / 1_000.0;
+        let (at, ahead) = line::at(&lanes.get(edge.index())?.line, metres(progress));
+        let front = at - line::right_of(ahead) * (lateral as f32 / 1_000.0);
+        let ahead = Quat::from_rotation_y(turn) * ahead;
+        let back = -ahead * metres(length);
+        // 近车道的一边在前。
+        let near = line::right_of(ahead) * metres(width) * 0.5 * lateral.signum() as f32;
+        Some(Bay {
+            space,
+            lane: edge.index(),
+            corners: [
+                front + near,
+                front - near,
+                front - near + back,
+                front + near + back,
+            ],
+        })
+    };
+    (0..count)
+        .map(ParkingSpaceOrdinal::from_raw)
+        .filter_map(bay)
+        .collect()
 }
 
 fn lanes(revision: &SharedNetworkRevision) -> Result<Vec<Lane>, String> {

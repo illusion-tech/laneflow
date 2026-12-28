@@ -12,9 +12,10 @@ impl Surface {
     /// 凸多边形；`facing` 决定哪一面朝外。
     pub fn polygon(&mut self, corners: &[Vec3], facing: Vec3) {
         let first = self.positions.len() as u32;
-        let normal = corners
-            .windows(3)
-            .map(|three| (three[1] - three[0]).cross(three[2] - three[0]))
+        // 相邻两角可以重合，所以各个三角形都从第一个角算起。
+        let normal = corners[1..]
+            .windows(2)
+            .map(|pair| (pair[0] - corners[0]).cross(pair[1] - corners[0]))
             .fold(Vec3::ZERO, |sum, one| sum + one)
             .normalize_or_zero();
         if normal == Vec3::ZERO {

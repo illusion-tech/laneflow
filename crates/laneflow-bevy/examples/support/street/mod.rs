@@ -12,41 +12,93 @@ pub(super) mod roads;
 pub(super) mod signals;
 pub(super) mod surface;
 
-use bevy_math::{Vec2, Vec3};
+use bevy_math::Vec2;
 use laneflow_static_network::SharedNetworkRevision;
 
+/// 路网里没有、由示例决定的陪衬。
+pub(super) struct Setting<'a> {
+    /// 地面比路网四周多铺多宽（米）；路的外侧才有地方盖楼。
+    pub margin: f32,
+    /// 楼的高度上限（米）。
+    pub tallest: f32,
+    /// 示例指定位置的楼。
+    pub landmarks: &'a [city::Landmark],
+    /// 之后会换上的路网：地面铺到能容下它，楼也给它让出地方。
+    pub later: Option<&'a SharedNetworkRevision>,
+}
+
+impl Default for Setting<'_> {
+    fn default() -> Self {
+        Self {
+            margin: 0.0,
+            tallest: f32::MAX,
+            landmarks: &[],
+            later: None,
+        }
+    }
+}
+
 /// 一张路网的全部街景。
+#[derive(Clone)]
 pub(super) struct Street {
     pub plan: plan::Plan,
     pub roads: roads::Roads,
     pub signals: signals::Signals,
     pub city: city::City,
-    /// 路面与人行道在水平面上的范围。
+    /// 地面在水平面上的范围。
     pub low: Vec2,
     pub high: Vec2,
+    lane_width: f32,
 }
 
 impl Street {
     pub fn read(revision: &SharedNetworkRevision, lane_width: f32) -> Result<Self, String> {
-        let plan = plan::Plan::read(revision)?;
-        let roads = roads::build(&plan, lane_width);
-        let signals = signals::build(&plan, &roads, lane_width);
-        let ground = |point: &Vec3| Vec2::new(point.x, point.z);
-        let covered = || {
-            let surfaces = [&roads.asphalt, &roads.walks];
-            surfaces.into_iter().flat_map(|one| &one.positions)
+        Self::read_with(revision, lane_width, &Setting::default())
+    }
+
+    pub fn read_with(
+        revision: &SharedNetworkRevision,
+        lane_width: f32,
+        setting: &Setting,
+    ) -> Result<Self, String> {
+        let lay = |revision| -> Result<_, String> {
+            let plan = plan::Plan::read(revision, lane_width)?;
+            let roads = roads::build(&plan, lane_width, setting.landmarks);
+            Ok((plan, roads))
         };
-        let low = covered().map(ground).fold(Vec2::MAX, Vec2::min);
-        let high = covered().map(ground).fold(Vec2::MIN, Vec2::max);
-        let city = city::build(&roads, low, high);
+        let (plan, roads) = lay(revision)?;
+        let later = setting.later.map(lay).transpose()?.map(|(_, roads)| roads);
+        let all: Vec<&roads::Roads> = std::iter::once(&roads).chain(&later).collect();
+        let covered = || {
+            let surfaces = all.iter().flat_map(|roads| [&roads.asphalt, &roads.walks]);
+            let points = surfaces.flat_map(|one| &one.positions);
+            points.map(|point| Vec2::new(point.x, point.z))
+        };
+        let low = covered().fold(Vec2::MAX, Vec2::min) - setting.margin;
+        let high = covered().fold(Vec2::MIN, Vec2::max) + setting.margin;
+        let city = city::build(&all, low, high, setting);
         Ok(Self {
+            signals: signals::build(&plan, &roads, lane_width),
             plan,
             roads,
-            signals,
             city,
             low,
             high,
+            lane_width,
         })
+    }
+
+    /// 换上另一张路网：路和信号灯重画，楼和空地上的树不动。
+    pub fn repave(
+        &mut self,
+        revision: &SharedNetworkRevision,
+        landmarks: &[city::Landmark],
+    ) -> Result<(), String> {
+        self.plan = plan::Plan::read(revision, self.lane_width)?;
+        self.roads = roads::build(&self.plan, self.lane_width, landmarks);
+        self.signals = signals::build(&self.plan, &self.roads, self.lane_width);
+        self.city.street_trees = city::street_trees(&self.roads);
+        Ok(())
     }
 
     /// 离路网中央最近、有信号灯的十字路口。

@@ -1,226 +1,92 @@
-use bevy::{
-    camera::visibility::{NoFrustumCulling, VisibilitySystems},
-    input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine},
-    mesh::Indices,
-    prelude::*,
-    window::PrimaryWindow,
-};
+//! 窗口部分：搭街景、摆车辆；换了路网就在同一帧重新铺路。
+use bevy::{asset::AssetEventSystems, camera::visibility::VisibilitySystems, prelude::*};
 
 use super::{
-    corridor_camera::Orbit,
     cutover_host::{
-        Cutover, Fleet, Present, Presentation, RoadData, SPUR_SLOT, Summary, VehicleModel,
-        VehicleSlot,
+        Cutover, Fleet, Present, Presentation, RoadData, SPUR_SLOT, Summary, VehicleSlot,
+    },
+    cutover_scene::MARGIN,
+    orbit::{Orbit, Shot},
+    stage::{
+        self,
+        caption::Caption,
+        cars::Garage,
+        look::Palette,
+        pin::{self, Pin},
+        scenery::Props,
     },
 };
 
-const FOV: f32 = std::f32::consts::FRAC_PI_4;
+const HINTS: &str = "C switch the road network    1 whole street    2 follow a car    N light or dark    drag to pan, right-drag to turn, scroll to zoom";
+/// 被跟随的环路车；它起步就在 `north` 上，换路网时位置跟着新的路变。
+const FOLLOWED: usize = 2;
 
-#[derive(Component)]
-pub(super) struct Hud;
+/// 车辆的实体，不含标记。
+type Car = (With<VehicleSlot>, Without<Pin>);
 
-/// 路面实体记录已构建的版本，版本落后时替换网格。
-#[derive(Component)]
-struct RoadSurface {
-    version: u64,
-}
-
-/// 两个修订路面的并集，只用于初始视角。
 #[derive(Resource)]
-struct Bounds {
-    min: Vec3,
-    max: Vec3,
-}
+struct Whole(Shot);
 
-fn ribbon(road: &RoadData) -> Mesh {
-    let mut positions = Vec::new();
-    let mut indices = Vec::new();
-    for points in &road.lanes {
-        let first = positions.len() as u32;
-        for (index, point) in points.iter().enumerate() {
-            let before = points[index.saturating_sub(1)];
-            let after = points[(index + 1).min(points.len() - 1)];
-            let side = (after - before).normalize().cross(Vec3::Y) * road.lane_width * 0.5;
-            positions.extend([(*point - side).to_array(), (*point + side).to_array()]);
-            if index + 1 < points.len() {
-                let base = first + index as u32 * 2;
-                indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
-            }
-        }
-    }
-    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
-    Mesh::new(
-        bevy::mesh::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_indices(Indices::U32(indices))
-}
-
-pub(super) fn install(app: &mut App, min: Vec3, max: Vec3) {
-    app.insert_resource(ClearColor(Color::srgb(0.055, 0.08, 0.105)))
-        .insert_resource(Bounds { min, max })
-        .add_systems(Startup, setup)
-        .add_systems(Update, (camera_input, request_on_key))
+pub(super) fn install(app: &mut App) {
+    let street = app.world().resource::<RoadData>().street.clone();
+    // 从西南看，支路尽头的门正对着镜头。
+    let whole = Shot::whole(street.low + MARGIN, street.high - MARGIN, -0.4);
+    let orbit = Orbit::new(whole, street.low, street.high);
+    stage::install(app, street, orbit, HINTS);
+    app.insert_resource(Whole(whole))
+        .add_systems(Startup, setup.after(stage::Built))
+        .add_systems(Update, (request_on_key, fly.before(stage::Framed)))
+        .configure_sets(PostUpdate, stage::Placed.after(Present))
         .add_systems(
             PostUpdate,
-            (update_road, update_hud)
-                .chain()
-                .after(Present)
-                .before(bevy::ui::UiSystems::Prepare),
+            (
+                track.after(show_cars).in_set(stage::Placed),
+                (write_caption.in_set(stage::Captioned), log).after(Present),
+            ),
         );
-    install_visibility(app);
+    install_presentation(app);
 }
 
-/// 必须先于可见性传播，否则这一帧的显示与隐藏要到下一帧才进入渲染。
-fn install_visibility(app: &mut App) {
+/// 必须先于可见性传播和网格上传，否则这一帧的车和路要到下一帧才进入渲染。
+fn install_presentation(app: &mut App) {
     app.add_systems(
         PostUpdate,
-        apply_visibility
-            .after(Present)
-            .before(VisibilitySystems::VisibilityPropagate),
+        (
+            show_cars.before(VisibilitySystems::VisibilityPropagate),
+            repave
+                .before(AssetEventSystems)
+                .before(VisibilitySystems::CalculateBounds),
+        )
+            .after(Present),
     );
 }
 
-fn slot_color(slot: usize) -> Color {
-    if slot == SPUR_SLOT {
-        Color::srgb(0.98, 0.48, 0.16)
-    } else {
-        Color::srgb(0.82, 0.85, 0.88)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
-    bounds: Res<Bounds>,
-    road: Res<RoadData>,
     fleet: Res<Fleet>,
-    models: Query<(Entity, &ChildOf), With<VehicleModel>>,
-    slots: Query<&VehicleSlot>,
+    mut palette: ResMut<Palette>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let extent = (bounds.max - bounds.min).max_element();
-    let center = (bounds.min + bounds.max) * 0.5;
-    commands.spawn((
-        Mesh3d(
-            meshes.add(
-                Plane3d::default()
-                    .mesh()
-                    .size(extent + 400.0, extent + 400.0),
-            ),
-        ),
-        MeshMaterial3d(materials.add(Color::srgb(0.12, 0.20, 0.18))),
-        Transform::from_translation(center - Vec3::Y * 0.05),
-    ));
-    // 切换后路面范围会变，旧包围盒不能决定是否剔除。
-    commands.spawn((
-        RoadSurface {
-            version: road.version,
-        },
-        Mesh3d(meshes.add(ribbon(&road))),
-        MeshMaterial3d(materials.add(Color::srgb(0.20, 0.23, 0.27))),
-        NoFrustumCulling,
-    ));
-    let mut orbit = Orbit::new(bounds.min, bounds.max);
-    orbit.distance = extent * 1.15;
-    // 路面整体右移，让出左上角的 HUD。
-    orbit.focus.x -= 28.0;
-    commands.spawn((
-        Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection {
-            fov: FOV,
-            near: 0.5,
-            far: extent * 8.0,
-            ..default()
-        }),
-        orbit.transform(),
-        orbit,
-    ));
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 15_000.0,
-            ..default()
-        },
-        Transform::from_xyz(-100.0, 300.0, 180.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.entity(fleet.root).insert(Visibility::default());
+) -> Result {
     let length = fleet.vehicle_length;
-    let body = meshes.add(Cuboid::new(1.8, 1.2, length));
-    let nose = meshes.add(Cuboid::new(1.7, 0.1, 0.18));
-    let headlight = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.95, 0.68),
-        emissive: LinearRgba::rgb(1.4, 1.3, 0.8),
-        ..default()
-    });
-    for &entity in &fleet.entities {
-        // 启动时全部隐藏，首次收到位姿才显示，不闪现初始 Transform。
+    let garage = Garage::new(length, &mut meshes, &mut materials, &mut palette)?;
+    commands.entity(fleet.root).insert(Visibility::default());
+    for (slot, &entity) in fleet.entities.iter().enumerate() {
+        // 收到第一批位姿才显示，不闪现初始 Transform。
         commands.entity(entity).insert(Visibility::Hidden);
+        garage.dress(&mut commands, entity, slot);
     }
-    for (model, parent) in &models {
-        let slot = slots.get(parent.parent()).expect("车辆模型的父实体").0;
-        commands.entity(model).insert((
-            Mesh3d(body.clone()),
-            MeshMaterial3d(materials.add(slot_color(slot))),
-            Visibility::default(),
-        ));
-        commands.entity(parent.parent()).with_children(|children| {
-            children.spawn((
-                Mesh3d(nose.clone()),
-                MeshMaterial3d(headlight.clone()),
-                Transform::from_xyz(0.0, 0.9, 0.10),
-            ));
-        });
+    commands.insert_resource(garage);
+    for is_accent in [true, false] {
+        pin::spawn(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &mut palette,
+            is_accent,
+        );
     }
-    commands.spawn((
-        Text::new(String::new()),
-        Hud,
-        TextFont {
-            font_size: FontSize::Px(18.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.88, 0.94, 0.98)),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(18),
-            top: px(16),
-            padding: UiRect::all(px(14)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.025, 0.045, 0.065, 0.93)),
-    ));
-}
-
-fn camera_input(
-    mut cursor: MessageReader<CursorMoved>,
-    primary: Query<Entity, With<PrimaryWindow>>,
-    scroll: Res<AccumulatedMouseScroll>,
-    conversion: Res<MouseScrollPixelsPerLine>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    mut cameras: Query<(&mut Orbit, &mut Transform)>,
-) {
-    let window = primary.single().ok();
-    let motion: Vec2 = cursor
-        .read()
-        .filter(|event| Some(event.window) == window)
-        .filter_map(|event| event.delta)
-        .sum();
-    for (mut orbit, mut transform) in &mut cameras {
-        let pan = if buttons.pressed(MouseButton::Left) {
-            motion
-        } else {
-            Vec2::ZERO
-        };
-        let rotate = if buttons.pressed(MouseButton::Right) {
-            motion
-        } else {
-            Vec2::ZERO
-        };
-        orbit.apply(pan, rotate, scroll.to_lines(&conversion).delta.y);
-        *transform = orbit.transform();
-    }
+    Ok(())
 }
 
 /// 请求在下一帧的行政阶段执行；请求在途时按键被忽略。
@@ -230,45 +96,92 @@ fn request_on_key(keys: Res<ButtonInput<KeyCode>>, mut cutover: ResMut<Cutover>)
     }
 }
 
-fn apply_visibility(
+fn fly(
+    keys: Res<ButtonInput<KeyCode>>,
+    whole: Res<Whole>,
+    fleet: Res<Fleet>,
+    vehicles: Query<&Transform, Without<Orbit>>,
+    mut cameras: Query<&mut Orbit>,
+) -> Result {
+    let mut orbit = cameras.single_mut()?;
+    if keys.just_pressed(KeyCode::Digit1) {
+        orbit.fly_to(whole.0);
+    } else if keys.just_pressed(KeyCode::Digit2) {
+        let car = vehicles.get(fleet.entities[FOLLOWED])?;
+        orbit.follow(car.translation, *car.forward());
+    }
+    Ok(())
+}
+
+fn show_cars(
     presentation: Res<Presentation>,
     mut vehicles: Query<(&VehicleSlot, &mut Visibility)>,
 ) {
     for (slot, mut visibility) in &mut vehicles {
-        let target = if presentation.visible[slot.0] {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        };
-        visibility.set_if_neq(target);
+        visibility.set_if_neq(shown(presentation.visible[slot.0]));
     }
 }
 
-fn update_road(
-    road: Res<RoadData>,
-    mut surfaces: Query<(&mut RoadSurface, &mut Mesh3d)>,
-    mut meshes: ResMut<Assets<Mesh>>,
-) {
-    for (mut surface, mut mesh) in &mut surfaces {
-        if surface.version != road.version {
-            mesh.0 = meshes.add(ribbon(&road));
-            surface.version = road.version;
+fn shown(is_shown: bool) -> Visibility {
+    if is_shown {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+/// 换了路网就按新的街景重新铺路；楼和地面不动。
+fn repave(road: Res<RoadData>, mut paved: Local<u64>, mut props: Props) {
+    if *paved != road.version {
+        *paved = road.version;
+        props.pave(&road.street);
+    }
+}
+
+/// 镜头跟着选中的环路车。它的标记用强调色，支路上那辆的用墨色。
+fn track(
+    fleet: Res<Fleet>,
+    vehicles: Query<(&Transform, &Visibility), Car>,
+    mut cameras: Query<&mut Orbit>,
+    mut pins: Query<(&Pin, &mut Transform, &mut Visibility)>,
+) -> Result {
+    for (pin, mut place, mut is_shown) in &mut pins {
+        let slot = if pin.is_accent { FOLLOWED } else { SPUR_SLOT };
+        let (vehicle, &visibility) = vehicles.get(fleet.entities[slot])?;
+        *place = pin::above(vehicle, fleet.vehicle_length);
+        is_shown.set_if_neq(visibility);
+        if pin.is_accent {
+            let mut orbit = cameras.single_mut()?;
+            orbit.track(vehicle.translation, *vehicle.forward());
         }
     }
+    Ok(())
 }
 
-pub(super) fn update_hud(summary: Res<Summary>, mut text: Query<&mut Text, With<Hud>>) {
+pub(super) fn write_caption(summary: Res<Summary>, mut text: Query<&mut Text, With<Caption>>) {
     let Some(summary) = &summary.current else {
         return;
     };
     for mut text in &mut text {
-        text.0 = summary.hud();
+        text.set_if_neq(Text(summary.hud()));
+    }
+}
+
+/// 切换、被拒或支路车走完时写一行。
+fn log(summary: Res<Summary>, mut last: Local<String>) {
+    let Some(summary) = &summary.current else {
+        return;
+    };
+    let line = summary.log();
+    if *last != line {
+        println!("tick={} {line}", summary.tick);
+        *last = line;
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{collections::BTreeSet, time::Duration};
 
     use bevy::{
         camera::visibility::VisibilityPlugin,
@@ -278,7 +191,7 @@ mod tests {
         transform::TransformPlugin,
     };
 
-    use super::super::{cutover_host as host, cutover_scene as scene};
+    use super::super::{cutover_host as host, cutover_scene as scene, stage::scenery::Paving};
     use super::*;
 
     #[test]
@@ -291,24 +204,16 @@ mod tests {
             VisibilityPlugin,
         ))
         .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_resource::<Palette>()
         .init_asset::<SkinnedMeshInverseBindposes>()
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             16,
         )));
         host::install(&mut app, scene::build().unwrap(), vec![60, 400, 800, 1_200]).unwrap();
-        install_visibility(&mut app);
-        app.add_systems(
-            PostUpdate,
-            (update_road, update_hud)
-                .chain()
-                .after(Present)
-                .before(bevy::ui::UiSystems::Prepare),
-        );
-        let hud = app.world_mut().spawn((Text::new(""), Hud)).id();
-        let surface = app
-            .world_mut()
-            .spawn((RoadSurface { version: 0 }, Mesh3d(Handle::default())))
-            .id();
+        install_presentation(&mut app);
+        app.add_systems(PostUpdate, write_caption.after(Present));
+        let hud = app.world_mut().spawn((Text::new(""), Caption)).id();
         let root = app.world().resource::<Fleet>().root;
         let entities = app.world().resource::<Fleet>().entities.clone();
         app.world_mut()
@@ -321,6 +226,8 @@ mod tests {
         }
         let mut changes = 0;
         let mut previous = false;
+        let mut version = 0;
+        let mut paving_before = BTreeSet::new();
         for _ in 0..1_500 {
             app.update();
             let world = app.world();
@@ -333,17 +240,40 @@ mod tests {
             changes += usize::from(previous != visible[SPUR_SLOT]);
             previous = visible[SPUR_SLOT];
             let road = world.resource::<RoadData>();
-            assert_eq!(
-                world.get::<RoadSurface>(surface).unwrap().version,
-                road.version
-            );
             let summary = world.resource::<Summary>().current.as_ref().unwrap();
             assert_eq!(summary.revision_id, road.revision);
             assert_eq!(world.get::<Text>(hud).unwrap().0, summary.hud());
+            if road.version != version {
+                version = road.version;
+                let paved = paving(&mut app);
+                assert!(!paved.is_empty() && paved.is_disjoint(&paving_before));
+                paving_before = paved;
+            }
         }
         // 两次进入 `R2` 和两次回切，每次都改变代理实体的可见性。
         assert_eq!(changes, 4);
         assert_eq!(app.world().resource::<Cutover>().successes, 4);
+        assert_eq!(version, 4);
+    }
+
+    /// 场景里现有的铺装。其中的路面必须就是当前修订的路面。
+    fn paving(app: &mut App) -> BTreeSet<Entity> {
+        let mut paving = app
+            .world_mut()
+            .query_filtered::<(Entity, &Mesh3d), With<Paving>>();
+        let world = app.world();
+        let street = &world.resource::<RoadData>().street;
+        let asphalt = street.roads.asphalt.positions.iter();
+        let asphalt: Vec<_> = asphalt.map(|point| point.to_array()).collect();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let is_asphalt = |shape: &Mesh3d| {
+            let mesh = meshes.get(&shape.0).unwrap();
+            let points = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            points.as_float3().unwrap() == asphalt
+        };
+        let current = paving.iter(world).filter(|(_, shape)| is_asphalt(shape));
+        assert_eq!(current.count(), 1);
+        paving.iter(world).map(|(entity, _)| entity).collect()
     }
 
     #[test]
@@ -373,16 +303,25 @@ mod tests {
         assert_eq!(cutover.successes, 1);
     }
 
+    #[test]
+    fn the_pins_are_in_place_before_the_frame_is_drawn() {
+        let install = |app: &mut App| {
+            host::install(app, scene::build().unwrap(), Vec::new()).unwrap();
+            super::install(app);
+        };
+        stage::assert_placed(install, track);
+    }
+
     /// 上一个测试只覆盖调度器恰好选中的一种顺序；反向约束成环才说明顺序是强制的。
     #[test]
-    fn apply_visibility_is_ordered_before_visibility_propagation() {
+    fn show_cars_is_ordered_before_visibility_propagation() {
         let mut ordered = App::new();
-        install_visibility(&mut ordered);
+        install_presentation(&mut ordered);
         let mut reversed = App::new();
-        install_visibility(&mut reversed);
+        install_presentation(&mut reversed);
         reversed.configure_sets(
             PostUpdate,
-            VisibilitySystems::VisibilityPropagate.before(apply_visibility),
+            VisibilitySystems::VisibilityPropagate.before(show_cars),
         );
         let build = |app: &mut App| {
             let world = app.world_mut();

@@ -11,5 +11,6 @@
   "parkingScene": "crates/laneflow-bevy/examples/support/parking_scene.rs",
   "quickstart": "crates/laneflow-bevy/examples/quickstart.rs",
   "revisionCutover": "crates/laneflow-bevy/examples/revision_cutover.rs",
+  "roadCrossSection": "crates/laneflow-bevy/examples/road_cross_section.rs",
   "sourceIntegration": "docs/guides/source-integration.md"
 }

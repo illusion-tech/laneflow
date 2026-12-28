@@ -66,50 +66,57 @@ pub(super) fn window(title: &str, options: &Options) -> App {
     app
 }
 
+/// 搭好街景：路、楼、树、信号灯和车。
 pub(super) fn install(app: &mut App, street: Street, orbit: Orbit, hints: &str) {
+    prepare(app, orbit, hints);
     app.insert_resource(Script(Some(street)))
-        .init_resource::<Look>()
-        .init_resource::<look::Palette>()
-        .configure_sets(PostUpdate, Captioned.before(UiSystems::Prepare));
-    let hints = hints.to_owned();
-    app.add_systems(
-        Startup,
-        (scenery::build, move |mut commands: Commands| {
-            camera::spawn(&mut commands, orbit.clone());
-            caption::spawn(&mut commands, &hints);
-        })
-            .chain()
-            .in_set(Built),
-    )
-    .add_systems(
-        Update,
-        (camera::drive, camera::shade).chain().in_set(Framed),
-    )
-    .add_systems(
-        Update,
-        (
-            look::switch,
-            (look::repaint, look::relight, look::reink),
-            lamps::show,
+        .add_systems(Startup, scenery::build.in_set(Built))
+        .add_systems(Update, lamps::show.after(Framed))
+        .add_systems(
+            Update,
+            (cars::respray, cars::swap)
+                .after(look::switch)
+                .after(Framed)
+                .run_if(resource_exists::<cars::Garage>),
         )
-            .chain()
-            .after(Framed),
-    )
-    .add_systems(
-        Update,
-        (cars::respray, cars::swap)
-            .after(look::switch)
-            .after(Framed)
-            .run_if(resource_exists::<cars::Garage>),
-    )
-    .configure_sets(
-        PostUpdate,
-        // 可见性的传递排在位置之后，不必另写。
-        Placed
-            .before(TransformSystems::Propagate)
-            .before(AssetEventSystems),
-    )
-    .add_systems(PostUpdate, cars::steer.in_set(Placed));
+        .configure_sets(
+            PostUpdate,
+            // 可见性的传递排在位置之后，不必另写。
+            Placed
+                .before(TransformSystems::Propagate)
+                .before(AssetEventSystems),
+        )
+        .add_systems(PostUpdate, cars::steer.in_set(Placed));
+}
+
+/// 空的舞台：外观、日光、镜头和屏幕文字。布景由示例自己放，不要求有交通世界。
+pub(super) fn prepare(app: &mut App, orbit: Orbit, hints: &str) {
+    let hints = hints.to_owned();
+    app.init_resource::<Look>()
+        .init_resource::<look::Palette>()
+        .configure_sets(PostUpdate, Captioned.before(UiSystems::Prepare))
+        .add_systems(
+            Startup,
+            (scenery::shine, move |mut commands: Commands| {
+                camera::spawn(&mut commands, orbit.clone());
+                caption::spawn(&mut commands, &hints);
+            })
+                .in_set(Built),
+        )
+        .add_systems(
+            Update,
+            (camera::drive, camera::shade).chain().in_set(Framed),
+        )
+        .add_systems(
+            Update,
+            (
+                look::switch,
+                (look::repaint, look::relight, look::reink),
+                caption::hide_when_empty,
+            )
+                .chain()
+                .after(Framed),
+        );
 }
 
 /// 核对 `system` 确实排在位置传递与网格上传之前：加上相反的约束，调度图必须成环。

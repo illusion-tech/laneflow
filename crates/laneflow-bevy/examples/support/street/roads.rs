@@ -8,8 +8,9 @@ use std::collections::{BTreeSet, HashMap};
 use bevy_math::{IVec2, Vec3};
 
 use super::{
+    city::{Gate, Landmark},
     line,
-    plan::{Arm, Junction, Lane, Mouth, Plan, Turn},
+    plan::{Arm, Bay, Junction, Lane, Mouth, Plan, Turn},
     surface::Surface,
 };
 
@@ -35,6 +36,12 @@ const SOLID: f32 = 26.0;
 const CORNER_ROOM: f32 = 0.45;
 /// 相邻的路面互相压住一点，避免露出缝隙。
 const OVERLAP: f32 = 0.02;
+/// 停车位外侧到路缘的距离、后面留下的人行道宽，以及两端斜着收回的长度（米）。
+const BAY_ROOM: f32 = 0.2;
+const BAY_WALK: f32 = 2.2;
+const BAY_TAPER: f32 = 2.4;
+/// 通向门洞的坡道有多宽（米）。
+const DRIVE: f32 = 6.0;
 
 /// 一段路缘。`side` 为 1 时人行道在折线右侧，为 -1 时在左侧。
 #[derive(Clone, Debug)]
@@ -47,7 +54,7 @@ pub(crate) struct Kerb {
     pub is_corner: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Roads {
     pub asphalt: Surface,
     pub walks: Surface,
@@ -58,9 +65,22 @@ pub(crate) struct Roads {
     pub medians: Vec<(Vec<Vec3>, f32)>,
     /// 每个路口的轮廓，与 `Plan::junctions` 一一对应。
     pub outlines: Vec<Vec<Vec3>>,
+    /// 路缘为停车位或坡道断开的地方：中心与半径。这里不种树。
+    pub clearings: Vec<(Vec3, f32)>,
 }
 
-pub(crate) fn build(plan: &Plan, width: f32) -> Roads {
+/// 路缘向外让出的一段。里程沿路缘量，距离从路缘量起。
+struct Recess {
+    from: f32,
+    to: f32,
+    deep: f32,
+    /// 两端斜着收回的长度。
+    taper: f32,
+    /// 后面留多宽的人行道。
+    walk: f32,
+}
+
+pub(crate) fn build(plan: &Plan, width: f32, landmarks: &[Landmark]) -> Roads {
     let mut roads = Roads::default();
     let neighbours = Neighbours::new(&plan.lanes);
     let mut touches = vec![[false; 2]; plan.lanes.len()];
@@ -79,6 +99,14 @@ pub(crate) fn build(plan: &Plan, width: f32) -> Roads {
     }
     for junction in &plan.junctions {
         roads.junction(junction, width);
+    }
+    for bay in &plan.bays {
+        roads.bay(bay);
+    }
+    for landmark in landmarks {
+        for gate in &landmark.gates {
+            roads.drive(gate, landmark.reach(gate));
+        }
     }
     let kerbs = std::mem::take(&mut roads.kerbs);
     for kerb in &kerbs {
@@ -204,10 +232,16 @@ struct Flank {
 }
 
 impl Flank {
-    fn new(own: usize, points: &[Vec3], sign: f32, neighbours: &Neighbours, reach: f32) -> Self {
-        let across: Vec<Vec3> = (0..points.len())
-            .map(|index| line::right_of(line::heading(points, index)) * sign)
-            .collect();
+    fn new(
+        own: usize,
+        points: &[Vec3],
+        headings: &[Vec3],
+        sign: f32,
+        neighbours: &Neighbours,
+        reach: f32,
+    ) -> Self {
+        let across = headings.iter().map(|ahead| line::right_of(*ahead) * sign);
+        let across = across.collect();
         let seen = points
             .windows(2)
             .map(|pair| {
@@ -246,6 +280,36 @@ impl Flank {
     }
 }
 
+/// `points` 各点处的行进方向。首尾也看相接的那条车道，两条车道的边线才接得上。
+fn headings(lanes: &[Lane], own: usize, points: &[Vec3]) -> Vec<Vec3> {
+    let (first, last) = (points[0], points[points.len() - 1]);
+    let beside = |end: Vec3, is_next: bool| {
+        let others = lanes.iter().enumerate();
+        let mut others = others.filter(|(index, lane)| *index != own && !lane.is_inner);
+        others.find_map(|(_, lane)| {
+            let line = &lane.line;
+            let (touching, beyond) = if is_next {
+                (line[0], line[1])
+            } else {
+                (line[line.len() - 1], line[line.len() - 2])
+            };
+            let ahead = (beyond - end).normalize_or_zero() * if is_next { 1.0 } else { -1.0 };
+            let way = line::heading(points, if is_next { points.len() - 1 } else { 0 });
+            (touching.distance(end) < 0.01 && ahead.dot(way) > 0.7)
+                .then_some(end + (beyond - end).clamp_length_max(STEP))
+        })
+    };
+    let around: Vec<Vec3> = std::iter::once(beside(first, false).unwrap_or(first))
+        .chain(points.iter().copied())
+        .chain([beside(last, true).unwrap_or(last)])
+        .collect();
+    let across = |index| {
+        let span: Vec3 = around[index + 2] - around[index];
+        Vec3::new(span.x, 0.0, span.z).normalize_or(Vec3::X)
+    };
+    (0..points.len()).map(across).collect()
+}
+
 impl Roads {
     fn lane(
         &mut self,
@@ -257,9 +321,17 @@ impl Roads {
     ) {
         let half = width * 0.5;
         let points = line::resample(&plan.lanes[own].line, STEP);
+        let headings = headings(&plan.lanes, own, &points);
         let mut edges = [Vec::new(), Vec::new()];
         for (edge, sign) in edges.iter_mut().zip([-1.0, 1.0_f32]) {
-            let flank = Flank::new(own, &points, sign, neighbours, WIDEST_MEDIAN + width);
+            let flank = Flank::new(
+                own,
+                &points,
+                &headings,
+                sign,
+                neighbours,
+                WIDEST_MEDIAN + width,
+            );
             let mut from = 0;
             while from < flank.seen.len() {
                 let to = flank.run(from, width);
@@ -278,9 +350,11 @@ impl Roads {
                 ];
                 match kind {
                     Side::Edge => {
-                        let line = straighten(flank.shifted(from, to, |_| half));
+                        let line = flank.shifted(from, to, |_| half);
+                        let outer = flank.shifted(from, to, |_| half + WALK);
+                        let (line, outer) = thin(&line, &outer);
                         self.kerbs.push(Kerb {
-                            outer: line::offset(&line, sign * WALK),
+                            outer,
                             line,
                             side: sign,
                             is_corner: false,
@@ -420,6 +494,122 @@ impl Roads {
         self.walks.wall(&kerb.line, KERB_Y, |index| {
             line::right_of(kerb.line[index + 1] - kerb.line[index]) * -kerb.side
         });
+    }
+
+    /// 路边的停车位：路缘向外让出一块，画上边框。
+    fn bay(&mut self, bay: &Bay) {
+        let [near, far, rear, _] = bay.corners;
+        let Some((index, side)) = self.kerb_beside(near, far - near) else {
+            return;
+        };
+        let kerb = &self.kerbs[index];
+        let marks = [near, far, rear, bay.corners[3]].map(|corner| {
+            let (along, _) = line::nearest(&kerb.line, corner);
+            let (at, _) = line::at(&kerb.line, along);
+            (along, (corner - at).dot(side))
+        });
+        let along = marks.map(|(along, _)| along);
+        let deep = marks.iter().map(|(_, away)| *away).fold(0.0, f32::max);
+        let recess = Recess {
+            from: along.into_iter().fold(f32::MAX, f32::min),
+            to: along.into_iter().fold(f32::MIN, f32::max),
+            deep: deep + BAY_ROOM,
+            taper: BAY_TAPER,
+            walk: BAY_WALK,
+        };
+        self.recess(index, side, &recess);
+        for (from, to) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
+            let ends = [bay.corners[from], bay.corners[to]];
+            self.stripe(&ends, 0.12);
+        }
+    }
+
+    /// 通向楼的坡道：路缘和人行道断开，路面一直铺到门口。
+    fn drive(&mut self, gate: &Gate, reach: f32) {
+        let Some((index, side)) = self.kerb_beside(gate.road, gate.into) else {
+            return;
+        };
+        let kerb = &self.kerbs[index].line;
+        let (along, _) = line::nearest(kerb, gate.road);
+        let (at, _) = line::at(kerb, along);
+        let deep = reach - (at - gate.road).dot(side);
+        let recess = Recess {
+            from: along - DRIVE * 0.5,
+            to: along + DRIVE * 0.5,
+            deep,
+            taper: 0.0,
+            walk: 0.0,
+        };
+        self.recess(index, side, &recess);
+        let way = if gate.is_exit { -side } else { side };
+        let middle = at + side * deep * 0.5;
+        self.arrow(middle, way, &BTreeSet::from([Turn::Through]));
+    }
+
+    /// 从 `point` 朝 `way` 看过去的第一道路边，和垂直于它、朝外的方向。
+    fn kerb_beside(&self, point: Vec3, way: Vec3) -> Option<(usize, Vec3)> {
+        let kerbs = self.kerbs.iter().enumerate();
+        let seen = kerbs
+            .filter(|(_, kerb)| !kerb.is_corner)
+            .filter_map(|(index, kerb)| {
+                let (along, away) = line::nearest(&kerb.line, point);
+                let side = line::right_of(line::at(&kerb.line, along).1) * kerb.side;
+                (away < WALK && side.dot(way.normalize()) > 0.9).then_some((index, side, away))
+            });
+        let nearest = seen.min_by(|a, b| a.2.total_cmp(&b.2))?;
+        Some((nearest.0, nearest.1))
+    }
+
+    /// 让一段路缘退到 `recess` 指定的深度，空出来的地方铺上路面。这一段路要是直的。
+    fn recess(&mut self, index: usize, side: Vec3, recess: &Recess) {
+        let kerb = &mut self.kerbs[index];
+        let Recess {
+            from,
+            to,
+            deep,
+            taper,
+            walk,
+        } = *recess;
+        let (start, end) = (from - taper, to + taper);
+        let at = |along: f32| line::at(&kerb.line, along).0;
+        let ends = [start, from, to, end].map(at);
+        let knots = [
+            (ends[0], ends[0] + side * WALK),
+            (
+                ends[1] + side * deep,
+                ends[1] + side * WALK.max(deep + walk),
+            ),
+            (
+                ends[2] + side * deep,
+                ends[2] + side * WALK.max(deep + walk),
+            ),
+            (ends[3], ends[3] + side * WALK),
+        ];
+        let mut travelled = 0.0;
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for (index, pair) in kerb
+            .line
+            .iter()
+            .copied()
+            .zip(kerb.outer.iter().copied())
+            .enumerate()
+        {
+            if index > 0 {
+                travelled += kerb.line[index].distance(kerb.line[index - 1]);
+            }
+            if travelled < start - 0.01 {
+                before.push(pair);
+            } else if travelled > end + 0.01 {
+                after.push(pair);
+            }
+        }
+        (kerb.line, kerb.outer) = before.into_iter().chain(knots).chain(after).unzip();
+        let inside = side * -OVERLAP;
+        let outline = [ends[0] + inside, ends[3] + inside, knots[2].0, knots[1].0];
+        self.asphalt
+            .polygon(&outline.map(|corner| corner + Vec3::Y * ROAD_Y), Vec3::Y);
+        let middle = (ends[0] + ends[3]) * 0.5;
+        self.clearings.push((middle, (end - start) * 0.5 + 1.0));
     }
 
     fn junction(&mut self, junction: &Junction, width: f32) {

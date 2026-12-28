@@ -241,7 +241,7 @@ fn early_park(
             script.last_rejection = Some(Rejection {
                 tick,
                 role: actor.role,
-                command: "park",
+                command: "Park",
                 error,
             });
             Ok(())
@@ -296,7 +296,7 @@ fn leave(world: &mut World, script: &mut Script, slot: usize) -> Result<(), Stri
             script.last_rejection = Some(Rejection {
                 tick,
                 role: actor.role,
-                command: "leave",
+                command: "Leave",
                 error,
             });
             if actor.role == Role::Virtual {
