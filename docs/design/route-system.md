@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-route-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义每世界路线、注册与车辆跟随。"
 scope = "route definition、route validation、route lifecycle 和 simple route following 边界"
 related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
@@ -32,9 +32,9 @@ related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036
 按实际车型检查可达后缀的静态准入与可行性。直接注册与带来源绑定的候选注册共用
 同一个出现记录编译器（ADR 0029）。
 
-车辆绑定时的车体尺寸检查由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。届时车型取自世界绑定的参与者
-配置集。类别准入之后，尺寸检查覆盖可达后缀、当前车身，以及尚未清空或仍有相关预约的机动路径，见
-[参与者配置集与设计车辆][participant-profile-set] §5.3。在此之前，本文仍指当前生产合同。
+按 [#1904][issue-1904] 和 [ADR 0036][adr-0036]，车辆绑定时从世界绑定的参与者配置集读取车型。
+类别准入之后，尺寸检查覆盖可达后缀、当前车身，以及尚未清空或仍有相关预约的机动路径，
+见[参与者配置集与设计车辆][participant-profile-set] §5.3。
 
 [借道转弯设计][borrowed-lane-turns] §7 规定按完整机动和实际车型检查借道资格，尚未实现。
 
@@ -163,7 +163,7 @@ route validation 不检查：
 只有指定的出现对使用横向交接，其余各段按普通后继或完整机动编译。绑定从结构边界和两条边
 确定所属走廊、框架和双方实际拥有的共同站位，按有向规则把内切点归给下游边。
 
-`TrafficWorld::preview_route_handoff_at` 按源出现下标选择窗口，从同一修订读取车型的通行类别、规范车长、车体几何和转向限值，校验整条路线及其机动的静态准入。
+`TrafficWorld::preview_route_handoff_at` 按源出现下标选择窗口，从世界绑定的配置集读取车型的规范车长、车体几何和转向限值，按该车型在当前路网修订中解析出的类别校验整条路线及其机动的静态准入。
 调用方提供候选轨迹的后轴三维车速。交接查询再从实际两条边对应的车道生成
 五次横移，求证前保险杠的唯一交接截面。只有完整截面包络在允许窗口内，并可在两条
 指定边上按本修订的规范切点唯一定位时，才能返回其站位与各自的局部进度。两侧准入覆盖

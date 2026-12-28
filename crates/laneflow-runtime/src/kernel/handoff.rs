@@ -221,7 +221,7 @@ impl super::tables::CompiledRoute {
 /// 按整毫米的后轴站位或累计三维行程查询交接候选。
 pub use laneflow_static_network::vehicle::HandoffTravelTarget as RouteHandoffTravelTarget;
 
-/// 在已绑定出现对上尝试的一条轨迹，按稳定身份从绑定所属修订读取车型。
+/// 在已绑定出现对上尝试的一条轨迹，按稳定标识从世界绑定的配置集读取车型。
 #[derive(Clone, Copy, Debug)]
 pub struct RouteHandoffTrial {
     /// 用于求证全部静态几何与通行规则的车型。
@@ -336,7 +336,7 @@ pub enum RouteHandoffTrialError {
     /// 指定下标处没有绑定交接窗口。
     #[error("指定的源出现下标处没有交接窗口")]
     UnboundOccurrence,
-    /// 当前修订没有这项车型身份。
+    /// 世界绑定的配置集中没有该车型标识。
     #[error("交接试算的车辆配置不存在")]
     UnknownProfile,
     /// 路线的普通边或完整机动拒绝该车型的通行类别。
