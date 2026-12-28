@@ -6,7 +6,7 @@ fn revision(count: usize) -> Arc<SharedNetworkRevision> {
     compile_revision_with_limits(
         CompileProfile::single_network_1m_stable_entities(),
         |module| {
-            add_standard_profiles(module);
+            add_standard_classes(module);
             let mut gates = Vec::new();
             for index in 0..count {
                 let [entry, inside, exit, junction, movement, path, gate, stop] = [

@@ -1,8 +1,9 @@
 use super::compiler_api::road_editing as editing;
 use super::compiler_api::*;
 
-// 三个共享准入实体与一个覆盖完整路网的路权策略集。
-const FIXED_ENTITIES: u32 = 4;
+// 两个共享准入实体和一个覆盖整个路网的路权策略集。信号密集组再分配一条独立边和坐标系，
+// 避免用多余类别填充时放大策略解析工作量。原有几何点总数不变。
+const FIXED_ENTITIES: u32 = 3;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct WorkloadShape {
     pub(super) synthetic_tiles: u32,
@@ -29,7 +30,8 @@ impl WorkloadShape {
     ) -> Self {
         let conflict_tiles = stable_entities / 800;
         let conflict_entities = conflict_tiles * 35;
-        let synthetic_entities = stable_entities - conflict_entities - FIXED_ENTITIES;
+        let auxiliary = if signals > 2 { 2 } else { 0 };
+        let synthetic_entities = stable_entities - conflict_entities - FIXED_ENTITIES - auxiliary;
         let tile_entities = 14 + 5 * signals;
         Self {
             synthetic_tiles: synthetic_entities / tile_entities,
@@ -396,7 +398,10 @@ fn add_synthetic_tile(
             })
             .collect::<Vec<_>>()
     };
-    let entry_points = points(0.0, 10.0);
+    let mut entry_points = points(0.0, 10.0);
+    if shape.signals > 2 && ordinal == 0 && entry_points.len() >= 4 {
+        entry_points.drain(1..3);
+    }
     let middle_points = points(10.0, 18.0);
     let exit_start = 18.0 + 8.0 * (shape.signals - 2) as f32;
     let exit_points = points(exit_start, exit_start + 12.0);
@@ -799,37 +804,40 @@ pub(super) fn build_synthetic_module(
     }
     if partition == 0 {
         let shared_class = "shared-car";
-        let shared_profile = "shared-vehicle";
+        if shape.signals > 2 {
+            module
+                .add_lane_edge(LaneEdgeInput {
+                    lane_edge_key: "auxiliary",
+                    length_meters: 8.,
+                    speed_limit_meters_per_second: 8.,
+                    successors: &[],
+                })?
+                .add_canonical_frame(CanonicalFrameInput {
+                    canonical_frame_key: "auxiliary-frame",
+                    lane_edge_geometries: &[LaneEdgeGeometryInput {
+                        lane_edge: LaneEdgeReference::local("auxiliary"),
+                        centerline_points: &[
+                            CanonicalPoint3F32Input {
+                                x: 0.,
+                                y: 0.,
+                                z: 0.,
+                            },
+                            CanonicalPoint3F32Input {
+                                x: 8.,
+                                y: 0.,
+                                z: 0.,
+                            },
+                        ],
+                    }],
+                })?;
+        }
+
         let shared_access = "shared-access";
         let first_entry = key("t", 0, "entry");
         module
             .add_participant_class(ParticipantClassInput {
                 participant_class_key: shared_class,
                 extends: None,
-            })?
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
-                    wheelbase_m: 2.6,
-                    track_width_m: 1.6,
-                    reference_height_m: 0.35,
-                    rear_overhang_m: 0.75,
-                    width_m: 1.9,
-                    bottom_height_m: -0.15,
-                    top_height_m: 1.15,
-                    max_steering_angle_rad: 0.6,
-                    max_steering_rate_rad_s: 0.7,
-                }),
-                vehicle_profile_key: shared_profile,
-                participant_class: ParticipantClassReference::local(shared_class),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 4.5,
-                    desired_speed_meters_per_second: 13.0,
-                    min_gap_meters: 2.0,
-                    time_headway_seconds: 1.5,
-                    max_acceleration_meters_per_second_squared: 1.5,
-                    comfortable_deceleration_meters_per_second_squared: 2.0,
-                    emergency_deceleration_meters_per_second_squared: 4.0,
-                },
             })?
             .add_access_rule(AccessRuleInput {
                 access_rule_key: shared_access,

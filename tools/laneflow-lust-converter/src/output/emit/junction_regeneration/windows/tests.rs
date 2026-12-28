@@ -254,7 +254,12 @@ fn check_full_network(profiles: &[VehicleProfile], staggered: bool) {
             let revision = checked_revision(&artifact.network_lfca).unwrap();
             // 到达切点前后均须核对整份车型表，不能只核对参与让行的路径。
             let check = |input: &TrafficPackage| {
-                super::super::verify_published_sizes(&revision, input, cuts.count())
+                super::super::verify_published_sizes(
+                    &revision,
+                    &artifact.profiles_lfps,
+                    input,
+                    cuts.count(),
+                )
             };
             let mut changed = traffic.clone();
             changed.vehicle_profiles.reverse();

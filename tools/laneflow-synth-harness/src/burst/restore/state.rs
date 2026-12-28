@@ -309,15 +309,24 @@ pub(super) fn restore(
     times["attestation_seconds"] = json!(start.elapsed().as_secs_f64());
     let state: InitialState = serde_json::from_slice(&bundle.files()["state.json"])?;
     let start = Instant::now();
+    let profiles = crate::install::checked_profiles(bundle)?;
     let restored = restore_lfrs(
         bytes,
         Arc::clone(&revision),
+        Arc::clone(&profiles),
         CommittedNetworkSource::Published { reference },
         crate::install::world_config(&state)?,
         execution,
         SnapshotRestoreLimits::new(512 * 1_024 * 1_024, 4 * 1_024),
     )
     .map_err(|e| failure("restore_lfrs", e))?;
+    restored
+        .check_replay_profiles()
+        .map_err(|e| failure("LFPS replay", e))?;
+    require(
+        restored.world().policy_selection() == crate::install::policy_selection(&state)?,
+        || "恢复世界与输入计划的策略选择不符".into(),
+    )?;
     require(
         restored.vehicle_mappings().len() == host.vehicle_ids.len()
             && restored.route_mappings().len() == host.route_ids.len()
@@ -413,10 +422,11 @@ pub(super) fn restore(
         comfort_decel_mm_s2,
         emergency_decel_mm_s2,
         ..
-    } = crate::install::profile_limits(&revision, &state)?;
+    } = crate::install::profile_limits(&profiles, &state)?;
     // 恢复侧同样校验参考判定适用条件（与安装同式），不得静默套用旧假设。
     crate::install::validate_w_signal_reference_domain(
         &revision,
+        &profiles,
         &state,
         &route_offsets,
         emergency_decel_mm_s2,

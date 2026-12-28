@@ -97,13 +97,7 @@ fn a_placement_examines_only_the_reservations_it_could_affect() {
     let owners = |scene: &mut Bench, route, front_mm| {
         let (input, _) = scene.input_on(route, 0, front_mm, 0);
         let state = &mut scene.world.state;
-        let profile = state
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(input.profile())
-            .unwrap();
+        let profile = state.binding.profiles.get(input.profile()).unwrap();
         state.ensure_current_occupancy().unwrap();
         let new = crate::kernel::placement::preview_vehicle(input, profile, CAR_MM);
         let near = state.passage_holders_near(&new).unwrap();

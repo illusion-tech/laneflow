@@ -37,7 +37,7 @@ fn a_target_corner_proves_passage_before_the_front_midpoint_reaches_that_lane() 
                 },
             )
             .unwrap();
-        let trial = car_trial(&revision, stations(direction, [10, 40]));
+        let trial = car_trial(stations(direction, [10, 40]));
         let preview = world.preview_route_handoff(&binding, &trial).unwrap();
         let foot = preview
             .sample_after_travel(0, 11_300, TRAVEL_TOLERANCE_MM, trial.limits)
@@ -82,7 +82,7 @@ fn a_body_point_reaches_the_target_stop_before_the_front_bumper_handoff() {
                 },
             )
             .unwrap();
-        let trial = car_trial(&revision, [10_000, 40_000]);
+        let trial = car_trial([10_000, 40_000]);
         let result = world.preview_route_handoff(&binding, &trial);
         if has_stop {
             assert!(matches!(result.unwrap_err(),
@@ -139,7 +139,7 @@ fn the_target_stop_requires_the_physical_successor_at_this_occurrence() {
         stations_mm: [18_000, 20_000],
     };
     // 相同出现和停止截面。选定转向门不能放行扫入直行续边的车身。
-    let trial = car_trial(&revision, [4_000, 34_000]);
+    let trial = car_trial([4_000, 34_000]);
     for (successor, allowed) in [(target[2], true), (turn, false)] {
         let route = RouteRegisterInput::new(vec![source[0], source[1], target[1], successor]);
         let bound = world.bind_route_handoff(&route, occurrence).unwrap();
@@ -180,7 +180,7 @@ fn the_target_stop_requires_the_physical_successor_at_this_occurrence() {
         ..occurrence
     };
     let bound = world.bind_route_handoffs(&route, &[first, second]).unwrap();
-    let first_trial = car_trial(&revision, [10_000, 40_000]);
+    let first_trial = car_trial([10_000, 40_000]);
     assert!(
         matches!(world.preview_route_handoff_at(&bound, 1, &first_trial).unwrap_err(),
         RouteHandoffTrialError::StopLineUnproven { edge, reason: None, .. } if edge == target[1])
@@ -240,7 +240,7 @@ fn target_stop_requires_a_selected_maneuver_or_whole_body_separation_in_both_dir
             let binding = world
                 .bind_route_handoff(&RouteRegisterInput::new(edges), occurrence)
                 .unwrap();
-            let trial = car_trial(&revision, stations(direction, rear));
+            let trial = car_trial(stations(direction, rear));
             let result = world.preview_route_handoff(&binding, &trial);
             if clears {
                 assert!(matches!(

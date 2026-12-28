@@ -10,6 +10,8 @@ mod plan;
 #[cfg(any(feature = "runtime", test))]
 pub mod runtime;
 mod state;
+#[cfg(feature = "profile-fixtures")]
+pub mod test_profiles;
 
 use serde::{Deserialize, Serialize};
 

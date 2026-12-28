@@ -62,7 +62,7 @@ impl<'a> ArtifactIndex<'a> {
         let mut identities = identity_table.rows();
         let mut entity_tables = entity_section.tables();
         for entity_kind in EntityKind::ALL {
-            if !entity_kind.is_constructible() {
+            if entity_kind.network_table_index().is_none() {
                 continue;
             }
             let entity_table = entity_tables.next().ok_or(mismatch)?;

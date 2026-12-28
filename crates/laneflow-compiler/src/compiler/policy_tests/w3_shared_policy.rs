@@ -5,54 +5,44 @@ use laneflow_static_network::{
 };
 
 #[test]
-fn same_class_physical_profiles_share_policy_rows_and_unused_classes_need_no_rules() {
+fn missing_rule_for_a_declared_class_without_profiles_is_rejected() {
+    let output = compile_editing_custom(None, None, |builder, policy| {
+        builder
+            .add_declaration(re::RoadEditingDeclaration::ParticipantClass(
+                re::ParticipantClassInput::try_new("unused").unwrap(),
+            ))
+            .unwrap();
+        for gate in &mut policy.gates {
+            gate.classes = Some(
+                vec![re::ParticipantClassReference::local("vehicle").unwrap()].into_boxed_slice(),
+            );
+        }
+    });
+    violation(output, PolicyViolation::MissingRule);
+}
+
+#[test]
+fn policy_covers_every_declared_class_including_an_ancestor_without_profiles() {
     use laneflow_static_contract::{
-        EntityKind, ManeuverGateOrdinal, ParticipantStreamOrdinal, RightOfWayPolicySetOrdinal,
-        VehicleProfileOrdinal,
+        EntityKind, ManeuverGateOrdinal, ParticipantClassOrdinal, ParticipantStreamOrdinal,
+        RightOfWayPolicySetOrdinal,
     };
 
     let mut retained = None;
     for profile_count in [1, 100] {
-        let unit = unit_editing_custom(None, None, |builder, policy| {
+        let unit = unit_editing_custom(None, None, |builder, _| {
             builder
                 .add_declaration(re::RoadEditingDeclaration::ParticipantClass(
-                    re::ParticipantClassInput::try_new("unused").unwrap(),
+                    re::ParticipantClassInput::try_new("ancestor").unwrap(),
                 ))
                 .unwrap();
-            for i in 1..profile_count {
-                builder
-                    .add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-                        re::VehicleProfileInput::try_new(
-                            format!("variant-{i}"),
-                            re::ParticipantClassReference::local("vehicle").unwrap(),
-                            re::IidmVehicleProfileInput::try_new(
-                                5.0 + f64::from(i) / 100.0,
-                                12.,
-                                2.,
-                                1.4,
-                                1.8,
-                                2.,
-                                4.5,
-                            )
-                            .unwrap(),
-                            crate::test_support::CAR_GEOMETRY,
-                        )
-                        .unwrap(),
-                    ))
-                    .unwrap();
-            }
-            let classes = || {
-                Some(
-                    vec![re::ParticipantClassReference::local("vehicle").unwrap()]
-                        .into_boxed_slice(),
-                )
-            };
-            for rule in &mut policy.gates {
-                rule.classes = classes();
-            }
-            for rule in &mut policy.streams {
-                rule.classes = classes();
-            }
+            builder
+                .add_declaration(re::RoadEditingDeclaration::ParticipantClass(
+                    re::ParticipantClassInput::try_new("child")
+                        .unwrap()
+                        .with_extends(re::ParticipantClassReference::local("ancestor").unwrap()),
+                ))
+                .unwrap();
         })
         .unwrap();
         let output = Compiler::new().compile(unit).unwrap();
@@ -76,42 +66,61 @@ fn same_class_physical_profiles_share_policy_rows_and_unused_classes_need_no_rul
             ),
         )
         .unwrap();
-        let profiles = root.identity().entity_count(EntityKind::VehicleProfile);
-        assert_eq!(profiles, profile_count);
+        let keys = (0..profile_count)
+            .map(|i| format!("variant-{i}"))
+            .collect::<Vec<_>>();
+        let rows = keys
+            .iter()
+            .map(|key| VehicleProfileInput {
+                vehicle_profile_key: key,
+                participant_class: ParticipantClassReference::local("vehicle"),
+                iidm: profile(),
+                geometry: crate::test_support::CAR_GEOMETRY,
+            })
+            .collect::<Vec<_>>();
+        let data = crate::profile_set::compile_profile_set(
+            "policy",
+            &rows,
+            laneflow_format::FormatLimits::HARD,
+        )
+        .unwrap();
+        let profiles = laneflow_static_network::CheckedParticipantProfileSet::read(
+            data.bytes(),
+            laneflow_format::FormatLimits::HARD,
+        )
+        .unwrap();
+        let binding = laneflow_static_network::ResolvedVehicleProfiles::bind(
+            &root,
+            std::sync::Arc::new(profiles),
+        )
+        .unwrap();
+        assert_eq!(binding.classes().len(), profile_count);
         let policy = root
             .policy()
             .policy(RightOfWayPolicySetOrdinal::from_raw(0))
             .unwrap();
-        let mut lengths = std::collections::BTreeSet::new();
-        for p in 0..profiles {
-            let profile = root
-                .traffic()
-                .relations()
-                .vehicle_profile(VehicleProfileOrdinal::from_raw(p))
-                .unwrap();
-            lengths.insert(profile.length_mm());
-            for g in 0..root.identity().entity_count(EntityKind::ManeuverGate) {
-                let gate = ManeuverGateOrdinal::from_raw(g);
-                let cells = policy.gate_classes(gate);
-                assert_eq!(cells.len(), 1);
-                assert_eq!(cells[0].class(), profile.class());
-                assert!(std::ptr::eq(
-                    &cells[0],
-                    policy.gate(gate, profile.class()).unwrap()
-                ));
-            }
-            for s in 0..root.identity().entity_count(EntityKind::ParticipantStream) {
-                let stream = ParticipantStreamOrdinal::from_raw(s);
-                let cells = policy.stream_classes(stream);
-                assert_eq!(cells.len(), 1);
-                assert_eq!(cells[0].class(), profile.class());
-                assert!(std::ptr::eq(
-                    &cells[0],
-                    policy.stream(stream, profile.class()).unwrap()
-                ));
+        let count = root.identity().entity_count(EntityKind::ParticipantClass);
+        assert!(count >= 3);
+        for g in 0..root.identity().entity_count(EntityKind::ManeuverGate) {
+            let gate = ManeuverGateOrdinal::from_raw(g);
+            let cells = policy.gate_classes(gate);
+            assert_eq!(cells.len(), count as usize);
+            for (i, cell) in cells.iter().enumerate() {
+                let class = ParticipantClassOrdinal::from_raw(i as u32);
+                assert_eq!(cell.class(), class);
+                assert!(std::ptr::eq(cell, policy.gate(gate, class).unwrap()));
             }
         }
-        assert_eq!(lengths.len(), profile_count as usize);
+        for s in 0..root.identity().entity_count(EntityKind::ParticipantStream) {
+            let stream = ParticipantStreamOrdinal::from_raw(s);
+            let cells = policy.stream_classes(stream);
+            assert_eq!(cells.len(), count as usize);
+            for (i, cell) in cells.iter().enumerate() {
+                let class = ParticipantClassOrdinal::from_raw(i as u32);
+                assert_eq!(cell.class(), class);
+                assert!(std::ptr::eq(cell, policy.stream(stream, class).unwrap()));
+            }
+        }
         let bytes = root.policy().retained_logical_bytes();
         assert_eq!(*retained.get_or_insert(bytes), bytes);
     }
@@ -130,18 +139,6 @@ fn shared_owner_index_preserves_access_holes_classes_and_distinct_policies() {
             builder
                 .add_declaration(re::RoadEditingDeclaration::ParticipantClass(
                     re::ParticipantClassInput::try_new("other-class").unwrap(),
-                ))
-                .unwrap();
-            builder
-                .add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-                    re::VehicleProfileInput::try_new(
-                        "other-profile",
-                        re::ParticipantClassReference::local("other-class").unwrap(),
-                        re::IidmVehicleProfileInput::try_new(5., 12., 2., 1.4, 1.8, 2., 4.5)
-                            .unwrap(),
-                        crate::test_support::CAR_GEOMETRY,
-                    )
-                    .unwrap(),
                 ))
                 .unwrap();
             builder

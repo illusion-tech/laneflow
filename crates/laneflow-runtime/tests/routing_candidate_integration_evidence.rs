@@ -716,6 +716,7 @@ fn expect_receiver_error(
 /// 触达）。路线槽与出现记录只留探针所需。
 fn twin_world_with_admission(fixture: &LfSynthFixture) -> (TrafficWorld, RoutingAdmissionSession) {
     let world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::empty(),
         revision: std::sync::Arc::clone(&fixture.world.revision()),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 0,
@@ -781,6 +782,7 @@ fn checkpoint_replay(fixture: &mut LfSynthFixture) -> ReplayOutcome {
     let restored: RestoredSnapshot = restore_lfrs(
         &encode_lfrs(&snapshot),
         fixture.world.revision(),
+        fixture.world.profiles().profile_set().clone(),
         fixture.world.committed_source().clone(),
         fixture.world.config(),
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

@@ -115,6 +115,28 @@ fn check(field: DimensionField, actual: u64, low: u64, high: u64) -> Result<(), 
 }
 
 impl VehicleDimensions {
+    /// 宿主提供四个独立的毫米值时，先验证车身两段之和恰好等于车长。
+    ///
+    /// # Errors
+    /// 车宽或前伸为零，或两段的和与车长不符时，返回首个失败项目。
+    pub fn from_parts(
+        width_mm: u32,
+        front_mm: u32,
+        rear_mm: u32,
+        length_mm: u32,
+    ) -> Result<Self, DimensionError> {
+        check(DimensionField::Width, width_mm.into(), 1, u32::MAX.into())?;
+        check(DimensionField::Front, front_mm.into(), 1, u32::MAX.into())?;
+        let sum = u64::from(front_mm) + u64::from(rear_mm);
+        check(DimensionField::Length, length_mm.into(), sum, sum)?;
+        Ok(Self {
+            width_mm,
+            front_mm,
+            rear_mm,
+            length_mm,
+        })
+    }
+
     /// 按规范毫米车长和后悬求前伸，无需再次量化。
     ///
     /// # Errors

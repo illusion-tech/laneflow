@@ -5,35 +5,80 @@ use std::{
 };
 
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, GeometryAccuracyProfile,
-    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance,
     derive_canonical_stable_id_v1, emit_portable_candidate,
     road_editing::{
         CanonicalFrameInput, RoadEditingDeclaration, RoadEditingModuleHeader,
         RoadEditingModuleInput, RoadEditingProvenance, RoadEditingSourceModuleBuilder,
         RoadEditingSourceWriter,
     },
+    CompilationUnitBuilder, CompileProfile, Compiler, GeometryAccuracyProfile,
+    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance,
 };
-use laneflow_format::{check_canonical_network_input, check_post_emission_bundle};
+use laneflow_format::{FormatLimits, check_canonical_network_input, check_post_emission_bundle};
 use laneflow_runtime::{
-    CommittedNetworkSource, EditableDiffBase, ExecutionConfig, PolicyPin, PublishedLfcaReference,
-    RoadEditingState, RoadEditingStateModule, RouteRegisterInput, SnapshotRestoreLimits, TickInput,
-    TrafficWorld, VehicleSpawnInput, WorldConfig, WorldConfigInput, WorldId, WorldInstallInput,
-    WorldPolicySelection, deterministic_state_digest, encode_lfrs, restore_lfrs,
+    deterministic_state_digest, encode_lfrs, restore_lfrs, CommittedNetworkSource,
+    EditableDiffBase, ExecutionConfig, PolicyPin, PublishedLfcaReference, RoadEditingState,
+    RoadEditingStateModule, RouteRegisterInput, SnapshotRestoreLimits, TickInput, TrafficWorld,
+    VehicleSpawnInput, WorldConfig, WorldConfigInput, WorldId, WorldInstallInput,
+    WorldPolicySelection,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, RightOfWayPolicySetId, VehicleProfileOrdinal,
 };
 use laneflow_static_network::{
-    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
-    build_shared_network_revision,
+    build_shared_network_revision, SharedNetworkBuildLimits, SharedNetworkBuildOptions,
+    SharedNetworkRevision, SpatialBuildOption,
 };
 
-use crate::{MAX_INPUT_BYTES, mutate, portable};
+use crate::{mutate, portable, MAX_INPUT_BYTES};
 
 const DOCUMENT_KEY: &str = "roads/security-fuzz";
 
+type Profiles = Arc<laneflow_static_network::CheckedParticipantProfileSet>;
+pub(crate) fn oracle_profiles() -> Profiles {
+    use laneflow_compiler::{
+        IidmVehicleProfileInput, ParticipantClassReference, RigidTwoAxleGeometryInput,
+        RoadVehicleGeometryInput, VehicleProfileInput,
+    };
+    let source = laneflow_compiler::profile_set::compile_profile_set(
+        "city/portable-migration-oracle",
+        &[VehicleProfileInput {
+            vehicle_profile_key: "standard-car",
+            participant_class: ParticipantClassReference::local("passenger-car"),
+            geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.6,
+                track_width_m: 1.6,
+                reference_height_m: 0.35,
+                rear_overhang_m: 0.75,
+                width_m: 1.9,
+                bottom_height_m: -0.15,
+                top_height_m: 1.15,
+                max_steering_angle_rad: 0.6,
+                max_steering_rate_rad_s: 0.7,
+            }),
+            iidm: IidmVehicleProfileInput {
+                length_meters: 4.5,
+                desired_speed_meters_per_second: 13.75,
+                min_gap_meters: 2.0,
+                time_headway_seconds: 1.4,
+                max_acceleration_meters_per_second_squared: 1.8,
+                comfortable_deceleration_meters_per_second_squared: 2.0,
+                emergency_deceleration_meters_per_second_squared: 4.5,
+            },
+        }],
+        FormatLimits::HARD,
+    )
+    .unwrap();
+    read_profiles(source.bytes())
+}
+fn read_profiles(bytes: &[u8]) -> Profiles {
+    Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(bytes, FormatLimits::HARD)
+            .unwrap(),
+    )
+}
 struct Fixture {
+    profiles: Profiles,
     revision: Arc<SharedNetworkRevision>,
     source: CommittedNetworkSource,
     bytes: Vec<u8>,
@@ -104,10 +149,12 @@ fn policy(revision: &SharedNetworkRevision) -> WorldPolicySelection {
 }
 
 pub(crate) fn world(
+    profiles: Profiles,
     revision: &Arc<SharedNetworkRevision>,
     source: CommittedNetworkSource,
 ) -> TrafficWorld {
     TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(revision),
         config: config(),
         execution: execution(),
@@ -225,7 +272,10 @@ fn editable_fixture() -> Fixture {
         )
         .expect("editable exact diff base"),
     };
-    let world = world(&revision, source.clone());
+    let empty =
+        laneflow_compiler::profile_set::compile_profile_set("empty", &[], FormatLimits::HARD)
+            .unwrap();
+    let world = world(read_profiles(empty.bytes()), &revision, source.clone());
     finish_fixture(revision, source, world)
 }
 
@@ -237,10 +287,12 @@ fn finish_fixture(
     let snapshot = world.capture_snapshot().expect("capture seed");
     let expected = deterministic_state_digest(&snapshot).expect("seed digest");
     let bytes = encode_lfrs(&snapshot);
+    let profiles = Arc::clone(world.profiles().profile_set());
     drop(world);
     let restored = restore_lfrs(
         &bytes,
         Arc::clone(&revision),
+        Arc::clone(&profiles),
         source.clone(),
         config(),
         execution(),
@@ -255,6 +307,7 @@ fn finish_fixture(
         "seed roundtrip"
     );
     Fixture {
+        profiles,
         revision,
         source,
         bytes,
@@ -266,7 +319,10 @@ fn fixtures() -> &'static [Fixture; 2] {
     FIXTURES.get_or_init(|| {
         let revision = revision(portable::FULL_SPATIAL);
         let source = published(&revision);
-        let mut world = world(&revision, source.clone());
+        let profiles = read_profiles(include_bytes!(
+            "../../crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfps"
+        ));
+        let mut world = world(profiles, &revision, source.clone());
         populate(&mut world, true);
         [finish_fixture(revision, source, world), editable_fixture()]
     })
@@ -304,6 +360,7 @@ pub fn check_snapshot(data: &[u8]) {
     let result = restore_lfrs(
         bytes,
         Arc::clone(&fixture.revision),
+        Arc::clone(&fixture.profiles),
         source.clone(),
         config(),
         execution(),
@@ -320,6 +377,7 @@ pub fn check_snapshot(data: &[u8]) {
         let mut roundtrip = restore_lfrs(
             &encoded,
             Arc::clone(&fixture.revision),
+            Arc::clone(&fixture.profiles),
             source,
             config(),
             execution(),
@@ -379,28 +437,26 @@ mod tests {
     fn source_kinds_and_wire_limit_reject() {
         for index in 0..2 {
             let fixture = &fixtures()[index];
-            assert!(
-                restore_lfrs(
-                    &fixture.bytes,
-                    Arc::clone(&fixture.revision),
-                    fixtures()[1 - index].source.clone(),
-                    config(),
-                    execution(),
-                    restore_limits()
-                )
-                .is_err()
-            );
-            assert!(
-                restore_lfrs(
-                    &fixture.bytes,
-                    Arc::clone(&fixture.revision),
-                    fixture.source.clone(),
-                    config(),
-                    execution(),
-                    SnapshotRestoreLimits::new(fixture.bytes.len() as u64 - 1, 4_096)
-                )
-                .is_err()
-            );
+            assert!(restore_lfrs(
+                &fixture.bytes,
+                Arc::clone(&fixture.revision),
+                Arc::clone(&fixture.profiles),
+                fixtures()[1 - index].source.clone(),
+                config(),
+                execution(),
+                restore_limits()
+            )
+            .is_err());
+            assert!(restore_lfrs(
+                &fixture.bytes,
+                Arc::clone(&fixture.revision),
+                Arc::clone(&fixture.profiles),
+                fixture.source.clone(),
+                config(),
+                execution(),
+                SnapshotRestoreLimits::new(fixture.bytes.len() as u64 - 1, 4_096)
+            )
+            .is_err());
         }
     }
 }

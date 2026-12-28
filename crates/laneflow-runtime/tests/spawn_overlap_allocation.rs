@@ -69,6 +69,7 @@ fn warm_overlap_queries_do_not_allocate_routes_or_intervals() {
         .unwrap(),
     };
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -94,12 +95,7 @@ fn warm_overlap_queries_do_not_allocate_routes_or_intervals() {
         .unwrap();
     let profile = VehicleProfileOrdinal::from_raw(0);
     let edge_len = world.traffic().lane_lengths_millimetres()[first.index()];
-    let vehicle_len = world
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
-        .expect("profile")
-        .length_mm();
+    let vehicle_len = world.profiles().get(profile).expect("profile").length_mm();
     // 前保险杠不小于车长，车尾才完全落在这条边上，入口检查不扫描前驱。
     let progress = vehicle_len.min(edge_len);
     let blocker = world

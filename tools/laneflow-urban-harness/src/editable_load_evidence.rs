@@ -220,6 +220,7 @@ fn editable_load_evidence() {
         let restored = restore_lfrs(
             &snapshot,
             revision,
+            artifacts.profiles.clone(),
             CommittedNetworkSource::Editable {
                 state: state.clone(),
                 diff_base,
@@ -230,6 +231,12 @@ fn editable_load_evidence() {
         )
         .expect("editable restore");
         let restored_at = Instant::now();
+        restored
+            .check_replay_profiles()
+            .expect("same LFPS for replay");
+        artifacts
+            .check_policy(restored.world())
+            .expect("same world binding");
         assert_eq!(restored.world().live_vehicles().len(), live_vehicles);
         drop(restored);
         let ms = |from: Instant, to: Instant| (to - from).as_secs_f64() * 1_000.0;

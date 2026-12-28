@@ -100,9 +100,13 @@ fn check_against_source(
         };
         controlled += 1;
         let chars = by_ordinal[&group];
-        let [rule] = policy.gate_classes(gate) else {
-            panic!("one host rule per gate");
-        };
+        let rules = policy.gate_classes(gate);
+        assert_eq!(
+            rules.len(),
+            revision
+                .identity()
+                .entity_count(EntityKind::ParticipantClass) as usize
+        );
         let protected = chars.contains(&'G');
         let permissive = chars.contains(&'g');
         let expected = match (protected, permissive) {
@@ -110,14 +114,18 @@ fn check_against_source(
             (false, true) => GateInterpretation::PermissiveGroup,
             _ => GateInterpretation::PhasedGroup,
         };
-        assert_eq!(rule.interpretation(), expected);
+        for rule in rules {
+            assert_eq!(rule.interpretation(), expected);
+        }
         if expected != GateInterpretation::PhasedGroup {
             continue;
         }
         phased += 1;
         for position in 0..chars.len() {
             if let Some(level) = expected_at(chars, position) {
-                assert_eq!(policy.gate_interpretation_at(*rule, position), Some(level));
+                for rule in rules {
+                    assert_eq!(policy.gate_interpretation_at(*rule, position), Some(level));
+                }
             }
         }
     }
@@ -244,11 +252,11 @@ fn pinned_lust_mixed_greens_compile_and_read_back_by_phase() {
 
     let states = source_states(signals);
     let relations = revision.traffic().relations();
-    let rule_of = |group: SignalGroupOrdinal| {
+    let rules_of = |group: SignalGroupOrdinal| {
         (0..revision.identity().entity_count(EntityKind::ManeuverGate))
             .map(ManeuverGateOrdinal::from_raw)
             .find(|gate| relations.maneuver_gate(*gate).unwrap().signal_group() == Some(group))
-            .map(|gate| view.gate_classes(gate)[0])
+            .map(|gate| view.gate_classes(gate))
             .unwrap()
     };
     // 同灯色换资格：相邻两相位都是绿灯，保护等级改变。
@@ -270,7 +278,7 @@ fn pinned_lust_mixed_greens_compile_and_read_back_by_phase() {
         assert!(!switching.is_empty(), "{controller} {from}->{}", from + 1);
         for group in switching {
             let ordinal = group_ordinal(&revision, group);
-            let rule = rule_of(ordinal);
+            let rules = rules_of(ordinal);
             let phases = relations
                 .signal_controller(relations.signal_group(ordinal).unwrap().controller())
                 .unwrap()
@@ -284,10 +292,12 @@ fn pinned_lust_mixed_greens_compile_and_read_back_by_phase() {
                     .map(|(_, aspect)| aspect);
                 assert_eq!(aspect, Some(SignalAspect::Green));
             }
-            assert_ne!(
-                view.gate_interpretation_at(rule, from),
-                view.gate_interpretation_at(rule, from + 1)
-            );
+            for &rule in rules {
+                assert_ne!(
+                    view.gate_interpretation_at(rule, from),
+                    view.gate_interpretation_at(rule, from + 1)
+                );
+            }
         }
     }
 }

@@ -38,7 +38,7 @@ fn install_fixture(
     config: laneflow_runtime::WorldConfig,
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
     let selection = fixture_policy("laneflow/signalized-corridor", "protected-entry");
-    install_with_policy(revision, config, selection)
+    install_with_policy(revision, config, selection, corridor_profiles())
 }
 
 fn fixture_policy(namespace: &str, key: &str) -> laneflow_runtime::WorldPolicySelection {
@@ -58,9 +58,11 @@ fn install_with_policy(
     revision: Arc<laneflow_static_network::SharedNetworkRevision>,
     config: WorldConfig,
     selection: laneflow_runtime::WorldPolicySelection,
+    profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
 ) -> Result<TrafficWorld, laneflow_runtime::InstallError> {
     let origin = *revision.canonical_origin();
     laneflow_runtime::TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(&revision),
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -107,14 +109,20 @@ fn prepare(
     Arc<laneflow_static_network::SharedNetworkRevision>,
 ) {
     let revision = revision();
-    let bound = bind(&catalog(), revision.as_ref()).expect("bind");
+    let bound = bind(&catalog(), revision.as_ref(), &corridor_profiles()).expect("bind");
     let profile = *bound
         .profiles
         .get(PASSENGER_CAR_PROFILE_KEY)
         .expect("passenger-car");
     let config = CorridorPopulationConfig::try_new(target, seed).expect("config");
-    let prepared = CorridorPopulationPrepare::prepare(config, bound, revision.as_ref(), profile)
-        .expect("prepare");
+    let prepared = CorridorPopulationPrepare::prepare(
+        config,
+        bound,
+        revision.as_ref(),
+        &corridor_profiles(),
+        profile,
+    )
+    .expect("prepare");
     (prepared, revision)
 }
 
@@ -266,6 +274,7 @@ fn bind_and_replace_does_not_despawn_then_spawn() {
         .apply_pending(
             world.revision().network_revision(),
             world.policy_selection(),
+            world.profile_set_id(),
             |old, input| {
                 CorridorReplaceAttemptOutcome::from_replace(
                     world.replace_completed_vehicle(old, input),
@@ -324,6 +333,7 @@ fn blocked_retry_replays_the_same_plan() {
         .apply_pending(
             world.revision().network_revision(),
             world.policy_selection(),
+            world.profile_set_id(),
             |old, _input| {
                 Ok::<_, std::convert::Infallible>(CorridorReplaceAttemptOutcome::Blocked(
                     VehicleReplaceBlock {
@@ -371,6 +381,7 @@ fn apply_pending_host_error_restores_fifo_front() {
         .apply_pending(
             world.revision().network_revision(),
             world.policy_selection(),
+            world.profile_set_id(),
             |old, input| {
                 front = Some((old, input));
                 Err("host-fail")
@@ -684,6 +695,19 @@ fn foreign_world() -> TrafficWorld {
         })
         .expect("有效的交通配置"),
         fixture_policy("runtime-fixture-policy", "fixture-policy"),
+        std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                laneflow_compiler::profile_set::compile_profile_set(
+                    "fixture/empty",
+                    &[],
+                    FormatLimits::HARD,
+                )
+                .unwrap()
+                .bytes(),
+                FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
     )
     .expect("install")
 }
@@ -799,6 +823,7 @@ fn apply_pending_rejects_foreign_revision() {
         .apply_pending(
             foreign_world().revision().network_revision(),
             world.policy_selection(),
+            world.profile_set_id(),
             |old, _| {
                 called = true;
                 Ok::<_, std::convert::Infallible>(CorridorReplaceAttemptOutcome::Blocked(
@@ -847,9 +872,16 @@ fn lifecycle_tick(
 ) -> usize {
     let revision = world.revision().network_revision();
     let replaced = controller
-        .apply_pending(revision, world.policy_selection(), |old, input| {
-            CorridorReplaceAttemptOutcome::from_replace(world.replace_completed_vehicle(old, input))
-        })
+        .apply_pending(
+            revision,
+            world.policy_selection(),
+            world.profile_set_id(),
+            |old, input| {
+                CorridorReplaceAttemptOutcome::from_replace(
+                    world.replace_completed_vehicle(old, input),
+                )
+            },
+        )
         .expect("apply")
         .replaced;
     world.step(TickInput::new(TICK_MS)).expect("step");
@@ -1040,7 +1072,7 @@ fn catalog_binding_rejects_unknown_policy_and_not_required_on_gated_root() {
     let mut catalog = catalog();
     catalog.policy_selection = CatalogPolicySelection::NotRequired {};
     assert_eq!(
-        bind(&catalog, &revision).unwrap_err(),
+        bind(&catalog, &revision, &corridor_profiles()).unwrap_err(),
         BindError::PolicyRequired
     );
     let policy = laneflow_static_contract::RightOfWayPolicySetId::from_untyped(
@@ -1050,7 +1082,7 @@ fn catalog_binding_rejects_unknown_policy_and_not_required_on_gated_root() {
         policy: policy.to_string(),
     };
     assert_eq!(
-        bind(&catalog, &revision).unwrap_err(),
+        bind(&catalog, &revision, &corridor_profiles()).unwrap_err(),
         BindError::UnknownPolicy(policy)
     );
 }
@@ -1066,19 +1098,23 @@ fn population_rejects_other_policy_on_same_root_without_mutating_lifecycle() {
         let prepare_selected = |selection| {
             let mut catalog = catalog.clone();
             population_policy::select(&mut catalog, selection);
-            let bound = bind(&catalog, &revision).unwrap();
+            let bound = bind(&catalog, &revision, &corridor_profiles()).unwrap();
             let profile = bound.profiles[PASSENGER_CAR_PROFILE_KEY];
             CorridorPopulationPrepare::prepare(
                 CorridorPopulationConfig::try_new(MIN_TARGET_VEHICLE_COUNT, 0).unwrap(),
                 bound,
                 &revision,
+                &corridor_profiles(),
                 profile,
             )
             .unwrap()
         };
         let config = corridor_world_config(50);
-        let mut world = install_with_policy(Arc::clone(&revision), config, selected).unwrap();
-        let mut foreign = install_with_policy(Arc::clone(&revision), config, other).unwrap();
+        let mut world =
+            install_with_policy(Arc::clone(&revision), config, selected, corridor_profiles())
+                .unwrap();
+        let mut foreign =
+            install_with_policy(Arc::clone(&revision), config, other, corridor_profiles()).unwrap();
         assert!(Arc::ptr_eq(&world.revision(), &foreign.revision()));
         assert_ne!(world.policy_selection(), foreign.policy_selection());
         let mut prepared = prepare_selected(selected);
@@ -1132,6 +1168,7 @@ fn population_rejects_other_policy_on_same_root_without_mutating_lifecycle() {
             .apply_pending(
                 foreign.revision().network_revision(),
                 foreign.policy_selection(),
+                foreign.profile_set_id(),
                 |old, input| {
                     called = true;
                     CorridorReplaceAttemptOutcome::from_replace(
@@ -1159,5 +1196,202 @@ fn population_rejects_other_policy_on_same_root_without_mutating_lifecycle() {
             controller.counts().running + controller.counts().pending,
             MIN_TARGET_VEHICLE_COUNT
         );
+    }
+}
+
+fn corridor_profiles() -> std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet> {
+    std::sync::Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfps"),
+            laneflow_format::FormatLimits::HARD,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn profile_set_shift_rejects_stale_plans_but_rebuilt_plans_have_the_same_trace() {
+    use laneflow_compiler::{
+        IidmVehicleProfileInput, ParticipantClassReference, VehicleProfileInput,
+        profile_set::compile_profile_set,
+    };
+    use laneflow_scenario::signalized_corridor::{AUTHORING_NAMESPACE, SHUTTLE_BUS_PROFILE_KEY};
+    use laneflow_static_network::CheckedParticipantProfileSet;
+    // 与正式走廊相同的两款车。先核对完整标识，避免夹具与冻结 LFPS 分叉。
+    let profiles = [
+        VehicleProfileInput {
+            geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                laneflow_compiler::RigidTwoAxleGeometryInput {
+                    wheelbase_m: 2.6,
+                    track_width_m: 1.6,
+                    reference_height_m: 0.35,
+                    rear_overhang_m: 0.75,
+                    width_m: 1.9,
+                    bottom_height_m: -0.15,
+                    top_height_m: 1.15,
+                    max_steering_angle_rad: 0.6,
+                    max_steering_rate_rad_s: 0.7,
+                },
+            ),
+            vehicle_profile_key: PASSENGER_CAR_PROFILE_KEY,
+            participant_class: ParticipantClassReference::local("car"),
+            iidm: IidmVehicleProfileInput {
+                length_meters: 4.5,
+                desired_speed_meters_per_second: 20.0,
+                min_gap_meters: 2.0,
+                time_headway_seconds: 1.5,
+                max_acceleration_meters_per_second_squared: 1.5,
+                comfortable_deceleration_meters_per_second_squared: 2.0,
+                emergency_deceleration_meters_per_second_squared: 6.0,
+            },
+        },
+        VehicleProfileInput {
+            geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                laneflow_compiler::RigidTwoAxleGeometryInput {
+                    wheelbase_m: 6.0,
+                    track_width_m: 2.0,
+                    reference_height_m: 0.5,
+                    rear_overhang_m: 2.5,
+                    width_m: 2.5,
+                    bottom_height_m: -0.25,
+                    top_height_m: 2.7,
+                    max_steering_angle_rad: 0.6,
+                    max_steering_rate_rad_s: 0.7,
+                },
+            ),
+            vehicle_profile_key: SHUTTLE_BUS_PROFILE_KEY,
+            participant_class: ParticipantClassReference::local("bus"),
+            iidm: IidmVehicleProfileInput {
+                length_meters: 12.0,
+                desired_speed_meters_per_second: 15.0,
+                min_gap_meters: 3.0,
+                time_headway_seconds: 2.0,
+                max_acceleration_meters_per_second_squared: 1.0,
+                comfortable_deceleration_meters_per_second_squared: 1.5,
+                emergency_deceleration_meters_per_second_squared: 5.0,
+            },
+        },
+    ];
+    let compile = |rows: &[VehicleProfileInput<'_>]| {
+        let bytes = compile_profile_set(AUTHORING_NAMESPACE, rows, FormatLimits::HARD).unwrap();
+        Arc::new(CheckedParticipantProfileSet::read(bytes.bytes(), FormatLimits::HARD).unwrap())
+    };
+    let ordinary = corridor_profiles();
+    assert_eq!(ordinary.id(), compile(&profiles).id());
+    let revision = revision();
+    let selected = fixture_policy(AUTHORING_NAMESPACE, "protected-entry");
+    let bind_catalog = |set: &CheckedParticipantProfileSet| {
+        let mut regenerated = catalog();
+        regenerated.profile_set_id = format!("{:x}", set.id().as_digest());
+        bind(&regenerated, &revision, set).unwrap()
+    };
+    let car = bind_catalog(&ordinary).profiles[PASSENGER_CAR_PROFILE_KEY];
+    let id = ordinary.get(car).unwrap().id();
+    let expanded = (0..256)
+        .find_map(|index| {
+            let key = format!("idle-{index}");
+            let mut idle = profiles[0];
+            idle.vehicle_profile_key = &key;
+            idle.iidm.min_gap_meters = 30.;
+            idle.iidm.max_acceleration_meters_per_second_squared = 8.;
+            let set = compile(&[profiles[0], profiles[1], idle]);
+            (set.ordinal(id).unwrap().raw() > car.raw()).then_some(set)
+        })
+        .expect("应有排在小客车之前的闲置车型");
+    let mut invalid = catalog();
+    invalid.profile_set_id = "A".repeat(64);
+    assert!(bind(&invalid, &revision, &ordinary).is_err());
+    assert!(matches!(
+        bind(&catalog(), &revision, &expanded),
+        Err(laneflow_scenario::signalized_corridor::BindError::ProfileSetMismatch)
+    ));
+    let config = CorridorPopulationConfig::try_new(50, DEFAULT_SEED).unwrap();
+    assert!(matches!(
+        CorridorPopulationPrepare::prepare(
+            config,
+            bind_catalog(&ordinary),
+            &revision,
+            &expanded,
+            car
+        ),
+        Err(CorridorPopulationError::BoundWorldCatalogMismatch { .. })
+    ));
+    let setup = |set: Arc<CheckedParticipantProfileSet>| {
+        let bound = bind_catalog(&set);
+        let profile = bound.profiles[PASSENGER_CAR_PROFILE_KEY];
+        let mut prepared =
+            CorridorPopulationPrepare::prepare(config, bound, &revision, &set, profile).unwrap();
+        let mut world = install_with_policy(
+            Arc::clone(&revision),
+            corridor_world_config(50),
+            selected,
+            set,
+        )
+        .unwrap();
+        let routes = prepared.install_routes(&mut world).unwrap();
+        let plans = prepared.take_initial_vehicles();
+        (world, prepared, routes, plans)
+    };
+    // 这里只验证误用旧计划被拒绝，先不发车。正式对照使用重新生成的计划，按相同的世界身份顺序运行。
+    {
+        let (_, mut pa, _, mut a_plans) = setup(Arc::clone(&ordinary));
+        let (mut b, mut pb, rb, _) = setup(Arc::clone(&expanded));
+        let before = b.capture_snapshot().unwrap();
+        assert!(a_plans[0].spawn_input(&b, &rb).is_err());
+        assert!(pa.admit_initial_plans(&mut b, &rb, &mut a_plans).is_err());
+        assert!(pb.admit_initial_plans(&mut b, &rb, &mut a_plans).is_err());
+        assert_eq!(b.capture_snapshot().unwrap(), before);
+    }
+    let trace = |set, foreign: Arc<CheckedParticipantProfileSet>| {
+        let (mut world, mut prepared, routes, mut plans) = setup(set);
+        let vehicles = prepared
+            .admit_initial_plans(&mut world, &routes, &mut plans)
+            .unwrap();
+        let mut controller = prepared.bind(&mut world, &vehicles, &routes).unwrap();
+        let digest = |world: &TrafficWorld| {
+            laneflow_runtime::deterministic_state_digest(&world.capture_snapshot().unwrap())
+                .unwrap()
+        };
+        let initial = digest(&world);
+        let steps: Vec<_> = (0..512)
+            .map(|_| {
+                let failed = world.step(TickInput::new(TICK_MS + 1)).unwrap_err();
+                let step = world.step(TickInput::new(TICK_MS)).unwrap();
+                let finished = controller.consume_world(&world).unwrap();
+                (
+                    failed,
+                    step,
+                    finished,
+                    controller.counts(),
+                    world.latest_transition_events().to_vec(),
+                    digest(&world),
+                )
+            })
+            .collect();
+        assert!(steps.iter().any(|s| !s.4.is_empty()));
+        // 释放原世界后再用相同身份验证错配，只改变配置集。
+        drop(world);
+        // 核对消费端也在修改生命周期之前拒绝错误的配置集。
+        let wrong = install_with_policy(
+            Arc::clone(&revision),
+            corridor_world_config(50),
+            selected,
+            foreign,
+        )
+        .unwrap();
+        let before = controller.counts();
+        assert!(matches!(
+            controller.consume_world(&wrong),
+            Err(CorridorPopulationError::BoundWorldCatalogMismatch { .. })
+        ));
+        assert_eq!(before, controller.counts());
+        drop(wrong);
+        (routes, vehicles, initial, steps)
+    };
+    let (ra, va, first, left) = trace(Arc::clone(&ordinary), Arc::clone(&expanded));
+    let (rb, vb, second, right) = trace(expanded, ordinary);
+    assert_eq!((ra, va, first), (rb, vb, second));
+    for (tick, (a, b)) in left.iter().zip(&right).enumerate() {
+        assert_eq!(a, b, "tick {tick}");
     }
 }

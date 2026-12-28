@@ -1,10 +1,10 @@
 //! #682 正交输入；安装、生命周期命令和摘要均在 step 计时外。
 use super::runtime_types as rt;
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
-    LaneEdgeReference, ParkingFacilityInput, ParkingLaneAnchorInput, ParticipantClassInput,
-    ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader,
-    SourceModuleHeaderInput, SyntheticModuleBuilder, VehicleProfileInput, emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, LaneEdgeInput, LaneEdgeReference,
+    ParkingFacilityInput, ParkingLaneAnchorInput, ParticipantClassInput, PortableDiffBase,
+    PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
+    SyntheticModuleBuilder, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_static_contract::{LaneEdgeOrdinal, ParkingFacilityOrdinal, VehicleProfileOrdinal};
@@ -135,22 +135,6 @@ pub fn revision(case: Case) -> Arc<SharedNetworkRevision> {
             extends: None,
         })
         .unwrap();
-    module
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .unwrap();
     for edge in 0..case.edges {
         let next = format!("edge-{}", edge / 64 * 64 + (edge + 1) % 64);
         let successors = [LaneEdgeReference::local(&next)];
@@ -218,6 +202,7 @@ pub fn world(root: &Arc<SharedNetworkRevision>, case: Case) -> rt::TrafficWorld 
     );
     let origin = root.canonical_origin();
     let mut world = rt::TrafficWorld::install(rt::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("research/sparse-cost"),
         revision: Arc::clone(root),
         config: rt::WorldConfig::try_new(rt::WorldConfigInput {
             vehicle_capacity: case.capacity,

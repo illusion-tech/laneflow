@@ -79,9 +79,8 @@ fn setup_scene(
     ));
     let profile = session
         .world()
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("fixture profile");
     let length = profile.length_mm() as f32 / 1_000.0;
     let body = meshes.add(Cuboid::new(1.5, 0.8, length));

@@ -115,6 +115,12 @@ impl UrbanConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        self.validated_profiles().map(|_| ())
+    }
+
+    pub(crate) fn validated_profiles(
+        &self,
+    ) -> Result<laneflow_compiler::profile_set::CompiledProfileSet> {
         if self.config_version != 1 {
             return Err(Error::Config("config_version must be 1".into()));
         }
@@ -144,12 +150,6 @@ impl UrbanConfig {
                     profile.key
                 )));
             }
-            laneflow_compiler::road_editing::VehicleProfileInput::try_new(
-                &profile.key,
-                laneflow_compiler::road_editing::ParticipantClassReference::local("road-vehicle")?,
-                profile.iidm()?,
-                profile.geometry()?,
-            )?;
             if profile.length_meters > self.parking_space_length_meters {
                 return Err(Error::Config(format!(
                     "parking spaces cannot accommodate profile {}",
@@ -157,6 +157,7 @@ impl UrbanConfig {
                 )));
             }
         }
+        let profiles = self.compile_profiles()?;
         for speed in [
             self.arterial_speed_mps,
             self.secondary_speed_mps,
@@ -199,23 +200,7 @@ impl UrbanConfig {
                 ));
             }
         }
-        Ok(())
-    }
-}
-
-impl ProfileConfig {
-    pub(crate) fn iidm(&self) -> Result<laneflow_compiler::road_editing::IidmVehicleProfileInput> {
-        Ok(
-            laneflow_compiler::road_editing::IidmVehicleProfileInput::try_new(
-                self.length_meters,
-                self.desired_speed_mps,
-                self.min_gap_meters,
-                self.time_headway_seconds,
-                self.max_acceleration_mps2,
-                self.comfortable_deceleration_mps2,
-                self.emergency_deceleration_mps2,
-            )?,
-        )
+        Ok(profiles)
     }
 }
 
@@ -238,5 +223,40 @@ impl ProfileConfig {
             profile: self.key.clone(),
             source,
         })
+    }
+}
+
+impl UrbanConfig {
+    fn compile_profiles(&self) -> Result<laneflow_compiler::profile_set::CompiledProfileSet> {
+        let profiles = self
+            .profiles
+            .iter()
+            .map(|p| {
+                Ok(laneflow_compiler::VehicleProfileInput {
+                    vehicle_profile_key: &p.key,
+                    participant_class: laneflow_compiler::ParticipantClassReference::local(
+                        "road-vehicle",
+                    ),
+                    geometry: p.geometry()?,
+                    iidm: laneflow_compiler::IidmVehicleProfileInput {
+                        length_meters: p.length_meters,
+                        desired_speed_meters_per_second: p.desired_speed_mps,
+                        min_gap_meters: p.min_gap_meters,
+                        time_headway_seconds: p.time_headway_seconds,
+                        max_acceleration_meters_per_second_squared: p.max_acceleration_mps2,
+                        comfortable_deceleration_meters_per_second_squared: p
+                            .comfortable_deceleration_mps2,
+                        emergency_deceleration_meters_per_second_squared: p
+                            .emergency_deceleration_mps2,
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        laneflow_compiler::profile_set::compile_profile_set(
+            crate::source::COMMON_NAMESPACE,
+            &profiles,
+            laneflow_format::FormatLimits::HARD,
+        )
+        .map_err(|e| Error::Config(e.to_string()))
     }
 }

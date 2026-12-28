@@ -85,7 +85,14 @@ fn clearance_follows_a_direct_maneuver_but_keeps_an_ordinary_branch() {
 }
 
 pub(super) fn bench(network: Network, delta_ms: u64, workers: u32, cars: &[Run]) -> Bench {
-    let mut scene = Scene::install(compile_module(module(network)), (), delta_ms, workers);
+    let profiles = network.profiles.clone();
+    let mut scene = Scene::install_profiles(
+        compile_module(module(network)),
+        (),
+        delta_ms,
+        workers,
+        &profiles,
+    );
     for &car in cars {
         scene.place(car);
     }
@@ -455,6 +462,7 @@ fn restore(
     let image = crate::restore_lfrs(
         &crate::encode_lfrs(snapshot),
         scene.world.revision(),
+        scene.world.profiles().profile_set().clone(),
         scene.world.committed_source().clone(),
         scene.world.config(),
         ExecutionConfig::new(std::num::NonZeroU32::MIN),

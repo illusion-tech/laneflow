@@ -956,6 +956,7 @@ mod tests {
         let revision = revision();
         let origin = *revision.canonical_origin();
         TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 16,

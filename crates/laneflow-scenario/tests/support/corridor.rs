@@ -34,6 +34,7 @@ fn install(revision: Arc<SharedNetworkRevision>, target: usize) -> TrafficWorld 
     });
     let origin = *revision.canonical_origin();
     TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+        profiles: corridor_profiles(),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
             vehicle_capacity: u32::try_from(target).expect("fits"),
@@ -70,19 +71,34 @@ pub fn corridor(target: usize, seed: u64) -> (TrafficWorld, CorridorPopulationCo
     )
     .expect("revision");
     let catalog: CorridorCatalog = toml::from_str(CORRIDOR_CATALOG).expect("catalog");
-    let bound = bind(&catalog, revision.as_ref()).expect("bind");
+    let bound = bind(&catalog, revision.as_ref(), &corridor_profiles()).expect("bind");
     let profile = *bound
         .profiles
         .get(PASSENGER_CAR_PROFILE_KEY)
         .expect("passenger-car");
     let config = CorridorPopulationConfig::try_new(target, seed).expect("config");
-    let mut prepared =
-        CorridorPopulationPrepare::prepare(config, bound, revision.as_ref(), profile)
-            .expect("prepare");
+    let mut prepared = CorridorPopulationPrepare::prepare(
+        config,
+        bound,
+        revision.as_ref(),
+        &corridor_profiles(),
+        profile,
+    )
+    .expect("prepare");
     let mut world = install(Arc::clone(&revision), target);
     let (vehicles, routes) = prepared
         .spawn_initial_vehicles(&mut world)
         .expect("initial population");
     let controller = prepared.bind(&mut world, &vehicles, &routes).expect("bind");
     (world, controller)
+}
+
+fn corridor_profiles() -> std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet> {
+    std::sync::Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            include_bytes!("../../../../examples/data/v0.2-signalized-corridor.lfps"),
+            laneflow_format::FormatLimits::HARD,
+        )
+        .unwrap(),
+    )
 }

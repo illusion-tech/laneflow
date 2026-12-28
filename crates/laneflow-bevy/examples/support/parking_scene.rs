@@ -152,21 +152,6 @@ fn compile() -> Result<CompilationOutput, String> {
             participant_class_key: "road-user",
             extends: None,
         })
-        .map_err(debug)?
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: vehicle_geometry::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: f64::from(VEHICLE_LENGTH),
-                desired_speed_meters_per_second: 8.0,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
         .map_err(debug)?;
     for (key, length, next) in [
         ("south", 120.0, "east"),
@@ -297,15 +282,16 @@ pub(super) fn build(config: SceneConfig) -> Result<Scene, Box<dyn Error>> {
             "garage",
         )?))
         .ok_or("设施不在修订内")?;
-    let profile = revision
-        .identity()
+    let profiles = vehicle_profiles()?;
+    let profile = profiles
         .ordinal(VehicleProfileId::from_untyped(stable(
             EntityKind::VehicleProfile,
             "car",
         )?))
-        .ok_or("车型不在修订内")?;
+        .ok_or("配置集中缺少车型")?;
     let mut world = scene_loader::install_world(
         &revision,
+        profiles,
         "scenario://parking-lifecycle",
         WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -450,4 +436,30 @@ fn lane_geometry(revision: &SharedNetworkRevision) -> Result<LaneGeometry, Box<d
         lanes.push(points);
     }
     Ok((lanes, min, max))
+}
+
+fn vehicle_profiles() -> Result<
+    std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,
+    Box<dyn std::error::Error>,
+> {
+    let profiles = laneflow_compiler::profile_set::compile_profile_set(
+        NAMESPACE,
+        &[VehicleProfileInput {
+            geometry: vehicle_geometry::PASSENGER_CAR_GEOMETRY,
+            vehicle_profile_key: "car",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                length_meters: f64::from(VEHICLE_LENGTH),
+                desired_speed_meters_per_second: 8.0,
+                min_gap_meters: 2.0,
+                time_headway_seconds: 1.4,
+                max_acceleration_meters_per_second_squared: 1.8,
+                comfortable_deceleration_meters_per_second_squared: 2.0,
+                emergency_deceleration_meters_per_second_squared: 4.5,
+            },
+        }],
+        laneflow_format::FormatLimits::HARD,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    scene_loader::shared_profiles(profiles.bytes())
 }

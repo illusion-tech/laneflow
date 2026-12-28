@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-shared-static-network"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义从受检制品构建共享静态路网修订。"
 scope = "laneflow-static-network、受检 LFCA admission、共享静态路网构建、Traffic/Identity/Spatial 内存数据、Runtime 访问、宿主静态选路的合法转移查询与资源/性能验收"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1904"]
@@ -25,10 +25,10 @@ chunk 对 builder 透明，typed ordinal、StableId 与 CSR 覆盖完整逻辑�
 `(chunk,row)` 公共身份。交通热列以 `u32` mm 与 mm/s 为正本；有折线时边长从弧长 round
 并写回 IR，headless 使用准入毫米，不从 Spatial 反推。
 
-车辆配置移出共享路网修订由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时修订不再含有车辆配置
-的列和车型到类别的关系，策略表按路网声明的全部参与者类别建立，车辆配置由世界安装时绑定的参与者
-配置集提供，见[参与者配置集与设计车辆][participant-profile-set] §3.6、§4 和 §5.1。在此之前，本文仍指
-当前生产合同。
+按 [#1904][issue-1904] 与 [ADR 0036][adr-0036]，共享修订保留参与者类别和道路尺寸约束。
+路权策略解析覆盖全部声明类别。车辆配置及其稳定标识索引归独立的受检参与者配置集，
+`ResolvedVehicleProfiles::bind` 在给定修订上逐款解析类别，并为该世界建立对应表。见
+[参与者配置集与设计车辆][participant-profile-set] §3.6、§4 和 §5.1。
 
 ## 2. 职责与依赖
 
@@ -124,13 +124,13 @@ object kind 精确为 LFCA，chunk directory、chunk digest、连续逻辑范围
 
 #284 W3 的共享构建以策略跨表闭合替换格式升级期间的策略/方向拒绝条件。必需的
 `SharedPolicyNetwork` 由根独占，通过 `policy()` 返回借用；按策略、实际获 Access
-准入的 owner、实际被车辆配置引用的参与者类别建立 CSR，同类不同物理配置共享规则。
-查询接受类别 ordinal，Runtime 从既有车辆配置关系取类别；保留稳定规则归因、逐流优先级、依据、原始间隙参数与
+准入的 owner、路网声明的全部参与者类别建立 CSR，同类不同物理配置共享规则。
+查询接受类别 ordinal，Runtime 从世界绑定的车型到类别对应表取类别；保留稳定规则归因、逐流优先级、依据、原始间隙参数与
 逐 subject passage 的精确让行目标。缺规则、规则歧义、目标优先级、法规相容性、
 信号绑定、明确右转方向、跨策略灯型和保护冲突均由 builder 独立检查；`Omit` 与
 `RetainAvailable` 使用同一套策略闭合。世界固定步长和间隙派生值不进入共享静态路网。
 
-各策略共用 Access 与实际类别产生的 owner/class 排列，门与流各只保留一份所有者
+各策略共用 Access 与声明类别产生的 owner/class 排列，门与流各只保留一份所有者
 定位索引（owner index）；范围使用策略内部相对偏移，规则单元仍按策略分别保存。
 当 `4 × (owner ordinal 域大小 + 1)` 不大于单份非空 owner 紧凑记录的实际字节数、
 且槽位数适配现有分配计数时，使用 `u32` CSR 偏移表直接定位，空缺 owner 的相邻
@@ -225,7 +225,7 @@ Traffic component 必须提供以下 Runtime 静态事实：
 - typed entity counts 与 dense handle domain；
 - LaneEdge/owner/member/topology 和 successor/predecessor ranges；
 - Junction/Movement/ManeuverPath/Gate/WaitingZone/StopLine 静态关系；
-- speed、access、vehicle profile、signal/parking 等已支持静态规则；
+- speed、access、设计车辆、signal/parking 等已支持静态规则；
 - 机动路径、门、等待区及其转移候选（路线出现记录不进共享静态路网，由
   `register_route` 编进每世界表；ADR 0029）；
 - [分流邻接关系][diverging-branch-format]，按共用边可查，也可按前车分支经过的边反查。它属于
@@ -253,7 +253,7 @@ memory 代价。
 <a id="static-route-steps"></a>
 ### 5.3 从一条边枚举合法转移
 
-宿主在一个修订内静态选路时，调用 `SharedTrafficNetwork::route_steps(from, class)`。
+宿主在一个修订内静态选路时，调用 `SharedTrafficNetwork::route_steps(from, class, body)`。
 `from` 是车道图边序号，`class` 是可选的参与者类别序号，两者均由宿主从同一修订解析。
 成功时返回借用该修订的迭代器，每个 `RouteStep` 给出从当前边出口可以追加到路线的内容。
 
@@ -267,7 +267,10 @@ memory 代价。
 `Some(class)` 先检查当前边的通行资格。普通步还检查后继边，机动步还检查机动路径和
 追加序列中的每一条边。读取已解析的 `edge_access`、`path_access` 裁决，
 仅 `AccessCell::Unconstrained` 或明确放行才可通行。禁行的候选从结果中省去。
-`None` 只略过这些车型裁决，普通后继与完整机动的划分在两种模式下相同。
+`Some(body)` 在相同范围按车体尺寸过滤。用 `VehicleDimensions::from_parts` 校验四项毫米值，
+或用 `VehicleDimensions::new` 从车宽、总长和后悬推导前伸。当前边尺寸不符时返回
+`StartDimensionsDenied` 和首个不符项目。普通后继、完整机动及所经各边分别遵守
+和路线绑定相同的 `DesignVehicle::admit` 判定。两种过滤各自独立，传 `None` 只略过对应检查。
 
 边或类别序号越界分别返回 `RouteStepError::UnknownEdge`、`UnknownClass`，
 从路口内部边独立起步返回 `InternalStart`。有效类别在当前边禁行时返回 `StartDenied`，
@@ -322,7 +325,7 @@ StableId 全局唯一（跨种类）的检查保留在构建期：builder 可以
 
 ### 6.2 `PartitionPlanningHints`
 
-LFCA 6 不保存分区提示 payload。`laneflow-static-network` 是现行提示的唯一派生 owner：
+LFCA 13 不保存分区提示 payload。`laneflow-static-network` 是现行提示的唯一派生 owner：
 它按 `partitionPlanningHintsDerivationVersion` 标识的确定性函数，从受检 LFCA 的规范关系、
 拓扑和 execution contract 派生 worker-count-neutral 资源/边界/成本信息。compiler 只拥有
 并发所需的静态语义与规范关系，不再从 LIR 向不可见的旁路传递提示。
@@ -379,7 +382,7 @@ O(n²) 构建。实现可以融合不影响精确预算或错误语义的子 pas
 
 ### 7.2 必需闭合
 
-builder 必须闭合 owner/member、access/profile、signal、parking 与冲突静态关系。路线出现记录
+builder 必须闭合 owner/member、access/参与者类别、signal、parking 与冲突静态关系。路线出现记录
 只在每世界 `register_route` 编译。实体计数存在不等于字段或关系已经进入 Runtime。
 
 成功前至少检查：
@@ -388,7 +391,7 @@ builder 必须闭合 owner/member、access/profile、signal、parking 与冲突�
 - canonical row key/ordinal 严格排序且无重复；
 - typed ordinal/count/range 全部适配 `u32` 并用 checked arithmetic；
 - entity、owner/member、topology 和 static-rule 引用落在正确 typed domain；
-- `CanonicalIdentity` 与连续 kind `1..=23` 的稳定实体形成完整双射；
+- `CanonicalIdentity` 与全部 23 类路网实体形成完整双射；
 - forward/reverse indexes round-trip；
 - 机动路径/门/等待区 range 无 gap、overlap 或跨 owner 错配；
 - 分流邻接关系的分支序列是合法连接，同一分支内没有重复的边，让开位置落在前车分支的末边内，行序与
@@ -539,7 +542,7 @@ kernel 冒充当前证据。
 | headless     | Traffic/Identity/Hints 存在，Spatial 为 `None`，geometry retained 为零                                                                       |
 | Spatial 变体 | facility-only、profile/frame-only 成功且 `lane_pose=None`；非空 lane geometry 才完整覆盖并可批量采样；长度差处于容差内、恰等于容差和超出容差 |
 | 引用合法性   | typed domain 越界、错误 owner、range overflow/gap/overlap、重复 row/key                                                                      |
-| Identity     | 连续 kind `1..=23` 的稳定实体声明 StableId 双射、正反 round-trip、同名不同 owner；派生 known vectors 由 compiler 覆盖                        |
+| Identity     | 全部 23 类路网实体声明 StableId 双射、正反 round-trip、同名不同 owner；派生 known vectors 由 compiler 覆盖                                   |
 | 确定性       | 同一 LFCA + hints derivation version fresh build 内容相等；不比较 Rust padding/地址/字节                                                     |
 | 资源         | caller limit、失败无 retained、三对象真实 lifetime、editable base + target bundle + 双 root 峰值                                             |
 | 共享         | 2/8/32 worlds 不复制 component payload；per-world mutable arrays 仍独立                                                                      |
@@ -575,7 +578,7 @@ builder 测试只补充能够通过格式直接值域但不能构成功能正确
 
 ## 13. Runtime 关系闭包
 
-**适用范围**: `SharedTrafficNetwork` 从 LFCA 6 保留的完整 compiled relation / 实体字段；
+**适用范围**: `SharedTrafficNetwork` 从 LFCA 13 保留的关系与实体字段；
 不改变 ADR 0025、§1–§12 的根所有权、admission、Spatial 基线或性能证据职责。<br>
 
 现行根以唯一 `Arc<SharedNetworkRevision>` 绑定 23 类实体 Identity 双射、LaneEdge
@@ -611,9 +614,10 @@ builder 测试只补充能够通过格式直接值域但不能构成功能正确
 6. **本节是关系投影的设计事实来源。** 任何已登记关系都必须按本节明确的目标 component
    投影或明确禁止，不得因首个消费 kernel 暂时不用而丢失。
 
-### 13.2 32 个 compiled relation role
+### 13.2 基础关系角色
 
-角色代码与 `SourceRelationRole` / LFCA A.5 一致。Traffic 关系必须投影为密集 typed handle
+角色代码以 `SourceRelationRole` 为准。现有 43 项，覆盖 1 至 44，跳过已移出的车型类别关系 27。
+下表列出 1 至 32 号中的基础关系。33 至 36 为策略局部成员，37 至 44 为横断面和路面关系。Traffic 关系必须投影为密集 typed handle
 与 SoA/CSR/flat range，并在 seal 前闭合；Spatial 关系只进入可选空间 component。
 
 | 角色 | 名称                                 | 归属         | 说明                                                                                     |
@@ -644,7 +648,6 @@ builder 测试只补充能够通过格式直接值域但不能构成功能正确
 | 24   | `ParticipantClassExtends`            | Traffic 投影 | 单继承父类                                                                               |
 | 25   | `AccessRuleTarget`                   | Traffic 投影 | 仅 LFCA 已冻四域：LaneEdge / LaneGroup / RoadSection / ManeuverPath                      |
 | 26   | `AccessRuleParticipantClass`         | Traffic 投影 | 规则选择的参与者类别集合                                                                 |
-| 27   | `VehicleProfileParticipantClass`     | Traffic 投影 | 车型唯一类别                                                                             |
 | 28   | `CanonicalFrameLaneEdgeGeometry`     | Spatial 投影 | Spatial 基线，不进 Traffic                                                               |
 | 29   | `CanonicalFrameFacilityBandGeometry` | Spatial 投影 | Spatial 基线，不进 Traffic                                                               |
 | 30   | `ParticipantStreamManeuverPath`      | 领域静态投影 | stream 的唯一 ManeuverPath                                                               |
@@ -653,7 +656,8 @@ builder 测试只补充能够通过格式直接值域但不能构成功能正确
 
 ### 13.3 实体字段
 
-Identity 正反表覆盖登记表修订 3 的连续 kind `1..=23`。本表只冻结
+Identity 正反表覆盖登记表修订 4 中的全部 23 类路网实体。
+`VehicleProfile` 种类代码只用于配置集，`RightOfWayPolicySet` 的规则和解析行归共享路权策略。本表只冻结
 Traffic retained 标量/向量；
 未列出的 UTF-8、身份原像、来源位置一律不投影。
 
@@ -678,7 +682,6 @@ Traffic retained 标量/向量；
 | `FacilityBand`      | `road_corridor` 属主句柄；有类型 `FacilityKind`（seed 代码或冷 intern id）                       | 原文 `kind_id` UTF-8 热列；几何留在 Spatial；不得成为 AccessRule target |
 | `ParticipantClass`  | 可选 parent；`depth`、`subtree_enter`、`subtree_exit`                                            | 显示名                                                                  |
 | `AccessRule`        | 目标 kind+ordinal、`effect`、参与者类别 range、`priority`；seal 后的共享稀疏准入平面             | `regulation` 全部 UTF-8；查询时扫描规则表                               |
-| `VehicleProfile`    | `participant_class` 与全部跟驰数值列                                                             | 显示名                                                                  |
 | `CanonicalFrame`    | 仅维持 Identity/基数；几何在 Spatial                                                             | Traffic 不复制 frame 点列                                               |
 | `ConflictZone`      | Junction 属主、反向 stream CSR                                                                   | 几何生成的行为成员、运行时 claim/grant                                  |
 | `ParticipantStream` | Junction、ManeuverPath、有序 passages、派生 admission Gate 与 Gate coverage                      | 从 Spatial overlap 重新推断 passage                                     |

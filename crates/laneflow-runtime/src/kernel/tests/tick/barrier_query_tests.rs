@@ -191,9 +191,8 @@ fn unreachable_barrier_queries_stay_out_of_the_tick() {
         panic!("later unauthorized gate still has a finite stop distance");
     };
     let accel = world
-        .traffic()
-        .relations()
-        .vehicle_profile(authorized.profile)
+        .profiles()
+        .get(authorized.profile)
         .expect("profile")
         .max_accel();
     let reach = MotionReach::from_tick(authorized.speed_mm_s, accel, 1.0).expect("reach");
@@ -413,9 +412,8 @@ fn nonempty_conflict_admissions_skip_and_return_independently() {
         panic!("later admission has a finite stop");
     };
     let accel = world
-        .traffic()
-        .relations()
-        .vehicle_profile(authorized_near.profile)
+        .profiles()
+        .get(authorized_near.profile)
         .expect("profile")
         .max_accel();
     let reach = MotionReach::from_tick(100_000, accel, 1.0).expect("reach");
@@ -463,9 +461,8 @@ fn committed_motion_restores_the_conflict_query_on_the_next_tick() {
     let edge = compiled.edges[admission as usize];
     let edge_length = world.traffic().lane_lengths_millimetres()[edge.index()];
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let gate = compiled.hop_gate[admission as usize].expect("admission gate");
     assert!(

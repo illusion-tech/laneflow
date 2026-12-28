@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::source::{self, Movement, ParkingAnchor, SignalProgram};
 use crate::{Direction, GeneratedSource, Result, UrbanConfig, validation};
 
-/// 路线目录的拒绝检查。多车道转向带车道号，旧的 1 不再接受。
-const CATALOG_VERSION: u32 = 2;
+/// 路线目录同时绑定道路修订、策略和参与者配置集。
+pub const CATALOG_VERSION: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Route {
@@ -53,6 +53,7 @@ pub struct Catalog {
     pub catalog_version: u32,
     pub scale: String,
     pub network_revision: String,
+    pub profile_set_id: String,
     pub namespace: String,
     pub common_namespace: String,
     pub frame_id: String,
@@ -93,6 +94,7 @@ pub(crate) fn build(
     source: &GeneratedSource,
     config: &UrbanConfig,
     revision: &SharedNetworkRevision,
+    profiles: &laneflow_static_network::CheckedParticipantProfileSet,
 ) -> Result<Catalog> {
     let mut routes = Vec::new();
     for movement in &source.movements {
@@ -238,6 +240,7 @@ pub(crate) fn build(
         catalog_version: CATALOG_VERSION,
         scale: source.layout.scale.name().into(),
         network_revision: format!("{:x}", revision.network_revision().as_digest()),
+        profile_set_id: format!("{:x}", profiles.id().as_digest()),
         namespace: source::NAMESPACE.into(),
         common_namespace: source::COMMON_NAMESPACE.into(),
         frame_id: format!(
@@ -351,9 +354,13 @@ pub(crate) fn local_id(
 
 pub(crate) fn install(
     revision: Arc<SharedNetworkRevision>,
+    profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     catalog: &Catalog,
     scale: crate::Scale,
 ) -> Result<TrafficWorld> {
+    if catalog.profile_set_id != format!("{:x}", profiles.id().as_digest()) {
+        return Err(validation("catalog", "profile set mismatch"));
+    }
     let origin = *revision.canonical_origin();
     let edge_occurrences: u64 = catalog
         .routes
@@ -395,6 +402,7 @@ pub(crate) fn install(
         })
         .sum();
     TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision,
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: scale.nominal_individual_count(),
@@ -562,13 +570,7 @@ pub(crate) fn validate(
             {
                 return Err(validation("explicit parking correspondence", &target.key));
             }
-            for raw in 0..revision.identity().entity_count(EntityKind::VehicleProfile) {
-                let profile = traffic
-                    .relations()
-                    .vehicle_profile(laneflow_static_contract::VehicleProfileOrdinal::from_raw(
-                        raw,
-                    ))
-                    .expect("compiled profile");
+            for profile in world.profiles().vehicles() {
                 if profile.length_mm() > view.geometry().2 {
                     return Err(validation("parking profile eligibility", &target.key));
                 }

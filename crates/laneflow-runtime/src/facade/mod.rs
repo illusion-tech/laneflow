@@ -28,6 +28,8 @@ pub(crate) mod source;
 /// # }
 /// ```
 pub struct WorldInstallInput {
+    /// 世界生命周期内共享的受检参与者配置集。
+    pub profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     /// 待安装的共享静态路网修订。
     pub revision: Arc<SharedNetworkRevision>,
     /// 宿主的交通容量和受检固定步长。
@@ -50,6 +52,7 @@ impl fmt::Debug for WorldInstallInput {
         };
         f.debug_struct("WorldInstallInput")
             .field("network_revision", &self.revision.network_revision())
+            .field("profile_set", &self.profiles.id())
             .field("config", &self.config)
             .field("execution", &self.execution)
             .field("source", &format_args!("{source}"))

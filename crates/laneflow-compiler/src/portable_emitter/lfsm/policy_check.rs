@@ -307,7 +307,7 @@ pub(in crate::portable_emitter) fn check_policy_sources(
     })?;
     let needs_projection = !source.station_sources.is_empty()
         || source.policy_sources().len() != 0
-        || table(root, 2, 23)?.row_count() != 0
+        || table(root, 2, 22)?.row_count() != 0
         || member_count != 0
         || table(root, 2, 5)?
             .rows()
@@ -348,7 +348,7 @@ fn policy_source_plan(
             .max()
             .unwrap_or(0);
         let projection = Plan::ZERO
-            .array::<[u8; 16]>(table(root, 2, 23)?.row_count() as usize)
+            .array::<[u8; 16]>(table(root, 2, 22)?.row_count() as usize)
             .array::<Member<'_>>(member_count)
             .array::<crate::PolicySourceView<'_>>(source.policy_sources().len())
             .array::<Row<'_>>(table(view, 2, 0)?.row_count() as usize)
@@ -430,7 +430,7 @@ fn check_source_projection(
     }
     drop(primaries);
     let projection_rows = check_pool(view, location_table.row_count() as usize, pass)?;
-    if projection_rows.policies != table(root, 2, 23)?.row_count() as usize
+    if projection_rows.policies != table(root, 2, 22)?.row_count() as usize
         || projection_rows.members != member_count
         || projection_rows.movements != table(root, 2, 5)?.row_count() as usize
     {
@@ -443,7 +443,7 @@ fn check_source_projection(
         }
         return Ok(());
     }
-    let policies = table(root, 2, 23)?;
+    let policies = table(root, 2, 22)?;
     let owners = policy_owner_ids(policies, pass)?;
     let mut members = granted::<Member<'_>>(member_count, pass)?;
     for kind in 0..4_u8 {
@@ -700,13 +700,13 @@ fn policy_owner_ids(
 fn policy_identities(
     view: RegistryCheckedObjectView<'_>,
 ) -> Result<impl Iterator<Item = Row<'_>>, PortableEmissionError> {
-    let offset = (0..23).try_fold(0_u32, |n, i| {
+    let offset = (0..22).try_fold(0_u32, |n, i| {
         n.checked_add(table(view, 2, i)?.row_count())
             .ok_or(PortableEmissionError::ArithmeticOverflow)
     })?;
     let identities = table(view, 1, 0)?;
     let expected = offset
-        .checked_add(table(view, 2, 23)?.row_count())
+        .checked_add(table(view, 2, 22)?.row_count())
         .ok_or(PortableEmissionError::ArithmeticOverflow)?;
     if identities.row_count() != expected {
         return Err(MISMATCH);

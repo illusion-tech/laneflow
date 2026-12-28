@@ -204,12 +204,18 @@ impl PreparedRouteHandoff {
         record: &ActiveRouteHandoff,
         route: HandoffRouteRef<'_>,
         trial: &RouteHandoffTrial,
+        profile: laneflow_static_network::VehicleProfileView,
         vehicle: VehicleState,
         config: &super::HandoffDrivingConfig,
         dt: u32,
     ) -> Option<Self> {
         let preview = route
-            .preview(record.source_index, trial, super::Admission::BoundVehicle)
+            .preview(
+                record.source_index,
+                trial,
+                profile,
+                super::Admission::BoundVehicle,
+            )
             .ok()?;
         let plan = preview.speed_plan(trial, config, dt).ok()?;
         let p = preview.trajectory?;
@@ -395,11 +401,12 @@ impl ActiveRouteHandoff {
         }) {
             Some(plan) => plan,
             None => {
-                let trial = self.trial(&world.binding.revision, vehicle)?;
+                let (trial, profile) = self.trial(world.binding, vehicle)?;
                 rebuilt = PreparedRouteHandoff::prepare(
                     self,
                     binding,
                     &trial,
+                    profile,
                     vehicle,
                     world.binding.config.handoff_driving()?,
                     world.binding.config.fixed_delta_time_ms().try_into().ok()?,
@@ -436,7 +443,7 @@ impl ActiveRouteHandoff {
             let binding = world
                 .compiled_route(vehicle.route)?
                 .handoff_binding(&world.binding.revision)?;
-            let trial = self.trial(&world.binding.revision, vehicle)?;
+            let (trial, profile) = self.trial(world.binding, vehicle)?;
             let path = match PreparedRouteHandoff::cached(
                 &world.derived.handoff_plans,
                 self,
@@ -445,7 +452,12 @@ impl ActiveRouteHandoff {
                 Some(plan) => plan.located(binding)?,
                 None => {
                     binding
-                        .preview(self.source_index, &trial, super::Admission::BoundVehicle)
+                        .preview(
+                            self.source_index,
+                            &trial,
+                            profile,
+                            super::Admission::BoundVehicle,
+                        )
                         .ok()?
                         .trajectory?
                 }
@@ -474,13 +486,18 @@ impl ActiveRouteHandoff {
         plans: &[Arc<PreparedRouteHandoff>],
     ) -> Option<(LocatedSample, PoseBounds, CanonicalFrameOrdinal)> {
         binding.config.handoff_driving()?;
-        let trial = self.trial(&binding.revision, vehicle)?;
+        let (trial, profile) = self.trial(binding, vehicle)?;
         let binding = route.handoff_binding(&binding.revision)?;
         let path = match PreparedRouteHandoff::cached(plans, self, vehicle.route) {
             Some(plan) => plan.located(binding)?,
             None => {
                 binding
-                    .preview(self.source_index, &trial, super::Admission::BoundVehicle)
+                    .preview(
+                        self.source_index,
+                        &trial,
+                        profile,
+                        super::Admission::BoundVehicle,
+                    )
                     .ok()?
                     .trajectory?
             }
@@ -515,9 +532,12 @@ impl ActiveRouteHandoff {
 
     pub(super) fn trial(
         &self,
-        revision: &SharedNetworkRevision,
+        binding: &crate::kernel::state::WorldBindingState,
         vehicle: VehicleState,
-    ) -> Option<RouteHandoffTrial> {
+    ) -> Option<(
+        RouteHandoffTrial,
+        laneflow_static_network::VehicleProfileView,
+    )> {
         let speed = f64::from_bits(self.admitted_speed_bits);
         if self.trajectory_version != 1
             || !speed.is_finite()
@@ -527,16 +547,19 @@ impl ActiveRouteHandoff {
         {
             return None;
         }
-        Some(RouteHandoffTrial {
-            profile: revision.identity().stable_id(vehicle.profile)?,
-            station_window_mm: self.station_window_mm,
-            rear_stations_mm: self.rear_stations_mm,
-            speed_m_s: speed,
-            limits: GeometryWorkLimits {
-                tracks: self.tracks,
-                sweep: self.sweep,
+        Some((
+            RouteHandoffTrial {
+                profile: binding.profiles.profile_set().get(vehicle.profile)?.id(),
+                station_window_mm: self.station_window_mm,
+                rear_stations_mm: self.rear_stations_mm,
+                speed_m_s: speed,
+                limits: GeometryWorkLimits {
+                    tracks: self.tracks,
+                    sweep: self.sweep,
+                },
             },
-        })
+            binding.profiles.get(vehicle.profile)?,
+        ))
     }
 }
 
@@ -702,10 +725,10 @@ impl<'a> StepReadView<'a> {
         gap_mm: u32,
         claim: DownstreamInterval,
     ) -> Option<bool> {
-        let traffic = self.binding.revision.traffic();
-        let changer_gap_mm = traffic
-            .relations()
-            .vehicle_profile(self.vehicle_state(changer)?.profile)?
+        let changer_gap_mm = self
+            .binding
+            .profiles
+            .get(self.vehicle_state(changer)?.profile)?
             .min_gap_mm();
         for p in protections {
             let interval = DownstreamInterval::new(p.edge, p.start_mm, p.end_mm)?;
@@ -760,11 +783,11 @@ fn protections(
     route: &CompiledRoute,
     path: &LocatedTrajectory<'_>,
     sides: &[Option<StationCandidates>; 2],
-    vehicle: VehicleState,
+    profile: laneflow_static_network::VehicleProfileView,
     tick_travel_mm: u64,
 ) -> Option<Vec<HandoffProtection>> {
     let mut pieces = Vec::new();
-    fill_protections(route, path, sides, vehicle, tick_travel_mm, &mut pieces)?;
+    fill_protections(route, path, sides, profile, tick_travel_mm, &mut pieces)?;
     Some(pieces)
 }
 
@@ -773,7 +796,7 @@ fn fill_protections(
     route: &CompiledRoute,
     path: &LocatedTrajectory<'_>,
     sides: &[Option<StationCandidates>; 2],
-    vehicle: VehicleState,
+    profile: laneflow_static_network::VehicleProfileView,
     tick_travel_mm: u64,
     pieces: &mut Vec<HandoffProtection>,
 ) -> Option<()> {
@@ -793,14 +816,13 @@ fn fill_protections(
         }
     }
     // 容纳整车，并为可能几乎整拍都落在目标普通路线上的余程保留间距。
-    let profile = traffic.relations().vehicle_profile(vehicle.profile)?;
     let target = sides[1].as_ref()?.addresses().last()?;
     let mut index = usize::try_from(path.cursor_runs[1].resolve(target.edge).ok()?).ok()?;
     let mut start = target.progress_mm[1];
-    let minimum = vehicle.length_mm.checked_add(profile.min_gap_mm())?;
+    let minimum = profile.length_mm().checked_add(profile.min_gap_mm())?;
     let reach = u32::try_from(tick_travel_mm)
         .ok()?
-        .max(vehicle.length_mm)
+        .max(profile.length_mm())
         .checked_add(profile.min_gap_mm())?;
     let mut left = reach;
     while left > 0 {
@@ -1054,13 +1076,14 @@ impl StepWorkspace<'_> {
             let binding = route
                 .handoff_binding(&world.binding.revision)
                 .ok_or(StepError::InvalidHandoffRequest)?;
-            let Some(trial) = record.trial(&world.binding.revision, vehicle) else {
+            let Some((trial, profile)) = record.trial(world.binding, vehicle) else {
                 continue;
             };
             let Some(prepared) = PreparedRouteHandoff::prepare(
                 &record,
                 binding,
                 &trial,
+                profile,
                 vehicle,
                 config,
                 u32::try_from(world.binding.config.fixed_delta_time_ms())
@@ -1091,18 +1114,11 @@ impl StepWorkspace<'_> {
                 route,
                 &path,
                 &sides,
-                vehicle,
+                profile,
                 world.handoff_tick_travel_mm(&trial),
             ) else {
                 continue;
             };
-            let profile = world
-                .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(vehicle.profile)
-                .ok_or(StepError::HandoffUnproven)?;
             let prior = world.committed.handoffs.iter().chain(&grants.records);
             if physical.iter().any(|p| {
                 prior
@@ -1335,7 +1351,7 @@ impl StepWorkspace<'_> {
         let binding = route
             .handoff_binding(revision)
             .ok_or(StepError::HandoffUnproven)?;
-        let Some(trial) = candidate.trial(revision, vehicle) else {
+        let Some((trial, profile)) = candidate.trial(world.binding, vehicle) else {
             return Ok(None);
         };
         let plans = if existing {
@@ -1346,9 +1362,9 @@ impl StepWorkspace<'_> {
         let prepared = match PreparedRouteHandoff::cached(plans, candidate, vehicle.route) {
             Some(cached) => Arc::clone(cached),
             None => {
-                let Some(p) =
-                    PreparedRouteHandoff::prepare(candidate, binding, &trial, vehicle, config, dt)
-                else {
+                let Some(p) = PreparedRouteHandoff::prepare(
+                    candidate, binding, &trial, profile, vehicle, config, dt,
+                ) else {
                     return Ok(None);
                 };
                 Arc::new(p)
@@ -1374,14 +1390,9 @@ impl StepWorkspace<'_> {
             return Ok(None);
         };
         let tick_travel_mm = world.handoff_tick_travel_mm(&trial);
-        if fill_protections(route, &path, &full, vehicle, tick_travel_mm, physical).is_none() {
+        if fill_protections(route, &path, &full, profile, tick_travel_mm, physical).is_none() {
             return Ok(None);
         }
-        let profile = revision
-            .traffic()
-            .relations()
-            .vehicle_profile(vehicle.profile)
-            .ok_or(StepError::HandoffUnproven)?;
         if physical.iter().any(|p| {
             DownstreamInterval::new(p.edge, p.start_mm, p.end_mm).is_none_or(|interval| {
                 self.conflict_read().handoff_downstream_conflicts(
@@ -1626,7 +1637,7 @@ impl StepWorkspace<'_> {
                 route,
                 &path,
                 &remaining,
-                vehicle,
+                profile,
                 tick_travel_mm,
                 &mut out.protections,
             )
@@ -1659,9 +1670,14 @@ impl crate::kernel::state::WorldState {
                     let config = self.binding.config.handoff_driving()?;
                     let route = read.compiled_route(vehicle.route)?;
                     let binding = route.handoff_binding(revision)?;
-                    let trial = record.trial(revision, vehicle)?;
+                    let (trial, profile) = record.trial(&self.binding, vehicle)?;
                     let preview = binding
-                        .preview(record.source_index, &trial, super::Admission::BoundVehicle)
+                        .preview(
+                            record.source_index,
+                            &trial,
+                            profile,
+                            super::Admission::BoundVehicle,
+                        )
                         .ok()?;
                     let rebuilt;
                     let plan = if let Some(cached) = PreparedRouteHandoff::cached(
@@ -1694,13 +1710,9 @@ impl crate::kernel::state::WorldState {
                         route,
                         path,
                         &sides,
-                        vehicle,
+                        profile,
                         read.handoff_tick_travel_mm(&trial),
                     )?;
-                    let profile = revision
-                        .traffic()
-                        .relations()
-                        .vehicle_profile(vehicle.profile)?;
                     if required.iter().any(|p| {
                         DownstreamInterval::new(p.edge, p.start_mm, p.end_mm).is_none_or(
                             |interval| {

@@ -24,7 +24,7 @@ fn one_millimetre_gap_is_rejected_before_revision_and_bundle_checks() {
         .registry_view()
         .section(2)
         .unwrap();
-    let stream = entity.table(22).unwrap().row(0).unwrap();
+    let stream = entity.table(21).unwrap().row(0).unwrap();
     let RegistryCheckedFieldValue::RecordVector(records) =
         stream.field_by_tag(5).unwrap().value().unwrap()
     else {

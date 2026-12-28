@@ -23,6 +23,7 @@ fn install_fixture(
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
     let origin = *revision.canonical_origin();
     laneflow_runtime::TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -96,9 +97,8 @@ fn fixture_world_and_route() -> (TrafficWorld, RouteHandle) {
 fn s1_two_vehicles_step_and_extract_pose_batch() {
     let (mut world, route) = fixture_world_and_route();
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let leader = world
         .spawn_vehicle(

@@ -447,6 +447,9 @@ impl NetworkRevisionCutoverDescriptor {
 /// 继续：旧根对象、旧动态状态、旧来源、旧占用与信号语义不变。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum CutoverError {
+    /// 候选世界的车型绑定认证失败。
+    #[error("车型绑定认证失败 {0}")]
+    ProfileBinding(#[from] crate::ProfileBindingError),
     /// 迁移后路线超出设计车辆限制或改变了尚未清空的机动。
     #[error("车辆 {vehicle} 迁移未通过道路尺寸核对，{source}")]
     VehicleDesign {
@@ -537,12 +540,12 @@ pub enum CutoverError {
         /// base 侧停车设施序数原始值。
         base_facility: u32,
     },
-    /// 引用不存在：base 侧车辆 profile 在 target 修订无稳定对应。
-    #[error("车辆 profile 在 target 修订不存在稳定对应（base 序数 {base_profile}）")]
-    UnmappableVehicleProfile {
-        /// base 侧车辆 profile 序数原始值。
-        base_profile: u32,
-    },
+    /// 目标修订与世界的配置集无法绑定。
+    #[error("目标修订配置集绑定失败 {0}")]
+    Profiles(#[from] laneflow_static_network::ProfileClassError),
+    /// 目标绑定重算的叠放间距与原世界不符。
+    #[error("世界叠放间距不一致")]
+    StackGapMismatch,
     /// 引用不存在：base 侧参与者类别在 target 修订无稳定对应。
     #[error("参与者类别在 target 修订不存在稳定对应（base 序数 {base_class}）")]
     UnmappableParticipantClass {
@@ -644,8 +647,8 @@ pub enum CutoverError {
         /// 违反派生不变量的车辆槽位序数。
         vehicle: u32,
     },
-    /// 事务与其传入的世界不匹配：事务绑定构造它的世界身份与世代，
-    /// 传入其它世界按此失败关闭（防止误关闭他世界的在途日志）。
+    /// 事务与传入世界的实例、世界身份、世代或日志开启轮次不匹配。
+    /// 即使冷恢复沿用原世界身份，也不得关闭新实例的在途日志。
     #[error("切换事务与传入世界不匹配（事务属世界 {expected_world}）")]
     TransactionWorldMismatch {
         /// 事务所属的世界身份。
@@ -827,6 +830,9 @@ impl TrafficWorld {
         if !target_source.diff_base_corresponds_to(target_origin) {
             return Err(CutoverError::TargetEditableDiffBaseMismatch);
         }
+        self.state
+            .admin
+            .check_binding(&self.state.binding, &target_revision)?;
         // 同修订不变量：实体集合与规范排序一致，槽位形态保持。
         let space_count = |revision: &Arc<SharedNetworkRevision>| {
             usize::try_from(
@@ -956,13 +962,11 @@ impl TrafficWorld {
             let authorized_hop = self
                 .conflict_reservation(handle)
                 .map(|reservation| reservation.admission_gate_hop());
-            let profile = target_revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-                .ok_or(CutoverError::ProfileDerivationMismatch {
+            let profile = self.state.binding.profiles.get(state.profile).ok_or(
+                CutoverError::ProfileDerivationMismatch {
                     vehicle: handle.index(),
-                })?;
+                },
+            )?;
             check_conflict_capability_with_options(
                 &staged[staged_index].1,
                 target_lengths,
@@ -1429,6 +1433,7 @@ pub(crate) mod tests {
             let revision = revision(retain);
             let origin = *revision.canonical_origin();
             let mut world = TrafficWorld::install(WorldInstallInput {
+                profiles: laneflow_synth_generator::test_profiles::portable(&revision),
                 revision: Arc::clone(&revision),
                 config: WorldConfig::try_new(crate::WorldConfigInput {
                     vehicle_capacity: 8,

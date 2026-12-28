@@ -52,7 +52,7 @@ use laneflow_static_network::{
 };
 
 pub(crate) const SYNTHETIC_TILE_ENTITIES: u32 = 22;
-pub(crate) const SHARED_ACCESS_ENTITIES: u32 = 3;
+pub(crate) const SHARED_ACCESS_ENTITIES: u32 = 2;
 
 pub(crate) struct WorkloadShape {
     stable_entities: u32,
@@ -723,28 +723,12 @@ pub(crate) fn build_mixed_network(shape: WorkloadShape, permuted: bool) -> Compi
             .unwrap();
     }
     let shared_class = "shared-car";
-    let shared_profile = "shared-vehicle";
     let shared_access = "shared-access";
     let first_entry = key("t", 0, "entry");
     module
         .add_participant_class(ParticipantClassInput {
             participant_class_key: shared_class,
             extends: None,
-        })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: shared_profile,
-            participant_class: ParticipantClassReference::local(shared_class),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.0,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.5,
-                max_acceleration_meters_per_second_squared: 1.5,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.0,
-            },
         })
         .unwrap()
         .add_access_rule(AccessRuleInput {

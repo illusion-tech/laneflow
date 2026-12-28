@@ -19,7 +19,8 @@ const SIGNAL: &str = include_str!("../../../tests/fixtures/minimal/t-junction.tl
 const FIXTURE: &str = include_str!("../../../tests/fixtures/minimal/vtypes.add.xml");
 const EXPECTED_DERIVATION: &str = "lust-v2-passenger-geometry-v1";
 
-fn check_geometry(revision: &SharedNetworkRevision) {
+fn check_geometry(revision: &SharedNetworkRevision, lfps: &[u8]) {
+    let resolved = crate::convert::routes::compiled::checked_profiles(revision, lfps).unwrap();
     // 独立对照 G1 表的毫米值。角限取不超过输入的最大 f32。
     for (id, length, axles, body, heights, limits) in [
         (
@@ -73,15 +74,11 @@ fn check_geometry(revision: &SharedNetworkRevision) {
     ] {
         let stable =
             derive_canonical_stable_id_v1(EntityKind::VehicleProfile, LUST_NAMESPACE, id).unwrap();
-        let ordinal = revision
-            .identity()
+        let ordinal = resolved
+            .profile_set()
             .ordinal(VehicleProfileId::from_untyped(stable))
             .unwrap();
-        let profile = revision
-            .traffic()
-            .relations()
-            .vehicle_profile(ordinal)
-            .unwrap();
+        let profile = resolved.get(ordinal).unwrap();
         let g = profile.geometry();
         assert_eq!(profile.length_mm(), length, "{id}");
         assert_eq!([g.wheelbase_mm, g.track_width_mm], axles, "{id}");
@@ -144,13 +141,29 @@ fn check_delivery(
         expected_derivation
     );
     if diagnostic {
-        assert!(artifacts.routes_toml.is_none() && artifacts.topology.network_lfca.is_empty());
+        assert!(report["digests"].get("profilesLfps").is_none());
+        assert!(
+            artifacts.routes_toml.is_none()
+                && artifacts.topology.network_lfca.is_empty()
+                && artifacts.topology.profiles_lfps.is_empty()
+        );
         return;
     }
     let revision = checked_revision(&artifacts.topology.network_lfca).unwrap();
     let bytes = artifacts.routes_toml.as_deref().unwrap();
-    let catalog = crate::read_route_catalog(&revision, &manifest, bytes).unwrap();
+    let catalog = crate::read_route_catalog(
+        &revision,
+        &artifacts.topology.profiles_lfps,
+        &manifest,
+        bytes,
+    )
+    .unwrap();
     let table: toml::Table = toml::from_slice(bytes).unwrap();
+    let profiles = crate::output::emit::test_profiles(&artifacts.topology.profiles_lfps);
+    assert_eq!(
+        table["profile_set_id"].as_str().unwrap(),
+        format!("{:x}", profiles.id().as_digest())
+    );
     let records = table["records"].as_array().unwrap();
     assert_eq!(records.len(), 6);
     for row in records {
@@ -167,7 +180,7 @@ fn check_delivery(
         assert!(route.edges().len() >= 3);
     }
     if expected_derivation.is_some() {
-        check_geometry(&revision);
+        check_geometry(&revision, &artifacts.topology.profiles_lfps);
     }
 }
 

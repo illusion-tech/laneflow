@@ -347,6 +347,7 @@ pub struct ConversionReportInput {
     /// 诊断模式无 network.lfca（`None` → digest 字段序列化不出现，由
     /// infeasibility_survey_bytes 接任交付物认证，#253 N1）。
     pub network_lfca_bytes: Option<Vec<u8>>,
+    pub profiles_lfps_bytes: Option<Vec<u8>>,
     /// 诊断交付物 `issue253-infeasible-survey.md` 字节（fail-fast 路径 None）。
     pub infeasibility_survey_bytes: Option<Vec<u8>>,
     /// 诊断模式为 None（#253 L1：routes.toml 不产出）。
@@ -464,6 +465,8 @@ struct ReportDigests {
     /// 诊断模式无 network.lfca：字段不出现，认证对象替换为诊断清单（#253 N1）。
     #[serde(skip_serializing_if = "Option::is_none")]
     network_lfca: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profiles_lfps: Option<String>,
     /// 诊断模式为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     routes_toml: Option<String>,
@@ -513,6 +516,10 @@ pub(crate) fn build_static_report(
             .routes_toml
             .as_ref()
             .map(|_| artifacts.topology.network_lfca.clone()),
+        profiles_lfps_bytes: artifacts
+            .routes_toml
+            .as_ref()
+            .map(|_| artifacts.topology.profiles_lfps.clone()),
         infeasibility_survey_bytes: artifacts
             .topology
             .infeasibility_report
@@ -606,6 +613,10 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
                 .network_lfca_bytes
                 .as_ref()
                 .map(|bytes| sha256_digest(bytes)),
+            profiles_lfps: input
+                .profiles_lfps_bytes
+                .as_ref()
+                .map(|bytes| sha256_digest(bytes)),
             routes_toml: input
                 .routes_toml_bytes
                 .as_ref()
@@ -626,6 +637,7 @@ mod tests {
     #[test]
     fn conversion_report_records_payload_digests_not_self() {
         let lfca = b"LFCA-fake\n".to_vec();
+        let lfps = b"LFPS-fake\n".to_vec();
         let routes = b"format_version = \"0.1\"\n".to_vec();
         let manifest = b"manifest_version = 1\n".to_vec();
         let report = build_conversion_report(&ConversionReportInput {
@@ -668,6 +680,7 @@ mod tests {
             source_signal_authority: Vec::new(),
             major_minor_green_collapsed: true,
             network_lfca_bytes: Some(lfca.clone()),
+            profiles_lfps_bytes: Some(lfps.clone()),
             infeasibility_survey_bytes: None,
             routes_toml_bytes: Some(routes.clone()),
             manifest_bytes: manifest.clone(),
@@ -685,7 +698,8 @@ mod tests {
             json["population"]["derivationId"],
             "LF-REAL-LUST-POPULATION-v2"
         );
-        assert!(text.contains("sha256:"));
+        assert_eq!(json["digests"]["networkLfca"], super::sha256_digest(&lfca));
+        assert_eq!(json["digests"]["profilesLfps"], super::sha256_digest(&lfps));
         assert!(text.contains("majorMinorGreenCollapsedToGreen"));
         assert!(text.contains("\"selectedRecords\""));
         assert!(text.contains("\"sourceFileOrdinal\": 1"));
@@ -731,6 +745,7 @@ mod tests {
             source_signal_authority: Vec::new(),
             major_minor_green_collapsed: true,
             network_lfca_bytes: Some(lfca),
+            profiles_lfps_bytes: Some(lfps),
             infeasibility_survey_bytes: None,
             routes_toml_bytes: Some(routes),
             manifest_bytes: manifest,

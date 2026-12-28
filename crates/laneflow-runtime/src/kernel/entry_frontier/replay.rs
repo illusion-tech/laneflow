@@ -815,10 +815,8 @@ impl PreparedReplay {
     fn new(read: StepReadView<'_>, input: Input, horizon_ms: u64) -> Result<Self, StepError> {
         let profile = read
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(input.profile)
+            .profiles
+            .get(input.profile)
             .ok_or(StepError::ConflictInvariantViolation)?;
         Ok(Self {
             eta: PreparedApproachEta::new(
@@ -1089,13 +1087,7 @@ mod tests {
                     let read = world.state.read_view();
                     let state = world.vehicle(vehicle).unwrap();
                     let row = read.committed.vehicles.active_binding(vehicle).unwrap();
-                    let profile = read
-                        .binding
-                        .revision
-                        .traffic()
-                        .relations()
-                        .vehicle_profile(state.profile)
-                        .unwrap();
+                    let profile = read.binding.profiles.get(state.profile).unwrap();
                     for horizon in [1, 4_000, 5_000, 50_000] {
                         let eta = PreparedApproachEta::new(
                             state.carry_um,
@@ -1237,12 +1229,7 @@ mod tests {
             let address = wanted[vehicle.index() as usize % wanted.len()];
             let mut state = world.vehicle(vehicle).unwrap();
             state.speed_mm_s = 10_000;
-            let accel = world
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-                .unwrap()
-                .max_accel();
+            let accel = world.profiles().get(state.profile).unwrap().max_accel();
             world
                 .state
                 .workspace
@@ -1348,12 +1335,7 @@ mod tests {
         };
         let cache = |world: &mut TrafficWorld, vehicle: crate::VehicleHandle, address| {
             let state = world.vehicle(vehicle).unwrap();
-            let accel = world
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-                .unwrap()
-                .max_accel();
+            let accel = world.profiles().get(state.profile).unwrap().max_accel();
             world
                 .state
                 .workspace
@@ -1810,6 +1792,7 @@ mod tests {
                 crate::restore_lfrs(
                     &bytes,
                     pooled.revision(),
+                    pooled.profiles().profile_set().clone(),
                     pooled.committed_source().clone(),
                     pooled.config(),
                     ExecutionConfig::new(NonZeroU32::new(workers).unwrap()),

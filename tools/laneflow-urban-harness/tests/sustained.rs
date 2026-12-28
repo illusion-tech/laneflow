@@ -13,6 +13,49 @@ fn artifacts(temp: &tempfile::TempDir) -> Artifacts {
     Artifacts::load(&source).unwrap()
 }
 
+#[test]
+fn changed_driving_parameters_keep_the_road_but_invalidate_a_stale_catalog() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = artifacts(&temp);
+    let mut config =
+        UrbanConfig::parse(include_str!("../../../examples/config/cn-urban.toml")).unwrap();
+    config.profiles[0].desired_speed_mps += 1.0;
+    let source = temp.path().join("source");
+    let changed = temp.path().join("changed");
+    generate(&config, Scale::Fixture, &changed, None).unwrap();
+    let second = Artifacts::load(&changed).unwrap();
+    assert_eq!(
+        first.catalog().network_revision,
+        second.catalog().network_revision
+    );
+    assert_ne!(
+        first.catalog().profile_set_id,
+        second.catalog().profile_set_id
+    );
+
+    // 换成旧目录并重写文件摘要，使内容身份成为唯一不一致项。
+    let manifest = |dir: &std::path::Path| -> toml::Table {
+        toml::from_slice(&fs::read(dir.join("manifest.toml")).unwrap()).unwrap()
+    };
+    let mut current = manifest(&changed);
+    current["files"]["routes.toml"] = manifest(&source)["files"]["routes.toml"].clone();
+    fs::copy(source.join("routes.toml"), changed.join("routes.toml")).unwrap();
+    fs::write(
+        changed.join("manifest.toml"),
+        toml::to_string(&current).unwrap(),
+    )
+    .unwrap();
+    let error = Artifacts::load(&changed)
+        .err()
+        .expect("reused a catalog bound to another profile set");
+    assert!(
+        error
+            .to_string()
+            .contains("catalog and LFPS identity differ"),
+        "{error}"
+    );
+}
+
 // PR #815 的编制配置中尚无车型构型及刚体几何，只去掉各车型表中的这十个字段。
 fn pr815_config(config: &str) -> String {
     let mut in_profile = false;
@@ -46,7 +89,7 @@ fn pr815_config(config: &str) -> String {
 fn formal_case_expansions_preserve_pr815_frozen_inputs() {
     let temp = tempfile::tempdir().unwrap();
     let artifacts = artifacts(&temp);
-    // 路线目录只替换文件头的修订身份，随后逐字节核对 PR #815 的所有路线。
+    // 还原 PR #815 的文件头。路线与参与者键值仍按原始字节逐项核对。
     use sha2::{Digest, Sha256};
     let routes = fs::read_to_string(temp.path().join("source/routes.toml")).unwrap();
     let sha256 = |bytes: &[u8]| {
@@ -60,7 +103,12 @@ fn formal_case_expansions_preserve_pr815_frozen_inputs() {
         artifacts.catalog().network_revision
     );
     assert_eq!(routes.matches(&current).count(), 1);
-    let historical = routes.replacen(
+    let header = format!(
+        "profile_set_id = \"{}\"\n",
+        artifacts.catalog().profile_set_id
+    );
+    assert_eq!(routes.matches(&header).count(), 1);
+    let historical = routes.replacen(&header,"",1).replacen("catalog_version = 3\n", "catalog_version = 2\n",1).replacen(
         &current,
         "network_revision = \"1d427488a89af7f0b2601b200a867a413529cdc358a7f7e2bfbabe4a27bd8819\"",
         1,
@@ -126,6 +174,8 @@ fn formal_case_expansions_preserve_pr815_frozen_inputs() {
         // 生产路径已按当前制品校验。比较 PR #815 的角色、路线和请求时，在副本中恢复
         // 当时的清单绑定及各文件的历史摘要和长度。上面已核对路线目录和配置的历史字节，
         // 生成器测试核对当前制品的完整摘要。
+        // PR #815 早于独立 LFPS，旧计划仅绑定当时的制品。
+        assert!(plan.files.remove("profiles.lfps").is_some());
         plan.manifest_digest =
             "4ec17200ec09c682124ec08d85e59e3fcaeccbd4611899998021fdbf0211b3ee".into();
         for (name, pr815_sha256) in [
@@ -147,6 +197,7 @@ fn formal_case_expansions_preserve_pr815_frozen_inputs() {
             plan.files.get_mut(name).unwrap().sha256 = pr815_sha256.into();
         }
         // LFRE 8 增加车型构型及几何。历史计划绑定的是原始配置与公共模块长度。
+        plan.files.get_mut("routes.toml").unwrap().bytes = historical.len() as u64;
         plan.files.get_mut("config.toml").unwrap().bytes = 1_300;
         plan.files.get_mut("common.lfre").unwrap().bytes = 1_024;
         // LFRE 6 把每条编制车道的边引用写成向量；PR #815 的固定计划绑定了当时的来源长度。

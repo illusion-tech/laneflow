@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-right-of-way-policy"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
@@ -19,9 +19,8 @@ related = ["adr-0036", "design-borrowed-lane-turns", "design-participant-profile
 本文定义路权策略与正式冲突仲裁。§3.3 的本拍有效法规决定已随 #1272 实现交付。
 §3.4 的按相位解释已随 #1723 实现交付。
 
-§3.2 中策略解析的类别集合，由 [#1904][issue-1904] 接受改为路网声明的全部参与者类别（[ADR 0036][adr-0036]），
-尚未实现。运行时届时从安装世界时建立的对应表取得车型的类别，见
-[参与者配置集与设计车辆][participant-profile-set] §3.6。在此之前，§3.2 仍指当前生产合同。
+§3.2 按 [#1904][issue-1904] 与 [ADR 0036][adr-0036] 覆盖路网声明的全部参与者类别。
+世界安装时建立车型到类别的对应表的设计见[参与者配置集与设计车辆][participant-profile-set] §3.6。
 
 [借道转弯设计][borrowed-lane-turns] §6 规定首版借道路径的门规则、让行目标与间隙参数，尚未实现。
 
@@ -173,8 +172,7 @@ UTurn=3`；缺字段表示未声明，不能推断为直行或右转。方向是
 
 对每份 policy 分别解析：静态 Access 允许到达的 `(Gate, ParticipantClass)` 恰好选择
 一条门合规规则，可能进入 Conflict passage 的 `(stream, ParticipantClass)` 恰好选择
-一条通行流规则；类别集合只包含至少被一个 `VehicleProfile` 引用的实际类别，并按
-typed ordinal 稳定去重。未使用类别及仅作为继承祖先的类别不因此新增规则覆盖要求。
+一条通行流规则。按序号遍历路网声明的全部类别，包含尚无车型使用和仅作为继承祖先的类别。
 不能用另一份策略的规则补齐缺项。
 两类规则先执行 nearest-ancestor specificity；通行流规则随后按 priority 选择，最高
 优先级仍有多重匹配则拒绝。门规则没有 priority，同 specificity 多重匹配即拒绝。
@@ -317,6 +315,9 @@ Permissive 的黄灯困境区车辆面对具有优先权、尚未占用冲突格
 
 ## 4. LFCA 与共享静态路网
 
+本节按路权策略引入时的版本说明字段增量。现行对象、节表计数与前端版本见
+[规范制品格式][portable-artifact]。路权策略仍属于路网，独立 LFPS 只为每个车型指定参与者类别。
+
 ### 4.1 唯一线格式增量
 
 沿用 LFCA 的 FieldV1/TableV1 与分块 section；不新增对象 magic、嵌套对象编码或
@@ -355,7 +356,7 @@ tuple 填入假 StableId。LFSD 4 的局部成员变更使用 §4.3 的专用表
 
 1. 来源准入：检查 closed shape、局部 key、值域与声明预算，失败不修改 builder。
 2. HIR：绑定跨模块静态引用、法规来源和 class 层次，闭合所有局部引用。
-3. MIR：收集实际使用类别并计算可准入集合，选择门规则/stream 规则；验证 totality、specificity、
+3. MIR：遍历全部声明类别并计算可准入集合，选择门规则/stream 规则；验证 totality、specificity、
    yield、priority cycle、protected coherence 和法规来源相容性。
 4. LIR：冻结规范表、稳定排序和来源映射；发射 LFCA/LFSM/LFSD，并执行完整后发射检查。
 5. 共享静态路网构建：从受检 LFCA 重建只读解析表和 exact passage target ranges，完成当前
@@ -371,7 +372,7 @@ tuple 填入假 StableId。LFSD 4 的局部成员变更使用 §4.3 的专用表
 类别的 effective priority 也只取该 policy 的解析结果。世界安装时绑定所选 policy 的
 只读范围；规则归因和派生阈值使用同一 policy，不存在跨策略 fallback。
 
-仅保存各策略下 Access 允许的实际使用类别组合；不能预分配全局 policy × owner × class ×
+仅保存各策略下 Access 允许的所有者与声明类别组合；不能预分配全局 policy × owner × class ×
 route 数组。循环生成、内存预留、来源和派生计数均 checked，按实际解析行、CSR 和
 target ranges 计入既有 CompileProfile/BuildLimits，超限失败，不随意提高一百万静态
 实体基线的格式上限。不同世界不复制这些静态表。LFCA 保存声明语义，builder 只派生
@@ -379,8 +380,8 @@ target ranges 计入既有 CompileProfile/BuildLimits，超限失败，不随意
 
 共享静态路网的 `PolicyView` 查询、规则归因及让行目标查询接受 `ParticipantClassOrdinal`；
 `gate_classes` / `stream_classes` 返回按类别排序的解析行，行的 `class()` 返回所属
-类别。Runtime 从现有 `VehicleProfileParticipantClass` 关系取得类别，不新增每世界
-策略表或逐配置展开副本。车辆配置与快照仍保存原有身份，LFCA 声明格式不变。
+类别。Runtime 安装、恢复和切换时按绑定配置集中的类别稳定标识解析类别序号，
+每个世界保存一张车型到类别的对应表。各策略的静态解析表仍按修订共享。
 
 编译器对临时行/索引分配继续按实际大小预检；候选查询、类别匹配、目标区查询和
 实际关系遍历另以 `RelationOccurrenceCount` 的现有上限累计工作量，未命中的查询也
@@ -388,10 +389,9 @@ target ranges 计入既有 CompileProfile/BuildLimits，超限失败，不随意
 无分配查重同样先检查比较次数上界。目标 passage 按流/冲突区索引，保护一致性按
 每区/相位的绿灯成员求交，不要求枚举所有门对。
 
-实际类别收集只遍历一次车辆配置关系，通过标记按类别 ordinal 顺序输出；标记初始化、
-收集和去重工作及临时存储计入既有预算。
-门/流准入与规则匹配不得再次按全部车辆配置展开。增加同类别配置仍有配置本身的编译
-和存储成本，但不增加对应门/流的解析行。验收用有限的同类多配置、不同类别及未使用
+类别枚举只遍历一次声明表，按类别序号输出。枚举工作及临时存储计入既有预算。
+门/流准入与规则匹配不按车辆配置展开。增加同类别配置不增加对应门/流的解析行。
+验收用有限的同类多配置、不同类别及未使用
 类别 fixture 验证这一边界，并复跑已发现问题的容量样本，不新增任意输入组合穷举。
 
 coverage-min 是后续候选仲裁的排序值，不是与 Gate 声明作优先级比较的静态合法性
@@ -671,7 +671,7 @@ Movement 的新方向属性存在时，RoadEditing 的贡献来源增加同一 D
 `TrafficWorld::install` 核对 `CommittedNetworkSource` 与共享路网修订的一致性。
 
 ```text
-install(WorldInstallInput { revision, config, execution, source, world_id, policy_selection })
+install(WorldInstallInput { revision, profiles, config, execution, source, world_id, policy_selection })
 WorldPolicySelection = NotRequired | Pinned(PolicyPin)
 PolicyPin { policy: RightOfWayPolicySetId }
 ```
@@ -686,18 +686,15 @@ StableId，验证版本、法规来源相容性、完整解析表和依 fixedDel
 存在 Waiting 必然有 Gate，因此也需要显式策略。这使无门自由道路仍有明确的无策略
 表示，又避免只检查当前已注册路线而在后来注册时悄悄启用另一套语义。
 
-走廊 catalog 升为 0.4，顶层增加必填 `policy_selection` 闭合 tagged value：
-`not_required` 不带其他字段，`pinned` 只带 policy 的规范 StableId 文本。prepare
-解析到 `PolicyPin` 后只调用上述 install；来源政策内容
-仍来自同一 LFCA。所有现行带信号的例子由 generator 发射显式 protected-entry 策略并
-pin，不能在场景库或 Adapter 内复制绿色放行算法。无 Gate 的例子显式 NotRequired。
+走廊目录 0.5 和路口目录 0.2 须同时指定 `policy_selection` 和 `profile_set_id`。
+`not_required` 不带其他字段，`pinned` 只带策略的规范稳定标识。`bind` 核对受检配置集的标识，
+在共享路网修订中解析策略。走廊固定选用 `protected-entry`，复杂路口固定选用 `complex-junction-1`。
+生成器在目录中显式指定策略，策略内容仍来自 LFCA。场景库和适配器不复制绿色放行算法。
+外部宿主可直接传有类型的策略选择和受检配置集，无需采用目录。Runtime 不因此依赖 TOML 或 JSON。
 
-读取器只接受 catalog 0.4；旧 catalog/fixture 与生成器同步替换。外部宿主可以直接传
-有类型 pin，不必采用走廊 catalog；Runtime 不因此新增 TOML/JSON 依赖。
-
-场景初始计划与人口 controller 持续绑定 catalog 的修订和策略选择。
-`spawn_input`、`consume_world`、`pending_spawn_input` 在使用世界前校验两者；
-`apply_pending(network_revision, policy_selection, callback)` 在修改队列或调用回调前
+场景初始计划与人口控制器持续绑定路网修订、策略选择和配置集标识。
+`spawn_input`、`consume_world`、`pending_spawn_input` 在使用世界前校验这三项。
+`apply_pending(network_revision, policy_selection, profile_set_id, callback)` 在修改队列或调用回调前
 校验宿主传入的目标上下文。可复制上下文不表示世界实例身份，宿主仍负责将局部句柄、
 controller 和 callback 绑定到同一个世界；完整顺序见
 [`signalized-corridor-population.md`][corridor-population]。
@@ -754,11 +751,11 @@ grant 未发生 crossing 时不提交任何成员或 reservation；whole-vehicle
 
 ### 6.1 快照分类
 
-| 类别     | LFRS 9 / runtime state 7 合同                                                                                               |
+| 类别     | LFRS 10 / runtime state 8 合同                                                                                              |
 | -------- | --------------------------------------------------------------------------------------------------------------------------- |
 | 策略绑定 | selection tag；Pinned 保存 policy StableId；exact 内容仍由快照的 LFCA origin 绑定                                           |
 | 排序历史 | 每车当前 Gate occurrence 的 firstEligibleTick；None 与 tick 0 明确区分                                                      |
-| 通行状态 | Clearing、reservation owner、acquired tick、Gate/passages 的稳定 occurrence 证明、逐车授权终点 `E_f`、尚未兑现的腾让义务 |
+| 通行状态 | Clearing、reservation owner、acquired tick、Gate/passages 的稳定 occurrence 证明、逐车授权终点 `E_f`、尚未兑现的腾让义务    |
 | 冲突历史 | 以 ConflictPassageLocator 键控的 ConflictLagReference；包含历史类别及时间，无历史与时间 0 区分                              |
 | Waiting  | 继续保存既有 membership、occupancy、counter 与 traversal；queue link 由历史重建                                             |
 | 派生状态 | 不保存 tick-local grant、entitlement、top-two frontier、dense handles、target ranges、graph、scratch 或 latest output batch |
@@ -783,7 +780,7 @@ restore 拒绝 future timestamp，并保留 CutoverFloor，不能把它降级为
 reservation passages 必须精确覆盖重编译所得 Gate range，vehicle front 必须已在 Gate
 crossed side。已清 cell 必须同时有 `ActualClear` 且时间不早于
 `acquiredTick × fixedDeltaTimeMs`；缺行、过早时间或 `CutoverFloor` 都不能证明真实 tail-clear。
-保存后捕获结构的语义字段全部参与 deterministic digest 10，派生内容不参与。
+确定性状态摘要 11 纳入在用车型表，不纳入配置集标识、车型序号或派生内容。
 普通 restore 重建规则/route/ledger，核对每个 owner、时间、full-body footprint 和 wait-for
 graph；存在两 owner 以上的 committed cycle、悬空 owner 或不合法历史即整体失败。
 
@@ -831,7 +828,7 @@ entry/exit anchor 改变则原子拒绝，失败的 Prepare 必须保持旧 worl
 源、目标各自从终点派生并集，再按稳定物理边逐项对照。现行直移还须将
 原 physical claims、passages/clearance、车辆全长和 Waiting 依赖精确映射到目标，验证
 源端 committed physical union 等于源 reservation 重建值，再将该 union 按稳定 edge
-identity 映射，并要求它逐项等于目标 reservation 重建值；目标 profile 派生的最小跟车
+identity 映射，并要求它逐项等于目标 reservation 重建值；世界绑定的车型派生的最小跟车
 间隙也必须与源 authority 相同。任一边长、route occurrence、clearance、车长或间隙变化
 导致集合或语义不等，就整次失败。还须验证无新增未持有的 incompatible coverage、
 空间不足或 committed cycle。没有 authority 的车辆若被目标新增冲突覆盖包在内部，
@@ -984,8 +981,8 @@ runtime state 5、digest 7 和上表其余轴保持；现行快照字段与拒�
 跟入预约与任意位置换道在 8/6/9（LFRS / runtime state / deterministic digest）一同入档。
 §6 的冲突预约终点、路线登记的横向交接窗口、已提交横移及其组合预约须能一起写入、
 读回和同修订回放。两项分别验收，联合用例核对联用状态、旧版本拒绝及失败零发布。
-字段、摘要原像与跨修订边界见[快照合同 §2.1][runtime-snapshot]。腾让义务入档以后，生产组合为 9/7/10
-（#1898），见同文 §2.2。
+字段、摘要原像与跨修订边界见[快照合同 §2.1][runtime-snapshot]。腾让义务由 9/7/10
+引入（#1898），见同文 §2.2。现行组合为 10/8/11，配置集标识与在用车型表见同文 §2.3。
 
 #284 沿用了当时的几何语义。#1516 的原生曲线求值使用几何语义版本 2。
 
@@ -995,15 +992,15 @@ runtime state 5、digest 7 和上表其余轴保持；现行快照字段与拒�
 
 ## 9. 实施验收与变更面
 
-| 验收组           | 必须证明的结果                                                                                                             |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| 编制与正式发布   | 两前端同语义同 canonical 输出；未知字段/枚举、重复/悬空成员、预算、版本和失败后重试闭合；LFCA/LFSM/LFSD/LFCP exact binding |
-| 策略解析         | totality/specificity、实际允许 profile、exact target ranges、coverage-min、protected coherence；声明排列不改变解析         |
-| 中国右转         | 圆形红灯候选且仍让行；方向红灯/禁令拒绝；同车道排队与下游阻塞；错误 signal binding 不被默认为无控制                        |
-| 仲裁与运动       | entitlement、repeated occurrence 自排除、ETA/lead/lag 边界、物理 span 和 SCC；最终 crossing 与 grant/reservation 对应      |
-| 持久化与生命周期 | 所有 owner 原子释放；restore/replay；same/cross revision；新增覆盖仅初始化保守基准；policy drift 和错误历史拒绝            |
-| 确定性与资源     | stable permutations 下 state/decision/event 相同；checked 失败零提交；无暖机后稳态分配；一万/十万实测                      |
-| 原子接管         | 全部正式路径已接通并删除临时 `ConflictRuntimeUnavailable`；生命周期内部位置只接受可证明 authority，没有测试特权            |
+| 验收组           | 必须证明的结果                                                                                                                     |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| 编制与正式发布   | 两前端同语义同 canonical 输出；未知字段/枚举、重复/悬空成员、预算、版本和失败后重试闭合；LFCA/LFSM/LFSD/LFCP exact binding         |
+| 策略解析         | totality/specificity、所有准入类别（含仅作祖先的类别）、exact target ranges、coverage-min、protected coherence；声明排列不改变解析 |
+| 中国右转         | 圆形红灯候选且仍让行；方向红灯/禁令拒绝；同车道排队与下游阻塞；错误 signal binding 不被默认为无控制                                |
+| 仲裁与运动       | entitlement、repeated occurrence 自排除、ETA/lead/lag 边界、物理 span 和 SCC；最终 crossing 与 grant/reservation 对应              |
+| 持久化与生命周期 | 所有 owner 原子释放；restore/replay；same/cross revision；新增覆盖仅初始化保守基准；policy drift 和错误历史拒绝                    |
+| 确定性与资源     | stable permutations 下 state/decision/event 相同；checked 失败零提交；无暖机后稳态分配；一万/十万实测                              |
+| 原子接管         | 全部正式路径已接通并删除临时 `ConflictRuntimeUnavailable`；生命周期内部位置只接受可证明 authority，没有测试特权                    |
 
 核心变更面为 static-contract 登记和值、compiler 两前端与 HIR/MIR/LIR/emitter、format
 校验与语义差异、static-network builder/共享表、runtime 安装/route/tick/Waiting/

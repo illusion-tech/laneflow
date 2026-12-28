@@ -9,6 +9,7 @@ pub(crate) mod cutover_transaction;
 pub(crate) mod format_admission;
 /// 迁移增量日志：已提交变更流的有界物化。
 pub(crate) mod migration_journal;
+pub(crate) mod profile_audit;
 /// 发布来源的共享路网修订认证门面（#959 A 部分）。
 pub(crate) mod root_attestation;
 /// 运行时快照的保存路径。

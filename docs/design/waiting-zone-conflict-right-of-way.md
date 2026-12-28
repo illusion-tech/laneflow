@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-waiting-zone-conflict-right-of-way"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
@@ -28,11 +28,11 @@ related = ["adr-0019", "adr-0036", "design-borrowed-lane-turns", "design-parking
 间距段的规则由 #1859 接受，运行时已实现，涉及 §6.6、§6.9 和 §6.11。
 腾让义务随预约保存（§6.11）由 #1898 接受，运行时已实现（#1879）。
 
-[#1904][issue-1904] 对 §6.6 和 §6.11 的补充已接受（[ADR 0036][adr-0036]），尚未实现。届时编译器按
+按 [#1904][issue-1904] 与 [ADR 0036][adr-0036]，编译器按
 总长上限核对下一道机动门前的物理空间，绑定仍按实际路线、车长和最小车距检查。叠放间距由世界绑定
 的车型和固定步长决定，纳入世界绑定的认证，单独切换路网不会改变它。停车路线重绑时，即使腾让义务
 允许改变来路，也须保留仍受尺寸约束的机动路径出现记录。见[参与者配置集与设计车辆][participant-profile-set]
-§3.4、§4.5、§5.3 和 §5.5。在此之前，本文仍指当前生产合同。
+§3.4、§4.5、§5.3 和 §5.5。
 
 [借道转弯设计][borrowed-lane-turns] §4 至 §7 规定借道路径的冲突保护、让行和排空条件，尚未实现。
 启用后，同一借道路径在适用本文 §6.11 前还要核对前车车尾与出口的位置。合法跟入仍须满足
@@ -62,7 +62,7 @@ related = ["adr-0019", "adr-0036", "design-borrowed-lane-turns", "design-parking
 
 当前生产基线为：
 
-- LFCA `formatVersion = 5`，受检 LFCA 构造唯一 `SharedNetworkRevision`；
+- LFCA `formatVersion = 13`，受检 LFCA 构造唯一 `SharedNetworkRevision`；
 - `TrafficWorld` 是唯一运行世界；
 - 已提交纵向 authority 是整数毫米、`mm/s` 与 `carry_um`；
 - WaitingZone identity、entry/release Gate、`maxOccupancy` 和 route
@@ -70,7 +70,7 @@ related = ["adr-0019", "adr-0036", "design-borrowed-lane-turns", "design-parking
 - `ParkingBinding`、reserve/park/leave/rebind/despawn 生命周期已存在；
 - `ConflictPassageOccurrence`、`route_conflict_occurrence_capacity`、路线 conflict
   Gate ranges、正式组合仲裁及 lifecycle/restore/cutover authority 检查已存在；
-- 当前实现使用 LFRS 9、runtime state 7、deterministic digest 10。§6.11 的预约终点
+- 当前实现使用 LFRS 10、runtime state 8、deterministic digest 11。§6.11 的预约终点
   与任意位置换道的登记窗口、已提交横移及组合预约一同入档，字段见 `traffic-runtime-snapshot.md` §2.1；
   腾让义务见同文 §2.2。
 
@@ -296,9 +296,9 @@ normalization 必须在 world/policy 安装前完成并失败原子：
   fallback，同 specificity/priority 的冲突拒绝，不在 tick 做字符串或祖先遍历；
 - self-yield、duplicate yield edge、严格 priority cycle、未共享 passage cell 的 yield
   target 拒绝；同 priority all-way-stop 使用稳定 arrival ticket，不伪造 yield cycle；
-- 对每个受静态 Access 允许、可能形成 active Conflict passage 的 `(stream, profile)`，
+- 对每个受静态 Access 允许、可能形成 active Conflict passage 的 `(stream, ParticipantClass)`，
   必须恰好解析一个 `ResolvedStreamRule`；missing/ambiguous 不默认 allow、deny 或 priority；
-- yield set 非空时 gap profile 必填，空时必须省略；target stream 的所有可进入 profile
+- yield set 非空时 gap profile 必填，空时必须省略；target stream 的所有准入类别
   effective priority 必须严格高于 subject，否则需要显式 target-class 设计并返回 G1；
 - 每个 subject static passage cell 按自身 `ConflictPassageAddress` 预编译 exact
   `yieldTargetCellRange`；target 不参加该 cell 所属 zone 时不合成 missing cell；
@@ -316,7 +316,7 @@ yield/gap。任一 signal/Access/regulatory deny 都得到 `DenyAndStop`，任�
 不能覆盖另一个约束平面的 deny。
 
 policy 安装还必须对全部 steady signal phase 做 protected coherence：两个 Gate coverage
-共享 incompatible ConflictZone，且某对可进入 profile 在同一 phase 都会得到
+共享 incompatible ConflictZone，且某对准入类别在同一 phase 都会得到
 `Candidate(Protected)` 时，安装失败；不能把错误 authoring 静默降级为运行时排队。
 
 #### 6.2.1 中国机动车红灯右转的最小策略
@@ -1191,7 +1191,7 @@ requiredFront_f(m_i) = 授权时的 stackFront(m_i)
   已到达自己所需位置的成员，和它更前方的成员，没有义务。没有过门的授权不产生义务；
 - **内容**：每项义务记录受益的预约、负义务的车辆和所需位置，按授权时的物理先后排列。所需位置是该车自己路线
   上的精确出现与边内位置。所需位置之后的间距由车型推导，不写入义务；
-- **不重算**：其他车辆驶入、离开或被移除，以及叠放间距随修订改变，都不改变所需位置。该车重绑停车路线时，只
+- **不重算**：其他车辆的驶入、离开或移除都不改变所需位置。路网切换保持叠放间距不变。该车重绑停车路线时，只
   换算为新路线上的同一次物理出现；
 - **结束**：车头到达所需位置时义务兑现，同一预约中排在它前方的各项义务同时结束，因为 `f` 清空不需要它们再前进
   （#1874）。`f` 释放预约，或者该车被移除时，相应义务也结束。兑现按拍末位置判断，提交以后不留下已兑现的义务；
@@ -1275,14 +1275,13 @@ A 的所需位置仍是 `F + 11 m`。此时世界可以保存，恢复后 A 的�
 - cross-revision cutover 另要求源并集按稳定 edge identity 映射后逐项保持，目标边长、
   车长与最小跟车间隙不变；不满足即拒绝直移。此外还须满足 §6.6 的授权后空间保障（#1790）：用提交点的
   同一车辆状态在目标修订中重新判定，包括让开位置、投影和来路汇入，只拒绝切换后新出现的妨碍（#1898）。是否新出现，
-  按同一对车分别在源、目标修订中判定，路线、距离和间距都取各自修订的值：源修订中不妨碍或不在前方、目标修订中妨碍
+  按同一对车分别在源、目标修订中判定，路线和距离按各自修订求出，所需间距由世界的车型与固定步长决定：源修订中不妨碍或不在前方、目标修订中妨碍
   的，拒绝；两边都妨碍的，不因此拒绝。间距段按各自修订的车道图推导；目标修订增减来路，使并入声明的部分改变或
   间距段覆盖不再成立时，同样拒绝直移，预约释放后可以再次尝试；
-- cross-revision cutover 原样带过腾让义务，不按目标修订重算（#1898）。叠放间距由车型和固定步长推导，不写入
-  快照；“到位间距”一款改用目标修订的车长和叠放间距核对，不满足时拒绝直移。授权时各式取等号，所以间距变大时，
-  通常要等前方的义务兑现；中间的车辆已被移除、留出的空间仍够时可以直移。
+- 跨修订切换原样带过腾让义务（#1898）。世界绑定的车型和固定步长保持不变。车长从配置集读取，
+  叠放间距按原步长复算并核对，不写入快照。沿目标路线重新核对到位间距，不满足时拒绝直移。
   此外，对持有者和每辆负有义务的车辆 `u`，沿 `u` 的路线从所需位置到前方另一辆车的车尾不足所需间距时，那辆车
-  妨碍 `u`。是否新出现按上一款判定。间距变大，或者声明以外的边变短，都可能造成新的妨碍：
+  妨碍 `u`。是否新出现按上一款判定。声明以外的边变短也可能造成新的妨碍：
   - 所需间距按 `u` 所依据的那份预约确定：按叠放取得的预约，持有者和为它腾让的车辆用叠放间距；单车预约的持有者用
     最小间距；
   - 对同一预约仍负有义务的车辆不在此列，它们还会前进，已由“到位间距”核对；
@@ -1506,18 +1505,18 @@ restore 与 same/cross-revision cutover 则须重建并验证完整 reservation�
 
 ## 10. 快照、摘要与修订切换
 
-当前持久化同时保存 #282 的本地 Waiting 逻辑状态与 #284 的显式世界策略选择；
+当前快照保存本地等待状态、显式策略选择、配置集标识与在用车型表。
 唯一版本轴与 `traffic-runtime-snapshot.md` 一致：
 
 | 规范轴                  | 当前版本 |
 | ----------------------- | -------: |
-| LFRS `formatVersion`    |        5 |
-| `runtime_state_version` |        5 |
-| deterministic digest    |        7 |
+| LFRS `formatVersion`    |       10 |
+| `runtime_state_version` |        8 |
+| deterministic digest    |       11 |
 
 只保留当前 writer/reader；旧版本快照明确失败关闭，不保留双读、双写或迁移 shim。
-策略选择随快照恢复，并在跨修订时验证稳定身份、法域和法规版本连续性；步长派生
-间隙按目标修订重建。组合 reservation、冲突滞后历史、passage locator 与 downstream
+策略选择随快照恢复。跨修订时验证策略稳定身份、法域和法规版本连续性，按目标修订重建路权间隙。
+世界使用同一个配置集和固定步长，逐车型叠放间距必须保持不变。组合 reservation、冲突滞后历史、passage locator 与 downstream
 物理 claim 已由 #284 保存、恢复并迁移。
 
 持久化保存 vehicle traversal/membership、zone occupancy、next admission counter 与稳定
@@ -1586,7 +1585,7 @@ occurrence 同 tick 笛卡尔积预留常驻内存。
 - 同车同 tick 仅最早一个新 Waiting claim；
 - stable candidate order、post-step admission order、release Gate tie；
 - Parking lifecycle、completion、replace、despawn 同步 release record 与 route guard；
-- 当前 snapshot 5/5、digest 7 中的 Waiting 状态、restore、journal 与 cutover；
+- 快照 10/8、摘要 11 中的等待状态、restore、journal 与 cutover；
 - 普通生命周期 interior authority 检查与正式组合资源证明共同生效；
 - checked exact-count scratch、失败原子性和 10k/100k 证据。
 
@@ -1744,8 +1743,8 @@ prevention；这些由 #284 的完整合同覆盖。
   一条边时，从其他来路驶入的车辆与持有者逐辆获准；
 - 腾让义务：成员的车头已越过按最小间距算出的位置、还没有到达 `requiredFront` 时，在此处预约停车、改绑停车
   路线或替换路线都被拒绝，到达后成功；从未持有同键预约的成员也是如此。成员已到达 `requiredFront`、更前方的
-  车辆以大于最小间距而小于叠放间距的间距停着时，后者可以就地预约停车，保存、恢复和修订切换成功。目标修订
-  只改变车型加速度时，按 §6.11 修订切换的规则核对新的叠放间距；
+  车辆以大于最小间距而小于叠放间距的间距停着时，后者可以就地预约停车，保存、恢复和修订切换成功。
+  只改变门的提前间隙时，按 §6.11 核对原有车型、叠放间距、授权终点与腾让义务。
 - §6.4.1 的循环等候仍能解开；等候车辆在本拍离开时，被它挡住的来车不在同一拍获准；
 - 换道使停不住的候选失去空间条件时拒绝，候选停得住时不因此拒绝；
 - 拍初预览、正式授权和新生成准入结论一致；不同 worker 数、枚举次序和快照恢复前后结果相同；
@@ -1776,9 +1775,8 @@ prevention；这些由 #284 的完整合同覆盖。
 - 重绑：持有者、负有义务的车辆分别裁去已驶过的前缀，义务随之换算；在所需位置之前分叉时拒绝。在所需位置之后、
   不足一个叠放间距处分叉，绕过一小段又汇合到同一停车入口时，即使两条分支都没有其他来路、间距段覆盖仍成立，也
   拒绝；恰好一个叠放间距时允许。内存分配失败与义务不满足分别报告；
-- 修订切换：间距不变或变小时原样带过。间距变大时，前车到位后留不出新间距，或其他车辆的车尾由不妨碍变为
-  妨碍时拒绝，边界上相差 1 mm 的结论不同；中间的成员已被移除、空间仍够时允许。负有义务的车辆变长时同样核对。
-  间距不变，只缩短负有义务的车辆所走支路上、声明以外的一条边，使前方停着的车由不妨碍变为妨碍时，也拒绝。切换
+- 修订切换须保持原车型的车长和叠放间距。只缩短负有义务的车辆所走支路上、声明以外的一条边，
+  使前方停着的车由不妨碍变为妨碍时拒绝。核对边界及其两侧 1 mm 的结论。切换
   前后都妨碍的车辆不使切换被拒绝。没有未兑现义务的两种持有者互为对照：单车预约按最小间距判断，前车已被移除的叠放
   预约按叠放间距判断，目标修订中的距离介于两者之间时，前者允许，后者拒绝。两处互不相连的路口分别判断。以上在
   Prepare 和静默点分别覆盖。在 Prepare 之后

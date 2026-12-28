@@ -509,7 +509,7 @@ fn spawn_spur(world: &mut World) -> Result<(), String> {
     let mut session = world.resource_mut::<LaneFlowSession>();
     let revision = session.world().revision();
     let spur = scene::edge(&revision, "spur")?;
-    let car = scene::profile(&revision)?;
+    let car = scene::profile(session.world())?;
     let mut runtime = session.world_mut();
     let route = runtime
         .register_route(RouteRegisterInput::new(vec![spur]))

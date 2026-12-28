@@ -47,6 +47,7 @@ fn revision(bytes: &[u8]) -> Arc<SharedNetworkRevision> {
 fn install(revision: &Arc<SharedNetworkRevision>, workers: u32, world_id: u64) -> TrafficWorld {
     let origin = revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(revision),
         revision: Arc::clone(revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 32,

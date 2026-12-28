@@ -26,6 +26,7 @@ pub use regulation::RegulationIdentity;
 mod portable_emitter;
 mod portable_publication;
 mod portable_transport;
+pub mod profile_set;
 /// 第一方道路编辑编制模型与 FlatBuffers writer；编译输入只经受检 reader/admission 路径。
 pub mod road_editing;
 mod source;
@@ -49,9 +50,8 @@ pub use compiler::{
     CanonicalParticipantClassView, CanonicalPoint3F32, CanonicalRoadCorridorView,
     CanonicalRoadSectionView, CanonicalSignalControl, CanonicalSignalControllerView,
     CanonicalSignalGroupView, CanonicalSignalPhaseStateView, CanonicalSignalPhaseView,
-    CanonicalSpatialSegment, CanonicalStopLineView, CanonicalVehicleProfileView,
-    CanonicalWaitingZoneView, CompilationMetrics, CompilationOutput, Compiler,
-    ValidatedCanonicalLir,
+    CanonicalSpatialSegment, CanonicalStopLineView, CanonicalWaitingZoneView, CompilationMetrics,
+    CompilationOutput, Compiler, ValidatedCanonicalLir,
 };
 pub use declaration::{
     AccessRuleInput, AccessRuleTargetInput, AuthoringLaneInput, CanonicalFrameInput,
@@ -66,8 +66,7 @@ pub use declaration::{
     PolicyInputSource, PolicyStreamRuleInput, RightOfWayPolicySetInput, RoadCorridorInput,
     RoadSectionInput, RoadSectionReference, ScalarViolation, SignalControlInput,
     SignalControllerInput, SignalGroupInput, SignalGroupReference, SignalGroupStateInput,
-    SignalPhaseInput, StopLineInput, StopLineReference, VehicleProfileInput,
-    VehicleProfileReference, WaitingZoneInput,
+    SignalPhaseInput, StopLineInput, StopLineReference, VehicleProfileInput, WaitingZoneInput,
 };
 pub use diagnostic::{
     AccessCapability, AccessPlane, AccessRegulationField, ConflictZoneRegionViolation, Diagnostic,
@@ -126,7 +125,7 @@ pub use source_map::{
     RoadSectionSourceView, SignalControllerSourceView, SignalGroupSourceView,
     SignalPhaseSourceView, SignalRelationOwner, SignalRelationSourceView, SourceDocumentView,
     SourceLocationView, SourceModuleSourceView, SourceRelationRole, SpatialRelationSourceView,
-    StopLineSourceView, ValidatedSourceMapInput, VehicleProfileSourceView, WaitingZoneSourceView,
+    StopLineSourceView, ValidatedSourceMapInput, WaitingZoneSourceView,
 };
 pub use vehicle_geometry::{
     RigidTwoAxleGeometryInput, RoadVehicleConfiguration, RoadVehicleGeometryConfig,

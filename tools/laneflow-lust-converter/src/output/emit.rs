@@ -36,7 +36,7 @@ const COMPILER_BUILD_ID: &str = "laneflow-lust-converter-v1";
 const PROVENANCE: &str = "repository:tools/laneflow-lust-converter";
 /// 冻结契约 §3.4：固定声明 `motorVehicle -> car` 两级 ParticipantClass。
 const PARTICIPANT_CLASS_PARENT_KEY: &str = "motorVehicle";
-const PARTICIPANT_CLASS_KEY: &str = "car";
+pub(crate) const PARTICIPANT_CLASS_KEY: &str = "car";
 /// SUMO default lane width; LuST net.xml does not override @width.
 pub(crate) const SUMO_LANE_WIDTH_METERS: f64 = 3.2;
 
@@ -100,6 +100,8 @@ pub struct TopologyCounts {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TopologyArtifacts {
     pub network_lfca: Vec<u8>,
+    /// 供世界安装的独立配置集，诊断清单模式不交付。
+    pub profiles_lfps: Vec<u8>,
     pub(crate) geometry_recovery: BTreeMap<String, super::report::RecoveredEdge>,
     pub(crate) junction_regeneration: BTreeMap<String, super::report::RegeneratedManeuver>,
     pub counts: TopologyCounts,
@@ -296,7 +298,7 @@ fn network_vehicle_design(traffic: &TrafficPackage) -> Result<re::NetworkVehicle
     let mut design: Option<re::NetworkVehicleDesign> = None;
     for profile in &traffic.vehicle_profiles {
         if let Some(geometry) = profile.geometry {
-            let vehicle = re::VehicleProfileInput::road_design(profile.length, geometry)?;
+            let vehicle = re::vehicle_road_design(profile.length, geometry)?;
             design = Some(design.map_or(vehicle, |prior| prior.union(vehicle)));
         }
     }
@@ -331,7 +333,7 @@ fn compile_graph(
         re::RoadEditingProvenance::generated(
             GENERATOR_BUILD_ID,
             Sha256::digest(config_text.as_bytes()).into(),
-            Sha256::digest(b"lust-road-editing-v11-design-vehicle").into(),
+            Sha256::digest(b"lust-road-editing-v12-design-vehicle").into(),
             None,
             PROVENANCE,
         )?,
@@ -391,7 +393,7 @@ fn compile_graph(
     // 诊断清单模式：compiler 阶段跳过（诊断用占位曲线不进入验收），交付
     // 确定性渲染的诊断清单。`diagnostics` 为本次转换局部收集器，此处随
     // 返回消费；错误路径由调用方整体丢弃，无残留。
-    add_profiles(&mut builder, traffic, report.is_some())?;
+    let profiles_lfps = add_profiles(&mut builder, traffic, report.is_some())?;
     if let Some((source, survey_base)) = report {
         let entries = diagnostic_entries
             .take()
@@ -399,6 +401,7 @@ fn compile_graph(
         return Ok((
             TopologyArtifacts {
                 network_lfca: Vec::new(),
+                profiles_lfps: Vec::new(),
                 geometry_recovery: BTreeMap::new(),
                 junction_regeneration: BTreeMap::new(),
                 counts: topology_counts(traffic),
@@ -489,7 +492,12 @@ fn compile_graph(
     let revision =
         crate::convert::routes::compiled::checked_revision_with_spatial(&network_lfca, spatial)?;
     recovery::check_published_bindings(&output, &revision)?;
-    junction_regeneration::verify_published_sizes(&revision, traffic, cuts.count())?;
+    junction_regeneration::verify_published_sizes(
+        &revision,
+        &profiles_lfps,
+        traffic,
+        cuts.count(),
+    )?;
     check_approved_curves(geometry, traffic, &output, &revision, &cuts, arrivals)?;
     if let Some(plan) = geometry.arrival_programs {
         plan.verify_strict_readback(traffic, &cuts, &revision, arrivals, geometry)?;
@@ -584,6 +592,7 @@ fn compile_graph(
     Ok((
         TopologyArtifacts {
             network_lfca,
+            profiles_lfps,
             geometry_recovery,
             junction_regeneration: BTreeMap::new(),
             counts,
@@ -747,7 +756,7 @@ fn add_profiles(
     builder: &mut re::RoadEditingSourceModuleBuilder<'_>,
     traffic: &TrafficPackage,
     survey_only: bool,
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     builder.add_declaration(re::RoadEditingDeclaration::ParticipantClass(
         re::ParticipantClassInput::try_new(PARTICIPANT_CLASS_PARENT_KEY)?,
     ))?;
@@ -756,21 +765,28 @@ fn add_profiles(
             re::ParticipantClassReference::local(PARTICIPANT_CLASS_PARENT_KEY)?,
         ),
     ))?;
-    for profile in &traffic.vehicle_profiles {
-        let iidm = re::IidmVehicleProfileInput::try_new(
-            profile.length,
-            profile.desired_speed,
-            profile.min_gap,
-            profile.time_headway,
-            profile.max_acceleration,
-            profile.comfortable_deceleration,
-            profile.emergency_deceleration,
-        )?;
+    if survey_only {
+        return Ok(Vec::new());
+    }
+    compile_profiles(&traffic.vehicle_profiles)
+}
+
+pub(crate) fn compile_profiles(
+    profiles: &[crate::output::model::VehicleProfile],
+) -> Result<Vec<u8>> {
+    let keys: Vec<_> = profiles.iter().map(|p| id_key(&p.id)).collect();
+    let mut rows = Vec::with_capacity(keys.len());
+    for (profile, key) in profiles.iter().zip(&keys) {
+        let iidm = laneflow_compiler::IidmVehicleProfileInput {
+            length_meters: profile.length,
+            desired_speed_meters_per_second: profile.desired_speed,
+            min_gap_meters: profile.min_gap,
+            time_headway_seconds: profile.time_headway,
+            max_acceleration_meters_per_second_squared: profile.max_acceleration,
+            comfortable_deceleration_meters_per_second_squared: profile.comfortable_deceleration,
+            emergency_deceleration_meters_per_second_squared: profile.emergency_deceleration,
+        };
         let Some(geometry) = profile.geometry else {
-            // The geometry survey consumes roads only. It publishes no vehicle or LFCA.
-            if survey_only {
-                continue;
-            }
             return Err(ModelFault::VehicleGeometryMissing.at(
                 [profile.id.to_string()],
                 format!(
@@ -779,16 +795,18 @@ fn add_profiles(
                 ),
             ));
         };
-        builder.add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-            re::VehicleProfileInput::try_new(
-                id_key(&profile.id),
-                re::ParticipantClassReference::local(PARTICIPANT_CLASS_KEY)?,
-                iidm,
-                geometry,
-            )?,
-        ))?;
+        rows.push(laneflow_compiler::VehicleProfileInput {
+            vehicle_profile_key: key,
+            participant_class: laneflow_compiler::ParticipantClassReference::local(
+                PARTICIPANT_CLASS_KEY,
+            ),
+            iidm,
+            geometry,
+        });
     }
-    Ok(())
+    laneflow_compiler::profile_set::compile_profile_set(LUST_NAMESPACE, &rows, FormatLimits::HARD)
+        .map(|p| p.bytes().to_vec())
+        .map_err(|e| CheckFault::CompilationRejected.because(format!("LFPS: {e}")))
 }
 
 #[derive(Clone, Copy)]
@@ -1582,6 +1600,16 @@ impl From<laneflow_compiler::DiagnosticBundle> for Error {
         let message = diagnostics(&value);
         CheckFault::RoadEditingSourceRejected.diagnosed(value, message)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_profiles(
+    bytes: &[u8],
+) -> std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet> {
+    std::sync::Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(bytes, FormatLimits::HARD)
+            .unwrap(),
+    )
 }
 
 /// 仅测试的发射观察（#1084 S0-F）：在线程内显式开启时，记录本次转换的完整

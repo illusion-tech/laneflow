@@ -2517,9 +2517,14 @@ mod tests {
             else {
                 panic!("one signalled gate for request {request}");
             };
-            let [rule] = policy.gate_classes(*entry) else {
-                panic!("one rule per gate");
-            };
+            let rules = policy.gate_classes(*entry);
+            assert_eq!(
+                rules.len(),
+                revision
+                    .identity()
+                    .entity_count(laneflow_static_contract::EntityKind::ParticipantClass)
+                    as usize
+            );
             for (phase, row) in program.phases.iter().enumerate() {
                 let expected = match row.state.as_bytes()[request] {
                     b'g' => PermissiveGroup,
@@ -2527,11 +2532,14 @@ mod tests {
                     b'G' => ProtectedGroup,
                     _ => continue,
                 };
-                assert_eq!(
-                    policy.gate_interpretation_at(*rule, phase),
-                    Some(expected),
-                    "request {request}, phase {phase}"
-                );
+                for &rule in rules {
+                    assert_eq!(
+                        policy.gate_interpretation_at(rule, phase),
+                        Some(expected),
+                        "request {request}, phase {phase}, class {:?}",
+                        rule.class()
+                    );
+                }
             }
         }
         assert_eq!(waiting_inside, BTreeSet::from([4, 7, 12, 15]));

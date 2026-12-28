@@ -58,21 +58,6 @@ pub(super) fn revision(
         extends: None,
     })
     .unwrap();
-    b.add_vehicle_profile(VehicleProfileInput {
-        geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-        vehicle_profile_key: "car",
-        participant_class: ParticipantClassReference::local("car"),
-        iidm: IidmVehicleProfileInput {
-            length_meters: 4.5,
-            desired_speed_meters_per_second: 13.9,
-            min_gap_meters: 2.0,
-            time_headway_seconds: 1.5,
-            max_acceleration_meters_per_second_squared: 1.4,
-            comfortable_deceleration_meters_per_second_squared: 2.0,
-            emergency_deceleration_meters_per_second_squared: 6.0,
-        },
-    })
-    .unwrap();
     let mut gate_keys = Vec::new();
     for c in 0..cells {
         let facility = key(c, 0, "facility");
@@ -248,6 +233,23 @@ pub(super) fn install(
     let o = *rev.canonical_origin();
     let selection = crate::test_policy::selection(&rev);
     TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::compile(
+            NS,
+            &[laneflow_compiler::VehicleProfileInput {
+                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+                vehicle_profile_key: "car",
+                participant_class: ParticipantClassReference::local("car"),
+                iidm: IidmVehicleProfileInput {
+                    length_meters: 4.5,
+                    desired_speed_meters_per_second: 13.9,
+                    min_gap_meters: 2.0,
+                    time_headway_seconds: 1.5,
+                    max_acceleration_meters_per_second_squared: 1.4,
+                    comfortable_deceleration_meters_per_second_squared: 2.0,
+                    emergency_deceleration_meters_per_second_squared: 6.0,
+                },
+            }],
+        ),
         revision: rev,
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 256,

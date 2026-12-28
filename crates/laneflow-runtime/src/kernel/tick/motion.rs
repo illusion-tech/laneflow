@@ -318,11 +318,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 None => self.prepare_motion_inputs(
                     &state,
                     compiled,
-                    self.binding
-                        .revision
-                        .traffic()
-                        .relations()
-                        .vehicle_profile(state.profile)?,
+                    self.binding.profiles.get(state.profile)?,
                     delta_s,
                     query,
                 )?,
@@ -630,10 +626,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     pub(crate) fn leader_query_horizon_for(self, follower: &VehicleState) -> LeaderQueryHorizon {
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(follower.profile)
+            .profiles
+            .get(follower.profile)
             .expect("test follower profile");
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
         leader_query_horizon(follower.speed_mm_s, profile, delta_s)
@@ -958,13 +952,7 @@ impl MotionTaskView<'_> {
         let compiled = self.read.compiled_route(state.route);
         let waiting_stop = self.waiting_stop_for(state, compiled)?;
         let compiled = compiled.ok_or(StepError::ConflictInvariantViolation)?;
-        let profile = self
-            .read
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile);
+        let profile = self.read.binding.profiles.get(state.profile);
         let conflict_stop = self.conflict_stop_for(state, delta_s, compiled, profile)?;
         let cached = self
             .motion_cache

@@ -63,7 +63,11 @@ fn capture(world: &TrafficWorld) -> Vec<u8> {
 }
 
 fn old_world() -> TrafficWorld {
-    let mut world = snapshot::world(&fixtures().base, snapshot::published(&fixtures().base));
+    let mut world = snapshot::world(
+        snapshot::oracle_profiles(),
+        &fixtures().base,
+        snapshot::published(&fixtures().base),
+    );
     snapshot::populate(&mut world, false);
     world
 }

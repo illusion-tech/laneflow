@@ -14,12 +14,12 @@ use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_runtime::StableRouteHandoffWindow;
 use laneflow_static_contract::{
     EntityKind, LaneEdgeId, LaneEdgeOrdinal, ManeuverPathOrdinal, ParticipantClassOrdinal,
-    VehicleProfileId,
+    VehicleDimensions, VehicleProfileId,
 };
 use laneflow_static_network::{
-    ConflictPathAnchor, RouteStep, SharedNetworkBuildLimits, SharedNetworkBuildOptions,
-    SharedNetworkRevision, SpatialBuildOption, VehicleProfileView, build_shared_network_revision,
-    vehicle::HandoffTargetsError,
+    CheckedVehicleProfile, ConflictPathAnchor, RouteStep, SharedNetworkBuildLimits,
+    SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
+    build_shared_network_revision, vehicle::HandoffTargetsError,
 };
 use std::{
     cmp::Ordering,
@@ -88,24 +88,57 @@ pub(crate) fn can_end_on_external_lane(
         .is_none()
 }
 
-pub(crate) fn profile_class(
+pub(crate) fn checked_profiles(
     revision: &SharedNetworkRevision,
-    source: &str,
-) -> Option<ParticipantClassOrdinal> {
-    profile_view(revision, source).map(VehicleProfileView::class)
+    bytes: &[u8],
+) -> Result<laneflow_static_network::ResolvedVehicleProfiles> {
+    let data =
+        laneflow_static_network::CheckedParticipantProfileSet::read(bytes, FormatLimits::HARD)
+            .map_err(|e| CheckFault::NetworkUnreadable.because(e.to_string()))?;
+    laneflow_static_network::ResolvedVehicleProfiles::bind(revision, Arc::new(data))
+        .map_err(|e| CheckFault::NetworkUnreadable.because(e.to_string()))
 }
 
-pub(crate) fn profile_view(
-    revision: &SharedNetworkRevision,
+/// LuST 来源车型统一引用该类别。几何编制窗口只需要道路声明的类别。
+pub(crate) fn passenger_class(revision: &SharedNetworkRevision) -> Option<ParticipantClassOrdinal> {
+    let id = derive_canonical_stable_id_v1(
+        EntityKind::ParticipantClass,
+        LUST_NAMESPACE,
+        crate::output::emit::PARTICIPANT_CLASS_KEY,
+    )
+    .ok()?;
+    revision
+        .identity()
+        .ordinal(laneflow_static_contract::ParticipantClassId::from_untyped(
+            id,
+        ))
+}
+
+/// 该路网中的类别和配置集中的受检车体，展开和登记共同使用。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RouteVehicle<'a> {
+    class: ParticipantClassOrdinal,
+    pub(crate) profile: &'a CheckedVehicleProfile,
+}
+impl RouteVehicle<'_> {
+    pub(crate) fn registration(self) -> (ParticipantClassOrdinal, Option<VehicleDimensions>) {
+        (self.class, Some(self.profile.dimensions()))
+    }
+}
+pub(crate) fn route_vehicle<'a>(
+    profiles: &'a laneflow_static_network::ResolvedVehicleProfiles,
     source: &str,
-) -> Option<VehicleProfileView> {
+) -> Option<RouteVehicle<'a>> {
     let id =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, LUST_NAMESPACE, &id_key(source))
             .ok()?;
-    let ordinal = revision
-        .identity()
+    let ordinal = profiles
+        .profile_set()
         .ordinal(VehicleProfileId::from_untyped(id))?;
-    revision.traffic().relations().vehicle_profile(ordinal)
+    Some(RouteVehicle {
+        class: *profiles.classes().get(ordinal.index())?,
+        profile: profiles.profile_set().get(ordinal)?,
+    })
 }
 
 /// 冲突清空目标相对当前片段末端的纵向位置，单位毫米。`None` 表示没有待清空的目标。
@@ -298,12 +331,18 @@ impl<'a> Network<'a> {
         })
     }
 
-    fn profile(&self, record: &PopulationRecord) -> Result<(String, VehicleProfileView)> {
+    fn profile<'p>(
+        &self,
+        profiles: &'p laneflow_static_network::ResolvedVehicleProfiles,
+        record: &PopulationRecord,
+    ) -> Result<(String, RouteVehicle<'p>)> {
         let id = format!("{SUMO_ID_PREFIX}{}", record.type_id);
-        let profile = profile_view(self.revision, &id).ok_or_else(|| {
-            CheckFault::CompiledRouteBindingInconsistent
-                .at([&id], format!("unknown vehicle profile {id:?}"))
-        })?;
+        let profile = route_vehicle(profiles, &id)
+            .filter(|_| profiles.network_revision() == self.revision.network_revision())
+            .ok_or_else(|| {
+                CheckFault::CompiledRouteBindingInconsistent
+                    .at([&id], format!("unknown vehicle profile {id:?}"))
+            })?;
         Ok((id, profile))
     }
 
@@ -424,27 +463,27 @@ impl<'a> Network<'a> {
         })
     }
 
-    pub(crate) fn expand_record(
+    pub(crate) fn expand_record<'p>(
         &self,
+        profiles: &'p laneflow_static_network::ResolvedVehicleProfiles,
         record: &PopulationRecord,
         position: u32,
-    ) -> Result<(Route, ParticipantClassOrdinal)> {
-        let (_, profile) = self.profile(record)?;
-        let class = profile.class();
+    ) -> Result<(Route, RouteVehicle<'p>)> {
+        let (_, profile) = self.profile(profiles, record)?;
         let path = self.expand(record, profile, position)?;
         Ok((
             self.catalog_route(record.vehicle_id.clone(), &path.edges, path.windows)?,
-            class,
+            profile,
         ))
     }
 
     fn expand(
         &self,
         record: &PopulationRecord,
-        profile: VehicleProfileView,
+        vehicle: RouteVehicle<'_>,
         position: u32,
     ) -> Result<Path> {
-        let class = profile.class();
+        let RouteVehicle { class, profile } = vehicle;
         let lengths = self.revision.traffic().lane_lengths_millimetres();
         let roads = &record.road_edge_ids;
         let fail_as = |fault: CheckFault, index: usize, reason: &str| {
@@ -458,6 +497,13 @@ impl<'a> Network<'a> {
             )
         };
         let fail = |index, reason: &str| fail_as(CheckFault::VehicleRouteUnresolved, index, reason);
+        let body = profile.dimensions();
+        let traffic = self.revision.traffic();
+        let fits = |edge| {
+            traffic
+                .lane_design(edge)
+                .is_some_and(|design| design.admit(traffic.vehicle_minimums(), body).is_ok())
+        };
         let first = roads.first().ok_or_else(|| fail(0, "empty road route"))?;
         let mut arrived = HashMap::new();
         for &edge in self.roads.get(first.as_str()).into_iter().flatten() {
@@ -467,6 +513,7 @@ impl<'a> Network<'a> {
                 .relations()
                 .edge_access(edge, class)
                 .is_some_and(|access| access.permits())
+                && fits(edge)
             {
                 arrived.insert(
                     edge,
@@ -541,7 +588,7 @@ impl<'a> Network<'a> {
                 for step in self
                     .revision
                     .traffic()
-                    .route_steps(edge, Some(class))
+                    .route_steps(edge, Some(class), Some(body))
                     .map_err(|e| fail(occurrence, &e.to_string()))?
                 {
                     if let RouteStep::Ordinary(to) = &step
@@ -605,6 +652,9 @@ impl<'a> Network<'a> {
                 if let Some(targets) = targets {
                     for target in targets {
                         let to = target.edges()[1];
+                        if !target.edges().iter().copied().all(fits) {
+                            continue;
+                        }
                         let Some(dest) = self.fragments.get(&to).map(|fragment| fragment.lane)
                         else {
                             continue;
@@ -822,6 +872,7 @@ fn generated_route_ids(
 pub(crate) fn build(
     source: &SumoNetwork,
     revision: &SharedNetworkRevision,
+    profiles: &laneflow_static_network::ResolvedVehicleProfiles,
     population: &[PopulationRecord],
     arrivals: &Arrivals,
     cuts: &LaneCuts,
@@ -838,11 +889,11 @@ pub(crate) fn build(
             .road_edge_ids
             .last()
             .expect("validated destination road")];
-        let (profile_id, profile) = network.profile(record)?;
+        let (profile_id, profile) = network.profile(profiles, record)?;
+        // 车型相同才能复用尺寸和净空相关的寻路结果。缓存只活在当前配置集和路网内。
         let demand_key = (
             record.road_edge_ids.as_slice(),
-            profile.class(),
-            profile.length_mm(),
+            record.type_id.as_str(),
             position,
         );
         let (index, terminal) = if let Some(&bound) = demand.get(&demand_key) {
@@ -987,7 +1038,7 @@ mod tests {
         let append = |from, exit| {
             revision
                 .traffic()
-                .route_steps(from, None)
+                .route_steps(from, None, None)
                 .expect("external entry")
                 .find_map(|step| match step {
                     RouteStep::Maneuver { append_edges, .. }
@@ -1006,8 +1057,9 @@ mod tests {
             .catalog_route("sumo:route-test".to_owned(), &edges, Vec::new())
             .expect("catalog all maneuver edges");
         assert_eq!(route.edge_ids, expected_final_chain());
-        let class = profile_class(&revision, "sumo:passenger1").expect("passenger class");
-        registration_input(&revision, &route, [class]).expect("register catalog edge identities");
+        let class = passenger_class(&revision).expect("passenger class");
+        registration_input(&revision, &route, [(class, None)])
+            .expect("register catalog edge identities");
         assert_eq!(network.generated_ids.len(), 2);
         assert!(!network.fragments.contains_key(&edges[1]));
         assert!(!network.fragments.contains_key(&edges[3]));

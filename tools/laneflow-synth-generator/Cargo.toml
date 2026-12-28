@@ -8,6 +8,8 @@ license.workspace = true
 publish = false
 
 [features]
+# 仅供运行时单测、集成测试和测量工具复用独立 LFPS 输入。
+profile-fixtures = []
 runtime = ["dep:laneflow-runtime"]
 
 [dependencies]

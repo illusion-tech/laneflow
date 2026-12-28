@@ -134,7 +134,7 @@ impl<'a> StepReadView<'a> {
         target_mm: i64,
     ) -> Option<Reach> {
         let traffic = self.binding.revision.traffic();
-        let profile = traffic.relations().vehicle_profile(state.profile)?;
+        let profile = self.binding.profiles.get(state.profile)?;
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
         let edge = body.route.edges[body.route.cursor_before(target_mm)];
         Some(Reach {

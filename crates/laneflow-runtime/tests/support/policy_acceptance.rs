@@ -48,6 +48,7 @@ fn assert_snapshot_roundtrip(world: &TrafficWorld) {
     let restored = restore_lfrs(
         &encode_lfrs(&snapshot),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -509,9 +510,8 @@ fn held_conflict_brakes_in_advance_and_never_becomes_unstoppable() {
     // 紧急减速度按 fixture profile 实读（R4 收紧：本 fixture car profile
     // 为 4.0 m/s²，完整停车距离（毫米）= v² / (2·b_e·1000)）。
     let emergency = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .unwrap()
         .emergency_decel();
     let twice_emergency_mm = (2.0 * emergency * 1_000.0) as u64;
@@ -1137,8 +1137,9 @@ fn phased_gate_denies_red_and_yellow_inherits_the_preceding_green_level() {
         let (mut world, subject) = world_at_yellow(10_000);
         let revision = world.revision();
         let relations = revision.traffic().relations();
-        let class = relations
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        let class = world
+            .profiles()
+            .get(VehicleProfileOrdinal::from_raw(0))
             .unwrap()
             .class();
         let view = revision
@@ -1217,6 +1218,7 @@ fn phased_green_grants_at_the_protected_phase_boundary_and_replays_after_restore
                 restore_lfrs(
                     &encode_lfrs(&world.capture_snapshot().unwrap()),
                     world.revision(),
+                    world.profiles().profile_set().clone(),
                     world.committed_source().clone(),
                     world.config(),
                     laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1458,6 +1460,7 @@ fn new_conflict_floor_survives_restore_and_enforces_496_500_ms_from_commit() {
         let mut restored = restore_lfrs(
             &bytes,
             original.revision(),
+            original.profiles().profile_set().clone(),
             original.committed_source().clone(),
             original.config(),
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

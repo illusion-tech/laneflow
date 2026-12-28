@@ -10,10 +10,13 @@ LuST Scenario v2.0 source/static converter for Issue #253.
 再按配置交付制品。两种模式均记录精确人口、转换报告、清单、来源包、provenance 和许可文件。
 
 - 默认的 `diagnostic` 模式交付固定源的全网不可行诊断清单 `issue253-infeasible-survey.md`。
-- `executable` 模式按入选车辆的来源到达位置切分车道，编译 `network.lfca`，再按 DUE 道路顺序
-  展开边链、路口机动与允许换道的站位区间。全部行程成功后交付 `routes.toml` 0.3 和 `lust-static.tar`。
+- `executable` 模式按入选车辆的来源到达位置切分车道，分别编制 `network.lfca` 与 `profiles.lfps`，
+  再按 DUE 道路顺序展开边链、路口机动与允许换道的站位区间。全部行程成功后交付
+  `routes.toml` 0.4 和 `lust-static.tar`。
+  目录中的 `profile_set_id` 指定独立的参与者配置集。报告仍为 0.3，
+  `digests.profilesLfps` 记录 LFPS 文件的 SHA-256。
   每条人口记录保存参考车道、参考长度、实际终到车道和来源位置。宿主用 `read_route_catalog`
-  配对清单与 LFCA，按 `selection.arrival_derivation_id` 复算位置，核对终到片段、车型、机动和窗口，
+  核对清单、LFCA 和 LFPS，按 `selection.arrival_derivation_id` 复算位置，核对终到片段、车型、机动和窗口，
   将返回值交给 `TrafficWorld::register_route`。
 
 当前可从同路同向、全长对齐的相邻平行直车道编制连续换道区间，前提是中心线、宽度、
@@ -34,7 +37,7 @@ UTF-8 ID 次键。转换报告为 `formatVersion=0.3`，明确携带 `population
 `normalization.vehicleGeometryDerivationId` 记录材料版本。道路诊断可以直接消费原始车型。
 
 编制来源让行时，转换器用六款车型的规范毫米值求全网统一的尺寸范围。冲突通行段覆盖前伸、后悬
-和车宽的组合，门前储车与出口净空按实际最大车长检查。发射后重新读取 LFCA 中的车型、机动路径、
+和车宽的组合，门前储车与出口净空按实际最大车长检查。发射后从 LFPS 读回车型，从 LFCA 读回机动路径、
 门和通行段，核对保护范围。详见[来源让行的编制][lust-source-yield]。这一步不改变制品格式。
 独立夹具通过 `laneflow.geometry.*` 显式提供几何，其参数仅描述该夹具。
 
@@ -84,7 +87,7 @@ Runtime 世界登记。每次登记后释放路线槽。JSON 写到标准输出�
   `LF-LUST-SOURCE-DEMAND`），接点保不住来源站位（`LF-LUST-ATTACHMENT-UNAVAILABLE`），
   局部试编的选择不成立（`LF-LUST-TRIAL-SELECTION`），发布的连接没有通过路面与扫掠核验
   （`LF-LUST-CONNECTOR-CERTIFICATION`），以及转换器自身的一致性检查没有通过或调用方式
-  不成立（`LF-LUST-CONVERTER-INVARIANT`），例如把不同次转换的 LFCA、清单和路线目录混在
+  不成立（`LF-LUST-CONVERTER-INVARIANT`），例如把不同次转换的 LFCA、LFPS、清单和路线目录混在
   一起读取。固定来源上没有来源组因这些类别被拒。
   `convert` 的输出目录不可用，或制品没有完整写入时，类别是
   `LF-LUST-OUTPUT-TRANSACTION`；`assess-groups` 不写输出目录，不会得到这个类别。

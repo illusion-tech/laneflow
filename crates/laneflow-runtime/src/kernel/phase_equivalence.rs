@@ -111,6 +111,7 @@ fn restore_and_continue(world: &mut TrafficWorld, workers: NonZeroU32, input: Ti
     let mut restored = crate::restore_lfrs(
         &crate::encode_lfrs(&captured),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(workers),
@@ -231,6 +232,7 @@ fn signals_world(workers: NonZeroU32) -> TrafficWorld {
     .unwrap();
     let origin = *revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: Arc::clone(&revision),
         config: crate::WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 4,
@@ -336,7 +338,7 @@ fn exact_baseline_trace_and_retry_match() {
     // 追加到预约日志头。逐拍决策和运动仍使用该提交的实现。
     // #1898 在日志头之后追加腾让义务的项数（小端 u32）：用 0ee04ca16 上的实现，只在每条预约日志头末尾
     // 写入 0，独立回放得出 conflict-journal 一行；参考世界没有叠放预约，其余五行不变。
-    // #1911 使用 df05f3e 上的运行时决策与 LFCA 12 制品独立回放，修订身份更新。
+    // #1912 使用 LFCA 13 和独立 LFPS，摘要 11 纳入在用车型内容。
     const EXPECTED: &str = include_str!("../../tests/fixtures/phase-protocol-e011745e.txt");
     assert_eq!(actual, EXPECTED.trim_end());
 }
@@ -485,7 +487,7 @@ fn parallel_worker_matrix_trace_matches_fixed_fixture() {
     // 四组并行轨迹同样来自 f0dbb7ab 上的运行时和 LFCA 9 制品；#1723 起改由
     // aaa88917 上的运行时决策和 LFCA 10 制品独立回放，四行随修订身份全部改变。
     // #1862 起由 5ed92ee4e 上的运行时决策和 LFCA 11 制品回放，四行随修订身份全部改变。
-    // #1911 使用 df05f3e 上的运行时决策与 LFCA 12 制品独立回放，修订身份更新。
+    // #1912 使用 LFCA 13 和独立 LFPS，摘要 11 纳入在用车型内容。
     const EXPECTED: &str = include_str!("../../tests/fixtures/phase-parallel-matrix-c009d2dc.txt");
     assert_eq!(actual, EXPECTED.trim_end());
 }

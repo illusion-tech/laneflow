@@ -237,6 +237,7 @@ fn exact_clearance_preserves_each_gate_reservation_and_next_tick_after_restore()
         let mut restored = restore_lfrs(
             &encode_lfrs(&world.capture_snapshot().unwrap()),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             world.execution_config(),
@@ -635,6 +636,7 @@ fn snapshot_restore_rejects_vehicle_with_insufficient_downstream_clearance() {
     restore_lfrs(
         &bytes,
         Arc::clone(&revision),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         world.execution_config(),
@@ -642,20 +644,31 @@ fn snapshot_restore_rejects_vehicle_with_insufficient_downstream_clearance() {
     )
     .expect("valid dot snapshot restores");
 
-    let dot_id: VehicleProfileId = revision.identity().stable_id(dot).expect("dot stable id");
-    let car_id: VehicleProfileId = revision.identity().stable_id(car).expect("car stable id");
+    let dot_id: VehicleProfileId = world.profiles().profile_set().get(dot).unwrap().id();
+    let car_id: VehicleProfileId = world.profiles().profile_set().get(car).unwrap().id();
     let dot_bytes = dot_id.as_untyped().as_bytes();
     let car_bytes = car_id.as_untyped().as_bytes();
     let mut tampered = bytes.clone();
-    let pos = tampered
+    // 同步变更在用表和车身引用，让用例走到下游净空拒绝。
+    let positions: Vec<_> = bytes
         .windows(dot_bytes.len())
-        .position(|window| window == dot_bytes)
-        .expect("dot stable id present in snapshot wire");
-    tampered[pos..pos + dot_bytes.len()].copy_from_slice(car_bytes);
+        .enumerate()
+        .filter_map(|(i, w)| (w == dot_bytes).then_some(i))
+        .collect();
+    assert_eq!(positions.len(), 2);
+    for i in positions {
+        tampered[i..i + dot_bytes.len()].copy_from_slice(car_bytes);
+    }
+    let profiles = world.profiles().profile_set();
+    let old = profiles.get(dot).unwrap().content_digest();
+    let new = profiles.get(car).unwrap().content_digest();
+    let i = bytes.windows(32).position(|w| w == old.as_bytes()).unwrap();
+    tampered[i..i + 32].copy_from_slice(new.as_bytes());
 
     let restored = restore_lfrs(
         &tampered,
         revision,
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         world.execution_config(),

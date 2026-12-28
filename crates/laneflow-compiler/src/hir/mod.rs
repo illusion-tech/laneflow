@@ -49,7 +49,6 @@ use plan::{
 
 pub(crate) use access::{
     HirAccessRule, HirAccessRuleParticipantClass, HirAccessTarget, HirParticipantClass,
-    HirVehicleProfile,
 };
 pub(crate) use conflict::{
     HirConflictPassage, HirConflictZone, HirConflictZoneStream, HirParticipantStream,
@@ -146,8 +145,6 @@ pub(crate) enum HirParkingFacilityTag {}
 pub(crate) enum HirParkingSpaceTag {}
 /// 区分 HIR 参与者类别表键的零尺寸阶段标记。
 pub(crate) enum HirParticipantClassTag {}
-/// 区分 HIR 车辆配置表键的零尺寸阶段标记。
-pub(crate) enum HirVehicleProfileTag {}
 /// 区分 HIR 规范坐标框架表键的零尺寸阶段标记。
 pub(crate) enum HirCanonicalFrameTag {}
 /// 区分 HIR 准入规则表键的零尺寸阶段标记。
@@ -195,8 +192,6 @@ pub(crate) type HirParkingFacilityKey = ArenaKey<HirParkingFacilityTag>;
 pub(crate) type HirParkingSpaceKey = ArenaKey<HirParkingSpaceTag>;
 /// 仅在当前 `HirUnit` 参与者类别表内有效的致密键。
 pub(crate) type HirParticipantClassKey = ArenaKey<HirParticipantClassTag>;
-/// 仅在当前 `HirUnit` 车辆配置表内有效的致密键。
-pub(crate) type HirVehicleProfileKey = ArenaKey<HirVehicleProfileTag>;
 /// 仅在当前 `HirUnit` 规范坐标框架表内有效的致密键。
 pub(crate) type HirCanonicalFrameKey = ArenaKey<HirCanonicalFrameTag>;
 /// 仅在当前 `HirUnit` 准入规则表内有效的致密键。
@@ -259,7 +254,6 @@ pub(crate) struct HirUnit {
     pub(crate) parking_facility_virtual_entries: crate::ledger::Frozen<HirParkingLaneAnchor>,
     pub(crate) parking_facility_virtual_exits: crate::ledger::Frozen<HirParkingLaneAnchor>,
     pub(crate) participant_classes: crate::ledger::Frozen<HirParticipantClass>,
-    pub(crate) vehicle_profiles: crate::ledger::Frozen<HirVehicleProfile>,
     pub(crate) canonical_frames: crate::ledger::Frozen<HirCanonicalFrame>,
     pub(crate) lane_edge_geometries: crate::ledger::Frozen<HirLaneEdgeGeometry>,
     pub(crate) facility_band_geometries: crate::ledger::Frozen<HirFacilityBandGeometry>,
@@ -322,7 +316,6 @@ impl HirUnit {
             self.parking_facility_virtual_entries.granted_bytes(),
             self.parking_facility_virtual_exits.granted_bytes(),
             self.participant_classes.granted_bytes(),
-            self.vehicle_profiles.granted_bytes(),
             self.canonical_frames.granted_bytes(),
             self.lane_edge_geometries.granted_bytes(),
             self.facility_band_geometries.granted_bytes(),
@@ -424,7 +417,6 @@ impl HirParts {
             conflict_region_points: self.spatial.conflict_region_points,
             spatial_segments: self.spatial.spatial_segments,
             participant_classes: self.access.participant_classes,
-            vehicle_profiles: self.access.vehicle_profiles,
             access_rules: self.access.access_rules,
             access_rule_participant_classes: self.access.access_rule_participant_classes,
             hir_record_count: plan.memory.hir_record_count,
@@ -674,7 +666,6 @@ fn declaration_header(declaration: &TypedAstDeclaration) -> &crate::declaration:
         TypedAstDeclaration::ParkingFacility(declaration) => &declaration.header,
         TypedAstDeclaration::ParkingSpace(declaration) => &declaration.header,
         TypedAstDeclaration::ParticipantClass(declaration) => &declaration.header,
-        TypedAstDeclaration::VehicleProfile(declaration) => &declaration.header,
         TypedAstDeclaration::CanonicalFrame(declaration) => &declaration.header,
         TypedAstDeclaration::ConflictZone(declaration) => &declaration.header,
         TypedAstDeclaration::ParticipantStream(declaration) => &declaration.header,

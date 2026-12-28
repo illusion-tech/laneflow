@@ -6,11 +6,10 @@ mod parking_conflict_rebind;
 mod structural;
 use crate::TrafficWorld;
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
-    LaneEdgeReference, ParkingFacilityInput, ParkingLaneAnchorInput, ParkingSpaceGeometryInput,
-    ParkingSpaceInput, ParticipantClassInput, ParticipantClassReference, PortableDiffBase,
-    PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
-    SyntheticModuleBuilder, VehicleProfileInput, emit_portable_candidate, road_editing as lfre,
+    CompilationUnitBuilder, CompileProfile, Compiler, LaneEdgeInput, LaneEdgeReference,
+    ParkingFacilityInput, ParkingLaneAnchorInput, ParkingSpaceGeometryInput, ParkingSpaceInput,
+    ParticipantClassInput, PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader,
+    SourceModuleHeaderInput, SyntheticModuleBuilder, emit_portable_candidate, road_editing as lfre,
 };
 use laneflow_format::{
     FormatLimits, check_canonical_network_input, check_post_emission_bundle,
@@ -55,12 +54,6 @@ const ORACLE_BASE: &[u8] = include_bytes!(
 );
 const ORACLE_TARGET: &[u8] = include_bytes!(
     "../../../../laneflow-compiler/tests/fixtures/portable/lfsd-migration/oracle-target.lfca"
-);
-const PROFILE_BASE: &[u8] = include_bytes!(
-    "../../../../laneflow-compiler/tests/fixtures/portable/lfsd-migration/profile-base.lfca"
-);
-const PROFILE_TARGET: &[u8] = include_bytes!(
-    "../../../../laneflow-compiler/tests/fixtures/portable/lfsd-migration/profile-target.lfca"
 );
 
 fn conflict_cutover_test_line(start: (f64, f64), end: (f64, f64)) -> lfre::RoadEditingCurveProgram {
@@ -534,24 +527,11 @@ fn conflict_cutover_module_with(
     if insert_preceding_passage {
         policy_streams.push(stream_rule("inserted-stream"));
     }
-    let participant =
-        lfre::ParticipantClassReference::local("road-user").expect("participant class");
     module
         .add_declaration(lfre::RoadEditingDeclaration::ParticipantClass(
             lfre::ParticipantClassInput::try_new("road-user").expect("participant class"),
         ))
         .expect("add participant class")
-        .add_declaration(lfre::RoadEditingDeclaration::VehicleProfile(
-            lfre::VehicleProfileInput::try_new(
-                "car",
-                participant,
-                lfre::IidmVehicleProfileInput::try_new(4.5, 13.0, 2.0, 1.5, 1.5, 2.0, 4.0)
-                    .expect("vehicle profile"),
-                laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            )
-            .expect("vehicle profile"),
-        ))
-        .expect("add vehicle profile")
         .add_declaration(lfre::RoadEditingDeclaration::RightOfWayPolicySet(
             lfre::RightOfWayPolicySetInput::try_new(
                 "policy",
@@ -784,6 +764,9 @@ pub(crate) fn conflict_scale_world_with_identity(
 
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::conflict(
+            "city/runtime-live-conflict-cutover",
+        ),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: vehicle_count,
@@ -821,9 +804,8 @@ pub(crate) fn conflict_scale_world_with_identity(
         .expect("Conflict scale route");
     let profile = VehicleProfileOrdinal::from_raw(0);
     let profile_view = world
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
+        .profiles()
+        .get(profile)
         .expect("Conflict scale vehicle profile");
     let profile_class = profile_view.class();
     let profile_length_mm = profile_view.length_mm();
@@ -1108,8 +1090,6 @@ pub(crate) fn signal_frontier_world(
             .expect("region"),
         )
         .expect("add region");
-    let participant =
-        lfre::ParticipantClassReference::local("road-user").expect("participant class");
     let stream_ref =
         lfre::ParticipantStreamReference::owner_scoped(vec!["crossing".into()], "stream")
             .expect("stream reference");
@@ -1120,17 +1100,6 @@ pub(crate) fn signal_frontier_world(
             lfre::ParticipantClassInput::try_new("road-user").expect("class"),
         ))
         .expect("add class")
-        .add_declaration(lfre::RoadEditingDeclaration::VehicleProfile(
-            lfre::VehicleProfileInput::try_new(
-                "car",
-                participant,
-                lfre::IidmVehicleProfileInput::try_new(4.5, 13.0, 2.0, 1.5, 1.5, 2.0, 4.0)
-                    .expect("profile"),
-                laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            )
-            .expect("profile"),
-        ))
-        .expect("add profile")
         .add_declaration(lfre::RoadEditingDeclaration::RightOfWayPolicySet(
             lfre::RightOfWayPolicySetInput::try_new(
                 "policy",
@@ -1256,6 +1225,7 @@ pub(crate) fn signal_frontier_world(
     .expect("signal frontier revision");
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::conflict("city/runtime-signal-frontier"),
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 4,
@@ -1412,6 +1382,9 @@ pub(crate) fn compile_conflict_modules(
 fn install_conflict_revision(revision: Arc<SharedNetworkRevision>) -> TrafficWorld {
     let origin = *revision.canonical_origin();
     TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::conflict(
+            "city/runtime-live-conflict-cutover",
+        ),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 4,
@@ -1528,21 +1501,6 @@ pub(crate) fn compiled_parking_revision(shape: ParkingRevisionShape) -> Arc<Shar
             extends: None,
         })
         .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("profile")
         .add_lane_edge(LaneEdgeInput {
             lane_edge_key: "edge",
             length_meters: 100.0,
@@ -1673,6 +1631,7 @@ fn installed_world(bytes: &[u8], key: &str) -> TrafficWorld {
     let revision = revision(bytes);
     let origin = *revision.canonical_origin();
     TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 8,
@@ -1761,10 +1720,11 @@ fn stable_space(world: &WorldState, space: ParkingSpaceOrdinal) -> StableId128 {
 fn stable_profile(world: &WorldState, profile: VehicleProfileOrdinal) -> StableId128 {
     *world
         .binding
-        .revision
-        .identity()
-        .stable_id(profile)
+        .profiles
+        .profile_set()
+        .get(profile)
         .expect("profile ordinal resolves")
+        .id()
         .as_untyped()
 }
 
@@ -1835,6 +1795,7 @@ pub(crate) fn virtual_parking_cutover_world() -> (TrafficWorld, VehicleHandle, V
     });
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 8,

@@ -2,10 +2,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
-    LaneEdgeReference, ParticipantClassInput, ParticipantClassReference, PortableDiffBase,
-    PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
-    SyntheticModuleBuilder, VehicleProfileInput, emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, LaneEdgeInput, LaneEdgeReference,
+    ParticipantClassInput, PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader,
+    SourceModuleHeaderInput, SyntheticModuleBuilder, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_static_contract::{LaneEdgeOrdinal, VehicleProfileOrdinal};
@@ -48,22 +47,7 @@ fn road_revision(edge_count: u32, length_meters: f64, cyclic: bool) -> Arc<Share
             participant_class_key: "road-user",
             extends: None,
         })
-        .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("profile");
+        .expect("class");
     for edge in 0..edge_count {
         let successor_key = format!("edge-{}", (edge + 1) % edge_count);
         let successors = [LaneEdgeReference::local(&successor_key)];
@@ -121,6 +105,7 @@ fn empty_world(revision: Arc<SharedNetworkRevision>, capacity: u32) -> TrafficWo
         .expect("source"),
     };
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("runtime/overlap-evidence"),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: capacity,
@@ -186,6 +171,7 @@ fn admission_scale_evidence() {
                 let restored = restore_lfrs(
                     &bytes,
                     Arc::clone(&revision),
+                    world.profiles().profile_set().clone(),
                     world.committed_source().clone(),
                     WorldConfig::try_new(WorldConfigInput {
                         vehicle_capacity: count + 1,
@@ -553,6 +539,7 @@ fn blocker_selection_is_identical_across_snapshot_restore() {
     let restored = restore_lfrs(
         &encode_lfrs(&world.capture_snapshot().unwrap()),
         revision,
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -683,6 +670,7 @@ fn restore_and_cutover_share_clipping_and_exclude_completed_vehicles() {
     let restored = restore_lfrs(
         &encode_lfrs(&captured),
         revision,
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),

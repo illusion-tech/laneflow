@@ -151,13 +151,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
             return None;
         }
         let state = slot.state?;
-        let gap = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)?
-            .min_gap_mm();
+        let gap = self.binding.profiles.get(state.profile)?.min_gap_mm();
         Some((u64::from(state.length_mm), u64::from(gap)))
     }
 

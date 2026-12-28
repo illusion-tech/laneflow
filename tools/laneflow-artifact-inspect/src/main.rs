@@ -135,12 +135,13 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         "--version" | "version" => {
             use laneflow_static_contract::PortableObjectKind as Kind;
             println!(
-                "laneflow-artifact-inspect {}（对象格式：LFCA {} / LFSM {} / LFSD {} / LFCP {}）",
+                "laneflow-artifact-inspect {}（对象格式：LFCA {} / LFSM {} / LFSD {} / LFCP {} / LFPS {}）",
                 env!("CARGO_PKG_VERSION"),
                 Kind::CanonicalArtifact.format_version(),
                 Kind::SourceMap.format_version(),
                 Kind::SemanticDiff.format_version(),
                 Kind::CanonicalPublicationDescriptor.format_version(),
+                Kind::ParticipantProfileSet.format_version(),
             );
             Ok(ExitCode::SUCCESS)
         }

@@ -464,10 +464,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(row.profile())
+            .profiles
+            .get(row.profile())
             .ok_or(StepError::WaitingInvariantViolation)?;
         let horizon = leader_query_horizon(row.speed_mm_s(), profile, delta_s)
             .ok_or(StepError::NonFiniteMotion)?;
@@ -645,12 +643,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let Some(compiled) = self.compiled_route(state.route) else {
             return AdmissionPreview::Clear;
         };
-        let profile = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile);
+        let profile = self.binding.profiles.get(state.profile);
         let Some(profile) = profile else {
             return AdmissionPreview::Unprovable;
         };

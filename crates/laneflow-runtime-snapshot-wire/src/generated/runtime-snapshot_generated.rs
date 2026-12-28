@@ -10,7 +10,7 @@ pub mod lane_flow {
 pub mod runtime_snapshot {
 
 #[allow(unused_imports, dead_code)]
-pub mod v9 {
+pub mod v10 {
 
 
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
@@ -983,6 +983,99 @@ impl<'a> StableId128 {
     // Created from a valid Table for this object
     // Which contains a valid array in this slot
     unsafe { ::flatbuffers::emplace_scalar_array(&mut self.0, 0, items) };
+  }
+
+}
+
+// struct UsedVehicleProfile, aligned to 1
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct UsedVehicleProfile(pub [u8; 48]);
+impl Default for UsedVehicleProfile { 
+  fn default() -> Self { 
+    Self([0; 48])
+  }
+}
+impl ::core::fmt::Debug for UsedVehicleProfile {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    f.debug_struct("UsedVehicleProfile")
+      .field("id", &self.id())
+      .field("content", &self.content())
+      .finish()
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for UsedVehicleProfile {}
+impl<'a> ::flatbuffers::Follow<'a> for UsedVehicleProfile {
+  type Inner = &'a UsedVehicleProfile;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { <&'a UsedVehicleProfile>::follow(buf, loc) }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for &'a UsedVehicleProfile {
+  type Inner = &'a UsedVehicleProfile;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { ::flatbuffers::follow_cast_ref::<UsedVehicleProfile>(buf, loc) }
+  }
+}
+impl<'b> ::flatbuffers::Push for UsedVehicleProfile {
+    type Output = UsedVehicleProfile;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        let src = unsafe { ::core::slice::from_raw_parts(self as *const UsedVehicleProfile as *const u8, <Self as ::flatbuffers::Push>::size()) };
+        dst.copy_from_slice(src);
+    }
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(1)
+    }
+}
+
+impl<'a> ::flatbuffers::Verifiable for UsedVehicleProfile {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.in_buffer::<Self>(pos)
+  }
+}
+
+impl<'a> UsedVehicleProfile {
+  #[allow(clippy::too_many_arguments)]
+  pub fn new(
+    id: &StableId128,
+    content: &Digest256,
+  ) -> Self {
+    let mut s = Self([0; 48]);
+    s.set_id(id);
+    s.set_content(content);
+    s
+  }
+
+  pub fn id(&self) -> &StableId128 {
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid struct in this slot
+    unsafe { &*(self.0[0..].as_ptr() as *const StableId128) }
+  }
+
+  #[allow(clippy::identity_op)]
+  pub fn set_id(&mut self, x: &StableId128) {
+    self.0[0..0 + 16].copy_from_slice(&x.0)
+  }
+
+  pub fn content(&self) -> &Digest256 {
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid struct in this slot
+    unsafe { &*(self.0[16..].as_ptr() as *const Digest256) }
+  }
+
+  #[allow(clippy::identity_op)]
+  pub fn set_content(&mut self, x: &Digest256) {
+    self.0[16..16 + 32].copy_from_slice(&x.0)
   }
 
 }
@@ -5299,6 +5392,8 @@ impl<'a> RuntimeSnapshot<'a> {
   pub const VT_WORLD_POLICY: ::flatbuffers::VOffsetT = 40;
   pub const VT_CONFLICT_LAG_STATES: ::flatbuffers::VOffsetT = 42;
   pub const VT_SOURCE_EDITABLE: ::flatbuffers::VOffsetT = 44;
+  pub const VT_PROFILE_SET_ID: ::flatbuffers::VOffsetT = 46;
+  pub const VT_USED_PROFILES: ::flatbuffers::VOffsetT = 48;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -5316,6 +5411,8 @@ impl<'a> RuntimeSnapshot<'a> {
     builder.add_time_ms(args.time_ms);
     builder.add_tick(args.tick);
     builder.add_world_id(args.world_id);
+    if let Some(x) = args.used_profiles { builder.add_used_profiles(x); }
+    if let Some(x) = args.profile_set_id { builder.add_profile_set_id(x); }
     if let Some(x) = args.source_editable { builder.add_source_editable(x); }
     if let Some(x) = args.conflict_lag_states { builder.add_conflict_lag_states(x); }
     if let Some(x) = args.world_policy { builder.add_world_policy(x); }
@@ -5482,6 +5579,20 @@ impl<'a> RuntimeSnapshot<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<EditableSourceBinding>>(RuntimeSnapshot::VT_SOURCE_EDITABLE, None)}
   }
+  #[inline]
+  pub fn profile_set_id(&self) -> Option<&'a Digest256> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<Digest256>(RuntimeSnapshot::VT_PROFILE_SET_ID, None)}
+  }
+  #[inline]
+  pub fn used_profiles(&self) -> ::flatbuffers::Vector<'a, UsedVehicleProfile> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, UsedVehicleProfile>>>(RuntimeSnapshot::VT_USED_PROFILES, None).unwrap()}
+  }
 }
 
 impl ::flatbuffers::Verifiable for RuntimeSnapshot<'_> {
@@ -5511,6 +5622,8 @@ impl ::flatbuffers::Verifiable for RuntimeSnapshot<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<WorldPolicyBinding>>("world_policy", Self::VT_WORLD_POLICY, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<ConflictLagState>>>>("conflict_lag_states", Self::VT_CONFLICT_LAG_STATES, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<EditableSourceBinding>>("source_editable", Self::VT_SOURCE_EDITABLE, false)?
+     .visit_field::<Digest256>("profile_set_id", Self::VT_PROFILE_SET_ID, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, UsedVehicleProfile>>>("used_profiles", Self::VT_USED_PROFILES, true)?
      .finish();
     Ok(())
   }
@@ -5537,6 +5650,8 @@ pub struct RuntimeSnapshotArgs<'a> {
     pub world_policy: Option<::flatbuffers::WIPOffset<WorldPolicyBinding<'a>>>,
     pub conflict_lag_states: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<ConflictLagState<'a>>>>>,
     pub source_editable: Option<::flatbuffers::WIPOffset<EditableSourceBinding<'a>>>,
+    pub profile_set_id: Option<&'a Digest256>,
+    pub used_profiles: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, UsedVehicleProfile>>>,
 }
 impl<'a> Default for RuntimeSnapshotArgs<'a> {
   #[inline]
@@ -5563,6 +5678,8 @@ impl<'a> Default for RuntimeSnapshotArgs<'a> {
       world_policy: None, // required field
       conflict_lag_states: None, // required field
       source_editable: None,
+      profile_set_id: None,
+      used_profiles: None, // required field
     }
   }
 }
@@ -5657,6 +5774,14 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RuntimeSnapshotBuilder<'a, 'b
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<EditableSourceBinding>>(RuntimeSnapshot::VT_SOURCE_EDITABLE, source_editable);
   }
   #[inline]
+  pub fn add_profile_set_id(&mut self, profile_set_id: &Digest256) {
+    self.fbb_.push_slot_always::<&Digest256>(RuntimeSnapshot::VT_PROFILE_SET_ID, profile_set_id);
+  }
+  #[inline]
+  pub fn add_used_profiles(&mut self, used_profiles: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , UsedVehicleProfile>>) {
+    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RuntimeSnapshot::VT_USED_PROFILES, used_profiles);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> RuntimeSnapshotBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     RuntimeSnapshotBuilder {
@@ -5674,6 +5799,7 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RuntimeSnapshotBuilder<'a, 'b
     self.fbb_.required(o, RuntimeSnapshot::VT_WAITING_ZONES,"waiting_zones");
     self.fbb_.required(o, RuntimeSnapshot::VT_WORLD_POLICY,"world_policy");
     self.fbb_.required(o, RuntimeSnapshot::VT_CONFLICT_LAG_STATES,"conflict_lag_states");
+    self.fbb_.required(o, RuntimeSnapshot::VT_USED_PROFILES,"used_profiles");
     ::flatbuffers::WIPOffset::new(o.value())
   }
 }
@@ -5702,6 +5828,8 @@ impl ::core::fmt::Debug for RuntimeSnapshot<'_> {
       ds.field("world_policy", &self.world_policy());
       ds.field("conflict_lag_states", &self.conflict_lag_states());
       ds.field("source_editable", &self.source_editable());
+      ds.field("profile_set_id", &self.profile_set_id());
+      ds.field("used_profiles", &self.used_profiles());
       ds.finish()
   }
 }
@@ -5790,7 +5918,7 @@ pub fn finish_runtime_snapshot_buffer<'a, 'b, A: ::flatbuffers::Allocator + 'a>(
 pub fn finish_size_prefixed_runtime_snapshot_buffer<'a, 'b, A: ::flatbuffers::Allocator + 'a>(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, root: ::flatbuffers::WIPOffset<RuntimeSnapshot<'a>>) {
   fbb.finish_size_prefixed(root, Some(RUNTIME_SNAPSHOT_IDENTIFIER));
 }
-}  // pub mod V9
+}  // pub mod V10
 }  // pub mod RuntimeSnapshot
 }  // pub mod LaneFlow
 

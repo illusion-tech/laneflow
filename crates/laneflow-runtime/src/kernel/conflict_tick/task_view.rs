@@ -838,14 +838,7 @@ impl ConflictTaskView<'_> {
                 scratch: core::mem::take(scratch),
             };
         };
-        let profile = match self
-            .read
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-        {
+        let profile = match self.read.binding.profiles.get(state.profile) {
             Some(profile) => profile,
             None => return failed(cache, StepError::ConflictInvariantViolation),
         };
@@ -1168,14 +1161,7 @@ impl ConflictTaskView<'_> {
         };
         let mut priority = None;
         let mut preflight_no_grant = None;
-        let class = match self
-            .read
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-        {
+        let class = match self.read.binding.profiles.get(state.profile) {
             Some(profile) => profile.class(),
             None => return check_failed(Some(eligibility), StepError::ConflictInvariantViolation),
         };

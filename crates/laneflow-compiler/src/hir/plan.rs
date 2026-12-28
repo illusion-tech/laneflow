@@ -40,9 +40,9 @@ use super::{
     HirRoadCorridor, HirRoadCorridorKey, HirRoadSection, HirRoadSectionKey, HirSignalController,
     HirSignalControllerGroup, HirSignalControllerKey, HirSignalGroup, HirSignalGroupKey,
     HirSignalGroupManeuverGate, HirSignalPhase, HirSignalPhaseState, HirSpatialSegment,
-    HirStopLine, HirStopLineKey, HirStopLineManeuverGate, HirVehicleProfile, HirVehicleProfileKey,
-    HirWaitingZone, HirWaitingZoneKey, ManeuverPathSequence, PendingConflictZoneRegion,
-    PendingSpatialGeometry, SpatialFrameAssignment, declaration_header, lane_edge_declaration,
+    HirStopLine, HirStopLineKey, HirStopLineManeuverGate, HirWaitingZone, HirWaitingZoneKey,
+    ManeuverPathSequence, PendingConflictZoneRegion, PendingSpatialGeometry,
+    SpatialFrameAssignment, declaration_header, lane_edge_declaration,
 };
 
 /// 公共基础构造或单个领域的三类内存预算分量。
@@ -738,7 +738,6 @@ fn access_budget(
             .array::<CanonicalDeclarationSource<HirParticipantClassKey>>(cap(
                 counts.participant_classes
             ))
-            .array::<CanonicalDeclarationSource<HirVehicleProfileKey>>(cap(counts.vehicle_profiles))
             .array::<CanonicalDeclarationSource<HirAccessRuleKey>>(cap(counts.access_rules))
             .array::<Option<HirParticipantClassKey>>(cap(counts
                 .participant_classes
@@ -769,7 +768,6 @@ fn access_budget(
     DomainBudget {
         persistent_bytes: Plan::ZERO
             .array::<HirParticipantClass>(cap(counts.participant_classes))
-            .array::<HirVehicleProfile>(cap(counts.vehicle_profiles))
             .array::<HirAccessRule>(cap(counts.access_rules))
             .plus(counts.rule_members.output()),
         lookup_bytes: Plan::ZERO
@@ -913,7 +911,6 @@ pub(super) struct SpatialCounts {
 #[derive(Default)]
 pub(super) struct AccessCounts {
     pub(super) participant_classes: u64,
-    pub(super) vehicle_profiles: u64,
     pub(super) access_rules: u64,
     pub(super) rule_members: RuleClassMemberPlan,
 }
@@ -921,9 +918,7 @@ pub(super) struct AccessCounts {
 impl AccessCounts {
     /// 准入领域实体总数（参与者类别 + 准入规则 + 车辆配置）。
     pub(super) fn entity_count(&self) -> u64 {
-        self.participant_classes
-            .saturating_add(self.access_rules)
-            .saturating_add(self.vehicle_profiles)
+        self.participant_classes.saturating_add(self.access_rules)
     }
 }
 
@@ -995,7 +990,6 @@ pub(super) fn cross_section_counts(unit: &CompilationUnit) -> CrossSectionCounts
             | TypedAstDeclaration::ParkingFacility(_)
             | TypedAstDeclaration::ParkingSpace(_)
             | TypedAstDeclaration::ParticipantClass(_)
-            | TypedAstDeclaration::VehicleProfile(_)
             | TypedAstDeclaration::CanonicalFrame(_)
             | TypedAstDeclaration::ConflictZone(_)
             | TypedAstDeclaration::ParticipantStream(_)
@@ -1169,9 +1163,6 @@ pub(super) fn access_counts(unit: &CompilationUnit) -> AccessCounts {
             TypedAstDeclaration::ParticipantClass(_) => {
                 counts.participant_classes = counts.participant_classes.saturating_add(1);
             }
-            TypedAstDeclaration::VehicleProfile(_) => {
-                counts.vehicle_profiles = counts.vehicle_profiles.saturating_add(1);
-            }
             TypedAstDeclaration::AccessRule(rule) => {
                 counts.access_rules = counts.access_rules.saturating_add(1);
                 counts
@@ -1305,7 +1296,6 @@ fn identity_byte_counts(unit: &CompilationUnit) -> (u64, u64) {
                 | TypedAstDeclaration::ParkingFacility(_)
                 | TypedAstDeclaration::ParkingSpace(_)
                 | TypedAstDeclaration::ParticipantClass(_)
-                | TypedAstDeclaration::VehicleProfile(_)
                 | TypedAstDeclaration::CanonicalFrame(_)
                 | TypedAstDeclaration::RightOfWayPolicySet(_)
                 | TypedAstDeclaration::AccessRule(_) => 22_u64

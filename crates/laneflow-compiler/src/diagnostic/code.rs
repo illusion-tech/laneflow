@@ -149,10 +149,6 @@ pub enum DiagnosticCode {
     OrphanParkingFacility,
     /// 参与者类别的单继承链形成循环。
     ParticipantClassInheritanceCycle,
-    /// 车辆配置的 IIDM 数值违反领域约束。
-    InvalidVehicleProfileValue,
-    /// 车辆配置的紧急减速度小于舒适减速度。
-    InvalidVehicleProfileDecelerationOrder,
     /// 规范空间几何违反点、线段、长度绑定或覆盖完整性约束。
     InvalidSpatialGeometry,
     /// 不可遍历设施带的规范中心线违反点、长度或 frame 约束。
@@ -269,10 +265,6 @@ impl DiagnosticCode {
             }
             Self::OrphanParkingFacility => "LF-COMP-ORPHAN-PARKING-FACILITY",
             Self::ParticipantClassInheritanceCycle => "LF-COMP-PARTICIPANT-CLASS-CYCLE",
-            Self::InvalidVehicleProfileValue => "LF-COMP-VEHICLE-PROFILE-VALUE",
-            Self::InvalidVehicleProfileDecelerationOrder => {
-                "LF-COMP-VEHICLE-PROFILE-DECELERATION-ORDER"
-            }
             Self::InvalidSpatialGeometry => "LF-COMP-SPATIAL-GEOMETRY",
             Self::InvalidFacilityBandGeometry => "LF-COMP-FACILITY-BAND-GEOMETRY",
             Self::DivergingBranchNeverClears => "LF-COMP-DIVERGING-BRANCH-NEVER-CLEARS",

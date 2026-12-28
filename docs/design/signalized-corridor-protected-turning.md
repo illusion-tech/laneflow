@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-signalized-corridor-protected-turning"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-23"
+revised_date = "2026-12-28"
 summary = "定义信号化走廊受保护转向与清空判据。"
 scope = "v0.9 双路口走廊的受保护左转、直行、右转、lane-level ManeuverPath、完整 Route catalog、固定时制与验证边界"
 applicability = "#applicability"
@@ -286,9 +286,8 @@ turn toward corridor 后 straight 15、继续 right 5。
 
 ### 6.3 Catalog ownership
 
-scenario-local catalog 现行 exact `0.4`。当时从 exact `0.1` clean-break 到 exact `0.2`；
-#498 的 0.3 起有序边键由 catalog 拥有，不进 LFCA；0.4 另增加必填
-`policy_selection`，显式钉住生成器声明的 `protected-entry` 策略。闭合形状与绑定顺序见
+走廊 catalog 现行版本为 `0.5`。目录保存每条路线的有序边键，`policy_selection` 指定生成器声明的
+`protected-entry` 策略，`profile_set_id` 指定独立 LFPS 的配置集标识。闭合形状与绑定顺序见
 [`signalized-corridor-population.md`][corridor-population-catalog]：
 
 - Portal 拥有 ordered PortalLane；
@@ -433,9 +432,9 @@ t_entry + T_clear ≤ Y + R
 
 - exact 28 Routes、44 Maneuver occurrences、32 ManeuverPaths，且 path coverage
   无遗漏；
-- Traffic/Spatial/catalog 从同一 config canonical、byte-deterministic regeneration；
-- 现行可运行制品是受检 LFCA `v0.2-signalized-corridor.lfca` 与 catalog 0.4
-  `v0.2-signalized-corridor.catalog.toml`。文件名是场景制品名，不是格式版本。
+- 同一配置重新生成的 LFCA、LFPS 和目录须逐字节一致。
+- 现行可运行制品是 `v0.2-signalized-corridor.lfca`、`v0.2-signalized-corridor.lfps` 和目录 0.5
+  `v0.2-signalized-corridor.catalog.toml`。文件名是场景制品名，版本取自制品内容。
   见[示例场景 §9.1][example-scenarios-artifacts]；
 - 50/100/200 vehicles、seed 0 和规范 stress seeds；规范 stress seed 集为
   `0/7/42/101`（含默认 seed 0），沿用 #191 v0.9 cross-layer 证据所用集合；
@@ -450,7 +449,7 @@ t_entry + T_clear ≤ Y + R
   per-vehicle allocation。
 
 清空核验（#1496）由 `laneflow-scenario` 的 `signalized_corridor_clearance` 测试
-承载，使用检入 LFCA 与 catalog，在 50/100/200 × 规范 stress seed 集上各运行 4 个
+承载，使用检入 LFCA、LFPS 与 catalog，在 50/100/200 × 规范 stress seed 集上各运行 4 个
 完整周期。判据只读每个提交边界的公开车辆状态与已提交灯态，不调用 Runtime 的门
 决策、困境区豁免或停止求解器：
 

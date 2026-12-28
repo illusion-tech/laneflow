@@ -246,6 +246,7 @@ pub(crate) struct PathKey {
 pub struct GeneratedScenario {
     catalog: Vec<u8>,
     lfca: Vec<u8>,
+    lfps: laneflow_compiler::profile_set::CompiledProfileSet,
     counts: ScenarioCounts,
     compilation: laneflow_compiler::CompilationOutput,
 }
@@ -278,6 +279,12 @@ impl GeneratedScenario {
 
     pub fn lfca_bytes(&self) -> &[u8] {
         &self.lfca
+    }
+
+    /// 与道路制品配套交付、由世界独立绑定的配置集。
+    #[must_use]
+    pub fn lfps_bytes(&self) -> &[u8] {
+        self.lfps.bytes()
     }
 
     pub fn emit_portable_sidecars(&self) -> Result<(Vec<u8>, Vec<u8>), Error> {
@@ -333,7 +340,8 @@ impl GeneratedScenario {
 pub fn generate(config: &CorridorConfig) -> Result<GeneratedScenario, Error> {
     config.validate()?;
     let corridor = build_corridor(config)?;
-    let catalog = build_catalog(config, &corridor)?;
+    let lfps = crate::compile::emit_lfps()?;
+    let catalog = build_catalog(config, &corridor, lfps.id())?;
     validate_catalog(&catalog, &corridor)?;
     let cross_section = build_cross_section(&corridor);
     let profile = laneflow_compiler::CompileProfile::single_network_10k_stable_entities();
@@ -376,6 +384,7 @@ pub fn generate(config: &CorridorConfig) -> Result<GeneratedScenario, Error> {
     Ok(GeneratedScenario {
         catalog: catalog_bytes,
         lfca,
+        lfps,
         counts,
         compilation,
     })
@@ -1429,6 +1438,7 @@ fn signal_group_id(key: PathKey) -> String {
 fn build_catalog(
     config: &CorridorConfig,
     corridor: &CorridorBuild,
+    profile_set_id: laneflow_static_contract::ParticipantProfileSetId,
 ) -> Result<CorridorCatalog, Error> {
     let routes = &corridor.routes;
     let edge_by_id = corridor.edge_by_id();
@@ -1522,6 +1532,7 @@ fn build_catalog(
 
     Ok(CorridorCatalog {
         catalog_version: CATALOG_VERSION.to_owned(),
+        profile_set_id: format!("{:x}", profile_set_id.as_digest()),
         policy_selection: laneflow_scenario::signalized_corridor::CatalogPolicySelection::Pinned {
             policy: laneflow_static_contract::RightOfWayPolicySetId::from_untyped(
                 laneflow_compiler::derive_canonical_stable_id_v1(

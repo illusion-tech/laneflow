@@ -10443,620 +10443,6 @@ impl ::core::fmt::Debug for AccessRule<'_> {
       ds.finish()
   }
 }
-pub enum IidmVehicleProfileOffset {}
-#[derive(Copy, Clone, PartialEq)]
-
-pub struct IidmVehicleProfile<'a> {
-  pub _tab: ::flatbuffers::Table<'a>,
-}
-
-impl<'a> ::flatbuffers::Follow<'a> for IidmVehicleProfile<'a> {
-  type Inner = IidmVehicleProfile<'a>;
-  #[inline]
-  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
-    Self { _tab: unsafe { ::flatbuffers::Table::new(buf, loc) } }
-  }
-}
-
-impl<'a> IidmVehicleProfile<'a> {
-  pub const VT_LENGTH_METERS: ::flatbuffers::VOffsetT = 4;
-  pub const VT_DESIRED_SPEED_METERS_PER_SECOND: ::flatbuffers::VOffsetT = 6;
-  pub const VT_MIN_GAP_METERS: ::flatbuffers::VOffsetT = 8;
-  pub const VT_TIME_HEADWAY_SECONDS: ::flatbuffers::VOffsetT = 10;
-  pub const VT_MAX_ACCELERATION_METERS_PER_SECOND_SQUARED: ::flatbuffers::VOffsetT = 12;
-  pub const VT_COMFORTABLE_DECELERATION_METERS_PER_SECOND_SQUARED: ::flatbuffers::VOffsetT = 14;
-  pub const VT_EMERGENCY_DECELERATION_METERS_PER_SECOND_SQUARED: ::flatbuffers::VOffsetT = 16;
-
-  #[inline]
-  pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
-    IidmVehicleProfile { _tab: table }
-  }
-  #[allow(unused_mut)]
-  pub fn create<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: ::flatbuffers::Allocator + 'bldr>(
-    _fbb: &'mut_bldr mut ::flatbuffers::FlatBufferBuilder<'bldr, A>,
-    args: &'args IidmVehicleProfileArgs
-  ) -> ::flatbuffers::WIPOffset<IidmVehicleProfile<'bldr>> {
-    let mut builder = IidmVehicleProfileBuilder::new(_fbb);
-    builder.add_emergency_deceleration_meters_per_second_squared(args.emergency_deceleration_meters_per_second_squared);
-    builder.add_comfortable_deceleration_meters_per_second_squared(args.comfortable_deceleration_meters_per_second_squared);
-    builder.add_max_acceleration_meters_per_second_squared(args.max_acceleration_meters_per_second_squared);
-    builder.add_time_headway_seconds(args.time_headway_seconds);
-    builder.add_min_gap_meters(args.min_gap_meters);
-    builder.add_desired_speed_meters_per_second(args.desired_speed_meters_per_second);
-    builder.add_length_meters(args.length_meters);
-    builder.finish()
-  }
-
-
-  #[inline]
-  pub fn length_meters(&self) -> f64 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(IidmVehicleProfile::VT_LENGTH_METERS, Some(0.0)).unwrap()}
-  }
-  #[inline]
-  pub fn desired_speed_meters_per_second(&self) -> f64 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(IidmVehicleProfile::VT_DESIRED_SPEED_METERS_PER_SECOND, Some(0.0)).unwrap()}
-  }
-  #[inline]
-  pub fn min_gap_meters(&self) -> f64 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(IidmVehicleProfile::VT_MIN_GAP_METERS, Some(0.0)).unwrap()}
-  }
-  #[inline]
-  pub fn time_headway_seconds(&self) -> f64 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(IidmVehicleProfile::VT_TIME_HEADWAY_SECONDS, Some(0.0)).unwrap()}
-  }
-  #[inline]
-  pub fn max_acceleration_meters_per_second_squared(&self) -> f64 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(IidmVehicleProfile::VT_MAX_ACCELERATION_METERS_PER_SECOND_SQUARED, Some(0.0)).unwrap()}
-  }
-  #[inline]
-  pub fn comfortable_deceleration_meters_per_second_squared(&self) -> f64 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(IidmVehicleProfile::VT_COMFORTABLE_DECELERATION_METERS_PER_SECOND_SQUARED, Some(0.0)).unwrap()}
-  }
-  #[inline]
-  pub fn emergency_deceleration_meters_per_second_squared(&self) -> f64 {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(IidmVehicleProfile::VT_EMERGENCY_DECELERATION_METERS_PER_SECOND_SQUARED, Some(0.0)).unwrap()}
-  }
-}
-
-impl ::flatbuffers::Verifiable for IidmVehicleProfile<'_> {
-  #[inline]
-  fn run_verifier(
-    v: &mut ::flatbuffers::Verifier, pos: usize
-  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
-    v.visit_table(pos)?
-     .visit_field::<f64>("length_meters", Self::VT_LENGTH_METERS, false)?
-     .visit_field::<f64>("desired_speed_meters_per_second", Self::VT_DESIRED_SPEED_METERS_PER_SECOND, false)?
-     .visit_field::<f64>("min_gap_meters", Self::VT_MIN_GAP_METERS, false)?
-     .visit_field::<f64>("time_headway_seconds", Self::VT_TIME_HEADWAY_SECONDS, false)?
-     .visit_field::<f64>("max_acceleration_meters_per_second_squared", Self::VT_MAX_ACCELERATION_METERS_PER_SECOND_SQUARED, false)?
-     .visit_field::<f64>("comfortable_deceleration_meters_per_second_squared", Self::VT_COMFORTABLE_DECELERATION_METERS_PER_SECOND_SQUARED, false)?
-     .visit_field::<f64>("emergency_deceleration_meters_per_second_squared", Self::VT_EMERGENCY_DECELERATION_METERS_PER_SECOND_SQUARED, false)?
-     .finish();
-    Ok(())
-  }
-}
-pub struct IidmVehicleProfileArgs {
-    pub length_meters: f64,
-    pub desired_speed_meters_per_second: f64,
-    pub min_gap_meters: f64,
-    pub time_headway_seconds: f64,
-    pub max_acceleration_meters_per_second_squared: f64,
-    pub comfortable_deceleration_meters_per_second_squared: f64,
-    pub emergency_deceleration_meters_per_second_squared: f64,
-}
-impl<'a> Default for IidmVehicleProfileArgs {
-  #[inline]
-  fn default() -> Self {
-    IidmVehicleProfileArgs {
-      length_meters: 0.0,
-      desired_speed_meters_per_second: 0.0,
-      min_gap_meters: 0.0,
-      time_headway_seconds: 0.0,
-      max_acceleration_meters_per_second_squared: 0.0,
-      comfortable_deceleration_meters_per_second_squared: 0.0,
-      emergency_deceleration_meters_per_second_squared: 0.0,
-    }
-  }
-}
-
-pub struct IidmVehicleProfileBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> {
-  fbb_: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
-  start_: ::flatbuffers::WIPOffset<::flatbuffers::TableUnfinishedWIPOffset>,
-}
-impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> IidmVehicleProfileBuilder<'a, 'b, A> {
-  #[inline]
-  pub fn add_length_meters(&mut self, length_meters: f64) {
-    self.fbb_.push_slot::<f64>(IidmVehicleProfile::VT_LENGTH_METERS, length_meters, 0.0);
-  }
-  #[inline]
-  pub fn add_desired_speed_meters_per_second(&mut self, desired_speed_meters_per_second: f64) {
-    self.fbb_.push_slot::<f64>(IidmVehicleProfile::VT_DESIRED_SPEED_METERS_PER_SECOND, desired_speed_meters_per_second, 0.0);
-  }
-  #[inline]
-  pub fn add_min_gap_meters(&mut self, min_gap_meters: f64) {
-    self.fbb_.push_slot::<f64>(IidmVehicleProfile::VT_MIN_GAP_METERS, min_gap_meters, 0.0);
-  }
-  #[inline]
-  pub fn add_time_headway_seconds(&mut self, time_headway_seconds: f64) {
-    self.fbb_.push_slot::<f64>(IidmVehicleProfile::VT_TIME_HEADWAY_SECONDS, time_headway_seconds, 0.0);
-  }
-  #[inline]
-  pub fn add_max_acceleration_meters_per_second_squared(&mut self, max_acceleration_meters_per_second_squared: f64) {
-    self.fbb_.push_slot::<f64>(IidmVehicleProfile::VT_MAX_ACCELERATION_METERS_PER_SECOND_SQUARED, max_acceleration_meters_per_second_squared, 0.0);
-  }
-  #[inline]
-  pub fn add_comfortable_deceleration_meters_per_second_squared(&mut self, comfortable_deceleration_meters_per_second_squared: f64) {
-    self.fbb_.push_slot::<f64>(IidmVehicleProfile::VT_COMFORTABLE_DECELERATION_METERS_PER_SECOND_SQUARED, comfortable_deceleration_meters_per_second_squared, 0.0);
-  }
-  #[inline]
-  pub fn add_emergency_deceleration_meters_per_second_squared(&mut self, emergency_deceleration_meters_per_second_squared: f64) {
-    self.fbb_.push_slot::<f64>(IidmVehicleProfile::VT_EMERGENCY_DECELERATION_METERS_PER_SECOND_SQUARED, emergency_deceleration_meters_per_second_squared, 0.0);
-  }
-  #[inline]
-  pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> IidmVehicleProfileBuilder<'a, 'b, A> {
-    let start = _fbb.start_table();
-    IidmVehicleProfileBuilder {
-      fbb_: _fbb,
-      start_: start,
-    }
-  }
-  #[inline]
-  pub fn finish(self) -> ::flatbuffers::WIPOffset<IidmVehicleProfile<'a>> {
-    let o = self.fbb_.end_table(self.start_);
-    ::flatbuffers::WIPOffset::new(o.value())
-  }
-}
-
-impl ::core::fmt::Debug for IidmVehicleProfile<'_> {
-  fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-    let mut ds = f.debug_struct("IidmVehicleProfile");
-      ds.field("length_meters", &self.length_meters());
-      ds.field("desired_speed_meters_per_second", &self.desired_speed_meters_per_second());
-      ds.field("min_gap_meters", &self.min_gap_meters());
-      ds.field("time_headway_seconds", &self.time_headway_seconds());
-      ds.field("max_acceleration_meters_per_second_squared", &self.max_acceleration_meters_per_second_squared());
-      ds.field("comfortable_deceleration_meters_per_second_squared", &self.comfortable_deceleration_meters_per_second_squared());
-      ds.field("emergency_deceleration_meters_per_second_squared", &self.emergency_deceleration_meters_per_second_squared());
-      ds.finish()
-  }
-}
-pub enum RoadVehicleGeometryOffset {}
-#[derive(Copy, Clone, PartialEq)]
-
-pub struct RoadVehicleGeometry<'a> {
-  pub _tab: ::flatbuffers::Table<'a>,
-}
-
-impl<'a> ::flatbuffers::Follow<'a> for RoadVehicleGeometry<'a> {
-  type Inner = RoadVehicleGeometry<'a>;
-  #[inline]
-  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
-    Self { _tab: unsafe { ::flatbuffers::Table::new(buf, loc) } }
-  }
-}
-
-impl<'a> RoadVehicleGeometry<'a> {
-  pub const VT_WHEELBASE_M: ::flatbuffers::VOffsetT = 4;
-  pub const VT_TRACK_WIDTH_M: ::flatbuffers::VOffsetT = 6;
-  pub const VT_REFERENCE_HEIGHT_M: ::flatbuffers::VOffsetT = 8;
-  pub const VT_REAR_OVERHANG_M: ::flatbuffers::VOffsetT = 10;
-  pub const VT_WIDTH_M: ::flatbuffers::VOffsetT = 12;
-  pub const VT_BOTTOM_HEIGHT_M: ::flatbuffers::VOffsetT = 14;
-  pub const VT_TOP_HEIGHT_M: ::flatbuffers::VOffsetT = 16;
-  pub const VT_MAX_STEERING_ANGLE_RAD: ::flatbuffers::VOffsetT = 18;
-  pub const VT_MAX_STEERING_RATE_RAD_S: ::flatbuffers::VOffsetT = 20;
-  pub const VT_CONFIGURATION: ::flatbuffers::VOffsetT = 22;
-
-  #[inline]
-  pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
-    RoadVehicleGeometry { _tab: table }
-  }
-  #[allow(unused_mut)]
-  pub fn create<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: ::flatbuffers::Allocator + 'bldr>(
-    _fbb: &'mut_bldr mut ::flatbuffers::FlatBufferBuilder<'bldr, A>,
-    args: &'args RoadVehicleGeometryArgs
-  ) -> ::flatbuffers::WIPOffset<RoadVehicleGeometry<'bldr>> {
-    let mut builder = RoadVehicleGeometryBuilder::new(_fbb);
-    if let Some(x) = args.max_steering_rate_rad_s { builder.add_max_steering_rate_rad_s(x); }
-    if let Some(x) = args.max_steering_angle_rad { builder.add_max_steering_angle_rad(x); }
-    if let Some(x) = args.top_height_m { builder.add_top_height_m(x); }
-    if let Some(x) = args.bottom_height_m { builder.add_bottom_height_m(x); }
-    if let Some(x) = args.width_m { builder.add_width_m(x); }
-    if let Some(x) = args.rear_overhang_m { builder.add_rear_overhang_m(x); }
-    if let Some(x) = args.reference_height_m { builder.add_reference_height_m(x); }
-    if let Some(x) = args.track_width_m { builder.add_track_width_m(x); }
-    if let Some(x) = args.wheelbase_m { builder.add_wheelbase_m(x); }
-    if let Some(x) = args.configuration { builder.add_configuration(x); }
-    builder.finish()
-  }
-
-
-  #[inline]
-  pub fn wheelbase_m(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_WHEELBASE_M, None)}
-  }
-  #[inline]
-  pub fn track_width_m(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_TRACK_WIDTH_M, None)}
-  }
-  #[inline]
-  pub fn reference_height_m(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_REFERENCE_HEIGHT_M, None)}
-  }
-  #[inline]
-  pub fn rear_overhang_m(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_REAR_OVERHANG_M, None)}
-  }
-  #[inline]
-  pub fn width_m(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_WIDTH_M, None)}
-  }
-  #[inline]
-  pub fn bottom_height_m(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_BOTTOM_HEIGHT_M, None)}
-  }
-  #[inline]
-  pub fn top_height_m(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_TOP_HEIGHT_M, None)}
-  }
-  #[inline]
-  pub fn max_steering_angle_rad(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_MAX_STEERING_ANGLE_RAD, None)}
-  }
-  #[inline]
-  pub fn max_steering_rate_rad_s(&self) -> Option<f64> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<f64>(RoadVehicleGeometry::VT_MAX_STEERING_RATE_RAD_S, None)}
-  }
-  #[inline]
-  pub fn configuration(&self) -> Option<u8> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<u8>(RoadVehicleGeometry::VT_CONFIGURATION, None)}
-  }
-}
-
-impl ::flatbuffers::Verifiable for RoadVehicleGeometry<'_> {
-  #[inline]
-  fn run_verifier(
-    v: &mut ::flatbuffers::Verifier, pos: usize
-  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
-    v.visit_table(pos)?
-     .visit_field::<f64>("wheelbase_m", Self::VT_WHEELBASE_M, false)?
-     .visit_field::<f64>("track_width_m", Self::VT_TRACK_WIDTH_M, false)?
-     .visit_field::<f64>("reference_height_m", Self::VT_REFERENCE_HEIGHT_M, false)?
-     .visit_field::<f64>("rear_overhang_m", Self::VT_REAR_OVERHANG_M, false)?
-     .visit_field::<f64>("width_m", Self::VT_WIDTH_M, false)?
-     .visit_field::<f64>("bottom_height_m", Self::VT_BOTTOM_HEIGHT_M, false)?
-     .visit_field::<f64>("top_height_m", Self::VT_TOP_HEIGHT_M, false)?
-     .visit_field::<f64>("max_steering_angle_rad", Self::VT_MAX_STEERING_ANGLE_RAD, false)?
-     .visit_field::<f64>("max_steering_rate_rad_s", Self::VT_MAX_STEERING_RATE_RAD_S, false)?
-     .visit_field::<u8>("configuration", Self::VT_CONFIGURATION, false)?
-     .finish();
-    Ok(())
-  }
-}
-pub struct RoadVehicleGeometryArgs {
-    pub wheelbase_m: Option<f64>,
-    pub track_width_m: Option<f64>,
-    pub reference_height_m: Option<f64>,
-    pub rear_overhang_m: Option<f64>,
-    pub width_m: Option<f64>,
-    pub bottom_height_m: Option<f64>,
-    pub top_height_m: Option<f64>,
-    pub max_steering_angle_rad: Option<f64>,
-    pub max_steering_rate_rad_s: Option<f64>,
-    pub configuration: Option<u8>,
-}
-impl<'a> Default for RoadVehicleGeometryArgs {
-  #[inline]
-  fn default() -> Self {
-    RoadVehicleGeometryArgs {
-      wheelbase_m: None,
-      track_width_m: None,
-      reference_height_m: None,
-      rear_overhang_m: None,
-      width_m: None,
-      bottom_height_m: None,
-      top_height_m: None,
-      max_steering_angle_rad: None,
-      max_steering_rate_rad_s: None,
-      configuration: None,
-    }
-  }
-}
-
-pub struct RoadVehicleGeometryBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> {
-  fbb_: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
-  start_: ::flatbuffers::WIPOffset<::flatbuffers::TableUnfinishedWIPOffset>,
-}
-impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadVehicleGeometryBuilder<'a, 'b, A> {
-  #[inline]
-  pub fn add_wheelbase_m(&mut self, wheelbase_m: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_WHEELBASE_M, wheelbase_m);
-  }
-  #[inline]
-  pub fn add_track_width_m(&mut self, track_width_m: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_TRACK_WIDTH_M, track_width_m);
-  }
-  #[inline]
-  pub fn add_reference_height_m(&mut self, reference_height_m: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_REFERENCE_HEIGHT_M, reference_height_m);
-  }
-  #[inline]
-  pub fn add_rear_overhang_m(&mut self, rear_overhang_m: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_REAR_OVERHANG_M, rear_overhang_m);
-  }
-  #[inline]
-  pub fn add_width_m(&mut self, width_m: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_WIDTH_M, width_m);
-  }
-  #[inline]
-  pub fn add_bottom_height_m(&mut self, bottom_height_m: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_BOTTOM_HEIGHT_M, bottom_height_m);
-  }
-  #[inline]
-  pub fn add_top_height_m(&mut self, top_height_m: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_TOP_HEIGHT_M, top_height_m);
-  }
-  #[inline]
-  pub fn add_max_steering_angle_rad(&mut self, max_steering_angle_rad: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_MAX_STEERING_ANGLE_RAD, max_steering_angle_rad);
-  }
-  #[inline]
-  pub fn add_max_steering_rate_rad_s(&mut self, max_steering_rate_rad_s: f64) {
-    self.fbb_.push_slot_always::<f64>(RoadVehicleGeometry::VT_MAX_STEERING_RATE_RAD_S, max_steering_rate_rad_s);
-  }
-  #[inline]
-  pub fn add_configuration(&mut self, configuration: u8) {
-    self.fbb_.push_slot_always::<u8>(RoadVehicleGeometry::VT_CONFIGURATION, configuration);
-  }
-  #[inline]
-  pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> RoadVehicleGeometryBuilder<'a, 'b, A> {
-    let start = _fbb.start_table();
-    RoadVehicleGeometryBuilder {
-      fbb_: _fbb,
-      start_: start,
-    }
-  }
-  #[inline]
-  pub fn finish(self) -> ::flatbuffers::WIPOffset<RoadVehicleGeometry<'a>> {
-    let o = self.fbb_.end_table(self.start_);
-    ::flatbuffers::WIPOffset::new(o.value())
-  }
-}
-
-impl ::core::fmt::Debug for RoadVehicleGeometry<'_> {
-  fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-    let mut ds = f.debug_struct("RoadVehicleGeometry");
-      ds.field("wheelbase_m", &self.wheelbase_m());
-      ds.field("track_width_m", &self.track_width_m());
-      ds.field("reference_height_m", &self.reference_height_m());
-      ds.field("rear_overhang_m", &self.rear_overhang_m());
-      ds.field("width_m", &self.width_m());
-      ds.field("bottom_height_m", &self.bottom_height_m());
-      ds.field("top_height_m", &self.top_height_m());
-      ds.field("max_steering_angle_rad", &self.max_steering_angle_rad());
-      ds.field("max_steering_rate_rad_s", &self.max_steering_rate_rad_s());
-      ds.field("configuration", &self.configuration());
-      ds.finish()
-  }
-}
-pub enum VehicleProfileOffset {}
-#[derive(Copy, Clone, PartialEq)]
-
-pub struct VehicleProfile<'a> {
-  pub _tab: ::flatbuffers::Table<'a>,
-}
-
-impl<'a> ::flatbuffers::Follow<'a> for VehicleProfile<'a> {
-  type Inner = VehicleProfile<'a>;
-  #[inline]
-  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
-    Self { _tab: unsafe { ::flatbuffers::Table::new(buf, loc) } }
-  }
-}
-
-impl<'a> VehicleProfile<'a> {
-  pub const VT_VEHICLE_PROFILE_KEY: ::flatbuffers::VOffsetT = 4;
-  pub const VT_PARTICIPANT_CLASS: ::flatbuffers::VOffsetT = 6;
-  pub const VT_IIDM: ::flatbuffers::VOffsetT = 8;
-  pub const VT_CANVAS_SELECTION: ::flatbuffers::VOffsetT = 10;
-  pub const VT_GEOMETRY: ::flatbuffers::VOffsetT = 12;
-
-  #[inline]
-  pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
-    VehicleProfile { _tab: table }
-  }
-  #[allow(unused_mut)]
-  pub fn create<'bldr: 'args, 'args: 'mut_bldr, 'mut_bldr, A: ::flatbuffers::Allocator + 'bldr>(
-    _fbb: &'mut_bldr mut ::flatbuffers::FlatBufferBuilder<'bldr, A>,
-    args: &'args VehicleProfileArgs<'args>
-  ) -> ::flatbuffers::WIPOffset<VehicleProfile<'bldr>> {
-    let mut builder = VehicleProfileBuilder::new(_fbb);
-    if let Some(x) = args.geometry { builder.add_geometry(x); }
-    if let Some(x) = args.canvas_selection { builder.add_canvas_selection(x); }
-    if let Some(x) = args.iidm { builder.add_iidm(x); }
-    if let Some(x) = args.participant_class { builder.add_participant_class(x); }
-    if let Some(x) = args.vehicle_profile_key { builder.add_vehicle_profile_key(x); }
-    builder.finish()
-  }
-
-
-  #[inline]
-  pub fn vehicle_profile_key(&self) -> &'a str {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(VehicleProfile::VT_VEHICLE_PROFILE_KEY, None).unwrap()}
-  }
-  #[inline]
-  pub fn participant_class(&self) -> &'a str {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(VehicleProfile::VT_PARTICIPANT_CLASS, None).unwrap()}
-  }
-  #[inline]
-  pub fn iidm(&self) -> IidmVehicleProfile<'a> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<IidmVehicleProfile>>(VehicleProfile::VT_IIDM, None).unwrap()}
-  }
-  #[inline]
-  pub fn canvas_selection(&self) -> Option<&'a str> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<&str>>(VehicleProfile::VT_CANVAS_SELECTION, None)}
-  }
-  #[inline]
-  pub fn geometry(&self) -> Option<RoadVehicleGeometry<'a>> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<RoadVehicleGeometry>>(VehicleProfile::VT_GEOMETRY, None)}
-  }
-}
-
-impl ::flatbuffers::Verifiable for VehicleProfile<'_> {
-  #[inline]
-  fn run_verifier(
-    v: &mut ::flatbuffers::Verifier, pos: usize
-  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
-    v.visit_table(pos)?
-     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("vehicle_profile_key", Self::VT_VEHICLE_PROFILE_KEY, true)?
-     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("participant_class", Self::VT_PARTICIPANT_CLASS, true)?
-     .visit_field::<::flatbuffers::ForwardsUOffset<IidmVehicleProfile>>("iidm", Self::VT_IIDM, true)?
-     .visit_field::<::flatbuffers::ForwardsUOffset<&str>>("canvas_selection", Self::VT_CANVAS_SELECTION, false)?
-     .visit_field::<::flatbuffers::ForwardsUOffset<RoadVehicleGeometry>>("geometry", Self::VT_GEOMETRY, false)?
-     .finish();
-    Ok(())
-  }
-}
-pub struct VehicleProfileArgs<'a> {
-    pub vehicle_profile_key: Option<::flatbuffers::WIPOffset<&'a str>>,
-    pub participant_class: Option<::flatbuffers::WIPOffset<&'a str>>,
-    pub iidm: Option<::flatbuffers::WIPOffset<IidmVehicleProfile<'a>>>,
-    pub canvas_selection: Option<::flatbuffers::WIPOffset<&'a str>>,
-    pub geometry: Option<::flatbuffers::WIPOffset<RoadVehicleGeometry<'a>>>,
-}
-impl<'a> Default for VehicleProfileArgs<'a> {
-  #[inline]
-  fn default() -> Self {
-    VehicleProfileArgs {
-      vehicle_profile_key: None, // required field
-      participant_class: None, // required field
-      iidm: None, // required field
-      canvas_selection: None,
-      geometry: None,
-    }
-  }
-}
-
-pub struct VehicleProfileBuilder<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> {
-  fbb_: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>,
-  start_: ::flatbuffers::WIPOffset<::flatbuffers::TableUnfinishedWIPOffset>,
-}
-impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> VehicleProfileBuilder<'a, 'b, A> {
-  #[inline]
-  pub fn add_vehicle_profile_key(&mut self, vehicle_profile_key: ::flatbuffers::WIPOffset<&'b  str>) {
-    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(VehicleProfile::VT_VEHICLE_PROFILE_KEY, vehicle_profile_key);
-  }
-  #[inline]
-  pub fn add_participant_class(&mut self, participant_class: ::flatbuffers::WIPOffset<&'b  str>) {
-    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(VehicleProfile::VT_PARTICIPANT_CLASS, participant_class);
-  }
-  #[inline]
-  pub fn add_iidm(&mut self, iidm: ::flatbuffers::WIPOffset<IidmVehicleProfile<'b >>) {
-    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<IidmVehicleProfile>>(VehicleProfile::VT_IIDM, iidm);
-  }
-  #[inline]
-  pub fn add_canvas_selection(&mut self, canvas_selection: ::flatbuffers::WIPOffset<&'b  str>) {
-    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(VehicleProfile::VT_CANVAS_SELECTION, canvas_selection);
-  }
-  #[inline]
-  pub fn add_geometry(&mut self, geometry: ::flatbuffers::WIPOffset<RoadVehicleGeometry<'b >>) {
-    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<RoadVehicleGeometry>>(VehicleProfile::VT_GEOMETRY, geometry);
-  }
-  #[inline]
-  pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> VehicleProfileBuilder<'a, 'b, A> {
-    let start = _fbb.start_table();
-    VehicleProfileBuilder {
-      fbb_: _fbb,
-      start_: start,
-    }
-  }
-  #[inline]
-  pub fn finish(self) -> ::flatbuffers::WIPOffset<VehicleProfile<'a>> {
-    let o = self.fbb_.end_table(self.start_);
-    self.fbb_.required(o, VehicleProfile::VT_VEHICLE_PROFILE_KEY,"vehicle_profile_key");
-    self.fbb_.required(o, VehicleProfile::VT_PARTICIPANT_CLASS,"participant_class");
-    self.fbb_.required(o, VehicleProfile::VT_IIDM,"iidm");
-    ::flatbuffers::WIPOffset::new(o.value())
-  }
-}
-
-impl ::core::fmt::Debug for VehicleProfile<'_> {
-  fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-    let mut ds = f.debug_struct("VehicleProfile");
-      ds.field("vehicle_profile_key", &self.vehicle_profile_key());
-      ds.field("participant_class", &self.participant_class());
-      ds.field("iidm", &self.iidm());
-      ds.field("canvas_selection", &self.canvas_selection());
-      ds.field("geometry", &self.geometry());
-      ds.finish()
-  }
-}
 pub enum CanonicalFrameOffset {}
 #[derive(Copy, Clone, PartialEq)]
 
@@ -12935,12 +12321,11 @@ impl<'a> RoadEditingSource<'a> {
   pub const VT_FACILITY_BANDS: ::flatbuffers::VOffsetT = 46;
   pub const VT_PARTICIPANT_CLASSES: ::flatbuffers::VOffsetT = 48;
   pub const VT_ACCESS_RULES: ::flatbuffers::VOffsetT = 50;
-  pub const VT_VEHICLE_PROFILES: ::flatbuffers::VOffsetT = 52;
-  pub const VT_CANONICAL_FRAMES: ::flatbuffers::VOffsetT = 54;
-  pub const VT_CONFLICT_ZONES: ::flatbuffers::VOffsetT = 56;
-  pub const VT_PARTICIPANT_STREAMS: ::flatbuffers::VOffsetT = 58;
-  pub const VT_CONFLICT_ZONE_REGIONS: ::flatbuffers::VOffsetT = 60;
-  pub const VT_RIGHT_OF_WAY_POLICY_SETS: ::flatbuffers::VOffsetT = 62;
+  pub const VT_CANONICAL_FRAMES: ::flatbuffers::VOffsetT = 52;
+  pub const VT_CONFLICT_ZONES: ::flatbuffers::VOffsetT = 54;
+  pub const VT_PARTICIPANT_STREAMS: ::flatbuffers::VOffsetT = 56;
+  pub const VT_CONFLICT_ZONE_REGIONS: ::flatbuffers::VOffsetT = 58;
+  pub const VT_RIGHT_OF_WAY_POLICY_SETS: ::flatbuffers::VOffsetT = 60;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -12957,7 +12342,6 @@ impl<'a> RoadEditingSource<'a> {
     if let Some(x) = args.participant_streams { builder.add_participant_streams(x); }
     if let Some(x) = args.conflict_zones { builder.add_conflict_zones(x); }
     if let Some(x) = args.canonical_frames { builder.add_canonical_frames(x); }
-    if let Some(x) = args.vehicle_profiles { builder.add_vehicle_profiles(x); }
     if let Some(x) = args.access_rules { builder.add_access_rules(x); }
     if let Some(x) = args.participant_classes { builder.add_participant_classes(x); }
     if let Some(x) = args.facility_bands { builder.add_facility_bands(x); }
@@ -13155,13 +12539,6 @@ impl<'a> RoadEditingSource<'a> {
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<AccessRule>>>>(RoadEditingSource::VT_ACCESS_RULES, None).unwrap()}
   }
   #[inline]
-  pub fn vehicle_profiles(&self) -> ::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<VehicleProfile<'a>>> {
-    // Safety:
-    // Created from valid Table for this object
-    // which contains a valid value in this slot
-    unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<VehicleProfile>>>>(RoadEditingSource::VT_VEHICLE_PROFILES, None).unwrap()}
-  }
-  #[inline]
   pub fn canonical_frames(&self) -> ::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<CanonicalFrame<'a>>> {
     // Safety:
     // Created from valid Table for this object
@@ -13228,7 +12605,6 @@ impl ::flatbuffers::Verifiable for RoadEditingSource<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<FacilityBand>>>>("facility_bands", Self::VT_FACILITY_BANDS, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<ParticipantClass>>>>("participant_classes", Self::VT_PARTICIPANT_CLASSES, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<AccessRule>>>>("access_rules", Self::VT_ACCESS_RULES, true)?
-     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<VehicleProfile>>>>("vehicle_profiles", Self::VT_VEHICLE_PROFILES, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<CanonicalFrame>>>>("canonical_frames", Self::VT_CANONICAL_FRAMES, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<ConflictZone>>>>("conflict_zones", Self::VT_CONFLICT_ZONES, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<ParticipantStream>>>>("participant_streams", Self::VT_PARTICIPANT_STREAMS, true)?
@@ -13263,7 +12639,6 @@ pub struct RoadEditingSourceArgs<'a> {
     pub facility_bands: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<FacilityBand<'a>>>>>,
     pub participant_classes: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<ParticipantClass<'a>>>>>,
     pub access_rules: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<AccessRule<'a>>>>>,
-    pub vehicle_profiles: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<VehicleProfile<'a>>>>>,
     pub canonical_frames: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<CanonicalFrame<'a>>>>>,
     pub conflict_zones: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<ConflictZone<'a>>>>>,
     pub participant_streams: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<ParticipantStream<'a>>>>>,
@@ -13298,7 +12673,6 @@ impl<'a> Default for RoadEditingSourceArgs<'a> {
       facility_bands: None, // required field
       participant_classes: None, // required field
       access_rules: None, // required field
-      vehicle_profiles: None, // required field
       canonical_frames: None, // required field
       conflict_zones: None, // required field
       participant_streams: None, // required field
@@ -13410,10 +12784,6 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadEditingSourceBuilder<'a, 
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadEditingSource::VT_ACCESS_RULES, access_rules);
   }
   #[inline]
-  pub fn add_vehicle_profiles(&mut self, vehicle_profiles: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<VehicleProfile<'b >>>>) {
-    self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadEditingSource::VT_VEHICLE_PROFILES, vehicle_profiles);
-  }
-  #[inline]
   pub fn add_canonical_frames(&mut self, canonical_frames: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b , ::flatbuffers::ForwardsUOffset<CanonicalFrame<'b >>>>) {
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(RoadEditingSource::VT_CANONICAL_FRAMES, canonical_frames);
   }
@@ -13465,7 +12835,6 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> RoadEditingSourceBuilder<'a, 
     self.fbb_.required(o, RoadEditingSource::VT_FACILITY_BANDS,"facility_bands");
     self.fbb_.required(o, RoadEditingSource::VT_PARTICIPANT_CLASSES,"participant_classes");
     self.fbb_.required(o, RoadEditingSource::VT_ACCESS_RULES,"access_rules");
-    self.fbb_.required(o, RoadEditingSource::VT_VEHICLE_PROFILES,"vehicle_profiles");
     self.fbb_.required(o, RoadEditingSource::VT_CANONICAL_FRAMES,"canonical_frames");
     self.fbb_.required(o, RoadEditingSource::VT_CONFLICT_ZONES,"conflict_zones");
     self.fbb_.required(o, RoadEditingSource::VT_PARTICIPANT_STREAMS,"participant_streams");
@@ -13502,7 +12871,6 @@ impl ::core::fmt::Debug for RoadEditingSource<'_> {
       ds.field("facility_bands", &self.facility_bands());
       ds.field("participant_classes", &self.participant_classes());
       ds.field("access_rules", &self.access_rules());
-      ds.field("vehicle_profiles", &self.vehicle_profiles());
       ds.field("canonical_frames", &self.canonical_frames());
       ds.field("conflict_zones", &self.conflict_zones());
       ds.field("participant_streams", &self.participant_streams());

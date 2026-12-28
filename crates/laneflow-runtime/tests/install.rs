@@ -36,6 +36,7 @@ fn install_input(
     let origin = *revision.canonical_origin();
     let policy_selection = test_policy::selection(&revision);
     WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision,
         config,
         execution,
@@ -167,6 +168,7 @@ fn zero_capacity_world_preserves_full_width_identity_on_restore() {
         let restored = restore_lfrs(
             &bytes,
             Arc::clone(&revision),
+            laneflow_synth_generator::test_profiles::full(),
             source,
             config,
             execution,

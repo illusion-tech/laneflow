@@ -1,7 +1,8 @@
 # LF-SYNTH 正式输入生成器
 
 生成 `LF-SYNTH-v2` 的 W1–W4 和双车动态换道竞争探针 L1。背景车辆规模为一万或十万，固定步长为 16 或 33 ms。输出一个包含
-`network.lfca`、`state.json`、`input-plan.json`、`manifest.json` 的新目录。
+`network.lfca`、`profiles.lfps`、`state.json`、`input-plan.json`、`manifest.json` 的新目录。
+清单 `lf-synth-manifest-2` 记录 `profile_set_id` 及四个输入文件的字节长度和摘要。
 文件合同见 [规范输入交付设计][lf-synth-input-bundle]，交通语义见
 [性能基线 §4][performance-baseline-workload]。
 
@@ -40,8 +41,8 @@ cargo test --locked -p laneflow-synth-generator
 cargo clippy --locked -p laneflow-synth-generator --all-targets -- -D warnings
 ```
 
-`fixtures/probe-vectors.json` 冻结 2 cell × W1–W4 × 16/33 ms 的三个文件摘要和长度，
-只用于编码回归；公开生成入口拒绝该非正式规模。测试通过真实 LFCA 受检读取、保留
+`fixtures/probe-vectors.json` 冻结 2 cell × W1–W4 × 16/33 ms 的四个文件摘要和长度，
+只用于编码回归；公开生成入口拒绝该非正式规模。测试通过 LFCA 与 LFPS 受检读取、保留
 Spatial 的共享路网构建、显式政策安装、路线注册、初始人口构造和一拍推进核对可消费性。
 
 完整交付验收先构建 release 二进制，再为测试进程设置四个环境变量：
@@ -57,7 +58,7 @@ Spatial 的共享路网构建、显式政策安装、路线注册、初始人口
 cargo test --release --locked -p laneflow-synth-generator --lib full_scale_independent_process_matrix -- --ignored --nocapture
 ```
 
-测试依次处理 W1–W4 的 16 个正式身份，每个身份运行两个全新生成进程并比较四文件全部字节，
+测试依次处理 W1–W4 的 16 个正式身份，每个身份运行两个全新生成进程并比较五个文件的全部字节，
 重新验证目录，再核对静态计数、完整几何、信号程序及全部车辆的生产 API 初始化和
 一拍推进。原始双份输入与逐行更新的 `summary.json` 保留在证据目录；中断时
 `complete=false`，不能把部分记录标成完整通过。它不执行 W1–W4 的完整测量窗口、

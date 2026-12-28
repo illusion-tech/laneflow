@@ -204,7 +204,7 @@ fn the_duties_of_every_reservation_match_the_vehicles_counted_when_it_was_grante
         let profiles = lengths_m.map(|length_m| Profile { length_m, ..CAR });
         let network = compile_module(module(joining(clear_mm, &profiles)));
         for round in 0..24 {
-            let mut scene = Scene::install(Arc::clone(&network), (), 100, 1);
+            let mut scene = Scene::install_profiles(Arc::clone(&network), (), 100, 1, &profiles);
             let mut books = Books::new(clear_mm);
             // 由前向后放入。
             let mut front_mm = 100_000 + draw.next(5_000);
@@ -644,7 +644,7 @@ fn two_histories_that_differ_by_a_lap_keep_their_own_positions() {
     let near_mm = clear_mm + CAR_MM + gap(100) + long_mm;
     let end_mm = near_mm + gap(100) + CAR_MM;
     let histories = [2, 4].map(|cursor| {
-        let mut scene = Scene::install(Arc::clone(&network), (), 100, 1);
+        let mut scene = Scene::install_profiles(Arc::clone(&network), (), 100, 1, &[CAR, long]);
         // 依次驶到停止线：最前一辆、长车、候选。
         for (car, profile, room_mm) in [(0, 0, 0), (1, 1, CAR_MM), (2, 0, long_mm)] {
             while car > 0 && scene.front_mm(car - 1) < STOP_MM + room_mm + 2_300 {
@@ -845,6 +845,11 @@ fn switches(
     act: impl Fn(&mut Bench),
 ) -> Result<Bench, CutoverError> {
     let [base, target] = networks;
+    let target = if target.gap_ms == base.gap_ms {
+        retimed(target)
+    } else {
+        target
+    };
     let (mut early, revision) = revise(base, target, cars);
     let mut late = reload(&early, &early.world.capture_snapshot().unwrap()).unwrap();
     late.cars = early.cars.iter().map(Placed::again).collect();
@@ -882,11 +887,11 @@ const REFUSED: CutoverError = CutoverError::ConflictRevalidationFailed;
 
 #[test]
 fn a_revision_needs_only_the_room_of_the_vehicles_that_still_owe_it() {
-    // 新修订的叠放间距大 14 mm，两辆前车都在时留不出来。中间的一辆移除以后，空间足够。
+    // 路网修订保留两项腾让义务。中间车移除后只剩远车的义务。
     let three = Three::new(100);
     let networks = || [CAR, SLOW].map(|car| street(CLEAR_MM, FAR_MM, &[], &[car]));
-    let refused = switches(networks(), &three.cars(), Bench::step_gently);
-    assert_eq!(refused.err(), Some(REFUSED));
+    let full = switches(networks(), &three.cars(), Bench::step_gently).unwrap();
+    assert_eq!(full.duties().len(), 2);
     let scene = switches(networks(), &three.cars(), |scene| {
         scene.step_gently();
         scene.world.despawn_vehicle(scene.cars[1].vehicle).unwrap();
@@ -898,7 +903,7 @@ fn a_revision_needs_only_the_room_of_the_vehicles_that_still_owe_it() {
 
 #[test]
 fn a_vehicle_that_still_owes_room_is_not_a_new_obstruction() {
-    // 中间的一辆跟得较近。它移除以后，远车的车尾恰在新旧两个叠放间距之间。远车还要继续前进，不算切换后才妨碍。
+    // 中间车移除，仍在兑现义务的远车没有新增妨碍。
     let close = Profile {
         min_gap_m: 1.0,
         ..CAR
@@ -939,9 +944,15 @@ fn a_revision_may_not_lengthen_a_vehicle() {
     let (mut scene, revision) = revised(&cars);
     scene.step_gently();
     assert_eq!(scene.duties().len(), 2);
-    let owing = scene.switch(&revision).unwrap_err();
+    assert!(matches!(
+        scene.switch(&revision),
+        Err(CutoverError::VehicleDesign { .. })
+    ));
     let (mut scene, revision) = revised(&cars[2..]);
-    assert_eq!(scene.switch(&revision), Err(owing));
+    assert!(matches!(
+        scene.switch(&revision),
+        Err(CutoverError::VehicleDesign { .. })
+    ));
 }
 
 /// 出口之后依次接 `short` 和 `next` 两段；`short` 在两份修订中的长度不同，没有其他来路。
@@ -1012,21 +1023,13 @@ fn a_revision_may_not_draw_another_vehicle_into_the_gap() {
 
 #[test]
 fn a_reservation_keeps_the_gap_it_was_granted_with() {
-    // 没有未兑现的义务时，单车预约按最小间距判断，前车已移除的叠放预约按叠放间距判断。新修订的叠放间距大
-    // 14 mm，最小间距不变；另一辆车停在两者之间的，只妨碍叠放预约。
+    // 已兑现义务时，单车和叠放预约均保留授权间距。
     let gap_mm = gap(100);
     let clear_mm = 76_500;
     let single_mm = clear_mm + CAR_MM;
     for stacked in [false, true] {
         let end_mm = single_mm + if stacked { gap_mm + CAR_MM } else { 0 };
-        for (away_mm, allowed) in [
-            (gap_mm + 14, true),
-            (gap_mm + 13, !stacked),
-            (gap_mm, !stacked),
-            // 切换前后都妨碍的，不使切换被拒绝。
-            (gap_mm - 1, true),
-            (MIN_GAP_MM, true),
-        ] {
+        for away_mm in [gap_mm + 14, gap_mm + 13, gap_mm, gap_mm - 1, MIN_GAP_MM] {
             let networks = [CAR, SLOW].map(|car| street(clear_mm, FAR_MM, &[], &[car]));
             let mut cars = vec![(OWN, 0, STOP_MM, 0)];
             if stacked {
@@ -1042,11 +1045,8 @@ fn a_reservation_keeps_the_gap_it_was_granted_with() {
                 assert!(scene.duties().is_empty());
                 scene.place((OWN, 0, single_mm + away_mm + CAR_MM, 0));
             });
-            assert_eq!(
-                result.err(),
-                (!allowed).then_some(REFUSED),
-                "{stacked} {away_mm}"
-            );
+            let scene = result.unwrap();
+            assert_eq!(scene.endpoint_mm(0), Some(end_mm), "{stacked} {away_mm}");
         }
     }
 }
@@ -1497,7 +1497,7 @@ fn a_platoon_can_be_saved_at_every_tick_while_a_vehicle_drives_in() {
     for clear_mm in [74_500, 77_000, 79_500] {
         let network = compile_module(module(joining(clear_mm, &[CAR, long])));
         for (wait, speed) in (0..40).flat_map(|wait| [2, 5, 8].map(|speed| (wait, speed * 1_000))) {
-            let mut scene = Scene::install(Arc::clone(&network), (), 100, 1);
+            let mut scene = Scene::install_profiles(Arc::clone(&network), (), 100, 1, &[CAR, long]);
             scene.place((OWN, 0, 59_000, 5_000));
             scene.place((OWN, 0, 52_000, 5_000));
             assert!(scene.until(20_000, |scene| scene.holds(1)).is_some());
@@ -1546,7 +1546,7 @@ fn vehicles_may_drive_in_ahead_of_two_followers_at_any_time() {
             for profile in [0, 1] {
                 let name = format!("{own:?} {sides:?} {wait} {speed} {second:?} {profile}");
                 let network = Arc::clone(&networks[usize::from(forks)]);
-                let mut scene = Scene::install(network, (), 100, 1);
+                let mut scene = Scene::install_profiles(network, (), 100, 1, &[CAR, long]);
                 scene.place((own, 0, STOP_MM, 0));
                 scene.place((own, 0, STOP_MM - CAR_MM - 2_100, 0));
                 let both = |scene: &mut Bench| scene.holds(1);

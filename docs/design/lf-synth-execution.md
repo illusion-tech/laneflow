@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-lf-synth-execution"
 kind = "design"
 status = "active"
-revised_date = "2026-12-25"
+revised_date = "2026-12-28"
 summary = "定义合成工作负载执行窗口与逐拍语义核验。"
 scope = "定义合成工作负载执行窗口与逐拍语义核验。"
 applicability = "#applicability"
@@ -21,9 +21,10 @@ issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://gith
 
 `laneflow-synth-harness` 接受 [规范输入包][lf-synth-input-bundle] 的 W1–W4 与
 换道竞争探针 L1。本节逐拍核验适用于 W1–W4；L1 的核验见第 10 节。
-先执行生成器 `verify_directory` 的文件/摘要/规范编码及完整重建校验，再通过 LFCA
-受检读取、保留 Spatial 的共享路网、显式政策安装、路线注册及车辆生成消费输入。
-稳定标识解析到本修订 ordinal，logical rank 不冒充 ordinal 或 Runtime handle。
+先执行生成器 `verify_directory` 的文件/摘要/规范编码及完整重建校验，再分别受检读取 LFCA
+与 LFPS。核对清单中的 `profile_set_id` 后，以保留 Spatial 的共享路网、参与者配置集和
+显式路权策略安装世界，注册路线并生成车辆。路网和车型的稳定标识分别解析到各自的 ordinal，
+logical rank 不冒充 ordinal 或 Runtime handle。
 Traffic Runtime 生产代码不感知 workload ID。
 
 交通行为与窗口公式以 [性能基线][performance-baseline] 为准。
@@ -377,7 +378,7 @@ B0 命令前及 `W+1` B0 成功并消费观测后保存，终点仍为 B1 后的
 序号。文件身份由参考回执绑定；恢复前复核来源、完整输入、阶段和文件字节。
 
 恢复进程重新验证输入并构建修订，使用存档绑定的独立 Published 来源期望执行
-`attest_published_shared_network_revision`，只有 `Pass` 才调用 `restore_lfrs`。
+`attest_published_shared_network_revision`，只有 `Pass` 才提供受检配置集并调用 `restore_lfrs`。
 F3 还在宿主资产准入中要求 exact LFCA 与原输入一致；这不改变生产合同允许同修订
 重发布的规则。交通配置容量与 fixed dt 不变，执行配置显式提供并从恢复世界复核。
 恢复入口返回的完整路线/车辆映射必须唯一、完备，且与捕获时逐车身份、归属、

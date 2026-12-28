@@ -102,6 +102,7 @@ flowchart TD
     Build -->|由受检 LFCA 构建| Revision["SharedNetworkRevision"]
 
     Revision -->|交通数据| Runtime["TrafficWorld"]
+    Fleet["受检参与者配置集（LFPS）"] -->|车辆配置| Runtime
     Revision -.->|空间几何| Spatial["SpatialSession（可选）"]
 
     Runtime -->|已提交交通状态| Host["宿主接入 / Adapter"]
@@ -110,6 +111,7 @@ flowchart TD
     Host -.-> Presentation["引擎表现（可选）"]
 ```
 
+- 安装 `TrafficWorld` 时，宿主分别指定共享路网修订和受检参与者配置集。不同世界可在同一路网使用不同车型组合。
 - `TrafficWorld` 与 `SpatialSession` 绑定同一份共享路网修订；无窗口运行可以只使用
   Runtime。
 - 位姿采样由宿主或 Adapter 编排：读取 Runtime 的已提交位姿来源，交给 Spatial 采样，
@@ -122,15 +124,15 @@ flowchart TD
 
 ## 接入与文档
 
-| 我想做什么             | 阅读入口                                                                                                                         |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| 运行示例或接入 Bevy    | [`laneflow-bevy`][laneflow-bevy-readme]                                                                                |
-| 嵌入无窗口交通运行时   | [从源码接入无窗口交通运行时][source-integration]、[`laneflow-runtime`][laneflow-runtime-readme]         |
+| 我想做什么             | 阅读入口                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 运行示例或接入 Bevy    | [`laneflow-bevy`][laneflow-bevy-readme]                                                                      |
+| 嵌入无窗口交通运行时   | [从源码接入无窗口交通运行时][source-integration]、[`laneflow-runtime`][laneflow-runtime-readme]              |
 | 编制路网、了解静态制品 | [`laneflow-compiler`][laneflow-compiler-readme]、[`laneflow-static-network`][laneflow-static-network-readme] |
-| 组织参考场景与车辆生成 | [`laneflow-scenario`][laneflow-scenario-readme]                                                                        |
-| 理解架构和宿主职责     | [架构说明][architecture]、[定位与宿主边界][adr-0021]                    |
-| 参与开发               | [贡献指南][contributing]、[Agent 说明][agents]                                                                             |
-| 查找完整资料或反馈问题 | [文档索引][docs-readme]、[Issue Tracker][github-issues]                                    |
+| 组织参考场景与车辆生成 | [`laneflow-scenario`][laneflow-scenario-readme]                                                              |
+| 理解架构和宿主职责     | [架构说明][architecture]、[定位与宿主边界][adr-0021]                                                         |
+| 参与开发               | [贡献指南][contributing]、[Agent 说明][agents]                                                               |
+| 查找完整资料或反馈问题 | [文档索引][docs-readme]、[Issue Tracker][github-issues]                                                      |
 
 ## 许可证
 

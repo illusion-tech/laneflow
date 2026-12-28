@@ -703,10 +703,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let mut preflight_no_grant = None;
         let class = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
+            .profiles
+            .get(state.profile)
             .ok_or(StepError::ConflictInvariantViolation)?
             .class();
         self.workspace.conflict_cell_work.clear();

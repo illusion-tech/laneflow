@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-execution-config"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义交通世界的具名安装输入、执行资源与快照边界。"
 scope = "世界安装、fresh restore、同/跨修订切换、执行资源与 LFRS 版本轴"
 applicability = "#applicability"
@@ -21,11 +21,11 @@ related = ["adr-0030", "adr-0036", "design-participant-profile-set", "design-tra
 配套合同： [并行执行][parallel-execution]、
 [快照][runtime-snapshot]、[修订切换][revision-cutover]
 
-世界安装输入由 [#1904][issue-1904] 接受增加必填的受检参与者配置集（[ADR 0036][adr-0036]），尚未实现，见
-[参与者配置集与设计车辆][participant-profile-set] §5.1。在此之前，`WorldInstallInput` 仍是下文的六项。
+按 [#1904][issue-1904] 与 [ADR 0036][adr-0036]，安装和从快照新建世界均须提供受检参与者配置集。
+路网修订与配置集可以分别共享。每个世界独立建立车型到类别的对应表、搜索上界和叠放间距，见
+[参与者配置集与设计车辆][participant-profile-set] §5.1。
 
-本文定义已接受的配置 API 与执行生命周期合同。当前配置已分离，LFRS 9 只保存
-交通配置，安装和恢复支持 worker 1–16（#705 开放）。活动世界独占执行资源，私有
+本文定义已接受的配置 API 与执行生命周期合同。当前配置已分离，LFRS 10 保存交通配置，执行配置由宿主重建，安装和恢复支持 worker 1–16（#705 开放）。活动世界独占执行资源，私有
 候选只持有交通状态和目标计划；P2 运动/前视预览、P3 已冻结只读输入上的候选字段
 求值与 P5 逐车最终运动按 worker 数真实分发（#705/#706），协调器保序规范组装，
 frontier 归约、P4 联合裁决、P5 资源转移与 P7 发布仍由协调器串行；城市性能认证
@@ -81,6 +81,7 @@ pub enum WorldConfigError {
 
 pub struct WorldInstallInput {
     pub revision: Arc<SharedNetworkRevision>,
+    pub profiles: Arc<CheckedParticipantProfileSet>,
     pub config: WorldConfig,
     pub execution: ExecutionConfig,
     pub source: CommittedNetworkSource,
@@ -90,12 +91,14 @@ pub struct WorldInstallInput {
 
 impl TrafficWorld {
     pub fn install(input: WorldInstallInput) -> Result<Self, InstallError>;
+    pub fn profiles(&self) -> &ResolvedVehicleProfiles;
+    pub fn profile_set_id(&self) -> ParticipantProfileSetId;
     pub const fn config(&self) -> WorldConfig;
     pub const fn execution_config(&self) -> ExecutionConfig;
 }
 ```
 
-无窗口宿主已取得修订、来源、世界身份和策略时，安装一个单线程世界的调用如下。
+无窗口宿主已取得修订、受检配置集、来源、世界身份和策略时，安装一个单线程世界的调用如下。
 例中四项容量各不相同，便于核对宿主将每项预算交给了哪个字段。
 
 ```rust
@@ -108,6 +111,7 @@ let config = WorldConfig::try_new(WorldConfigInput {
 })?;
 let world = TrafficWorld::install(WorldInstallInput {
     revision,
+    profiles,
     config,
     execution: ExecutionConfig::new(std::num::NonZeroU32::MIN),
     source,
@@ -116,17 +120,17 @@ let world = TrafficWorld::install(WorldInstallInput {
 })?;
 ```
 
-五项配置和六项安装输入均必填。两个 `*Input` 结构体均不加 `#[non_exhaustive]`，
+五项配置和七项安装输入均必填。两个 `*Input` 结构体均不加 `#[non_exhaustive]`，
 使外部 crate 能按任意字段顺序写结构体字面量。漏写、重复或拼错字段均由编译器报告。
 今后若新增必填项，宿主在编译时补上该项并显式决定其值。同类型变量仍可能赋给错误的
 字段，实施验收须逐项读取实际安装值。
 
 `WorldInstallInput` 手写 `core::fmt::Debug`。调试输出用 `revision.network_revision()`
-标识修订，用 `Published` 或 `Editable` 标识来源，并列出世界身份、交通配置、执行配置
+标识修订，用 `profiles.id()` 标识配置集，用 `Published` 或 `Editable` 标识来源，并列出世界身份、交通配置、执行配置
 与策略选择。这样检查一次安装输入只需读取这些字段，无需展开整张共享路网或编辑数据。
 
 Builder 也能为每个值命名。若以可选值暂存，漏项到 `build()` 才能报告。若以类型状态
-记录已填字段，两组 Builder 分别需要五个和六个 setter，且只有字段齐全时才提供
+记录已填字段，两组 Builder 分别需要五个和七个 setter，且只有字段齐全时才提供
 `build` 或 `install`。此处所有字段都必填，具名对象用一次构造就能提供相同的字段
 完整性检查。
 
@@ -175,6 +179,7 @@ impl ExecutionConfig {
 pub fn restore_lfrs(
     bytes: &[u8],
     revision: Arc<SharedNetworkRevision>,
+    profiles: Arc<CheckedParticipantProfileSet>,
     source: CommittedNetworkSource,
     target_config: WorldConfig,
     execution: ExecutionConfig,
@@ -182,8 +187,8 @@ pub fn restore_lfrs(
 ) -> Result<RestoredSnapshot, SnapshotRestoreError>;
 ```
 
-本次仅将新世界的安装参数收拢为 `WorldInstallInput`。`restore_lfrs` 保留上述六个类型
-各异的位置参数，宿主传入受检的目标配置，恢复过程从快照读出世界身份和策略（§4.2）。
+`restore_lfrs` 在共享路网修订之后接收受检参与者配置集。世界身份和策略从快照恢复（§4.2）。
+目标配置须保留固定步长，所有在用车型都须按稳定标识与内容核对。精确回放另要求配置集标识相同。
 
 0 在宿主构造 `NonZeroU32` 时被拒绝，串行可用 `NonZeroU32::MIN`。当前后端支持
 worker 1–16，请求更大 worker 数须返回执行能力错误；类型可表达不代表任意数量
@@ -272,7 +277,7 @@ LaneFlow 持有的必需计划、任务范围、输出缓冲和线程登记表�
 宿主先构造有效的 `WorldConfig`。步长越界且来源错误时，调用方在取得配置前即收到
 `WorldConfigError`。安装和恢复都以受检配置为输入。
 
-安装依次检查来源修订、编辑来源的差异基线、信号相位与步长的整除和下限约束、
+安装依次检查来源修订、编辑来源的差异基线、配置集内所有车型的类别引用、信号相位与步长的整除和下限约束、
 路权策略及 Conflict 仲裁状态，然后验证执行能力，预留计划和缓冲，初始化执行资源，
 最后返回活动世界。例如，错误来源先于信号错误，`PhaseNotMultipleOfTick` 先于
 超出后端能力的 worker 数。这些依赖修订或后端的检查各自在原阶段报告。
@@ -289,7 +294,8 @@ LaneFlow 持有的必需计划、任务范围、输出缓冲和线程登记表�
 
 1. 调用方 wire 上限、framing、identifier、有界 FlatBuffers verifier。
 2. 检查 format/runtime 版本、封闭表字段、静态及来源绑定、dt、容量、时钟与记录数。
-3. 解码快照策略，复用共同交通安装原语建立私有状态。按现行顺序恢复路线、车辆和资源，
+3. 解码快照策略，绑定受检配置集并建立私有状态。核对在用车型表与存档车辆的引用，
+   按稳定标识和内容核对车型。再按现行顺序恢复路线、车辆和资源，
    在消费各记录时检查其封闭枚举，完成已提交状态与派生索引校验。
 4. 验证执行能力，为最终恢复状态准备计划和缓冲，然后初始化执行资源。
 5. 一次性返回完整 `RestoredSnapshot`；任一错误不返回半个世界。
@@ -298,7 +304,7 @@ LaneFlow 持有的必需计划、任务范围、输出缓冲和线程登记表�
 路径按上述顺序验证。合法目标步长为 4 ms 而快照保存 3 ms 时，来源绑定通过后应得到
 `SnapshotRestoreError::FixedDeltaTimeMismatch`。损坏的车辆或路线记录与不支持的
 worker 数并存时，先返回交通恢复错误。世界身份和路权策略由快照读入，宿主显式提供
-目标修订、来源、交通配置、执行配置和恢复限额。
+目标修订、受检参与者配置集、来源、交通配置、执行配置和恢复限额。
 
 恢复直接调用共同交通准备原语。若先走公开安装入口，会在快照后半段仍可能失败时启动
 资源，并按空世界建立计划。恢复路线时临时放开 Conflict occurrence 容量，重编译后再按
@@ -366,17 +372,17 @@ epoch、WorldGeneration 各自承担其原有寿命，不相互冒充。
 
 ## 6. 格式与版本轴
 
-| 轴                                   | 当前合同                                  | 原因                                                                                                                            |
-| ------------------------------------ | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Rust API                             | 交通与执行配置分离，显式安装/恢复参数     | 1.0 前破坏性清扫，无兼容别名                                                                                                    |
-| LFRS `format_version`                | 9                                         | 世界驾驶配置、交接窗口、活动预约及腾让义务入档；编辑来源绑定见 [`committed-road-editing-state.md`][committed-editing] §6 |
-| schema / namespace                   | `runtime-snapshot/v9` / V9                | 只保留唯一当前 wire binding                                                                                                     |
-| `RUNTIME_STATE_VERSION`              | 7                                         | 保存路线窗口、横移状态、普通路口预约终点及腾让义务                                                                                                      |
-| `RUNTIME_STATE_DIGEST_VERSION`       | 10                                        | BLAKE3-256 原像覆盖状态 7 所有交通字段；worker 仍由宿主指定                                                   |
-| 摘要 domain                          | `laneflow:runtime-state-digest:v1` 加 NUL | 摘要算法和规范化规则不变                                                                                                        |
-| LFCA 六轴 / NetworkRevision 派生版本 | 各自现行值，不因执行配置升级              | 静态事实不增加执行分配                                                                                                          |
-| cutover descriptor format            | 2                                         | 不修改持久化迁移描述符                                                                                                          |
-| Observation / Routing 绑定           | 各自现行值，不因执行配置升级              | 不改变交通身份、游标或失效语义                                                                                                  |
+| 轴                                   | 当前合同                                  | 原因                                                                                                 |
+| ------------------------------------ | ----------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Rust API                             | 交通与执行配置分离，显式安装/恢复参数     | 1.0 前破坏性清扫，无兼容别名                                                                         |
+| LFRS `format_version`                | 10                                        | 配置集标识和在用车型表入档；编辑来源绑定见 [`committed-road-editing-state.md`][committed-editing] §6 |
+| schema / namespace                   | `runtime-snapshot/v10` / V10              | 只保留唯一当前 wire binding                                                                          |
+| `RUNTIME_STATE_VERSION`              | 8                                         | 按稳定标识与内容核对在用车型                                                                         |
+| `RUNTIME_STATE_DIGEST_VERSION`       | 11                                        | BLAKE3-256 原像纳入在用车型表，不含配置集标识、车型序号和 worker                                     |
+| 摘要 domain                          | `laneflow:runtime-state-digest:v1` 加 NUL | 摘要算法和域分隔不变                                                                                 |
+| LFCA 六轴 / NetworkRevision 派生版本 | 各自现行值，不因执行配置升级              | 静态事实不增加执行分配                                                                               |
+| cutover descriptor format            | 2                                         | 不修改持久化迁移描述符                                                                               |
+| Observation / Routing 绑定           | 各自现行值，不因执行配置升级              | 不改变交通身份、游标或失效语义                                                                       |
 
 #1568 迁移 Rust 调用与错误类型。四项容量、步长、宿主世界身份和策略保有既有值和编码，
 因此沿用表中各格式及摘要版本。若后续修改交通状态或摘要原像，须重新判断相应版本。
@@ -387,7 +393,7 @@ wire pin、xtask schema 路径与 Rust/C++/C# 检查保持一致。不手改生�
 
 仍使用 size-prefixed `LFRS`。当前 schema 的结构 verifier 先于版本检查，某些旧字节
 可能先被判为 `InvalidFlatbuffer`，结构可通过者才得到版本错误；要求旧格式没有成功
-路径，不强求所有旧字节都返回同一个错误。旧 header 伪装成 6 也不能被误读为合法
+路径，不强求所有旧字节都返回同一个错误。旧 header 伪装成 10 也不能被误读为合法
 新配置；缺省字段、槽位错置和未知 vtable 字段都需实际字节测试。
 
 ## 7. 实施验收与评审边界
@@ -417,8 +423,8 @@ wire pin、xtask schema 路径与 Rust/C++/C# 检查保持一致。不手改生�
 | 领域       | 必须验证                                                                                                                                                                                                         |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | API/调用点 | Runtime 根导出、examples/adapter/tools/tests 显式配置；只有受支持执行配置可安装                                                                                                                                  |
-| 格式       | 真实 v5/v6、未知 format/runtime、worker 缺省/非零、伪造 header、未知槽、合法 v6 完整恢复                                                                                                                         |
-| 交通语义   | 四项容量、dt、策略和 Conflict/Waiting/parking 恢复；digest 7 固定原像字节保持                                                                                                                                    |
+| 格式       | 旧快照、未知版本、伪造头部与未知槽拒绝，合法 v10 完整恢复，worker 由宿主另行指定                                                                                                                                 |
+| 交通语义   | 四项容量、步长、策略、在用车型与冲突、等待和停车状态恢复，摘要 11 不受 worker 数影响                                                                                                                             |
 | 生命周期   | 部分资源初始化失败清理；drop/失败不遗留任务；fresh restore 无半成品                                                                                                                                              |
 | 切换       | 两条路径的计划准备失败零发布、资源不复制、追赶后计划新鲜度与首拍目标绑定                                                                                                                                         |
 | 并行       | worker 1–16 可安装/恢复；P2 预览、P3 候选字段与 P5 最终运动真实多 worker 分发（#705/#706），协调器保序规范消费，frontier/P4/资源转移/P7 串行；合法配置下状态/事件/逻辑首错/retry 等价；旧 epoch、join 与序号配对 |

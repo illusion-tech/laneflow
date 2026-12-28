@@ -25,13 +25,12 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, GateInterpretation, IidmVehicleProfileInput,
-    JunctionInput, JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput,
-    ManeuverGateReference, ManeuverPathInput, ManeuverPathReference, MovementInput,
-    MovementReference, ParticipantClassInput, ParticipantClassReference, PortableDiffBase,
-    PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput, StopLineInput,
-    StopLineReference, SyntheticModuleBuilder, VehicleProfileInput, WaitingZoneInput,
-    emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, GateInterpretation, JunctionInput,
+    JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput, ManeuverGateReference,
+    ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
+    ParticipantClassInput, PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader,
+    SourceModuleHeaderInput, StopLineInput, StopLineReference, SyntheticModuleBuilder,
+    WaitingZoneInput, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_canonical_network_input, check_post_emission_bundle};
 use laneflow_runtime::{
@@ -82,6 +81,7 @@ fn install_published(
 ) -> TrafficWorld {
     let origin = revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(revision),
         revision: Arc::clone(revision),
         config,
         execution: execution(workers),
@@ -309,22 +309,7 @@ fn ring_candidate(
             participant_class_key: "road-user",
             extends: None,
         })
-        .expect("participant class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("vehicle profile");
+        .expect("participant class");
     for (key, length, next) in [
         ("entry", 300.0, "storage"),
         ("storage", 60.0, "after-release"),
@@ -679,7 +664,12 @@ fn waiting_dense_ring_fused_matches_across_worker_matrix() {
 fn run_corridor_chain(workers: u32) -> Vec<String> {
     let revision = corridor_revision();
     let catalog: CorridorCatalog = toml::from_str(CORRIDOR_CATALOG).expect("catalog TOML");
-    let bound = bind(&catalog, &revision).expect("bind catalog");
+    let bound = bind(
+        &catalog,
+        &revision,
+        &laneflow_synth_generator::test_profiles::corridor(),
+    )
+    .expect("bind catalog");
     let mut world = install_published(
         &revision,
         WorldConfig::try_new(WorldConfigInput {

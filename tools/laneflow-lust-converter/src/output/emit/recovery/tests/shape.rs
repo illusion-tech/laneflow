@@ -96,6 +96,7 @@ fn shape_recovery_keeps_the_actual_destination_within_five_centimetres() {
     .unwrap();
     let routes = crate::read_route_catalog(
         &revision,
+        &data.topology.profiles_lfps,
         &crate::output::pipeline::build_manifest_toml(&data, false).unwrap(),
         data.routes_toml.as_ref().unwrap(),
     )

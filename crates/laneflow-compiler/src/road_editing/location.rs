@@ -113,7 +113,6 @@ impl RoadEditingLocationFactory {
         collect_root!(root.participant_classes(), participant_class_key);
         collect_root!(root.access_rules(), access_rule_key);
         collect_root!(root.right_of_way_policy_sets(), policy_set_key);
-        collect_root!(root.vehicle_profiles(), vehicle_profile_key);
         collect_root!(root.canonical_frames(), canonical_frame_key);
         collect_root!(root.conflict_zones(), conflict_zone_key);
         collect_root!(root.participant_streams(), participant_stream_key);
@@ -254,31 +253,6 @@ impl RoadEditingLocationFactory {
             )),
             document_identity: RoadEditingDocumentIdentity::verified(ns, Arc::from(document)),
         }
-    }
-
-    pub(super) fn invalid_vehicle_geometry(
-        namespace: &str,
-        document: &str,
-        key: &str,
-        field_id: Option<u16>,
-    ) -> SourceLocation {
-        let path = [
-            RoadEditingPropertyStep::TableField {
-                table: RoadEditingTableKind::VehicleProfile,
-                field_id: 4,
-            },
-            RoadEditingPropertyStep::TableField {
-                table: RoadEditingTableKind::RoadVehicleGeometry,
-                field_id: field_id.unwrap_or(0),
-            },
-        ];
-        let steps = if field_id.is_some() {
-            &path[..]
-        } else {
-            &path[..1]
-        };
-        let factory = Self::for_invalid_field(namespace, document, &[key], steps);
-        factory.property(EntityKind::VehicleProfile, &[], key, steps, None)
     }
 
     /// 形成首个无效链项或切点的来源位置。调用前已校验车道键与所属区段的键。
@@ -598,7 +572,6 @@ fn location_string_occurrence_count(root: wire::RoadEditingSource<'_>) -> usize 
         .saturating_add(root.participant_classes().len())
         .saturating_add(root.access_rules().len())
         .saturating_add(root.right_of_way_policy_sets().len())
-        .saturating_add(root.vehicle_profiles().len())
         .saturating_add(root.canonical_frames().len())
         .saturating_add(root.conflict_zones().len())
         .saturating_add(root.participant_streams().len())
@@ -644,7 +617,6 @@ fn canvas_occurrence_count(root: wire::RoadEditingSource<'_>) -> usize {
     charge_root!(root.participant_classes());
     charge_root!(root.access_rules());
     charge_root!(root.right_of_way_policy_sets());
-    charge_root!(root.vehicle_profiles());
     charge_root!(root.canonical_frames());
     charge_root!(root.conflict_zones());
     charge_root!(root.participant_streams());
@@ -675,7 +647,7 @@ fn canvas_occurrence_count(root: wire::RoadEditingSource<'_>) -> usize {
 
 fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
     let tables = [
-        (RoadEditingTableKind::RoadEditingSource, 29_u16),
+        (RoadEditingTableKind::RoadEditingSource, 28_u16),
         (RoadEditingTableKind::ModuleHeader, 6),
         (RoadEditingTableKind::Provenance, 5),
         (RoadEditingTableKind::LineSegment, 0),
@@ -707,9 +679,6 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         (RoadEditingTableKind::ParticipantClass, 2),
         (RoadEditingTableKind::AccessRegulation, 2),
         (RoadEditingTableKind::AccessRule, 7),
-        (RoadEditingTableKind::IidmVehicleProfile, 6),
-        (RoadEditingTableKind::VehicleProfile, 4),
-        (RoadEditingTableKind::RoadVehicleGeometry, 9),
         (RoadEditingTableKind::ConflictZoneRegion, 5),
         (RoadEditingTableKind::CanonicalFrame, 1),
         (RoadEditingTableKind::ConflictZone, 2),
@@ -952,18 +921,6 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
             2,
         ),
         (
-            RoadEditingTableKind::VehicleProfile,
-            2,
-            RoadEditingTableKind::IidmVehicleProfile,
-            6,
-        ),
-        (
-            RoadEditingTableKind::VehicleProfile,
-            4,
-            RoadEditingTableKind::RoadVehicleGeometry,
-            9,
-        ),
-        (
             RoadEditingTableKind::ParticipantStream,
             3,
             RoadEditingTableKind::ConflictPassage,
@@ -971,7 +928,7 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         ),
         (
             RoadEditingTableKind::RoadEditingSource,
-            28,
+            27,
             RoadEditingTableKind::ConflictZoneRegion,
             5,
         ),
@@ -1146,7 +1103,7 @@ fn closed_property_paths() -> Vec<RoadEditingPropertyPath> {
         paths.push(RoadEditingPropertyPath::new(Box::new([
             RoadEditingPropertyStep::TableField {
                 table: RoadEditingTableKind::RoadEditingSource,
-                field_id: 28,
+                field_id: 27,
             },
             RoadEditingPropertyStep::TableField {
                 table: RoadEditingTableKind::ConflictZoneRegion,
@@ -1401,7 +1358,7 @@ mod tests {
     #[test]
     fn closed_paths_include_all_v4_root_members_through_member_29() {
         let paths = closed_property_paths();
-        for field_id in 25..=29 {
+        for field_id in 24..=28 {
             let path =
                 RoadEditingPropertyPath::new(Box::new([RoadEditingPropertyStep::TableField {
                     table: RoadEditingTableKind::RoadEditingSource,
@@ -1412,7 +1369,7 @@ mod tests {
         let missing =
             RoadEditingPropertyPath::new(Box::new([RoadEditingPropertyStep::TableField {
                 table: RoadEditingTableKind::RoadEditingSource,
-                field_id: 30,
+                field_id: 29,
             }]));
         assert!(!paths.contains(&missing));
     }
@@ -1429,16 +1386,6 @@ mod tests {
                 RoadEditingPropertyStep::TableField {
                     table: RoadEditingTableKind::ParkingLaneAnchor,
                     field_id: 1,
-                },
-            ])),
-            RoadEditingPropertyPath::new(Box::new([
-                RoadEditingPropertyStep::TableField {
-                    table: RoadEditingTableKind::VehicleProfile,
-                    field_id: 2,
-                },
-                RoadEditingPropertyStep::TableField {
-                    table: RoadEditingTableKind::IidmVehicleProfile,
-                    field_id: 6,
                 },
             ])),
             RoadEditingPropertyPath::new(Box::new([

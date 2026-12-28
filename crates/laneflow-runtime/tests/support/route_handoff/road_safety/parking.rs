@@ -282,6 +282,7 @@ fn parking_at_or_after_handoff_release_uses_the_committed_cursor_for_arrival() {
                     laneflow_runtime::restore_lfrs(
                         &bytes,
                         scene.world.revision(),
+                        scene.world.profiles().profile_set().clone(),
                         scene.world.committed_source().clone(),
                         scene.world.config(),
                         scene.world.execution_config(),
@@ -448,7 +449,12 @@ fn parking_departure_leaves_the_minimum_stopping_gap_before_a_handoff() {
             .world
             .register_route(RouteRegisterInput::new(scene.lanes[0].clone()))
             .unwrap();
-        let profile = crate::conflict_profile(&scene.world.revision(), profile_key);
+        let profile = scene
+            .world
+            .profiles()
+            .profile_set()
+            .ordinal(crate::profile_id(profile_key))
+            .unwrap();
         let space = scene.space_at(0, exit_mm);
         let parked = scene
             .world

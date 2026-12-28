@@ -31,9 +31,11 @@ fn default_catalog() -> JunctionCatalog {
 fn install_fixture(
     revision: std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
     config: laneflow_runtime::WorldConfig,
+    profiles: std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
     let origin = *revision.canonical_origin();
     laneflow_runtime::TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+        profiles,
         revision,
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -78,6 +80,17 @@ fn default_junction_locks_scope_counts_and_deterministic_bytes() {
     assert!(counts.spawn_slots >= MIN_SPAWN_SLOT_COUNT);
     assert_eq!(first.catalog_bytes(), second.catalog_bytes());
     assert_eq!(first.lfca_bytes(), second.lfca_bytes());
+    assert_eq!(first.lfps_bytes(), second.lfps_bytes());
+    let catalog: JunctionCatalog = toml::from_slice(first.catalog_bytes()).unwrap();
+    let profiles = laneflow_static_network::CheckedParticipantProfileSet::read(
+        first.lfps_bytes(),
+        laneflow_format::FormatLimits::HARD,
+    )
+    .unwrap();
+    assert_eq!(
+        catalog.profile_set_id,
+        format!("{:x}", profiles.id().as_digest())
+    );
     let (first_lfsm, first_lfsd) = first.emit_portable_sidecars().expect("sidecars");
     let (second_lfsm, second_lfsd) = second.emit_portable_sidecars().expect("sidecars");
     assert_eq!(first_lfsm, second_lfsm);
@@ -148,12 +161,15 @@ fn checked_in_artifacts_are_exact_generator_outputs() {
             "examples/data/v0.1-complex-junction.lfca",
             generated.lfca_bytes(),
         ),
+        (
+            "examples/data/v0.1-complex-junction.lfps",
+            generated.lfps_bytes(),
+        ),
     ] {
         let path = repository_path(relative);
         let actual = std::fs::read(&path).unwrap_or_default();
-        assert_eq!(
-            actual,
-            bytes,
+        assert!(
+            actual == bytes,
             "{} is stale; run generator generate",
             path.display()
         );
@@ -473,6 +489,15 @@ fn generate_rejects_output_aliasing_config() {
 }
 
 #[test]
+fn generate_rejects_catalog_with_derived_profile_name() {
+    let conflict = CONFIG.replace(
+        "v0.1-complex-junction.catalog.toml",
+        "v0.1-complex-junction.lfps",
+    );
+    assert!(JunctionConfig::parse(&conflict).is_err());
+}
+
+#[test]
 fn generate_rejects_output_alias_through_symlink_parent() {
     let root = std::env::temp_dir().join(format!(
         "laneflow-junction-symlink-{}-{}",
@@ -695,7 +720,18 @@ fn catalog_bind_spawns_few_vehicles_and_steps() {
         ),
     )
     .expect("shared network revision");
-    let bound = bind(&catalog, &revision).expect("prepare bind");
+    let bound = bind(
+        &catalog,
+        &revision,
+        &std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
+    )
+    .expect("prepare bind");
     assert_eq!(bound.network_revision, revision.network_revision());
     assert_eq!(bound.spawn_slots.len(), generated.counts().spawn_slots);
     assert_eq!(bound.routes.len(), 11);
@@ -715,6 +751,13 @@ fn catalog_bind_spawns_few_vehicles_and_steps() {
             fixed_delta_time_ms: 16,
         })
         .expect("有效的交通配置"),
+        std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
     )
     .expect("install");
     assert_eq!(world.revision().network_revision(), bound.network_revision);
@@ -773,7 +816,18 @@ fn waiting_pocket_holds_two_cars_and_admits_the_third_after_release() {
         ),
     )
     .unwrap();
-    let bound = bind(&catalog, &revision).unwrap();
+    let bound = bind(
+        &catalog,
+        &revision,
+        &std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap();
     let mut world = install_fixture(
         Arc::clone(&revision),
         WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
@@ -784,6 +838,13 @@ fn waiting_pocket_holds_two_cars_and_admits_the_third_after_release() {
             fixed_delta_time_ms: 16,
         })
         .expect("有效的交通配置"),
+        std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
     )
     .unwrap();
     let routes = bound.install_routes(&mut world).unwrap();
@@ -917,7 +978,18 @@ fn bind_rejects_slots_colliding_at_millimetre_resolution() {
         ),
     )
     .expect("shared network revision");
-    let error = bind(&catalog, &revision).expect_err("millimetre collision must be rejected");
+    let error = bind(
+        &catalog,
+        &revision,
+        &std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
+    )
+    .expect_err("millimetre collision must be rejected");
     assert!(
         matches!(error, BindError::DuplicateSlotPosition { .. }),
         "expected DuplicateSlotPosition, got {error}"
@@ -956,7 +1028,18 @@ fn bind_rejects_focus_route_without_repeated_gate() {
         ),
     )
     .expect("shared network revision");
-    let error = bind(&catalog, &revision).expect_err("non-repeating focus route must be rejected");
+    let error = bind(
+        &catalog,
+        &revision,
+        &std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
+    )
+    .expect_err("non-repeating focus route must be rejected");
     assert!(
         matches!(error, BindError::FocusRouteNotRepeating { .. }),
         "expected FocusRouteNotRepeating, got {error}"
@@ -1004,7 +1087,18 @@ fn focus_routes_repeat_gate_occurrences() {
         ),
     )
     .expect("shared network revision");
-    let bound = bind(&catalog, &revision).expect("prepare bind");
+    let bound = bind(
+        &catalog,
+        &revision,
+        &std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
+    )
+    .expect("prepare bind");
     let path_count = revision
         .traffic()
         .entity_counts()
@@ -1071,7 +1165,18 @@ fn loop_geometry() -> LoopGeometry {
         ),
     )
     .expect("shared network revision");
-    let bound = bind(&catalog, &revision).expect("prepare bind");
+    let bound = bind(
+        &catalog,
+        &revision,
+        &std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
+    )
+    .expect("prepare bind");
     let lane_pose = revision
         .spatial()
         .and_then(|spatial| spatial.lane_pose())

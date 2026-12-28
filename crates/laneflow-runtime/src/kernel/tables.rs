@@ -3185,10 +3185,13 @@ pub(crate) mod compile_route_tests {
         }
 
         // 分阶段准入与切换重验都须使用真实车型的间距。目标本身仍可表示。
-        let profile = revision()
-            .traffic()
-            .relations()
-            .vehicle_profile(laneflow_static_contract::VehicleProfileOrdinal::from_raw(0))
+        let profiles = laneflow_static_network::ResolvedVehicleProfiles::bind(
+            &revision(),
+            laneflow_synth_generator::test_profiles::full(),
+        )
+        .unwrap();
+        let profile = profiles
+            .get(laneflow_static_contract::VehicleProfileOrdinal::from_raw(0))
             .expect("fixture profile");
         assert!(profile.min_gap_mm() > 1);
         let target = max - (profile.min_gap_mm() - 1) + 1;

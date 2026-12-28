@@ -71,6 +71,7 @@ pub fn prepare_capacity_variant(base_directory: &Path, output: &Path) -> Result<
     )?;
     if ordinary.common.as_bytes() != fs::read(base_directory.join("common.lfre"))?
         || ordinary.topology.as_bytes() != fs::read(base_directory.join("topology.lfre"))?
+        || ordinary.profiles.bytes() != fs::read(base_directory.join("profiles.lfps"))?
     {
         return Err(invalid(
             "base source is not reproducible from the frozen generator input",
@@ -81,6 +82,7 @@ pub fn prepare_capacity_variant(base_directory: &Path, output: &Path) -> Result<
         generate_capacity_increment_source(&config, scale, &catalog_target.facility, profile),
     )?;
     if ordinary.common.as_bytes() != variant.common.as_bytes()
+        || ordinary.profiles.bytes() != variant.profiles.bytes()
         || serde_json::to_value(&ordinary.edges)? != serde_json::to_value(&variant.edges)?
         || serde_json::to_value(&ordinary.movements)? != serde_json::to_value(&variant.movements)?
         || serde_json::to_value(&ordinary.signals)? != serde_json::to_value(&variant.signals)?
@@ -203,7 +205,12 @@ pub fn prepare_capacity_variant(base_directory: &Path, output: &Path) -> Result<
     }
     let routes_bytes = toml::to_string_pretty(&catalog)?;
     fs::write(output.join("routes.toml"), &routes_bytes)?;
-    for name in ["config.toml", "genesis.lfsd", "measurements.toml"] {
+    for name in [
+        "config.toml",
+        "profiles.lfps",
+        "genesis.lfsd",
+        "measurements.toml",
+    ] {
         fs::copy(base_directory.join(name), output.join(name))?;
     }
     let mut manifest: toml::Value =
@@ -251,6 +258,7 @@ pub fn prepare_capacity_variant(base_directory: &Path, output: &Path) -> Result<
     let completed = Artifacts::load_spatial(output)?;
     if completed.catalog().network_revision != target_revision
         || completed.revision().network_revision() != target.network_revision()
+        || completed.profiles().id() != base.profiles().id()
     {
         return Err(invalid("completed variant directory identity mismatch"));
     }
@@ -259,6 +267,7 @@ pub fn prepare_capacity_variant(base_directory: &Path, output: &Path) -> Result<
         "common.lfre",
         "topology.lfre",
         "network.lfca",
+        "profiles.lfps",
         "source-map.lfsm",
         "base-to-target.lfsd",
     ] {
@@ -342,7 +351,9 @@ pub(crate) fn load_variant(base: &Artifacts, directory: &Path) -> Result<Capacit
     }
     if manifest["base_lfca"] != serde_json::to_value(&base.files["network.lfca"])?
         || manifest["scale"] != base.catalog().scale
-        || manifest["files"].as_object().map(|v| v.len()) != Some(5)
+        || manifest["files"].as_object().map(|v| v.len()) != Some(6)
+        || crate::artifacts::artifact_file_digest(&directory.join("profiles.lfps"))?
+            != base.files["profiles.lfps"]
     {
         return Err(invalid("capacity variant input manifest mismatch"));
     }
@@ -355,6 +366,7 @@ pub(crate) fn load_variant(base: &Artifacts, directory: &Path) -> Result<Capacit
             "common.lfre"
                 | "topology.lfre"
                 | "network.lfca"
+                | "profiles.lfps"
                 | "source-map.lfsm"
                 | "base-to-target.lfsd"
         ) {

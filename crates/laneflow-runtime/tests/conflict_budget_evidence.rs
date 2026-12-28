@@ -57,6 +57,7 @@ fn conflict_steady_tick_has_zero_heap_allocation_after_warmup() {
     .expect("revision");
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::full(),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 4,
@@ -214,6 +215,7 @@ fn resource_free_gate_allocation_evidence() {
     .unwrap();
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::full(),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 2,

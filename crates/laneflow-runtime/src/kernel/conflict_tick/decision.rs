@@ -104,13 +104,7 @@ pub(in crate::kernel) fn gate_may_be_reached_on_route(
     if hop < state.route_edge_index {
         return true;
     }
-    let Some(profile) = read
-        .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
-    else {
+    let Some(profile) = read.binding.profiles.get(profile) else {
         return true;
     };
     let Some(reach) =
@@ -426,13 +420,7 @@ pub(super) fn gate_green_column_decision(
         .traffic()
         .relations()
         .maneuver_gate(gate)?;
-    let class = read
-        .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
-        .map(|p| p.class())?;
+    let class = read.binding.profiles.get(profile).map(|p| p.class())?;
     let rule = read.policy().and_then(|policy| policy.gate(gate, class))?;
     let signal_group = gate_view.signal_group();
     // 困境区发生在黄灯相位：按相位保护表沿用向前最近绿灯的等级。

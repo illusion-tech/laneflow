@@ -251,8 +251,6 @@ pub enum RoadEditingRootVectorKind {
     ParticipantClass,
     /// 根向量 `access_rules`：准入规则声明。
     AccessRule,
-    /// 根向量 `vehicle_profiles`：车辆配置声明。
-    VehicleProfile,
     /// 根向量 `canonical_frames`：规范坐标框架声明。
     CanonicalFrame,
     /// 根向量 `conflict_zones`：冲突区声明。
@@ -342,10 +340,6 @@ pub enum RoadEditingTableKind {
     AccessRegulation,
     /// 准入规则 `AccessRule`：对参与者与目标施加允许、拒绝或约束的规则。
     AccessRule,
-    /// IIDM 车辆动力学参数 `IidmVehicleProfile`：长度、期望速度与加减速等。
-    IidmVehicleProfile,
-    /// 车辆配置 `VehicleProfile`：冻结车辆运动与安全参数的静态配置。
-    VehicleProfile,
     /// 冲突区空间区域 `ConflictZoneRegion`：与冲突区配对的 XZ 多边形与高度范围。
     ConflictZoneRegion,
     /// 规范坐标框架 `CanonicalFrame`：空间几何和位姿共享的稳定局部坐标框架。
@@ -386,8 +380,6 @@ pub enum RoadEditingTableKind {
     Guardrail,
     /// 路缘端面和误差。
     Curb,
-    /// 道路机动车型的构型、尺寸与转向限值。
-    RoadVehicleGeometry,
     /// 工具版本、规则版本和规范输入输出的绑定值。
     PassageProof,
 }

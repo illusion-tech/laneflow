@@ -1,8 +1,8 @@
-# 道路编辑来源缓冲区 v11 Schema
+# 道路编辑来源缓冲区 v12 Schema
 
-**状态**: 生产。`format_version = 11`；根表 field id 连续至 id 29。
+**状态**: 生产。`format_version = 12`；根表 field id 连续至 id 28。
 其它版本的 `LFRE` 在语义读取前失败关闭。<br>
-**格式标识**: `LF-ROAD-EDITING-SOURCE-v11`<br>
+**格式标识**: `LF-ROAD-EDITING-SOURCE-v12`<br>
 **机器事实来源**: [`road-editing.fbs`][road-editing-fbs]<br>
 **设计依据**:
 [`road-editing-source-and-geometry-frontend.md`][road-editing]、
@@ -22,9 +22,9 @@ file identifier。`.fbs` 冻结 wire shape；本文冻结不能只靠 verifier �
 
 - 一个逻辑来源模块恰好对应一个标准 size-prefixed FlatBuffer；根表是
   `RoadEditingSource`，file identifier 是 ASCII `LFRE`，默认扩展名是 `.lfre`。
-- `format_version` 必须精确为 `11`。其它值都在任何 LaneFlow 语义
+- `format_version` 必须精确为 `12`。其它值都在任何 LaneFlow 语义
   lowering 或按规模分配前拒绝。
-- `module_header`、`road_alignments`、24 个可构造 Identity 声明向量和 owner-local
+- `module_header`、`road_alignments`、23 个可构造 Identity 声明向量和 owner-local
   `conflict_zone_regions` 都必须在 wire 中存在；向量可以为空。根表无
   `static_routes` / `parking_areas` 字段；现行停车设施字段是
   `parking_facilities`。
@@ -68,7 +68,7 @@ namespace::owner-key>...>local-key
 ```
 
 `>` 不属于 token 字符；链中每段分别按 token 和 53-byte 上限验证。限定引用必须恰好
-包含一个 `::`，两侧非空；namespace 必须等于当前模块或出现在 imports。当前 v8 最深
+包含一个 `::`，两侧非空；namespace 必须等于当前模块或出现在 imports。当前 v12 最深
 目标是 `Junction > Movement > ManeuverPath > ManeuverGate/WaitingZone`，所以完整引用
 最多 4 个 key token；连同可选 53-byte namespace 和分隔符，wire string 的派生硬上限
 固定为 `270 bytes`。该例外只适用于已解析为有类型实体引用的 string，普通 string 和
@@ -106,14 +106,14 @@ import。`RoadCorridor.road_alignment_key` 只引用当前模块的 `RoadAlignme
 1. `format_version` 与唯一 `ModuleHeader`；
 2. 显式位置/方向配置档；
 3. `road_alignments:[RoadAlignment]`；
-4. 按 Identity 可构造种类排列的 24 个有类型声明向量；
+4. 按 Identity 可构造种类排列的 23 个有类型声明向量；
 5. 不分配 StableId 的 `conflict_zone_regions` 空间记录。
 
 `RoadAlignment` 是可继续编辑的当前道路走向定义。其 `road_alignment_key` 在模块内稳定
 且唯一，但它不是静态路网实体，不分配 `StableId128`，也不进入 LIR。它只为
 一个或多个 `RoadCorridor` 提供同一规范坐标框架中的参考曲线。
 
-24 个可构造声明向量与 Identity revision 4 种类一一对应：
+以下 23 个声明向量使用 Identity revision 4 的道路实体种类。种类 20（`VehicleProfile`）仅用于独立的[参与者配置集][profile-set]，LFRE 不声明车型或车辆几何。
 
 | 代码 | FlatBuffers table     | 稳定 key 字段            | 所有者 / 身份锚点来源                           |
 | ---: | --------------------- | ------------------------ | ----------------------------------------------- |
@@ -136,14 +136,13 @@ import。`RoadCorridor.road_alignment_key` 只引用当前模块的 `RoadAlignme
 |   17 | `FacilityBand`        | `facility_band_key`      | 同模块 corridor + 唯一 elements 成员            |
 |   18 | `ParticipantClass`    | `participant_class_key`  | 当前 module namespace                           |
 |   19 | `AccessRule`          | `access_rule_key`        | 当前 module namespace                           |
-|   20 | `VehicleProfile`      | `vehicle_profile_key`    | 当前 module namespace                           |
 |   21 | `ConflictZone`        | `conflict_zone_key`      | 同模块 `junction`                               |
 |   22 | `CanonicalFrame`      | `canonical_frame_key`    | 当前 module namespace                           |
 |   23 | `ParticipantStream`   | `participant_stream_key` | 同模块 `junction`                               |
 |   24 | `RightOfWayPolicySet` | `policy_set_key`         | 当前 module namespace                           |
 
 所有 table 在其根向量中的物理顺序都不进入语义。一个 buffer 只属于一个 namespace，
-且全部身份 owner 必须在同一 buffer。来源 v8 要求 `RoadAlignment` 和模块级身份种类在
+且全部身份 owner 必须在同一 buffer。来源 v12 要求 `RoadAlignment` 和模块级身份种类在
 各自根向量内 local key 唯一；owner-scoped 种类只要求同一直接 owner 下 sibling local
 key 唯一，不同 owner 可以合法复用同名 local key。每个 child 的显式 parent 字段必须与
 owner 向量精确互证，缺失、重复或冲突 owner 均失败关闭。
@@ -170,7 +169,7 @@ production reader 接受任意物理顺序并在 HIR/MIR 中闭合完整身份�
   `Generated` 必须保存真实生成器 build ID、参数/输入摘要、来源前端选项摘要和可选
   seed。两类 `description` 都必须是非空、受长度上限约束的可见 ASCII。来源链不认证内容，
   也不能替代实际保存的道路编辑状态。
-- v8 不保存一张永远固定、却会与字段后缀竞争正本的 `Units` table。距离、角度、速度和
+- v12 不保存一张永远固定、却会与字段后缀竞争正本的 `Units` table。距离、角度、速度和
   时间单位由精确字段名冻结为米、弧度、米每秒、秒或毫秒；writer/reader 不能接受
   每文档单位切换，也不能把宿主单位隐式带入来源。
 - `geometry_accuracy_profile` 只接受 `Fine2Cm / Balanced5Cm / Compact10Cm`；这些名称
@@ -187,7 +186,7 @@ production reader 接受任意物理顺序并在 HIR/MIR 中闭合完整身份�
   || provenance.frontend_options_digest: [u8; 32]
   ```
 
-  LFRE 11 对应道路编辑前端版本 11。几何语义版本 6 包含原生曲线、独立切边、
+  LFRE 12 对应道路编辑前端版本 12。几何语义版本 6 包含原生曲线、独立切边、
   横断面路幅、命名边界及车道间隔。摘要绑定该语义版本、两个几何档位及来源前端选项摘要。
   来源文档摘要取完整 LFRE 字节，实体稳定身份按 Identity v1 计算。
 
@@ -278,21 +277,16 @@ production reader 接受任意物理顺序并在 HIR/MIR 中闭合完整身份�
   矩形尺寸、横向偏移和朝向继续遵守已接受停车几何范围。
 - `ConflictZone` 与 `ParticipantStream` 是稳定实体；`ConflictPassage` / `PathAnchor` 是
   stream 的 owner-local 行。每个 stream 绑定同一 Junction 的 ManeuverPath，passage
-  顺序与 anchor 规范化遵循公共 LFCA 5 合同。`ConflictZoneRegion` 只提供可选 2.5D
+  顺序与 anchor 规范化遵循公共 LFCA 13 合同。`ConflictZoneRegion` 只提供可选 2.5D
   空间区域，不获得行为 authority。
-- `ParticipantClass.extends` 形成可选无环单继承。`VehicleProfile.iidm` 只描述当前道路
-  机动车执行域，全部数值继续遵守当前 IIDM 范围。
-- 每个车型都须提供 `VehicleProfile.geometry`（字段 4）。其中 `configuration`
-  （字段 9）先区分刚性双轴前轮转向（1）、半挂（2）、全挂（3）与铰接公交（4）。
-  首版接纳构型 1，要求显式填写字段 0 至 8。缺项与显式零分别处理。尺寸单位为米，
-  转角为弧度，转向角速率为弧度每秒。规范化及数值边界见[车型几何格式][vehicle-geometry]。
+- `ParticipantClass.extends` 形成可选无环单继承。道路声明类别和设计车辆。车辆配置通过 LFPS 的类别稳定标识引用这些类别，安装世界时核对整份配置集。
 - `AccessRule.target_kind + target_reference` 构成一个封闭有类型目标；参与者类别集合
   非空。v1 只允许 `LaneEdge / LaneGroup / RoadSection / ManeuverPath`；数值 5 保留且
   无效，第一方 writer/UI 不提供 `FacilityBand` target。后继若支持该能力，必须提升来源
   格式版本。`regulation` 存在时继续遵守同一编译单元法域/版本一致性。
 - 所有唯一 owner 向量也拒绝重复 occurrence；“唯一 owner”不是让 reader 选择第一个
   或最后一个。writer 只排序无序集合，绝不修复重复或冲突 owner。路线边序列不在来源
-  中声明；场景 catalog 0.4 拥有示例边键，并显式携带必填 `policy_selection`，
+  中声明；走廊场景 catalog 0.5 拥有示例边键，并显式携带 `policy_selection` 和 `profile_set_id`，
   运行时只经 `register_route` 编译。策略形状与绑定顺序见
   [人口与回流合同][corridor-population-catalog]。
 
@@ -321,7 +315,7 @@ FlatBuffers scalar 的 wire 缺省值与显式写入同一默认值不可区分�
 
 - `RoadAlignment`、curve segment、corridor element、signal phase state 和其他
   owner-local 值只进入道路编辑 Typed AST / geometry intent，不分配额外 StableId。
-- 24 个可构造稳定 table 各产生且只产生一个同名共同声明；所有 wire 字段必须被消费一次，
+- 23 个可构造稳定 table 各产生且只产生一个同名共同声明；所有 wire 字段必须被消费一次，
   或明确只属于来源链/画布诊断。
 - schema 不保存 HIR/MIR/LIR ordinal、运行时 handle、目标静态镜像布局、车辆状态、
   mesh、材质、碰撞体或任意扩展 map。
@@ -347,7 +341,7 @@ FlatBuffers scalar 的 wire 缺省值与显式写入同一默认值不可区分�
 
 ## 10. 路权策略来源
 
-根表 id 29 `right_of_way_policy_sets` 为 required vector，可为空。每份策略是
+根表 id 28 `right_of_way_policy_sets` 为 required vector，可为空。每份策略是
 模块级 kind 24 声明，包含共用 RegulationIdentity 值与 Evidence、GapProfile、
 StreamRule、GateRule 四种局部具名成员。成员不能跨模块追加，引用的 stream、Gate、
 class 和 SignalPhase 可以来自显式导入模块。GateRule 的 `protected_phases` 与
@@ -366,7 +360,7 @@ class 和 SignalPhase 可以来自显式导入模块。GateRule 的 `protected_p
 [signal-system]: ../../../docs/design/signal-system.md
 [parking-system]: ../../../docs/design/parking-system.md
 [vehicle-following]: ../../../docs/design/vehicle-following.md
-[vehicle-geometry]: ../../../docs/design/portable-canonical-artifact.md#vehicle-profile-geometry-format
+[profile-set]: ../../../docs/design/participant-profile-set.md
 [corridor-population-catalog]: ../../../docs/design/signalized-corridor-population.md#3-catalog-契约
 [right-of-way-lfsm]: ../../../docs/design/traffic-runtime-right-of-way-policy.md#44-lfsm-来源编码与闭合
 [right-of-way]: ../../../docs/design/traffic-runtime-right-of-way-policy.md

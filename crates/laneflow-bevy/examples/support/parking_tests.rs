@@ -542,6 +542,7 @@ fn foreign_context(app: &App) -> LaneFlowConsumptionContext {
     let revision = session.world().revision();
     let origin = revision.canonical_origin();
     let world = TrafficWorld::install(WorldInstallInput {
+        profiles: session.world().profiles().profile_set().clone(),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 1,

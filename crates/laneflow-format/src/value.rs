@@ -239,11 +239,14 @@ fn validate_object_values(
         }
     }
     validate_object_bindings(view.kind(), &bindings)?;
+    if view.kind() == PortableObjectKind::ParticipantProfileSet {
+        crate::profile_set::validate_profile_set_id(view)?;
+    }
     if view.kind() == PortableObjectKind::CanonicalArtifact {
         let entities = view.section(2).ok_or_else(table_binding_mismatch)?;
         validate_passage_ranges(
             entities.table(6).ok_or_else(table_binding_mismatch)?,
-            entities.table(22).ok_or_else(table_binding_mismatch)?,
+            entities.table(21).ok_or_else(table_binding_mismatch)?,
             bindings.minimums.ok_or_else(table_binding_mismatch)?,
         )?;
     }
@@ -340,6 +343,7 @@ fn validate_table_values(
     let mut previous_policy_member: Option<(u32, &[u8])> = None;
     let mut previous_policy_change = None;
     let mut previous_diverging_branch: Option<RowRef<'_>> = None;
+    let mut previous_vehicle = None;
     for (row_index, checked_row) in table.rows().enumerate() {
         let row_bytes = checked_row.bytes();
         let (row, end) = parse_row(row_bytes, 0)?;
@@ -406,6 +410,29 @@ fn validate_table_values(
             }
             PortableObjectKind::CanonicalPublicationDescriptor => {
                 validate_lfcp_row(section_kind, row, bindings)?;
+            }
+            PortableObjectKind::ParticipantProfileSet => {
+                if section_kind == 1 {
+                    require_exact_u16(
+                        row.required(1)?,
+                        laneflow_static_contract::IDENTITY_ENCODING_VERSION,
+                    )?;
+                    require_exact_u16(row.required(2)?, IDENTITY_REGISTRY_REVISION)?;
+                } else {
+                    let namespace = row.required(1)?;
+                    let key = row.required(12)?;
+                    for field in [namespace, key] {
+                        validate_identity_ascii_token(field, limits.max_identity_ascii_bytes())?;
+                    }
+                    let id = row.required(2)?.value;
+                    if previous_vehicle.is_some_and(|last| last >= id)
+                        || id != crate::profile_set::vehicle_id(namespace.value, key.value)
+                    {
+                        return Err(row_binding_mismatch());
+                    }
+                    previous_vehicle = Some(id);
+                    validate_vehicle_profile(row, row_index as u32)?;
+                }
             }
         }
         if end != row_bytes.len() as u64 {
@@ -747,7 +774,6 @@ fn validate_lfca_row(
                 }
             }
         }
-        (3, 20) => validate_vehicle_profile(row)?,
         (3, 23) => validate_participant_stream(row, bindings)?,
         (3, 24) => {
             require_scalar_count(row.required(3)?, 1, 128)?;
@@ -1259,7 +1285,7 @@ fn validate_path_anchor(
     Ok(())
 }
 
-fn validate_vehicle_profile(row: RowRef<'_>) -> Result<(), FormatError> {
+fn validate_vehicle_profile(row: RowRef<'_>, ordinal: u32) -> Result<(), FormatError> {
     let length_mm = require_u32_inclusive(
         row.required(4)?,
         MIN_VEHICLE_LENGTH_MM,
@@ -1286,11 +1312,11 @@ fn validate_vehicle_profile(row: RowRef<'_>) -> Result<(), FormatError> {
     if emergency < comfort {
         return Err(row_binding_mismatch());
     }
-    validate_vehicle_geometry(row.required(11)?, length_mm, Some(row.required(1)?.u32()?))?;
+    validate_vehicle_geometry(row.required(11)?, length_mm, Some(ordinal))?;
     Ok(())
 }
 
-// 在 LFCA 核对同一行的车长。LFSD 缺少另一字段的值，仅可核对任一合法车长能满足的关系。
+// LFPS 车型行同时给出车长与单刚体几何，两者须一致。
 fn validate_vehicle_geometry(
     field: FieldRef<'_>,
     length_mm: u32,
@@ -1532,7 +1558,6 @@ fn owner_kind_for_source_role(role: u8) -> Option<EntityKind> {
         21..=23 => Some(EntityKind::ParkingSpace),
         24 => Some(EntityKind::ParticipantClass),
         25 | 26 => Some(EntityKind::AccessRule),
-        27 => Some(EntityKind::VehicleProfile),
         28 | 29 => Some(EntityKind::CanonicalFrame),
         30 | 31 => Some(EntityKind::ParticipantStream),
         32 => Some(EntityKind::CanonicalFrame),
@@ -1770,7 +1795,7 @@ fn road_table_for_entity(entity: EntityKind) -> u16 {
         EntityKind::FacilityBand => 28,
         EntityKind::ParticipantClass => 29,
         EntityKind::AccessRule => 31,
-        EntityKind::VehicleProfile => 33,
+        EntityKind::VehicleProfile => 0,
         EntityKind::CanonicalFrame => 35,
         EntityKind::ConflictZone => 36,
         EntityKind::ParticipantStream => 39,
@@ -1951,11 +1976,9 @@ fn table_edge_target(step: PropertyStep) -> Option<u16> {
         (26, 2 | 3) => Some(24),
         (26, 4) => Some(25),
         (31, 5) => Some(30),
-        (33, 2) => Some(32),
-        (33, 4) => Some(52),
         (39, 3) => Some(38),
         (38, 1 | 2) => Some(37),
-        (0, 28) => Some(34),
+        (0, 27) => Some(34),
         (40, 1) => Some(30),
         (40, 2..=5) => Some(41 + step.member - 2),
         (47, 0 | 1) | (53, 0 | 1) => Some(48),
@@ -1967,9 +1990,12 @@ fn table_edge_target(step: PropertyStep) -> Option<u16> {
 
 fn table_field_max(container: u16) -> Option<u16> {
     const MAX: [u16; 56] = [
-        29, 6, 5, 0, 2, 4, 2, 3, 1, 12, 7, 8, 5, 3, 5, 8, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2, 4, 2,
+        28, 6, 5, 0, 2, 4, 2, 3, 1, 12, 7, 8, 5, 3, 5, 8, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2, 4, 2,
         2, 7, 6, 4, 5, 1, 2, 4, 3, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2, 2,
     ];
+    if matches!(container, 32 | 33 | 52) {
+        return None;
+    }
     MAX.get(usize::from(container)).copied()
 }
 
@@ -2249,7 +2275,7 @@ fn validate_change_row(
     if section == 3 {
         let role = row.required(5)?;
         let role_value = role.u8()?;
-        if !matches!(role_value, 1..=18 | 20..=27 | 30 | 31) {
+        if !matches!(role_value, 1..=18 | 20..=26 | 30 | 31) {
             return Err(unknown(role, u64::from(role_value)));
         }
         if role_value > 32 || owner_kind_for_source_role(role_value) != Some(entity) {
@@ -2260,11 +2286,6 @@ fn validate_change_row(
         let tag = row.required(6)?.u16()?;
         if !diff_field_tag_allowed(section, entity, tag) {
             return Err(unknown(row.required(6)?, u64::from(tag)));
-        }
-        if section == 2 && entity == EntityKind::VehicleProfile && tag == 11 {
-            for side in [9, 10] {
-                validate_vehicle_geometry(row.required(side)?, MAX_VEHICLE_LENGTH_MM, None)?;
-            }
         }
     }
     match (section, change) {
@@ -2307,7 +2328,7 @@ fn diff_field_tag_allowed(section: u16, entity: EntityKind, tag: u16) -> bool {
             EntityKind::ParticipantClass => tag == 4,
             EntityKind::ParticipantStream => tag == 5,
             EntityKind::Movement => tag == 7,
-            EntityKind::VehicleProfile => (4..=11).contains(&tag),
+            EntityKind::VehicleProfile => false,
             _ => false,
         },
         5 => match entity {
@@ -2404,7 +2425,9 @@ fn copy_digest(field: FieldRef<'_>) -> Result<[u8; 32], FormatError> {
 
 fn require_entity_kind(field: FieldRef<'_>) -> Result<EntityKind, FormatError> {
     let code = field.u16()?;
-    EntityKind::from_code(code).ok_or_else(|| unknown(field, u64::from(code)))
+    EntityKind::from_code(code)
+        .filter(|kind| kind.network_table_index().is_some())
+        .ok_or_else(|| unknown(field, u64::from(code)))
 }
 
 fn validate_identity_ascii_token(field: FieldRef<'_>, max_bytes: u64) -> Result<(), FormatError> {
@@ -2686,25 +2709,6 @@ mod tests {
         bytes
     }
 
-    fn rigid_geometry_fields() -> Vec<Vec<u8>> {
-        use PortableFieldType::{F32, I32, U32};
-        [
-            (U32, 2600),
-            (U32, 1601),
-            (I32, 550),
-            (U32, 0),
-            (U32, 1601),
-            (I32, (-390_i32) as u32),
-            (I32, 900),
-            (F32, 0x3fc9_0fda),
-            (F32, 0),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, (ty, bits))| field_bytes((i + 1) as u16, ty, &bits.to_le_bytes()))
-        .collect()
-    }
-
     #[test]
     fn ordinary_paths_reject_borrowing_and_each_present_steering_field() {
         use PortableFieldType as T;
@@ -2740,141 +2744,6 @@ mod tests {
         ] {
             assert!(check(0, Some(extra)).is_err());
         }
-    }
-
-    #[test]
-    fn vehicle_profile_requires_exactly_one_complete_rigid_geometry() {
-        use PortableFieldType::{F32, RecordVector, StableId128, U32};
-        let check = |geometry: Option<Vec<u8>>| {
-            let mut fields = vec![
-                field_bytes(1, U32, &0_u32.to_le_bytes()),
-                field_bytes(2, StableId128, &[3; 16]),
-                field_bytes(3, U32, &0_u32.to_le_bytes()),
-                field_bytes(4, U32, &4150_u32.to_le_bytes()),
-                field_bytes(5, U32, &10000_u32.to_le_bytes()),
-                field_bytes(6, U32, &0_u32.to_le_bytes()),
-            ];
-            for tag in 7..=10 {
-                fields.push(field_bytes(tag, F32, &1_f32.to_le_bytes()));
-            }
-            if let Some(value) = geometry {
-                fields.push(field_bytes(11, RecordVector, &value));
-            }
-            let kind = PortableObjectKind::CanonicalArtifact;
-            let bytes =
-                encoded_value_object_with_rows(kind, Some((3, 20, vec![row_bytes(&fields)])));
-            preflight_object_values(&bytes, kind, FormatLimits::HARD).map(|_| ())
-        };
-        let fields = rigid_geometry_fields();
-        let row = row_bytes(&fields);
-        let value = record_value(std::slice::from_ref(&row));
-        assert_eq!(value.len(), 164);
-        check(Some(value)).unwrap();
-        assert!(matches!(
-            check(None),
-            Err(FormatError::VehicleGeometry {
-                profile: Some(0),
-                field: None,
-                ..
-            })
-        ));
-        assert!(check(Some(record_value(&[]))).is_err());
-        assert!(check(Some(record_value(&[row.clone(), row]))).is_err());
-        for i in 0..9 {
-            let mut missing = fields.clone();
-            missing.remove(i);
-            assert!(matches!(check(Some(record_value(&[row_bytes(&missing)]))),
-                Err(FormatError::VehicleGeometry {profile:Some(0), field:Some(tag),..}) if usize::from(tag)==i+1));
-        }
-        for (tag, bits) in [
-            (1, 0),
-            (2, 0),
-            (2, 1602),
-            (4, 1551),
-            (4, u32::MAX),
-            (5, 0),
-            (7, (-390_i32) as u32),
-            (8, 0x3fc9_0fdb),
-            (8, (-0_f32).to_bits()),
-            (8, f32::NAN.to_bits()),
-            (9, (-1_f32).to_bits()),
-            (9, f32::INFINITY.to_bits()),
-        ] {
-            let mut bad = fields.clone();
-            bad[tag - 1][12..].copy_from_slice(&bits.to_le_bytes());
-            assert!(
-                matches!(
-                    check(Some(record_value(&[row_bytes(&bad)]))),
-                    Err(FormatError::VehicleGeometry {
-                        profile: Some(0),
-                        field: Some(_),
-                        ..
-                    })
-                ),
-                "tag {tag}, bits {bits:x}"
-            );
-        }
-    }
-
-    #[test]
-    fn vehicle_profile_diff_checks_both_complete_record_vectors_and_charges_their_budget() {
-        use PortableFieldType::{Bytes, StableId128, U8, U16};
-        let kind = PortableObjectKind::SemanticDiff;
-        let change = |sides: &[Vec<u8>]| {
-            let mut fields = vec![
-                field_bytes(1, U8, &[2]),
-                field_bytes(2, U16, &20_u16.to_le_bytes()),
-                field_bytes(4, StableId128, &[2; 16]),
-                field_bytes(6, U16, &11_u16.to_le_bytes()),
-            ];
-            for (i, v) in sides.iter().enumerate() {
-                fields.push(field_bytes(9 + i as u16, Bytes, v));
-            }
-            row_bytes(&fields)
-        };
-        let raw = |fields: &[Vec<u8>]| record_value(&[row_bytes(fields)]);
-        let mut fields = rigid_geometry_fields();
-        let before = raw(&fields);
-        fields[4][12..].copy_from_slice(&1900_u32.to_le_bytes());
-        let after = raw(&fields);
-        let row = change(&[before.clone(), after]);
-        validate_change_row(2, parse_test_row(&row), SemanticDiffBaseKind::Artifact).unwrap();
-        let encode = |row| encoded_value_object_with_rows(kind, Some((2, 1, vec![row])));
-        let bytes = encode(row);
-        let mut limits = FormatLimitConfig::HARD;
-        limits.max_total_vector_bytes = 328;
-        assert!(
-            preflight_object_registry(&bytes, kind, FormatLimits::try_new(limits).unwrap()).is_ok()
-        );
-        limits.max_total_vector_bytes -= 1;
-        assert_eq!(
-            preflight_object_registry(&bytes, kind, FormatLimits::try_new(limits).unwrap())
-                .unwrap_err()
-                .class(),
-            FormatErrorClass::LimitExceeded
-        );
-        let missing_after = change(std::slice::from_ref(&before));
-        assert!(
-            preflight_object_registry(&encode(missing_after), kind, FormatLimits::HARD).is_err()
-        );
-        fields[4][12..].copy_from_slice(&1_u32.to_le_bytes());
-        assert!(
-            validate_change_row(
-                2,
-                parse_test_row(&change(&[before.clone(), raw(&fields)])),
-                SemanticDiffBaseKind::Artifact
-            )
-            .is_err()
-        );
-        fields[0][2] = PortableFieldType::I32 as u8;
-        assert!(
-            preflight_object_registry(
-                &encode(change(&[before, raw(&fields)])),
-                kind,
-                FormatLimits::HARD
-            )
-            .is_err()
-        );
     }
 
     fn ordinal_value(items: &[u32]) -> Vec<u8> {
@@ -2932,7 +2801,13 @@ mod tests {
                     | (PortableObjectKind::CanonicalArtifact, 6, 1, 1) => {
                         STATIC_EXECUTION_CONTRACT_VERSION
                     }
-                    (PortableObjectKind::CanonicalArtifact, 1, 1, 3) => IDENTITY_REGISTRY_REVISION,
+                    (PortableObjectKind::ParticipantProfileSet, 1, 1, 1) => {
+                        laneflow_static_contract::IDENTITY_ENCODING_VERSION
+                    }
+                    (PortableObjectKind::ParticipantProfileSet, 1, 1, 2)
+                    | (PortableObjectKind::CanonicalArtifact, 1, 1, 3) => {
+                        IDENTITY_REGISTRY_REVISION
+                    }
                     (PortableObjectKind::CanonicalArtifact, 7, 1, 5) => 2,
                     (PortableObjectKind::CanonicalArtifact, 1, 1, 4)
                     | (PortableObjectKind::SourceMap, 1, 1, 1)
@@ -2971,7 +2846,13 @@ mod tests {
             }
             PortableFieldType::StableId128 => vec![0; 16],
             PortableFieldType::Sha256 => {
-                if kind == PortableObjectKind::CanonicalArtifact && section == 7 && field.tag == 4 {
+                if kind == PortableObjectKind::ParticipantProfileSet {
+                    use sha2::Digest;
+                    crate::profile_set::profile_set_hash(0).finalize().to_vec()
+                } else if kind == PortableObjectKind::CanonicalArtifact
+                    && section == 7
+                    && field.tag == 4
+                {
                     PORTABLE_COMPILE_OPTIONS_DIGEST_V1.to_vec()
                 } else if kind == PortableObjectKind::SemanticDiff
                     && section == 1
@@ -3791,7 +3672,7 @@ mod tests {
                 .unwrap()
                 .section(2)
                 .unwrap()
-                .table(22)
+                .table(21)
                 .unwrap();
             validate_passage_ranges(
                 path_view,
@@ -4386,7 +4267,7 @@ mod tests {
     #[test]
     fn every_registered_property_path_shape_accepts_and_invalid_compositions_fail_closed() {
         const TABLE_FIELD_MAX: [u16; 56] = [
-            29, 6, 5, 0, 2, 4, 2, 3, 1, 12, 7, 8, 5, 3, 5, 8, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2,
+            28, 6, 5, 0, 2, 4, 2, 3, 1, 12, 7, 8, 5, 3, 5, 8, 6, 5, 2, 1, 4, 1, 4, 4, 1, 3, 5, 2,
             4, 2, 2, 7, 6, 4, 5, 1, 2, 4, 3, 4, 6, 2, 4, 6, 7, 2, 3, 8, 1, 1, 6, 2, 9, 3, 2, 2,
         ];
         const STRUCT_MEMBER_MAX: [u16; 11] = [0, 0, 2, 1, 1, 1, 3, 3, 1, 5, 3];
@@ -4427,12 +4308,10 @@ mod tests {
             (26, 3, 24),
             (26, 4, 25),
             (31, 5, 30),
-            (33, 2, 32),
-            (33, 4, 52),
             (39, 3, 38),
             (38, 1, 37),
             (38, 2, 37),
-            (0, 28, 34),
+            (0, 27, 34),
             (40, 1, 30),
             (40, 2, 41),
             (40, 3, 42),
@@ -4442,6 +4321,10 @@ mod tests {
 
         for (table, max_field) in TABLE_FIELD_MAX.into_iter().enumerate() {
             let table = u16::try_from(table).unwrap();
+            if matches!(table, 32 | 33 | 52) {
+                assert!(validate_property_path(property_field(&[(0, table, 0)]), table).is_err());
+                continue;
+            }
             for field in 0..=max_field {
                 let result = validate_property_path(property_field(&[(0, table, field)]), table);
                 result.unwrap();
@@ -4640,7 +4523,6 @@ mod tests {
             (24, EntityKind::ParticipantClass),
             (25, EntityKind::AccessRule),
             (26, EntityKind::AccessRule),
-            (27, EntityKind::VehicleProfile),
             (28, EntityKind::CanonicalFrame),
             (29, EntityKind::CanonicalFrame),
             (30, EntityKind::ParticipantStream),

@@ -1130,6 +1130,11 @@ fn c07_context_precheck_and_single_host_assembly_reject_miswiring() {
         .world()
         .revision()
         .network_revision();
+    let profile_set_id = app
+        .world()
+        .resource::<LaneFlowSession>()
+        .world()
+        .profile_set_id();
     let error = app
         .world_mut()
         .resource_mut::<host::Population>()
@@ -1137,6 +1142,7 @@ fn c07_context_precheck_and_single_host_assembly_reject_miswiring() {
         .apply_pending(
             revision,
             laneflow_runtime::WorldPolicySelection::NotRequired,
+            profile_set_id,
             |_, _| -> Result<_, String> { panic!("context mismatch must reject before callback") },
         )
         .unwrap_err();
@@ -1157,9 +1163,12 @@ fn c07_context_precheck_and_single_host_assembly_reject_miswiring() {
         .world_mut()
         .resource_mut::<host::Population>()
         .0
-        .apply_pending(foreign, policy, |_, _| -> Result<_, String> {
-            panic!("foreign revision callback")
-        })
+        .apply_pending(
+            foreign,
+            policy,
+            profile_set_id,
+            |_, _| -> Result<_, String> { panic!("foreign revision callback") },
+        )
         .unwrap_err();
     assert!(matches!(
         error,
@@ -1220,12 +1229,14 @@ fn c06_lifecycle_policy_error_stops_before_step_in_the_same_outer_frame() {
                 .world()
                 .revision()
                 .network_revision();
+            let profile_set_id = world.resource::<LaneFlowSession>().world().profile_set_id();
             let error = world
                 .resource_mut::<host::Population>()
                 .0
                 .apply_pending(
                     revision,
                     laneflow_runtime::WorldPolicySelection::NotRequired,
+                    profile_set_id,
                     |_, _| -> Result<_, String> { panic!("policy precheck callback") },
                 )
                 .unwrap_err();

@@ -114,7 +114,6 @@ const fn lfca_projection(role: SourceRelationRole) -> Option<LfcaProjection> {
         R::ParticipantClassExtends => P::OptionalScalar(K::ParticipantClass, 3),
         R::AccessRuleTarget => P::RequiredScalar(K::AccessRule, 4),
         R::AccessRuleParticipantClass => P::OrdinalVector(K::AccessRule, 6),
-        R::VehicleProfileParticipantClass => P::RequiredScalar(K::VehicleProfile, 3),
         R::CanonicalFrameLaneEdgeGeometry => P::GeometryRows(1),
         R::CanonicalFrameFacilityBandGeometry => P::GeometryRows(2),
         R::ParticipantStreamManeuverPath => P::RequiredScalar(K::ParticipantStream, 4),
@@ -154,10 +153,7 @@ fn entity_table(
     kind: EntityKind,
     mismatch: PortableEmissionError,
 ) -> Result<RegistryCheckedTableView<'_>, PortableEmissionError> {
-    let ordinal = EntityKind::ALL
-        .iter()
-        .position(|candidate| *candidate == kind)
-        .ok_or(mismatch)?;
+    let ordinal = kind.network_table_index().ok_or(mismatch)? as usize;
     table(
         view,
         ENTITY_SECTION,
@@ -205,7 +201,7 @@ pub(super) fn lfca_statistics(
         .ok_or(mismatch)?
         .tables()
         .count()
-        != EntityKind::ALL.len()
+        != EntityKind::ALL.len() - 1
     {
         return Err(mismatch);
     }

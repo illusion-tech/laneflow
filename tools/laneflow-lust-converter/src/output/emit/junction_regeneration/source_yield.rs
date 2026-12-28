@@ -87,7 +87,7 @@ pub(super) fn plan(
         &artifacts.network_lfca,
         SpatialBuildOption::RetainAvailable,
     )?;
-    let vehicles = published_vehicle_bodies(&revision, traffic)?;
+    let vehicles = published_vehicle_bodies(&artifacts.profiles_lfps, &revision, traffic)?;
     let paths = read_published_paths(&revision, cuts, traffic, &pairs)?;
     // 有让行义务且来源允许驶入后续行的机动在路口内等候。来源的让行即使随后全部移除或改编为占用
     // 互斥，它仍须在那里等其余冲突机动清空，也仍可能在入口转红后停在路口内。
@@ -232,6 +232,7 @@ pub(super) fn reprove_removed(
     removed: &mut [RemovedYield],
     split: &BTreeSet<String>,
     revision: &SharedNetworkRevision,
+    lfps: &[u8],
     cuts: &LaneCuts,
     traffic: &TrafficPackage,
 ) -> Result<()> {
@@ -249,7 +250,7 @@ pub(super) fn reprove_removed(
             relation: ConflictRelation::Yield,
         })
         .collect();
-    let vehicles = published_vehicle_bodies(revision, traffic)?;
+    let vehicles = published_vehicle_bodies(lfps, revision, traffic)?;
     let paths = read_published_paths(revision, cuts, traffic, &pairs)?;
     for row in affected {
         let ids = [row.yielding.as_str(), row.priority.as_str()];

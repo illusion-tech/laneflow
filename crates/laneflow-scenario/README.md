@@ -4,22 +4,23 @@
 
 ## 职责与边界
 
-当前保留信号走廊 catalog 0.4 的 TOML 类型，以及调用方持有的 `50..=200` 辆车回流政策。`validate` 闭合 catalog。`bind(catalog, &SharedNetworkRevision)` 用 Identity v1 把编制字符串变成这条修订上的序号，并记下 `NetworkRevisionId` 与 `WorldPolicySelection`。
+提供信号化走廊目录 0.5 与复杂路口目录 0.2 的 TOML 类型，以及调用方持有的走廊 `50..=200` 辆车回流政策。`validate` 闭合 catalog。`bind(&catalog, &revision, &profiles)` 根据稳定标识从共享路网修订解析道路、从受检参与者配置集解析车型，并记下路网修订标识、世界策略选择和配置集标识。
 
 `CorridorPopulationPrepare` / `CorridorPopulationController` 在世界外面做抽样、阻塞重试和原子替换调度。宿主决定要不要使用它们。无窗口示例只使用 `bind`，然后自己 `register_route` 和 `spawn_vehicle`，不启动控制器。
 
 ## 最小使用入口
 
-检入资产是 `examples/data/v0.2-signalized-corridor.catalog.toml` 与同名 LFCA。文件名里的 `v0.2` 是场景制品名，不是 catalog 版本，也不是 LFCA 版本。catalog 版本是 0.4。
+检入资产是 `examples/data/v0.2-signalized-corridor.catalog.toml` 与同名 LFCA、LFPS。文件名里的 `v0.2` 是场景制品名，不是 catalog 版本，也不是 LFCA 版本。catalog 版本是 0.5。
 
 无窗口程序的完整顺序见[从源码接入无窗口交通运行时][source-integration]。持续车流再使用人口控制器，见下方设计文档。
 
 ## 主要约束与限制
 
+- 顶层 `profile_set_id` 用 64 位小写十六进制记录配置集标识，绑定时须与受检 LFPS 一致。
 - `policy_selection` 是 catalog 顶层必填项。`pinned` 只带策略稳定标识，`not_required` 不带其他字段。
 - 整网存在门、冲突区或参与者流时，`not_required` 在 `bind` 阶段被拒绝。走廊必须显式 Pinned。
 - 热路径不再查找编制字符串。槽位和路线按 portal 的 spawn slot 对齐，不按边长挑选。
-- 控制器校验修订与策略。拒绝时不修改待替换队列。它不证明 Bevy 的 catch-up 调度。
+- 准备人口计划和消费世界时均核对路网修订、策略选择和配置集标识。增删闲置车型也须重新生成计划。绑定不一致时不修改待替换队列。
 - 测试用 `toml` 只解析检入 catalog，不进入交通运行时的生产依赖。
 
 ## 示例与验证

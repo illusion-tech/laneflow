@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
@@ -18,9 +18,12 @@ related = ["adr-0021", "adr-0036", "design-adapter-api", "design-borrowed-lane-t
 
 §3.1 黄灯新生成边界已随 #1272 实现交付（新鲜摆放按纯 aspect 解释拒绝不可停摆放）。
 
-按任一车型取值的搜索距离，由 [#1904][issue-1904] 接受规定为只作保守的搜索上界、不得改变结果（[ADR 0036][adr-0036]），
-尚未实现。届时它按世界绑定的参与者配置集取值。绑定路线时另做车体尺寸检查，包括直接生成停放车辆，见
-[参与者配置集与设计车辆][participant-profile-set] §5.3 和 §5.7。在此之前，本文仍指当前生产合同。
+按 [#1904][issue-1904] 和 [ADR 0036][adr-0036]，跨车型计算的距离只作保守的搜索上界。
+安装、从快照恢复及切换到目标修订时，世界按路网最高限速、固定步长和全部车型重算跟车窗、
+停稳范围及前车链查询所需的上界。最大加速度对任意非负证明时窗都给出最大的可达距离，
+另加所有车型中最大的车长与最小间距之和或停稳范围，取二者较大值。
+各车的叠放间距仍单独计算。具体车辆是否可放入、能否通行按该车和实际路线判定。
+车辆配置来源迁移与闲置车型对照要求见[参与者配置集与设计车辆][participant-profile-set] §5.3、§5.7。
 
 [借道转弯设计][borrowed-lane-turns] §4.3 的纵向净距要求尚未实现。启用后，放入或替换影响到
 借道跟车时，须对受影响的前后车检查正净距下界和跟车可行性，含后车即将进入约束范围的
@@ -236,17 +239,17 @@ Bevy 适配器只把当前停车约束、前车和后车映射成可重试。这
 
 `SpawnError` 与 `ReplaceError` 各增加：
 
-| 变体                                | 含义                           | 调用方                                   |
-| ----------------------------------- | ------------------------------ | ---------------------------------------- |
-| `StopConstraintUnsatisfiable`       | 当前必须停车的约束停不住       | 可稍后重试                               |
-| `DownstreamSpeedUnsatisfiable`      | 降不到前方更低限速             | 同一输入再试仍失败，须降低初速或更换输入 |
-| `UnsafeLeader`                      | 相对最近前车不安全             | 可稍后重试                               |
-| `UnsafeFollower`                    | 使已有后车不安全，见 3.3 节    | 可稍后重试                               |
-| `BranchOriginMissing`               | 路线缺少驶入分支所经的边       | 须向前补足路线                           |
-| `OccupancyAllocFailed`              | 占用索引分配失败               | 世界状态未改变                           |
-| `InvalidDepartureState`             | 出发声明自身不合法                       | 须修正声明                                 |
-| `InitialSpeedExceedsDepartureBound` | 初速超过这份出发声明的速度上界           | 须降低初速或更换输入                       |
-| `ConflictDownstreamClearance`       | 未通过冲突门的物理净空不足或超出有限距离 | 同一输入再试仍失败，须调整路线或车型 |
+| 变体                                | 含义                                     | 调用方                                   |
+| ----------------------------------- | ---------------------------------------- | ---------------------------------------- |
+| `StopConstraintUnsatisfiable`       | 当前必须停车的约束停不住                 | 可稍后重试                               |
+| `DownstreamSpeedUnsatisfiable`      | 降不到前方更低限速                       | 同一输入再试仍失败，须降低初速或更换输入 |
+| `UnsafeLeader`                      | 相对最近前车不安全                       | 可稍后重试                               |
+| `UnsafeFollower`                    | 使已有后车不安全，见 3.3 节              | 可稍后重试                               |
+| `BranchOriginMissing`               | 路线缺少驶入分支所经的边                 | 须向前补足路线                           |
+| `OccupancyAllocFailed`              | 占用索引分配失败                         | 世界状态未改变                           |
+| `InvalidDepartureState`             | 出发声明自身不合法                       | 须修正声明                               |
+| `InitialSpeedExceedsDepartureBound` | 初速超过这份出发声明的速度上界           | 须降低初速或更换输入                     |
+| `ConflictDownstreamClearance`       | 未通过冲突门的物理净空不足或超出有限距离 | 同一输入再试仍失败，须调整路线或车型     |
 
 `ConflictDownstreamClearance` 携带 `ConflictDownstreamClearanceError`，包含门跳下标与序数
 `gate_hop` / `gate`、最紧硬边界来源 `DownstreamClearanceLimit` 与超限毫米数 `deficit_mm`。

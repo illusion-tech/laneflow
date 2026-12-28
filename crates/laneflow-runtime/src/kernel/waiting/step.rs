@@ -220,10 +220,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 .ok_or(crate::StepError::WaitingInvariantViolation)?;
             let profile = self
                 .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
+                .profiles
+                .get(state.profile)
                 .ok_or(crate::StepError::WaitingInvariantViolation)?;
             let gap = if self.workspace.waiting_staged_occupancy[zone_index] == 0 {
                 0

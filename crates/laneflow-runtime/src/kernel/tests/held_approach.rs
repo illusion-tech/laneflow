@@ -490,10 +490,66 @@ fn module_for_width(network: Network, width: Option<u32>) -> lfre::RoadEditingSo
     module_for_widths(network, width, &[])
 }
 
+fn geometry(profile: &Profile) -> laneflow_compiler::RoadVehicleGeometryInput {
+    let laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(shape) =
+        laneflow_synth_generator::PASSENGER_CAR_GEOMETRY
+    else {
+        unreachable!()
+    };
+    laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+        laneflow_compiler::RigidTwoAxleGeometryInput {
+            width_m: profile.width_m,
+            ..shape
+        },
+    )
+}
+fn checked_profiles(profiles: &[Profile]) -> laneflow_synth_generator::test_profiles::Profiles {
+    // 该测试 DSL 用输入位置作为车型序号，先按 LFPS 排好标识再赋值。
+    let mut keys = (0..profiles.len())
+        .map(|index| {
+            if index == 0 {
+                "car".to_owned()
+            } else {
+                format!("car-{index}")
+            }
+        })
+        .collect::<Vec<_>>();
+    keys.sort_by_key(|key| {
+        laneflow_compiler::derive_canonical_stable_id_v1(EntityKind::VehicleProfile, NAMESPACE, key)
+            .unwrap()
+    });
+    let rows = profiles
+        .iter()
+        .zip(&keys)
+        .map(|(profile, key)| laneflow_compiler::VehicleProfileInput {
+            vehicle_profile_key: key,
+            participant_class: laneflow_compiler::ParticipantClassReference::local("road-user"),
+            geometry: geometry(profile),
+            iidm: laneflow_compiler::IidmVehicleProfileInput {
+                length_meters: profile.length_m,
+                desired_speed_meters_per_second: 13.0,
+                min_gap_meters: profile.min_gap_m,
+                time_headway_seconds: 1.5,
+                max_acceleration_meters_per_second_squared: profile.max_accel,
+                comfortable_deceleration_meters_per_second_squared: 2.0,
+                emergency_deceleration_meters_per_second_squared: 4.0,
+            },
+        })
+        .collect::<Vec<_>>();
+    laneflow_synth_generator::test_profiles::compile(NAMESPACE, &rows)
+}
 fn module_for_widths(
     network: Network,
     width: Option<u32>,
     overrides: &[(&str, u32)],
+) -> lfre::RoadEditingSourceModule {
+    module_with_classes(network, width, overrides, false)
+}
+fn module_with_classes(
+    network: Network,
+    width: Option<u32>,
+    overrides: &[(&str, u32)],
+    with_idle: bool,
 ) -> lfre::RoadEditingSourceModule {
     let Network {
         roads,
@@ -508,22 +564,10 @@ fn module_for_widths(
     } = network;
     let limits = CompileProfile::single_network_10k_stable_entities();
     // 本组场景要求路网恰好覆盖用例选定的全部车体，包括跨多条边的长车。
-    let geometry = |profile: &Profile| {
-        let laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(shape) =
-            laneflow_synth_generator::PASSENGER_CAR_GEOMETRY
-        else {
-            unreachable!()
-        };
-        laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-            laneflow_compiler::RigidTwoAxleGeometryInput {
-                width_m: profile.width_m,
-                ..shape
-            },
-        )
-    };
+
     let mut design = profiles
         .iter()
-        .map(|p| lfre::VehicleProfileInput::road_design(p.length_m, geometry(p)).unwrap())
+        .map(|p| lfre::vehicle_road_design(p.length_m, geometry(p)).unwrap())
         .reduce(lfre::NetworkVehicleDesign::union)
         .unwrap();
     if paths.iter().any(|p| p.length_mm.is_some()) {
@@ -729,34 +773,18 @@ fn module_for_widths(
             .unwrap(),
         ));
     }
-    let class = lfre::ParticipantClassReference::local("road-user").unwrap();
-    declare(D::ParticipantClass(
-        lfre::ParticipantClassInput::try_new("road-user").unwrap(),
-    ));
-    for (index, profile) in profiles.into_iter().enumerate() {
-        declare(D::VehicleProfile(
-            lfre::VehicleProfileInput::try_new(
-                if index == 0 {
-                    "car".to_owned()
-                } else {
-                    format!("car-{index}")
-                },
-                class.clone(),
-                lfre::IidmVehicleProfileInput::try_new(
-                    profile.length_m,
-                    13.0,
-                    profile.min_gap_m,
-                    1.5,
-                    profile.max_accel,
-                    2.0,
-                    4.0,
-                )
-                .unwrap(),
-                geometry(&profile),
-            )
-            .unwrap(),
+    let mut road_user = lfre::ParticipantClassInput::try_new("road-user").unwrap();
+    if with_idle {
+        declare(D::ParticipantClass(
+            lfre::ParticipantClassInput::try_new("ancestor").unwrap(),
         ));
+        declare(D::ParticipantClass(
+            lfre::ParticipantClassInput::try_new("idle-class").unwrap(),
+        ));
+        road_user =
+            road_user.with_extends(lfre::ParticipantClassReference::local("ancestor").unwrap());
     }
+    declare(D::ParticipantClass(road_user));
     if !parking.is_empty() {
         let anchors: Vec<_> = parking
             .iter()
@@ -1039,6 +1067,47 @@ impl<L> Scene<L> {
         delta_ms: u64,
         workers: u32,
     ) -> Self {
+        Self::install_profiles(revision, layout, delta_ms, workers, &[CAR])
+    }
+    fn install_profiles(
+        revision: Arc<SharedNetworkRevision>,
+        layout: L,
+        delta_ms: u64,
+        workers: u32,
+        inputs: &[Profile],
+    ) -> Self {
+        Self::install_set(
+            revision,
+            layout,
+            delta_ms,
+            workers,
+            checked_profiles(inputs),
+        )
+    }
+    fn install_set(
+        revision: Arc<SharedNetworkRevision>,
+        layout: L,
+        delta_ms: u64,
+        workers: u32,
+        profiles: laneflow_synth_generator::test_profiles::Profiles,
+    ) -> Self {
+        Self::install_identified(
+            revision,
+            layout,
+            delta_ms,
+            workers,
+            profiles,
+            WorldId::new(1_842),
+        )
+    }
+    fn install_identified(
+        revision: Arc<SharedNetworkRevision>,
+        layout: L,
+        delta_ms: u64,
+        workers: u32,
+        profiles: laneflow_synth_generator::test_profiles::Profiles,
+        world_id: WorldId,
+    ) -> Self {
         let origin = *revision.canonical_origin();
         let policy = RightOfWayPolicySetId::from_untyped(
             derive_canonical_stable_id_v1(
@@ -1049,6 +1118,7 @@ impl<L> Scene<L> {
             .unwrap(),
         );
         let world = TrafficWorld::install(WorldInstallInput {
+            profiles,
             revision,
             config: config(delta_ms),
             execution: ExecutionConfig::new(std::num::NonZeroU32::new(workers).unwrap()),
@@ -1061,7 +1131,7 @@ impl<L> Scene<L> {
                 )
                 .unwrap(),
             },
-            world_id: WorldId::new(1_842),
+            world_id,
             policy_selection: WorldPolicySelection::Pinned(PolicyPin { policy }),
         })
         .unwrap();
@@ -1163,13 +1233,7 @@ impl<L> Scene<L> {
         self.world.state.ensure_current_occupancy().unwrap();
         let read = self.world.state.read_view();
         let state = read.vehicle_state(self.cars[car].vehicle).unwrap();
-        let profile = read
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .unwrap();
+        let profile = read.binding.profiles.get(state.profile).unwrap();
         let horizon_ms = read.frontier_proof_horizon_ms().unwrap();
         crate::kernel::entry_frontier::held_entry_mm(
             read,
@@ -1527,7 +1591,7 @@ fn the_at_rest_test_agrees_with_the_motion_kernel() {
                 .vehicle_state(scene.cars[0].vehicle)
                 .unwrap();
             let traffic = read.binding.revision.traffic();
-            let profile = traffic.relations().vehicle_profile(start.profile).unwrap();
+            let profile = read.binding.profiles.get(start.profile).unwrap();
             let edge = read.compiled_route(start.route).unwrap().edges[0];
             let speed_limit = traffic.lane_speed_limits_millimetres_per_second()[edge.index()];
             let rests = |state: &VehicleState| {
@@ -1726,6 +1790,7 @@ fn workers_and_restore_do_not_change_the_result() {
             let image = crate::restore_lfrs(
                 &bytes,
                 serial.world.revision(),
+                serial.world.profiles().profile_set().clone(),
                 serial.world.committed_source().clone(),
                 serial.world.config(),
                 ExecutionConfig::new(std::num::NonZeroU32::MIN),

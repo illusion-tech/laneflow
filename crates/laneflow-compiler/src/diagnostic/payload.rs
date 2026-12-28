@@ -638,26 +638,6 @@ pub enum DiagnosticPayload {
         /// 位于循环链上的参与者类别稳定键。
         participant_class_key: Box<str>,
     },
-    /// 非法车辆配置字段、原始值和结构化数值约束。
-    InvalidVehicleProfileValue {
-        /// 字段值非法的车辆配置稳定键。
-        vehicle_profile_key: Box<str>,
-        /// 违反约束的配置字段名。
-        field: Box<str>,
-        /// 原始输入值的 `f64` IEEE 754 位模式。
-        value_bits: u64,
-        /// 数值违反的精确标量约束。
-        violation: ScalarViolation,
-    },
-    /// 车辆配置两项减速度幅值没有形成合法顺序。
-    InvalidVehicleProfileDecelerationOrder {
-        /// 减速度顺序非法的车辆配置稳定键。
-        vehicle_profile_key: Box<str>,
-        /// 舒适减速度幅值的原始 `f64` IEEE 754 位模式，单位为米每二次方秒。
-        comfortable_deceleration_bits: u64,
-        /// 紧急减速度幅值的原始 `f64` IEEE 754 位模式，单位为米每二次方秒。
-        emergency_deceleration_bits: u64,
-    },
     /// 非法规范空间几何及可选的关联后继边。
     InvalidSpatialGeometry {
         /// 几何所属规范 frame 的稳定键（已解析时）。

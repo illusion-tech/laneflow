@@ -102,14 +102,6 @@ fn migration_module(target: bool) -> SyntheticModule {
             })
             .unwrap();
     }
-    builder
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("passenger-car"),
-            iidm: canonical_iidm_profile(),
-        })
-        .unwrap();
     builder.finish().unwrap()
 }
 
@@ -202,13 +194,6 @@ fn oracle_module(target: bool) -> SyntheticModule {
             participant_class_key: "passenger-car",
             extends: Some(ParticipantClassReference::local("road-user")),
         })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("passenger-car"),
-            iidm: canonical_iidm_profile(),
-        })
         .unwrap();
     if target {
         builder
@@ -218,55 +203,6 @@ fn oracle_module(target: bool) -> SyntheticModule {
             })
             .unwrap();
     }
-    builder.finish().unwrap()
-}
-
-fn profile_drift_module(target: bool) -> SyntheticModule {
-    let iidm = IidmVehicleProfileInput {
-        length_meters: if target { 6.0 } else { 4.5 },
-        desired_speed_meters_per_second: 13.75,
-        min_gap_meters: 2.0,
-        time_headway_seconds: 1.4,
-        max_acceleration_meters_per_second_squared: 1.8,
-        comfortable_deceleration_meters_per_second_squared: 2.0,
-        emergency_deceleration_meters_per_second_squared: 4.5,
-    };
-    let mut builder = portable_fixture_builder(
-        "city/portable-migration-drift",
-        "portable-migration-drift.document",
-    );
-    builder
-        .add_lane_edge(LaneEdgeInput {
-            lane_edge_key: "entry",
-            length_meters: 100.0,
-            speed_limit_meters_per_second: 20.0,
-            successors: &[LaneEdgeReference::local("exit")],
-        })
-        .unwrap()
-        .add_lane_edge(LaneEdgeInput {
-            lane_edge_key: "exit",
-            length_meters: 100.0,
-            speed_limit_meters_per_second: 20.0,
-            successors: &[],
-        })
-        .unwrap()
-        .add_participant_class(ParticipantClassInput {
-            participant_class_key: "road-user",
-            extends: None,
-        })
-        .unwrap()
-        .add_participant_class(ParticipantClassInput {
-            participant_class_key: "passenger-car",
-            extends: Some(ParticipantClassReference::local("road-user")),
-        })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("passenger-car"),
-            iidm,
-        })
-        .unwrap();
     builder.finish().unwrap()
 }
 
@@ -309,13 +245,6 @@ fn migration_pair() -> (
     pair(migration_module)
 }
 
-fn profile_drift_pair() -> (
-    crate::PortablePublicationCandidate,
-    crate::PortablePublicationCandidate,
-) {
-    pair(profile_drift_module)
-}
-
 fn oracle_pair() -> (
     crate::PortablePublicationCandidate,
     crate::PortablePublicationCandidate,
@@ -338,12 +267,6 @@ const ORACLE_TARGET: &[u8] =
     include_bytes!("../../../tests/fixtures/portable/lfsd-migration/oracle-target.lfca");
 const ORACLE_LFSD: &[u8] =
     include_bytes!("../../../tests/fixtures/portable/lfsd-migration/oracle-expected.lfsd");
-const PROFILE_BASE: &[u8] =
-    include_bytes!("../../../tests/fixtures/portable/lfsd-migration/profile-base.lfca");
-const PROFILE_TARGET: &[u8] =
-    include_bytes!("../../../tests/fixtures/portable/lfsd-migration/profile-target.lfca");
-const PROFILE_LFSD: &[u8] =
-    include_bytes!("../../../tests/fixtures/portable/lfsd-migration/profile-expected.lfsd");
 
 fn artifact_view(bytes: &[u8]) -> laneflow_format::RegistryCheckedObjectView<'_> {
     laneflow_format::preflight_object_values(
@@ -402,26 +325,6 @@ fn portable_migration_pair_matches_frozen_exact_bytes() {
         "lfsd-migration/oracle-expected.lfsd（format-derived --write 重生成）"
     );
     assert_ne!(obase.network_revision(), otarget.network_revision());
-
-    // profile 漂移对：target 仅改 standard-car 车长（4.5 m → 6.0 m），
-    // 派生不变量重验证的不可映射场景（运行时侧消费）。
-    let (pbase, ptarget) = profile_drift_pair();
-    laneflow_artifact_inspect::assert_portable_object_matches!(
-        pbase.canonical_artifact().bytes(),
-        PROFILE_BASE,
-        "lfsd-migration/profile-base.lfca（format-derived --write 重生成）"
-    );
-    laneflow_artifact_inspect::assert_portable_object_matches!(
-        ptarget.canonical_artifact().bytes(),
-        PROFILE_TARGET,
-        "lfsd-migration/profile-target.lfca（format-derived --write 重生成）"
-    );
-    laneflow_artifact_inspect::assert_portable_object_matches!(
-        ptarget.semantic_diff().bytes(),
-        PROFILE_LFSD,
-        "lfsd-migration/profile-expected.lfsd（format-derived --write 重生成）"
-    );
-    assert_ne!(pbase.network_revision(), ptarget.network_revision());
 }
 
 #[test]
@@ -520,22 +423,6 @@ fn dump_portable_migration_when_requested() {
     std::fs::write(
         dir.join("oracle-expected.lfsd"),
         otarget.semantic_diff().bytes(),
-    )
-    .unwrap();
-    let (pbase, ptarget) = profile_drift_pair();
-    std::fs::write(
-        dir.join("profile-base.lfca"),
-        pbase.canonical_artifact().bytes(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("profile-target.lfca"),
-        ptarget.canonical_artifact().bytes(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("profile-expected.lfsd"),
-        ptarget.semantic_diff().bytes(),
     )
     .unwrap();
 }

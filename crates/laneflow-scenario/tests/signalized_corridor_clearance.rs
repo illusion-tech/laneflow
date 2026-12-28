@@ -457,7 +457,7 @@ fn topology(world: &TrafficWorld) -> Topology {
         profiles.iter().all(|p| *p == profile),
         "走廊只有一种 profile"
     );
-    let view = relations.vehicle_profile(profile).expect("profile");
+    let view = world.profiles().get(profile).expect("profile");
     let mm = |value: f32| {
         // profile 参数是有限正数，量化为整数毫米单位。
         #[expect(
@@ -696,11 +696,16 @@ fn run(target: usize, seed: u64, ticks: u32) -> Report {
     for _ in 0..ticks {
         let revision = world.revision().network_revision();
         controller
-            .apply_pending(revision, world.policy_selection(), |old, input| {
-                CorridorReplaceAttemptOutcome::from_replace(
-                    world.replace_completed_vehicle(old, input),
-                )
-            })
+            .apply_pending(
+                revision,
+                world.policy_selection(),
+                world.profile_set_id(),
+                |old, input| {
+                    CorridorReplaceAttemptOutcome::from_replace(
+                        world.replace_completed_vehicle(old, input),
+                    )
+                },
+            )
             .expect("apply");
         world.step(TickInput::new(TICK_MS)).expect("step");
         controller.consume_world(&world).expect("consume");

@@ -311,7 +311,7 @@ fn compare_portable_trees(root: &Path, generated_root: &Path, failures: &mut Vec
                     path.file_name().and_then(|name| name.to_str()) == Some("bindings.txt")
                         || matches!(
                             path.extension().and_then(|value| value.to_str()),
-                            Some("lfca" | "lfsm" | "lfsd" | "hex")
+                            Some("lfca" | "lfsm" | "lfsd" | "lfps" | "hex")
                         )
                 }),
         );
@@ -396,7 +396,7 @@ fn render_bindings(directory: &Path) -> Result<String, String> {
         .filter(|path| {
             matches!(
                 path.extension().and_then(|value| value.to_str()),
-                Some("lfca" | "lfsm" | "lfsd" | "hex")
+                Some("lfca" | "lfsm" | "lfsd" | "lfps" | "hex")
             )
         })
         .collect::<Vec<_>>();

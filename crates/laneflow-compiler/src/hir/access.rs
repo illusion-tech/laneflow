@@ -6,7 +6,7 @@ use crate::ledger::{BoundedHashMap, BoundedVec, PassBudget};
 use std::sync::Arc;
 
 use laneflow_static_contract::{
-    AccessEffect, AccessRuleId, EntityKind, FieldTag, ParticipantClassId, VehicleProfileId,
+    AccessEffect, AccessRuleId, EntityKind, FieldTag, ParticipantClassId,
 };
 
 use crate::arena::{ArenaKeyOverflow, TableRange, TypedArena};
@@ -22,8 +22,8 @@ use super::{
     AccessCounts, CanonicalDeclarationSource, CrossSectionHir, HirAccessRuleKey, HirAccessRuleTag,
     HirFacilityBandKey, HirLaneEdge, HirLaneEdgeKey, HirLaneEdgeTag, HirLaneGroupKey,
     HirManeuverPath, HirManeuverPathKey, HirModuleKey, HirParticipantClassKey,
-    HirParticipantClassTag, HirRoadSectionKey, HirVehicleProfileTag, SymbolTable, arena_overflow,
-    count_to_usize, declaration_header, derive_identity, resolve_reference,
+    HirParticipantClassTag, HirRoadSectionKey, SymbolTable, arena_overflow, count_to_usize,
+    declaration_header, derive_identity, resolve_reference,
 };
 use super::{collect_in, filled};
 
@@ -40,25 +40,6 @@ pub(crate) struct HirParticipantClass {
     /// Euler tour 半开子树区间 `[enter, exit)`。
     pub(crate) subtree_enter: u32,
     pub(crate) subtree_exit: u32,
-    pub(crate) source_span: SourceLocation,
-}
-
-/// 已解析唯一参与者类别的车辆配置；交通一维为毫米，时距与加减速为受检 `f32`。
-#[derive(Debug, PartialEq)]
-pub(crate) struct HirVehicleProfile {
-    pub(crate) geometry: laneflow_static_contract::RoadVehicleGeometry,
-    pub(crate) module: HirModuleKey,
-    pub(crate) stable_key: Arc<str>,
-    pub(crate) stable_id: VehicleProfileId,
-    pub(crate) participant_class: HirParticipantClassKey,
-    pub(crate) participant_class_source_span: SourceLocation,
-    pub(crate) length_mm: u32,
-    pub(crate) desired_speed_mm_s: u32,
-    pub(crate) min_gap_mm: u32,
-    pub(crate) time_headway_seconds: f32,
-    pub(crate) max_acceleration_meters_per_second_squared: f32,
-    pub(crate) comfortable_deceleration_meters_per_second_squared: f32,
-    pub(crate) emergency_deceleration_meters_per_second_squared: f32,
     pub(crate) source_span: SourceLocation,
 }
 
@@ -100,7 +81,6 @@ pub(crate) struct HirAccessRule {
 #[derive(Default)]
 pub(crate) struct AccessHir {
     pub(crate) participant_classes: crate::ledger::Frozen<HirParticipantClass>,
-    pub(crate) vehicle_profiles: crate::ledger::Frozen<HirVehicleProfile>,
     pub(crate) access_rules: crate::ledger::Frozen<HirAccessRule>,
     pub(crate) access_rule_participant_classes:
         crate::ledger::Frozen<HirAccessRuleParticipantClass>,
@@ -462,114 +442,6 @@ pub(crate) fn build_access_hir(
         }
     }
 
-    // VehicleProfile 只消费已经闭合的分类法；它不会反向改变类别层级或把车辆参数
-    // 提升为跨执行域能力。先登记规范身份，再统一解析类别，保留前向/跨模块引用。
-    let mut profiles = TypedArena::<HirVehicleProfileTag, HirVehicleProfile>::granted(
-        pass,
-        count_to_usize(counts.vehicle_profiles, &unit.limits)?,
-    )?;
-    let mut profile_sources = pass.vec(count_to_usize(counts.vehicle_profiles, &unit.limits)?)?;
-    for (module_index, source_module) in unit.modules.iter().enumerate() {
-        let module_key = HirModuleKey::from_raw(
-            u32::try_from(module_index).expect("module table is u32-bounded"),
-        );
-        let mut declaration_indices: BoundedVec<_> = collect_in(
-            pass,
-            source_module
-                .declarations
-                .iter()
-                .enumerate()
-                .filter_map(|(index, declaration)| {
-                    matches!(declaration, TypedAstDeclaration::VehicleProfile(_)).then_some(index)
-                }),
-        )?;
-        declaration_indices.sort_unstable_by_key(|index| {
-            &declaration_header(&source_module.declarations[*index]).source_address
-        });
-        for declaration_index in declaration_indices.iter().copied() {
-            let TypedAstDeclaration::VehicleProfile(source) =
-                &source_module.declarations[declaration_index]
-            else {
-                unreachable!("filtered declaration must be VehicleProfile");
-            };
-            let fields = [
-                IdentityFieldInput::new(
-                    FieldTag::AuthoringNamespaceId,
-                    source_module
-                        .descriptor()
-                        .authoring_namespace_id()
-                        .as_bytes(),
-                ),
-                IdentityFieldInput::new(
-                    FieldTag::VehicleProfileKey,
-                    source.header.stable_key.as_bytes(),
-                ),
-            ];
-            let stable_id = VehicleProfileId::from_untyped(derive_identity(
-                unit,
-                identities,
-                module_index,
-                EntityKind::VehicleProfile,
-                &source.header.stable_key,
-                &source.header.span,
-                &fields,
-            )?);
-            let iidm = source.iidm;
-            let key = profiles
-                .push(HirVehicleProfile {
-                    geometry: source.geometry,
-                    module: module_key,
-                    stable_key: Arc::clone(&source.header.stable_key),
-                    stable_id,
-                    participant_class: HirParticipantClassKey::from_raw(0),
-                    participant_class_source_span: source.participant_class.span.clone(),
-                    length_mm: iidm.length_mm,
-                    desired_speed_mm_s: iidm.desired_speed_mm_s,
-                    min_gap_mm: iidm.min_gap_mm,
-                    time_headway_seconds: iidm.time_headway_seconds,
-                    max_acceleration_meters_per_second_squared: iidm
-                        .max_acceleration_meters_per_second_squared,
-                    comfortable_deceleration_meters_per_second_squared: iidm
-                        .comfortable_deceleration_meters_per_second_squared,
-                    emergency_deceleration_meters_per_second_squared: iidm
-                        .emergency_deceleration_meters_per_second_squared,
-                    source_span: source.header.span.clone(),
-                })
-                .map_err(|overflow| {
-                    arena_overflow(overflow, &unit.limits, Some(source.header.span.clone()))
-                })?;
-            profile_sources.push(CanonicalDeclarationSource {
-                source_module_index: u32::try_from(module_index)
-                    .expect("module table is u32-bounded"),
-                declaration_index: u32::try_from(declaration_index)
-                    .expect("declaration table is u32-bounded"),
-                hir_key: key,
-            })?;
-        }
-    }
-    for location in &profile_sources {
-        let source_module = &unit.modules[location.source_module_index as usize];
-        let TypedAstDeclaration::VehicleProfile(source) =
-            &source_module.declarations[location.declaration_index as usize]
-        else {
-            unreachable!("canonical vehicle profile source changed kind");
-        };
-        if let Some(participant_class) = resolve_reference(
-            module_lookup,
-            &class_symbols,
-            &source.participant_class,
-            EntityKind::VehicleProfile,
-            &source.header,
-            location.source_module_index,
-            &mut diagnostics,
-        ) {
-            profiles.get_mut(location.hir_key).participant_class = participant_class;
-        }
-    }
-    if !diagnostics.is_empty() {
-        return Err(diagnostics.finish());
-    }
-
     let mut rules = TypedArena::<HirAccessRuleTag, HirAccessRule>::granted(
         pass,
         count_to_usize(counts.access_rules, &unit.limits)?,
@@ -770,7 +642,6 @@ pub(crate) fn build_access_hir(
 
     Ok(AccessHir {
         participant_classes: classes.freeze()?,
-        vehicle_profiles: profiles.freeze()?,
         access_rules: rules.freeze()?,
         access_rule_participant_classes: rule_classes,
     })

@@ -133,10 +133,11 @@ fn fast_terminal_tick_finishes_with_the_whole_continuation_and_replays() {
         restore_lfrs(
             &shortened,
             scene.world.revision(),
+            scene.world.profiles().profile_set().clone(),
             scene.world.committed_source().clone(),
             scene.world.config(),
             scene.world.execution_config(),
-            SnapshotRestoreLimits::new(4 << 20, 4096),
+            SnapshotRestoreLimits::new(4 << 20, 4096)
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidHandoffState

@@ -3,7 +3,7 @@ schema_version = 1
 id = "architecture"
 kind = "reference"
 status = "active"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "说明现行组件分层、数据流与宿主集成边界。"
 scope = "当前宿主分层、生产数据流、crate 依赖与所有权、交通世界生命周期、领域权威归属，以及已实现、已接受但未实现和长期方向的边界"
 applicability = "#applicability"
@@ -42,7 +42,7 @@ LaneFlow 是可嵌入、引擎无关、确定性的道路交通运行时与工�
 ## 2. 生产数据流
 
 编制来源进入编译器，经受检 LFCA / LFCP 准入建成 `SharedNetworkRevision`。
-`TrafficWorld` 安装这根修订；需要位姿时，`SpatialSession` 绑定同一根修订。
+宿主另从 LFPS 构建受检参与者配置集。`TrafficWorld` 同时绑定修订与配置集。需要位姿时，`SpatialSession` 绑定同一根修订。
 Adapter 只消费世界和可选会话。
 
 ```mermaid
@@ -53,6 +53,8 @@ flowchart TD
   revision --> auth{"修订认证"}
   auth -->|"非 Pass"| denied["不安装"]
   auth -->|"Pass"| world["TrafficWorld"]
+  fleet["车辆配置来源"] --> profiles["编制并读回 LFPS"]
+  profiles -->|"受检参与者配置集"| world
   auth -->|"Pass"| spatial["可选 SpatialSession"]
   raw["JSON 或未构建的 LFCA"] -.->|"Runtime 不解析"| denied
   world --> adapter["Adapter"]
@@ -67,6 +69,8 @@ flowchart TD
   认证只读，不改变这些入口的签名。见
   [状态完整性][state-integrity] 与
   [ADR 0032][adr-0032]。
+- 配置集的来源与世界绑定分别核验。配置集从可信 LFPS 重建并对照全部车型。世界绑定按该世界
+  的路网、配置集与步长重算，候选未通过核验时不得投入使用。
 - `TrafficWorld` 不解析 JSON，也不把 LFCA 当作安装格式。共享修订只由
   `laneflow-static-network` 从受检 LFCA 构建。Runtime 对 `laneflow-format` 的
   生产依赖用于切换时的 LFSD 认证和 LFRS 准入。
@@ -75,8 +79,8 @@ flowchart TD
 
 后发射检查失败时不返回 `PostEmissionCheckedBundle`，也不构建共享修订。发布加载
 先核对 LFCP v2 绑定，再消费受检 LFCA；本地确认建造直接消费该 bundle。两条路
-建成的都是同一类 `SharedNetworkRevision`。可移植对象现行版本是 LFCA 8、LFSM 9、
-LFSD 7、LFCP 2。道路编辑来源 `format_version = 8` 是另一条版本轴。见
+建成的都是同一类 `SharedNetworkRevision`。道路发布使用 LFCA 13、LFSM 13、
+LFSD 11 和 LFCP 2。道路编辑来源 `format_version = 12`。参与者配置集采用独立的 LFPS 1。见
 [可移植规范制品][portable-artifact]、
 [后发射检查][post-emission]
 与 [ADR 0023][adr-0023]。
@@ -119,7 +123,7 @@ Spatial 但没有 lane-pose 时绑定失败。同时持有世界和会话的 Ada
 [Adapter API][adapter-api]。
 
 宿主以 `WorldConfig::try_new` 构造交通配置，然后调用 `TrafficWorld::install`。
-其 `WorldInstallInput` 按名称指定共享修订、受检配置、执行配置、已提交来源、
+其 `WorldInstallInput` 按名称指定共享修订、受检参与者配置集、交通配置、执行配置、已提交来源、
 `WorldId` 和路权策略。
 
 `PostEmissionCheckedBundle` 按值持有 LFCA、LFSM、LFSD 三个来源句柄。它是进程内
@@ -169,7 +173,7 @@ crate。见
 
 ### 快照与恢复
 
-LFRS `formatVersion = 9` 绑定 `runtime_state_version = 7` 和确定性状态摘要版本 `10`（BLAKE3-256）。路线登记窗口、已提交横移、逐车冲突预约终点和腾让义务可保存恢复。worker 数由宿主另行传入。见
+LFRS `formatVersion = 10` 绑定 `runtime_state_version = 8` 和确定性状态摘要版本 `11`（BLAKE3-256）。快照保存配置集标识、在用车型表、路线登记窗口、已提交横移、逐车冲突预约终点和腾让义务。恢复须提供受检配置集和执行配置。在用车型的稳定标识与内容均须吻合，精确回放还须核对配置集标识。见
 [快照 §2][runtime-snapshot-versions]、
 [快照 §5][runtime-snapshot-restore] 与
 [ADR 0033][adr-0033]。
@@ -242,18 +246,18 @@ Waiting 资格、Conflict 出现记录、显式路权策略和预约由 `Traffic
 
 - 道路机动车 `TrafficWorld`，以及编译器、受检 LFCA、`SharedNetworkRevision`、
   可选 `SpatialSession` 和 Bevy 参考适配器这条生产路径。
-- 安装、固定步进、每世界路线注册、观测导出、快照 v9 / state 7 / digest 10、
+- 安装、固定步进、每世界路线注册、观测导出、快照 v10 / state 8 / digest 11、
   失败关闭的修订切换，以及投入使用前的修订认证。
 - 路口静态身份、横断面静态模型、静态准入、Waiting / Conflict、显式与虚拟停车、
   固定时制信号。
 - 登记窗口内的任意位置换道，已提交横移及其预约可恢复。
+- 道路声明设计车辆。世界绑定独立的参与者配置集，按目标路网解析全部车型的类别，按实际车辆逐条核对路线尺寸。见 [ADR 0036][adr-0036]。
 - worker 1–16 的执行配置。
 
 ### 已接受但未实现
 
 - 时变准入的运行时求值。
 - `FacilityBand` 作为 `AccessRule` 目标。编译器目前拒绝这一能力。
-- 车辆配置移出路网，归世界安装时绑定的参与者配置集；道路声明设计车辆。见 [ADR 0036][adr-0036]。
 
 v0.10 的五轴汇总是已验收且绑定基线 `c0045f8f` 的结论。其中 performance 与
 resource 为未认证，城市 Routing 为授权豁免，LuST 不在该基线内。该结论不是当前

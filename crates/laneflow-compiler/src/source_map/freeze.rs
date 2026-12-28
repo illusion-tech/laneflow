@@ -153,7 +153,6 @@ pub(crate) fn freeze_source_map_in(
         .saturating_add(u64::try_from(mir.conflict_zone_regions.len()).unwrap_or(u64::MAX));
     let access_entity_count = u64::try_from(mir.participant_classes.len())
         .unwrap_or(u64::MAX)
-        .saturating_add(u64::try_from(mir.vehicle_profiles.len()).unwrap_or(u64::MAX))
         .saturating_add(u64::try_from(mir.access_rules.len()).unwrap_or(u64::MAX));
     let access_relation_count = mir
         .participant_classes
@@ -162,7 +161,6 @@ pub(crate) fn freeze_source_map_in(
         .count()
         .try_into()
         .unwrap_or(u64::MAX)
-        .saturating_add(u64::try_from(mir.vehicle_profiles.len()).unwrap_or(u64::MAX))
         .saturating_add(u64::try_from(mir.access_rules.len()).unwrap_or(u64::MAX))
         .saturating_add(
             u64::try_from(mir.access_rule_participant_classes.len()).unwrap_or(u64::MAX),
@@ -350,11 +348,6 @@ pub(crate) fn freeze_source_map_in(
             .array::<StableEntitySourceRecord<ParticipantClassOrdinal, ParticipantClassId>>(cap(
                 mir.participant_classes.len().try_into().unwrap_or(u64::MAX),
             ))
-            .array::<StableEntitySourceRecord<VehicleProfileOrdinal, VehicleProfileId>>(cap(mir
-                .vehicle_profiles
-                .len()
-                .try_into()
-                .unwrap_or(u64::MAX)))
             .array::<StableEntitySourceRecord<AccessRuleOrdinal, AccessRuleId>>(cap(mir
                 .access_rules
                 .len()
@@ -526,7 +519,6 @@ pub(crate) fn freeze_source_map_in(
             .map_err(|_| output_overflow(&unit, primary_span.clone()))?,
     )?;
     let mut participant_class_sources = pass.vec(mir.participant_classes.len())?;
-    let mut vehicle_profile_sources = pass.vec(mir.vehicle_profiles.len())?;
     let mut canonical_frame_sources = pass.vec(mir.canonical_frames.len())?;
     #[cfg(test)]
     let spatial_records_before = pass.controlled_allocations();
@@ -1241,26 +1233,6 @@ pub(crate) fn freeze_source_map_in(
         }
     }
     for mir_key in frozen_lir
-        .vehicle_profiles
-        .stage_keys_in_lir_order()
-        .iter()
-        .copied()
-    {
-        let profile = &mir.vehicle_profiles[mir_key.index()];
-        let ordinal = frozen_lir.vehicle_profiles.ordinal(mir_key);
-        vehicle_profile_sources.push(StableEntitySourceRecord {
-            ordinal,
-            stable_id: profile.stable_id,
-            primary: location.resolve(profile.module, &profile.source_span)?,
-        })?;
-        access_relation_sources.push(AccessRelationSourceRecord {
-            owner: AccessRelationOwnerRecord::VehicleProfile(ordinal, profile.stable_id),
-            role: SourceRelationRole::VehicleProfileParticipantClass,
-            local_index: 0,
-            primary: location.resolve(profile.module, &profile.participant_class_source_span)?,
-        })?;
-    }
-    for mir_key in frozen_lir
         .canonical_frames
         .stage_keys_in_lir_order()
         .iter()
@@ -1659,7 +1631,6 @@ pub(crate) fn freeze_source_map_in(
         parking_relation_sources: parking_relation_sources.freeze()?,
         parking_facility_relation_sources: parking_facility_relation_sources.freeze()?,
         participant_class_sources: participant_class_sources.freeze()?,
-        vehicle_profile_sources: vehicle_profile_sources.freeze()?,
         canonical_frame_sources: canonical_frame_sources.freeze()?,
         spatial_relation_sources: spatial_relation_sources.freeze()?,
         access_rule_sources: access_rule_sources.freeze()?,

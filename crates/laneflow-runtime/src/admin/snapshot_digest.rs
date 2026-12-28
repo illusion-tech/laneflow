@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// 确定性状态摘要规范化版本（10：在 live 序列之后加入腾让义务）。
-pub const RUNTIME_STATE_DIGEST_VERSION: u16 = 10;
+pub const RUNTIME_STATE_DIGEST_VERSION: u16 = 11;
 /// 域分隔前缀；尾随 NUL 属于前缀字节。算法更换由原像内的摘要版本区分，前缀保持 v1。
 pub const RUNTIME_STATE_DIGEST_DOMAIN: &[u8] = b"laneflow:runtime-state-digest:v1\0";
 
@@ -299,6 +299,14 @@ fn frozen_phase_preimage(
     let version = RUNTIME_STATE_DIGEST_DOMAIN.len();
     bytes[version..version + 2].copy_from_slice(&digest_version.to_le_bytes());
     bytes[version + 2..version + 4].copy_from_slice(&5u16.to_le_bytes());
+    // 这两个历史向量绑定于 6df49c0 的 full-spatial LFCA 12。仅在历史原像中还原旧路网身份和版本。
+    let network = version + 4 + 8;
+    bytes[network..network + 32].copy_from_slice(&[
+        0xf7, 0x69, 0x70, 0x3a, 0xf7, 0x87, 0xe3, 0xa1, 0xcb, 0x34, 0xa0, 0xa2, 0xad, 0x50, 0x09,
+        0x56, 0x21, 0xf5, 0x8a, 0xc7, 0xb5, 0x34, 0xdc, 0x9e, 0x22, 0xa8, 0x09, 0x3b, 0xff, 0x51,
+        0x0e, 0x0d,
+    ]);
+    bytes[network + 32..network + 34].copy_from_slice(&12u16.to_le_bytes());
     assert_eq!(
         bytes.remove(version + 4 + 8 + 32 + 6 * 2 + 4 * 2 + 8 * 3),
         0
@@ -311,7 +319,21 @@ fn canonical_state_preimage(snapshot: &CapturedSnapshot) -> Result<Vec<u8>, Snap
     let mut canonical =
         assemble_captured_preimage(snapshot, canonical_vehicle_record, canonical_route_record)?;
     push_captured_duties(&mut canonical, snapshot)?;
+    push_used_profiles(&mut canonical, &snapshot.used_profiles)?;
     Ok(canonical)
+}
+
+fn push_used_profiles(
+    canonical: &mut Vec<u8>,
+    rows: &[super::snapshot::UsedProfile],
+) -> Result<(), SnapshotDigestError> {
+    try_push_u64(canonical, rows.len() as u64)?;
+    digest_try_reserve(canonical, rows.len().saturating_mul(48))?;
+    for (id, digest) in rows {
+        canonical.extend_from_slice(id.as_untyped().as_bytes());
+        canonical.extend_from_slice(digest.as_bytes());
+    }
+    Ok(())
 }
 
 /// 腾让义务一段：总项数，再按受益者的更新次序、同一受益者由近及远逐项写入。车辆以 live 序列中的位置指认，
@@ -912,7 +934,7 @@ impl crate::kernel::state::WorldState {
     /// 状态逐记录抽取并立即归一化（完整性设计 §4.3；#960）。
     ///
     /// 字节与现行 `deterministic_state_digest(&CapturedSnapshot)` 逐字节一致
-    ///（digest 10 / runtime state 7）；局部 ID 按 capture 语义由 live 槽位序
+    ///（digest 11 / runtime state 8）；局部 ID 按 capture 语义由 live 槽位序
     /// 分配。归一化 scratch 由 `limits` 约束；预留 / 限额失败无副作用可重试。
     /// 读取真实触达已提交字节，不给结论保留缓存。
     ///
@@ -1233,6 +1255,13 @@ impl crate::kernel::state::WorldState {
             try_push_record(&mut canonical, route_bytes)?;
         }
         self.push_direct_duties(&mut canonical, &mut budget)?;
+        budget.charge_elements::<super::snapshot::UsedProfile>(vehicle_capacity)?;
+        let mut used = Vec::new();
+        digest_try_reserve_exact(&mut used, vehicle_capacity)?;
+        self.collect_used_profiles(&mut used);
+        budget.charge(8)?;
+        budget.charge_bytes_for_reserve(48, used.len())?;
+        push_used_profiles(&mut canonical, &used)?;
 
         Ok(canonical)
     }
@@ -1605,6 +1634,7 @@ mod tests {
         let restored = restore_lfrs(
             &encode_lfrs(&before),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1646,7 +1676,7 @@ mod tests {
         );
     }
 
-    /// 直接与捕获共享完整摘要 10 原像，老阶段协议仍用独立冻结向量核验。
+    /// 直接与捕获共享完整摘要 11 原像，老阶段协议仍用独立冻结向量核验。
     #[test]
     fn current_and_historical_digests_use_their_registered_preimages() {
         use sha2::{Digest, Sha256};

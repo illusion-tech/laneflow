@@ -176,9 +176,10 @@ pub(super) fn rest_limit_mm(delta_ms: u64) -> u32 {
     let scene = bench(Passing::new(6_000).network(), delta_ms, 1, &[]);
     let revision = scene.world.revision();
     let traffic = revision.traffic();
-    let profile = traffic
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+    let profile = scene
+        .world
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .unwrap();
     let speed_limit =
         traffic.lane_speed_limits_millimetres_per_second()[scene.edge("left").index()];

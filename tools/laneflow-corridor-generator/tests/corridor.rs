@@ -7,9 +7,11 @@ use laneflow_static_contract::{FieldTag, millimetres_from_si};
 fn install_fixture(
     revision: std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
     config: laneflow_runtime::WorldConfig,
+    profiles: std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
     let origin = *revision.canonical_origin();
     laneflow_runtime::TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+        profiles,
         revision,
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -181,12 +183,15 @@ fn checked_in_artifacts_are_exact_generator_outputs() {
             "examples/data/v0.2-signalized-corridor.lfca",
             generated.lfca_bytes(),
         ),
+        (
+            "examples/data/v0.2-signalized-corridor.lfps",
+            generated.lfps_bytes(),
+        ),
     ] {
         let path = repository_path(relative);
         let actual = std::fs::read(&path).unwrap_or_default();
-        assert_eq!(
-            actual,
-            bytes,
+        assert!(
+            actual == bytes,
             "{} is stale; run generator generate",
             path.display()
         );
@@ -350,7 +355,18 @@ fn default_corridor_locks_explicit_cross_section_and_bus_lane_rules() {
     assert_eq!(elements.len(), 3);
 
     assert_eq!(lir.participant_classes().len(), 3);
-    assert_eq!(lir.vehicle_profiles().len(), 2);
+    assert_eq!(
+        std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD
+            )
+            .unwrap()
+        )
+        .profiles()
+        .len(),
+        2
+    );
 }
 
 #[test]
@@ -359,7 +375,16 @@ fn default_catalog_locks_physical_slots_lane_choices_and_weights() {
     let catalog: laneflow_corridor_generator::CorridorCatalog =
         toml::from_str(std::str::from_utf8(generated.catalog_bytes()).expect("catalog is UTF-8"))
             .expect("catalog TOML must parse");
-    assert_eq!(catalog.catalog_version, "0.4");
+    assert_eq!(catalog.catalog_version, "0.5");
+    let profiles = laneflow_static_network::CheckedParticipantProfileSet::read(
+        generated.lfps_bytes(),
+        laneflow_format::FormatLimits::HARD,
+    )
+    .unwrap();
+    assert_eq!(
+        catalog.profile_set_id,
+        format!("{:x}", profiles.id().as_digest())
+    );
     assert_eq!(
         catalog
             .portals
@@ -434,6 +459,11 @@ fn config_rejects_unknown_fields_length_geometry_offsets_and_output_conflicts() 
         "lfca_file_name = \"v0.2-signalized-corridor.catalog.toml\"",
     );
     assert!(CorridorConfig::parse(&conflict).is_err());
+    let profile_conflict = CONFIG.replace(
+        "v0.2-signalized-corridor.catalog.toml",
+        "v0.2-signalized-corridor.lfps",
+    );
+    assert!(CorridorConfig::parse(&profile_conflict).is_err());
 }
 
 #[test]
@@ -541,7 +571,18 @@ fn catalog_bind_spawns_few_vehicles_and_steps() {
         ),
     )
     .expect("shared network revision");
-    let bound = bind(&catalog, &revision).expect("prepare bind");
+    let bound = bind(
+        &catalog,
+        &revision,
+        &std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
+    )
+    .expect("prepare bind");
     assert_eq!(bound.network_revision, revision.network_revision());
     assert_eq!(bound.spawn_slots.len(), 212);
     assert_eq!(bound.routes.len(), 28);
@@ -560,6 +601,13 @@ fn catalog_bind_spawns_few_vehicles_and_steps() {
             fixed_delta_time_ms: 16,
         })
         .expect("有效的交通配置"),
+        std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                generated.lfps_bytes(),
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
     )
     .expect("install");
     assert_eq!(world.revision().network_revision(), bound.network_revision);

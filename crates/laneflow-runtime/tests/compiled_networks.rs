@@ -3,9 +3,7 @@ mod compiled_fixture;
 #[path = "support/route_steps_fixture.rs"]
 mod route_steps_fixture;
 
-use compiled_fixture::{
-    add_standard_profiles, compile_revision, compile_revision_with_limits, iidm,
-};
+use compiled_fixture::{add_standard_classes, compile_revision, compile_revision_with_limits};
 
 #[path = "support/policy.rs"]
 mod test_policy;
@@ -45,13 +43,13 @@ use laneflow_compiler::road_editing as lfre;
 use laneflow_compiler::{
     AccessRuleInput, AccessRuleTargetInput, CompilationOutput, CompilationUnitBuilder,
     CompileProfile, Compiler, DiagnosticCode, GeometryAccuracyProfile, GeometryDirectionProfile,
-    IidmVehicleProfileInput, JunctionInput, JunctionReference, LaneEdgeInput, LaneEdgeReference,
-    ManeuverGateInput, ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
+    JunctionInput, JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput,
+    ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
     ParkingFacilityInput, ParkingFacilityReference, ParkingLaneAnchorInput,
     ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput, ParticipantClassReference,
     PortableDiffBase, PortableEmissionProvenance, SignalControlInput, SignalControllerInput,
     SignalGroupInput, SignalGroupReference, SignalGroupStateInput, SignalPhaseInput, StopLineInput,
-    StopLineReference, SyntheticModuleBuilder, VehicleProfileInput, derive_canonical_stable_id_v1,
+    StopLineReference, SyntheticModuleBuilder, derive_canonical_stable_id_v1,
     emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle, preflight_object_values};
@@ -83,13 +81,123 @@ use laneflow_static_network::{
     SpatialBuildOption, build_shared_network_revision,
 };
 
-use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v9 as snapshot_wire;
+use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v10 as snapshot_wire;
 
+fn compiled_profiles(
+    revision: &SharedNetworkRevision,
+) -> laneflow_synth_generator::test_profiles::Profiles {
+    use laneflow_synth_generator::test_profiles::{car, compile, has};
+    let ns = "city/runtime-conflict";
+    if has(revision, ns, "car") {
+        return route_handoff::profiles();
+    }
+    if has(revision, ns, "road-user") {
+        let rows = [
+            laneflow_compiler::VehicleProfileInput {
+                vehicle_profile_key: "car",
+                participant_class: laneflow_compiler::ParticipantClassReference::local("road-user"),
+                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+                iidm: laneflow_compiler::IidmVehicleProfileInput {
+                    length_meters: 4.5,
+                    desired_speed_meters_per_second: 13.0,
+                    min_gap_meters: 2.0,
+                    time_headway_seconds: 1.5,
+                    max_acceleration_meters_per_second_squared: 1.5,
+                    comfortable_deceleration_meters_per_second_squared: 2.0,
+                    emergency_deceleration_meters_per_second_squared: 4.0,
+                },
+            },
+            laneflow_compiler::VehicleProfileInput {
+                vehicle_profile_key: "dot",
+                participant_class: laneflow_compiler::ParticipantClassReference::local("road-user"),
+                geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                    laneflow_compiler::RigidTwoAxleGeometryInput {
+                        wheelbase_m: 0.06,
+                        track_width_m: 0.04,
+                        reference_height_m: 0.02,
+                        rear_overhang_m: 0.015,
+                        width_m: 0.05,
+                        bottom_height_m: -0.01,
+                        top_height_m: 0.027,
+                        max_steering_angle_rad: 0.6,
+                        max_steering_rate_rad_s: 0.7,
+                    },
+                ),
+                iidm: laneflow_compiler::IidmVehicleProfileInput {
+                    length_meters: 0.1,
+                    desired_speed_meters_per_second: 13.0,
+                    min_gap_meters: 0.2,
+                    time_headway_seconds: 1.5,
+                    max_acceleration_meters_per_second_squared: 1.5,
+                    comfortable_deceleration_meters_per_second_squared: 2.0,
+                    emergency_deceleration_meters_per_second_squared: 4.0,
+                },
+            },
+            laneflow_compiler::VehicleProfileInput {
+                vehicle_profile_key: "long-vehicle",
+                participant_class: laneflow_compiler::ParticipantClassReference::local("road-user"),
+                geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                    laneflow_compiler::RigidTwoAxleGeometryInput {
+                        wheelbase_m: 6.0,
+                        track_width_m: 2.0,
+                        reference_height_m: 0.5,
+                        rear_overhang_m: 2.5,
+                        width_m: 2.5,
+                        bottom_height_m: -0.25,
+                        top_height_m: 2.7,
+                        max_steering_angle_rad: 0.6,
+                        max_steering_rate_rad_s: 0.7,
+                    },
+                ),
+                iidm: laneflow_compiler::IidmVehicleProfileInput {
+                    length_meters: 12.0,
+                    desired_speed_meters_per_second: 13.0,
+                    min_gap_meters: 3.0,
+                    time_headway_seconds: 1.2,
+                    max_acceleration_meters_per_second_squared: 1.5,
+                    comfortable_deceleration_meters_per_second_squared: 2.0,
+                    emergency_deceleration_meters_per_second_squared: 4.0,
+                },
+            },
+        ];
+        let count = if revision
+            .traffic()
+            .lane_design(laneflow_static_contract::LaneEdgeOrdinal::from_raw(0))
+            .unwrap()
+            .width_mm
+            == 2500
+        {
+            3
+        } else {
+            2
+        };
+        return compile(ns, &rows[..count]);
+    }
+    let ns = "city/runtime-coverage";
+    if has(revision, ns, "freight") {
+        return compile(ns, &[car("car", "road-user"), car("truck", "freight")]);
+    }
+    laneflow_synth_generator::test_profiles::portable(revision)
+}
+fn profile_id(key: &str) -> VehicleProfileId {
+    VehicleProfileId::from_untyped(
+        derive_canonical_stable_id_v1(EntityKind::VehicleProfile, "city/runtime-conflict", key)
+            .unwrap(),
+    )
+}
 fn install_fixture(
     revision: std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
     config: laneflow_runtime::WorldConfig,
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
+    install_fixture_set(Arc::clone(&revision), config, compiled_profiles(&revision))
+}
+fn install_fixture_set(
+    revision: Arc<SharedNetworkRevision>,
+    config: WorldConfig,
+    profiles: laneflow_synth_generator::test_profiles::Profiles,
+) -> Result<TrafficWorld, laneflow_runtime::InstallError> {
     laneflow_runtime::TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(&revision),
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -415,7 +523,7 @@ fn conflict_multiplicity_road_editing_module() -> lfre::RoadEditingSourceModule 
     conflict_road_editing_module_with_shape(2, false, true, true)
 }
 
-fn conflict_road_editing_module_with_vehicle_speed(
+fn conflict_road_editing_module_with_lane_speed(
     desired_speed_meters_per_second: f64,
 ) -> lfre::RoadEditingSourceModule {
     conflict_road_editing_module_with_shape_and_speed(
@@ -808,47 +916,11 @@ fn shared_downstream_module(layout: SharedExitLayout) -> lfre::RoadEditingSource
             )
             .expect("add conflict zone region");
     }
-    let participant =
-        lfre::ParticipantClassReference::local("road-user").expect("participant class reference");
     module
         .add_declaration(lfre::RoadEditingDeclaration::ParticipantClass(
             lfre::ParticipantClassInput::try_new("road-user").expect("participant class"),
         ))
-        .expect("add participant class")
-        .add_declaration(lfre::RoadEditingDeclaration::VehicleProfile(
-            lfre::VehicleProfileInput::try_new(
-                "car",
-                participant.clone(),
-                lfre::IidmVehicleProfileInput::try_new(4.5, 13.0, 2.0, 1.5, 1.5, 2.0, 4.0)
-                    .expect("car profile"),
-                laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            )
-            .expect("car profile"),
-        ))
-        .expect("add car")
-        .add_declaration(lfre::RoadEditingDeclaration::VehicleProfile(
-            lfre::VehicleProfileInput::try_new(
-                "dot",
-                participant,
-                lfre::IidmVehicleProfileInput::try_new(0.1, 13.0, 0.2, 1.5, 1.5, 2.0, 4.0)
-                    .expect("dot profile"),
-                laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                    laneflow_compiler::RigidTwoAxleGeometryInput {
-                        wheelbase_m: 0.06,
-                        track_width_m: 0.04,
-                        reference_height_m: 0.02,
-                        rear_overhang_m: 0.015,
-                        width_m: 0.05,
-                        bottom_height_m: -0.01,
-                        top_height_m: 0.027,
-                        max_steering_angle_rad: 0.6,
-                        max_steering_rate_rad_s: 0.7,
-                    },
-                ),
-            )
-            .expect("dot profile"),
-        ))
-        .expect("add dot");
+        .expect("add participant class");
     let mut policy_gates: Vec<_> = [
         (
             "east-west-gate",
@@ -1045,7 +1117,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
     terminal_clearance: bool,
     include_conflict: bool,
     multiplicity: bool,
-    desired_speed_meters_per_second: f64,
+    lane_speed_meters_per_second: f64,
     policy_fixture: ConflictPolicyFixture,
 ) -> lfre::RoadEditingSourceModule {
     let ConflictPolicyFixture {
@@ -1297,7 +1369,7 @@ fn conflict_road_editing_module_with_shape_and_speed(
             .add_declaration(lfre::RoadEditingDeclaration::LaneEdge(
                 lfre::LaneEdgeInput::try_new(
                     edge,
-                    13.0,
+                    lane_speed_meters_per_second,
                     Vec::new(),
                     Some(road_editing_line(start, end)),
                 )
@@ -1751,100 +1823,12 @@ fn conflict_road_editing_module_with_shape_and_speed(
             ))
             .expect("add parking space");
     }
-    let participant =
-        lfre::ParticipantClassReference::local("road-user").expect("participant class reference");
     module
         .add_declaration(lfre::RoadEditingDeclaration::ParticipantClass(
             lfre::ParticipantClassInput::try_new("road-user").expect("participant class"),
         ))
-        .expect("add participant class")
-        .add_declaration(lfre::RoadEditingDeclaration::VehicleProfile(
-            lfre::VehicleProfileInput::try_new(
-                "car",
-                participant.clone(),
-                lfre::IidmVehicleProfileInput::try_new(
-                    4.5,
-                    desired_speed_meters_per_second,
-                    2.0,
-                    1.5,
-                    1.5,
-                    2.0,
-                    4.0,
-                )
-                .expect("iidm profile"),
-                laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            )
-            .expect("vehicle profile"),
-        ))
-        .expect("add vehicle profile");
-    if short_vehicle {
-        module
-            .add_declaration(lfre::RoadEditingDeclaration::VehicleProfile(
-                lfre::VehicleProfileInput::try_new(
-                    "dot",
-                    participant.clone(),
-                    lfre::IidmVehicleProfileInput::try_new(
-                        0.1,
-                        desired_speed_meters_per_second,
-                        0.2,
-                        1.5,
-                        1.5,
-                        2.0,
-                        4.0,
-                    )
-                    .expect("short vehicle iidm profile"),
-                    laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                        laneflow_compiler::RigidTwoAxleGeometryInput {
-                            wheelbase_m: 0.06,
-                            track_width_m: 0.04,
-                            reference_height_m: 0.02,
-                            rear_overhang_m: 0.015,
-                            width_m: 0.05,
-                            bottom_height_m: -0.01,
-                            top_height_m: 0.027,
-                            max_steering_angle_rad: 0.6,
-                            max_steering_rate_rad_s: 0.7,
-                        },
-                    ),
-                )
-                .expect("short vehicle profile"),
-            ))
-            .expect("add short vehicle profile");
-    }
-    if include_long_vehicle {
-        module
-            .add_declaration(lfre::RoadEditingDeclaration::VehicleProfile(
-                lfre::VehicleProfileInput::try_new(
-                    "long-vehicle",
-                    participant,
-                    lfre::IidmVehicleProfileInput::try_new(
-                        12.0,
-                        desired_speed_meters_per_second,
-                        3.0,
-                        1.2,
-                        1.5,
-                        2.0,
-                        4.0,
-                    )
-                    .expect("long vehicle iidm profile"),
-                    laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                        laneflow_compiler::RigidTwoAxleGeometryInput {
-                            wheelbase_m: 6.0,
-                            track_width_m: 2.0,
-                            reference_height_m: 0.5,
-                            rear_overhang_m: 2.5,
-                            width_m: 2.5,
-                            bottom_height_m: -0.25,
-                            top_height_m: 2.7,
-                            max_steering_angle_rad: 0.6,
-                            max_steering_rate_rad_s: 0.7,
-                        },
-                    ),
-                )
-                .expect("long vehicle profile"),
-            ))
-            .expect("add long vehicle profile");
-    }
+        .expect("add participant class");
+
     let mut policy_gates: Vec<_> = [
         ("east-west", "east-west-path", "east-west-gate"),
         ("north-south", "north-south-path", "north-south-gate"),
@@ -2083,7 +2067,7 @@ fn compile_virtual_parking_revision(virtual_capacity: u32) -> Arc<SharedNetworkR
                 progress_meters: 80.0,
             },
         ];
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "edge",
@@ -2168,7 +2152,7 @@ fn compile_exit_topology_revision() -> Arc<SharedNetworkRevision> {
                 progress_meters: 2.0,
             },
         ];
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "loop",
@@ -2204,7 +2188,7 @@ fn compile_rebind_revision() -> Arc<SharedNetworkRevision> {
             lane_edge: LaneEdgeReference::local("tail"),
             progress_meters: 9.0,
         }];
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "left",
@@ -2647,17 +2631,15 @@ fn park_queue_to_route_end(
     world: &mut TrafficWorld,
     route: laneflow_runtime::RouteHandle,
 ) -> laneflow_runtime::VehicleHandle {
+    let car = world
+        .profiles()
+        .profile_set()
+        .ordinal(profile_id("car"))
+        .unwrap();
     [(2, 10_501), (2, 4_001), (1, 10_501)].map(|(edge, progress_mm)| {
         world
             .spawn_vehicle(
-                VehicleSpawnInput::new(
-                    VehicleProfileOrdinal::from_raw(0),
-                    route,
-                    edge,
-                    progress_mm,
-                    0,
-                )
-                .with_open_entrance(),
+                VehicleSpawnInput::new(car, route, edge, progress_mm, 0).with_open_entrance(),
             )
             .expect("queued car")
     })[2]
@@ -3649,8 +3631,7 @@ fn conflict_profile(revision: &SharedNetworkRevision, key: &str) -> VehicleProfi
     let stable =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, "city/runtime-conflict", key)
             .expect("profile identity");
-    revision
-        .identity()
+    compiled_profiles(revision)
         .ordinal(VehicleProfileId::from_untyped(stable))
         .expect("profile ordinal")
 }
@@ -4225,7 +4206,7 @@ fn each_admission_reserve_failure_is_occupancy_alloc_and_commits_nothing() {
 fn cutover_does_not_reuse_the_previous_generation_contender_cache() {
     let (base, target, diff, binding) = compile_conflict_cutover_pair(
         conflict_road_editing_module(),
-        conflict_road_editing_module_with_vehicle_speed(12.5),
+        conflict_road_editing_module_with_lane_speed(12.5),
     );
     let mut world = install_fixture(
         Arc::clone(&base),
@@ -5986,7 +5967,7 @@ fn admission_work_after_far_vehicles(existing: usize) -> (u64, u64, u64, u64) {
 #[cfg(feature = "placement-fixtures")]
 fn straight_road_work(existing: usize) -> (u64, u64, u64, u64) {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "road",
@@ -7648,8 +7629,7 @@ fn calibration_profile(revision: &SharedNetworkRevision, key: &str) -> VehiclePr
     let stable =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, "city/runtime-conflict", key)
             .expect("calibration profile identity");
-    revision
-        .identity()
+    compiled_profiles(revision)
         .ordinal(VehicleProfileId::from_untyped(stable))
         .expect("calibration profile ordinal")
 }
@@ -7774,37 +7754,23 @@ fn conservative_gap_profile_calibration_matrix_uses_the_formal_solver() {
     let long_vehicle = calibration_profile(&revision, "long-vehicle");
 
     assert_eq!(
-        revision
-            .traffic()
-            .relations()
-            .vehicle_profile(car)
-            .unwrap()
-            .length_mm(),
+        compiled_profiles(&revision).get(car).unwrap().length_mm(),
         4_500
     );
     assert_eq!(
-        revision
-            .traffic()
-            .relations()
-            .vehicle_profile(car)
-            .unwrap()
-            .min_gap_mm(),
+        compiled_profiles(&revision).get(car).unwrap().min_gap_mm(),
         2_000
     );
     assert_eq!(
-        revision
-            .traffic()
-            .relations()
-            .vehicle_profile(long_vehicle)
+        compiled_profiles(&revision)
+            .get(long_vehicle)
             .unwrap()
             .length_mm(),
         12_000
     );
     assert_eq!(
-        revision
-            .traffic()
-            .relations()
-            .vehicle_profile(long_vehicle)
+        compiled_profiles(&revision)
+            .get(long_vehicle)
             .unwrap()
             .min_gap_mm(),
         3_000
@@ -8673,7 +8639,7 @@ fn cutover_conflict_floor_uses_final_commit_time_and_survives_continuous_recutov
     let (continuous_base, continuous_target, continuous_diff, continuous_binding) =
         compile_conflict_cutover_pair(
             conflict_road_editing_module(),
-            conflict_road_editing_module_with_vehicle_speed(12.5),
+            conflict_road_editing_module_with_lane_speed(12.5),
         );
     assert_eq!(
         continuous_base.canonical_origin(),
@@ -8868,10 +8834,11 @@ fn conflict_snapshot_restore_uses_saved_carry_and_exact_rebuilt_count() {
         restore_lfrs(
             &bytes,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            SnapshotRestoreLimits::new(1_048_576, 1_024),
+            SnapshotRestoreLimits::new(1_048_576, 1_024)
         ),
         Err(SnapshotRestoreError::Vehicle {
             error: SpawnError::ConflictAuthorityRequired,
@@ -8885,6 +8852,7 @@ fn conflict_snapshot_restore_uses_saved_carry_and_exact_rebuilt_count() {
     restore_lfrs(
         &bytes,
         Arc::clone(&revision),
+        world.profiles().profile_set().clone(),
         source.clone(),
         config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -8904,10 +8872,11 @@ fn conflict_snapshot_restore_uses_saved_carry_and_exact_rebuilt_count() {
         restore_lfrs(
             &bytes,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             smaller_target,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            SnapshotRestoreLimits::new(1_048_576, 1_024),
+            SnapshotRestoreLimits::new(1_048_576, 1_024)
         )
         .unwrap_err(),
         SnapshotRestoreError::TargetCapacitySmaller {
@@ -8925,10 +8894,11 @@ fn conflict_snapshot_restore_uses_saved_carry_and_exact_rebuilt_count() {
         restore_lfrs(
             &bytes,
             revision,
+            world.profiles().profile_set().clone(),
             source,
             config,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            SnapshotRestoreLimits::new(1_048_576, 1_024),
+            SnapshotRestoreLimits::new(1_048_576, 1_024)
         )
         .unwrap_err(),
         SnapshotRestoreError::LimitExceeded {
@@ -9001,6 +8971,7 @@ fn completed_restore_never_passes_through_transient_active_three_a() {
     let restored = restore_lfrs(
         &bytes,
         revision,
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -9215,7 +9186,7 @@ fn road_editing_conflict_zone_requires_two_distinct_streams() {
 #[test]
 fn spawn_access_denied_on_registered_route_leaves_no_vehicle() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "stem",
@@ -9275,7 +9246,7 @@ fn spawn_access_denied_on_registered_route_leaves_no_vehicle() {
 #[test]
 fn park_other_target_fails_when_already_parked() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "edge",
@@ -9754,7 +9725,7 @@ fn virtual_arrival_is_observed_once_then_park_is_pose_less_and_narrowly_idempote
 }
 
 #[test]
-fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v9() {
+fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v10() {
     let revision = compile_virtual_parking_revision(2);
     let mut world = install_fixture(
         Arc::clone(&revision),
@@ -9792,9 +9763,9 @@ fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v9() {
         .expect("spawn occupied virtual")
         .vehicle;
 
-    assert_eq!(laneflow_runtime::SNAPSHOT_FORMAT_VERSION, 9);
-    assert_eq!(laneflow_runtime::RUNTIME_STATE_VERSION, 7);
-    assert_eq!(laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION, 10);
+    assert_eq!(laneflow_runtime::SNAPSHOT_FORMAT_VERSION, 10);
+    assert_eq!(laneflow_runtime::RUNTIME_STATE_VERSION, 8);
+    assert_eq!(laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION, 11);
     let snapshot = world.capture_snapshot().expect("capture");
     let digest = deterministic_state_digest(&snapshot).expect("snapshot digest");
     let reserved_id = snapshot
@@ -9813,6 +9784,7 @@ fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v9() {
     let restored = restore_lfrs(
         &bytes,
         revision,
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -10329,7 +10301,7 @@ fn rebind_compares_the_complete_cross_edge_body_footprint() {
 #[test]
 fn leave_research_includes_both_upstream_merge_routes_and_committed_prefix() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         for key in ["left", "right"] {
             module
                 .add_lane_edge(LaneEdgeInput {
@@ -10440,7 +10412,7 @@ fn leave_research_includes_both_upstream_merge_routes_and_committed_prefix() {
 #[test]
 fn follower_on_diverge_respects_leader_overhang_on_shared_stem() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "stem",
@@ -10537,7 +10509,7 @@ fn follower_on_diverge_respects_leader_overhang_on_shared_stem() {
 #[test]
 fn large_delta_travel_does_not_exceed_speed_limit_envelope() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "edge",
@@ -10587,7 +10559,7 @@ fn large_delta_travel_does_not_exceed_speed_limit_envelope() {
 #[test]
 fn speed_down_transition_caps_next_tick_travel() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "fast",
@@ -10667,7 +10639,7 @@ fn speed_down_transition_caps_next_tick_travel() {
 #[test]
 fn equal_limit_edge_boundary_does_not_stop_the_vehicle() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "a",
@@ -10725,7 +10697,7 @@ fn equal_limit_edge_boundary_does_not_stop_the_vehicle() {
 #[test]
 fn infeasible_stop_before_lower_limit_still_enters() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "fast",
@@ -10783,7 +10755,7 @@ fn infeasible_stop_before_lower_limit_still_enters() {
 #[test]
 fn already_below_downstream_limit_does_not_stop_at_boundary() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "posted-fast",
@@ -10931,7 +10903,7 @@ fn add_signalized_corridor(
 #[test]
 fn following_at_the_emergency_floor_preserves_the_committed_stop_distance() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         add_signalized_corridor(module, 2_000, SignalAspect::Red);
         module
             .add_lane_edge(LaneEdgeInput {
@@ -10987,7 +10959,7 @@ fn following_at_the_emergency_floor_preserves_the_committed_stop_distance() {
 #[test]
 fn install_rejects_phase_shorter_than_tick() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         add_signalized_corridor(module, 8, SignalAspect::Green);
     });
     assert_eq!(
@@ -11011,7 +10983,7 @@ fn install_rejects_phase_shorter_than_tick() {
 #[test]
 fn hop_preserves_active_state_and_does_not_force_zero_carry() {
     let revision = compile_revision(|module| {
-        add_standard_profiles(module);
+        add_standard_classes(module);
         module
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: "first",
@@ -11068,17 +11040,7 @@ fn sub_millimetre_boundary_restart_respects_signal_and_restores() {
                     participant_class_key: "road-user",
                     extends: None,
                 })
-                .expect("class")
-                .add_vehicle_profile(VehicleProfileInput {
-                    geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-                    vehicle_profile_key: "car",
-                    participant_class: ParticipantClassReference::local("road-user"),
-                    iidm: IidmVehicleProfileInput {
-                        max_acceleration_meters_per_second_squared: 2.5,
-                        ..iidm()
-                    },
-                })
-                .expect("profile");
+                .expect("class");
             add_signalized_corridor(module, 1_024, aspect);
         });
         let config = WorldConfig::try_new(WorldConfigInput {
@@ -11089,7 +11051,14 @@ fn sub_millimetre_boundary_restart_respects_signal_and_restores() {
             fixed_delta_time_ms: 16,
         })
         .expect("有效的交通配置");
-        let mut world = install_fixture(Arc::clone(&revision), config).expect("install");
+        let mut car = laneflow_synth_generator::test_profiles::car("car", "road-user");
+        car.iidm.max_acceleration_meters_per_second_squared = 2.5;
+        let mut world = install_fixture_set(
+            Arc::clone(&revision),
+            config,
+            laneflow_synth_generator::test_profiles::compile("city/runtime-coverage", &[car]),
+        )
+        .expect("install");
         let route = register_named(&mut world, &["entry", "middle", "exit"]);
         let vehicle = world
             .spawn_vehicle(
@@ -11133,6 +11102,7 @@ fn sub_millimetre_boundary_restart_respects_signal_and_restores() {
         let mut restored = restore_lfrs(
             &encode_lfrs(&snapshot),
             revision,
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             config,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -11231,6 +11201,7 @@ fn sub_millimetre_boundary_restart_commits_only_the_conflict_winner() {
                 .expect("capture conflict boundary tick"),
         ),
         revision,
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

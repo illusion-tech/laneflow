@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-lf-synth-measurement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-30"
+revised_date = "2026-12-28"
 summary = "定义合成工作负载的表现选择、帧输入和计时接线。"
 scope = "LF-SYNTH-v2 宿主 harness 的固定表现选择、外层帧输入与同次运行计时。 交通输入、步进规则和产品预算仍由 core-runtime-performance-baseline.md、 lf-synth-input-bundle.md 和 lf-synth-execution.md 约束。"
 applicability = "#applicability"
@@ -126,6 +126,8 @@ oracle 准入沿用语义合同（`lf-synth-execution` 第 2 节）：收录与�
 边界帧；用独立标记表达重叠属性，不能重复累计样本或把突发混入普通帧。所有行
 保留样本数和完整 raw 数据；一万普通单拍 integrated budget 只应用到对应组。
 
+[输入包][lf-synth-input-bundle]的 `lf-synth-manifest-2` 绑定独立的配置集标识和四份输入文件，
+其中道路与车型分别来自 `network.lfca` 和 `profiles.lfps`。
 运行清单绑定源码提交、工具链、binary SHA-256、输入 manifest、固定选择集合、
 完整 outer-frame delta 序列及其 SHA-256、轮次、全部配置和环境。外层帧序列属于
 run 配置，不改写既有交通输入文件和 workload identity；它与表现比例一起参与

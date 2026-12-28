@@ -277,19 +277,24 @@ pub(super) fn apply_with(
         let session = world.resource::<LaneFlowSession>();
         let revision = session.world().revision().network_revision();
         let policy = session.world().policy_selection();
-        population.0.apply_pending(revision, policy, |old, input| {
-            let expected = world
-                .resource::<LaneFlowSession>()
-                .vehicle_entity(old)
-                .ok_or("回流车辆缺少 proxy")?;
-            if !world.resource::<Proxies>().entities.contains(&expected)
-                || world.get::<VehicleProxy>(expected).is_none()
-            {
-                return Err("回流 proxy 不属于此宿主".into());
-            }
-            let result = replace(world, old, input)?;
-            convert_outcome(world, old, expected, result)
-        })
+        population.0.apply_pending(
+            revision,
+            policy,
+            session.world().profile_set_id(),
+            |old, input| {
+                let expected = world
+                    .resource::<LaneFlowSession>()
+                    .vehicle_entity(old)
+                    .ok_or("回流车辆缺少 proxy")?;
+                if !world.resource::<Proxies>().entities.contains(&expected)
+                    || world.get::<VehicleProxy>(expected).is_none()
+                {
+                    return Err("回流 proxy 不属于此宿主".into());
+                }
+                let result = replace(world, old, input)?;
+                convert_outcome(world, old, expected, result)
+            },
+        )
     });
     if let Err(error) = result {
         fail(world, Stage::Lifecycle, error);

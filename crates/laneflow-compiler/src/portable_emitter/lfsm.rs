@@ -358,10 +358,6 @@ macro_rules! for_each_stable_family {
         );
         $apply!(EntityKind::AccessRule, $source_map.access_rule_sources());
         $apply!(
-            EntityKind::VehicleProfile,
-            $source_map.vehicle_profile_sources()
-        );
-        $apply!(
             EntityKind::CanonicalFrame,
             $source_map.canonical_frame_sources()
         );
@@ -426,9 +422,6 @@ macro_rules! for_each_owner_family {
         $apply!($source_map.access_relation_sources(), source => match source.owner() {
             crate::AccessRelationOwner::ParticipantClass(_, id) => {
                 (EntityKind::ParticipantClass, stable_id_bytes(id))
-            }
-            crate::AccessRelationOwner::VehicleProfile(_, id) => {
-                (EntityKind::VehicleProfile, stable_id_bytes(id))
             }
             crate::AccessRelationOwner::AccessRule(_, id) => {
                 (EntityKind::AccessRule, stable_id_bytes(id))

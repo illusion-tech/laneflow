@@ -72,7 +72,6 @@ pub(crate) fn compile_corridor(
         .map_err(|bundle| compile_error("synthetic module", bundle))?;
 
     add_participant_classes(&mut builder)?;
-    add_vehicle_profiles(&mut builder)?;
     add_lane_edges(&mut builder, corridor)?;
     add_junctions_and_movements(&mut builder, corridor)?;
     add_maneuver_paths(&mut builder, corridor)?;
@@ -151,9 +150,9 @@ fn add_participant_classes(builder: &mut SyntheticModuleBuilder) -> Result<(), E
     Ok(())
 }
 
-fn add_vehicle_profiles(builder: &mut SyntheticModuleBuilder) -> Result<(), Error> {
-    builder
-        .add_vehicle_profile(VehicleProfileInput {
+pub(crate) fn emit_lfps() -> Result<laneflow_compiler::profile_set::CompiledProfileSet, Error> {
+    let profiles = [
+        VehicleProfileInput {
             geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
                 laneflow_compiler::RigidTwoAxleGeometryInput {
                     wheelbase_m: 2.6,
@@ -178,37 +177,40 @@ fn add_vehicle_profiles(builder: &mut SyntheticModuleBuilder) -> Result<(), Erro
                 comfortable_deceleration_meters_per_second_squared: 2.0,
                 emergency_deceleration_meters_per_second_squared: 6.0,
             },
-        })
-        .and_then(|builder| {
-            builder.add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                    laneflow_compiler::RigidTwoAxleGeometryInput {
-                        wheelbase_m: 6.0,
-                        track_width_m: 2.0,
-                        reference_height_m: 0.5,
-                        rear_overhang_m: 2.5,
-                        width_m: 2.5,
-                        bottom_height_m: -0.25,
-                        top_height_m: 2.7,
-                        max_steering_angle_rad: 0.6,
-                        max_steering_rate_rad_s: 0.7,
-                    },
-                ),
-                vehicle_profile_key: SHUTTLE_BUS_PROFILE_KEY,
-                participant_class: ParticipantClassReference::local("bus"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 12.0,
-                    desired_speed_meters_per_second: 15.0,
-                    min_gap_meters: 3.0,
-                    time_headway_seconds: 2.0,
-                    max_acceleration_meters_per_second_squared: 1.0,
-                    comfortable_deceleration_meters_per_second_squared: 1.5,
-                    emergency_deceleration_meters_per_second_squared: 5.0,
+        },
+        VehicleProfileInput {
+            geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                laneflow_compiler::RigidTwoAxleGeometryInput {
+                    wheelbase_m: 6.0,
+                    track_width_m: 2.0,
+                    reference_height_m: 0.5,
+                    rear_overhang_m: 2.5,
+                    width_m: 2.5,
+                    bottom_height_m: -0.25,
+                    top_height_m: 2.7,
+                    max_steering_angle_rad: 0.6,
+                    max_steering_rate_rad_s: 0.7,
                 },
-            })
-        })
-        .map_err(|bundle| compile_error("vehicle profile", bundle))?;
-    Ok(())
+            ),
+            vehicle_profile_key: SHUTTLE_BUS_PROFILE_KEY,
+            participant_class: ParticipantClassReference::local("bus"),
+            iidm: IidmVehicleProfileInput {
+                length_meters: 12.0,
+                desired_speed_meters_per_second: 15.0,
+                min_gap_meters: 3.0,
+                time_headway_seconds: 2.0,
+                max_acceleration_meters_per_second_squared: 1.0,
+                comfortable_deceleration_meters_per_second_squared: 1.5,
+                emergency_deceleration_meters_per_second_squared: 5.0,
+            },
+        },
+    ];
+    laneflow_compiler::profile_set::compile_profile_set(
+        AUTHORING_NAMESPACE,
+        &profiles,
+        FormatLimits::HARD,
+    )
+    .map_err(|e| Error::Config(e.to_string()))
 }
 
 fn add_lane_edges(

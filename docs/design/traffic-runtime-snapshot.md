@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-snapshot"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义运行时快照、恢复、摘要与跨修订迁移。"
 scope = "版本化 Runtime Snapshot 的设计原则、绑定集、保存/恢复语义、回放、确定性状态摘要与跨修订迁移入口"
 applicability = "#applicability"
@@ -18,9 +18,8 @@ related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-b
 
 快照绑定覆盖停车、路线冲突出现记录与等待区；精确状态和版本以正文合同为准。
 
-配置集标识和在用车型表由 [#1904][issue-1904] 接受（[ADR 0036][adr-0036]），尚未实现。实现时 LFRS、运行时状态和摘要三个
-版本联合提升。单次恢复和整段回放的条件分别见[参与者配置集与设计车辆][participant-profile-set] §5.4 和 §5.7。
-在此之前，本文其余各处的版本号仍指当前生产合同。
+按 [#1904][issue-1904] 与 [ADR 0036][adr-0036]，快照保存配置集标识和在用车型表。
+单次恢复与整段精确回放的条件分别见[参与者配置集与设计车辆][participant-profile-set] §5.4 和 §5.7。
 
 [借道转弯设计][borrowed-lane-turns] §4.3、§5.3 和 §5.4 尚未实现。启用时，捕获和恢复要核对
 借道跟车的正净距与制动可行性。受配时约束的预约要保存原清空窗口及后来收紧期限的窗口。
@@ -45,7 +44,7 @@ related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-b
 本文的 #303 观测/Routing 恢复与回放接缝已由 #303 G1 接受，与 #302 合同共同构成
 当前唯一实现正本。
 
-> 实现状态：当前生产合同为 Runtime Snapshot v9、运行时状态 7、摘要 10；来源绑定封闭为发布 / 编辑两种
+> 实现状态：当前生产合同为 Runtime Snapshot v10、运行时状态 8、摘要 11；来源绑定封闭为发布 / 编辑两种
 > 形状（编辑来源只绑定道路编辑状态摘要、总长度与模块数）；停车使用 tagged
 > `ExplicitSpace | VirtualPool` binding，并保存 Reserved/Occupied 状态、所有 Reserved
 > binding 的精确 entry route occurrence 和 virtual reservation 的 semantic entry anchor；
@@ -78,8 +77,8 @@ downstream authority 与 lag history 的持久化、同/跨修订迁移和生产
 ## 2. 版本轴与绑定集
 
 [执行配置设计][execution-config]将 worker 移出快照。当前版本轴为
-LFRS 9 / runtime state 7 / digest 10。三轴共同覆盖 §2.1 的路线窗口、已提交横移及逐车预约终点，以及 §2.2 的
-腾让义务。
+LFRS 10 / runtime state 8 / digest 11。三轴共同覆盖 §2.1 的路线窗口、已提交横移及逐车预约终点、
+§2.2 的腾让义务和 §2.3 的在用车型表。配置集标识只进入快照。
 安装与 fresh restore 都显式接收 `ExecutionConfig`，完整交通准备后才校验执行能力。
 
 版本轴分离：容器 `formatVersion` 与被绑定事实的版本（runtime 版本、
@@ -92,7 +91,7 @@ runtime-only 世界 = `PublishedLfcaReference`；编辑来源绑定形状见
 [`committed-road-editing-state.md`][committed-editing] §6）；上列版本；
 宿主安装时指定的世界身份 `world_id`；`tick` / `time_ms` / 输入命令与已提交事件双游标（切换
 事务的 `worldBinding` 需要双游标基线）；全部每世界可变状态（§3）；
-`WorldConfig` 与 `WorldPolicySelection`。必填 `world_policy` 使用封闭 tag：
+`WorldConfig`、`WorldPolicySelection`、`profile_set_id` 与 `used_profiles`。必填 `world_policy` 使用封闭 tag：
 `NotRequired = 1` 且无 policy，或 `Pinned = 2` 且带 policy StableId；0、未知 tag、
 缺失/多余身份及未知 table 字段都拒绝。恢复把选择传入与安装共用的交通准备入口，
 拒绝修订内未知策略与不合法 NotRequired；规则内容及法规来源由绑定的 LFCA 确定，
@@ -121,7 +120,7 @@ capacity、调用方自有 seed/随机流（宿主存档清单绑定；Runtime �
 
 ### 2.1 任意位置换道与路口跟入预约的联合升版
 
-本节的字段由 LFRS 8、runtime state 6、deterministic digest 9 一次引入，现行组合（§2.2）沿用。容器 8 起保存
+本节的字段由 LFRS 8、runtime state 6、deterministic digest 9 一次引入，现行组合沿用。容器 8 起保存
 路线登记的横向交接窗口、车辆已提交的任意位置换道及其组合预约，以及普通路口每份
 冲突预约的下游授权终点 `E_f`（联合设计 §6.11）。状态和摘要覆盖同一组事实。
 发布时写入、读回、直接与捕获摘要、恢复、迁移日志和回放一起切换。联合读方拒绝旧组合
@@ -135,7 +134,7 @@ capacity、调用方自有 seed/随机流（宿主存档清单绑定；Runtime �
 | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 源出现       | `source_index:u32`。目标为受检的 `source_index + 1`，两边的有向身份取自这两个出现。两处出现必须存在，同一源出现只能登记一次。                                                                                  |
 | 结构边界     | `ownerKind:u16`，继以所有者、左成员、右成员各一个 `StableId128`。沿用横断面表 7 的种类值。1 为走廊及其相邻两区段，2 为区段及其相邻两编制车道。左右按走廊参考方向，须重验直接邻接、切点归属和两条有向边的资格。 |
-| 允许交接窗口 | `low_mm:u64, high_mm:u64`，所属走廊局部毫米站位闭区间，`low_mm ≤ high_mm`。读回须证明两边的有向站位域与窗口有非空共同范围。                                                                                        |
+| 允许交接窗口 | `low_mm:u64, high_mm:u64`，所属走廊局部毫米站位闭区间，`low_mm ≤ high_mm`。读回须证明两边的有向站位域与窗口有非空共同范围。                                                                                    |
 
 验收使用两条尚无车辆、边序列相同的路线，仅改变允许窗口或重复边的源出现下标。
 两者的摘要原像须可区分，各自恢复后的直接摘要须与捕获摘要一致。
@@ -252,18 +251,16 @@ capture 自 Gate 正向重建至终点的规范并集，与该车在当前冲突
 
 ### 2.2 腾让义务入档（#1898）
 
-LFRS 9、runtime state 7、deterministic digest 10 是现行的唯一组合，在 §2.1 的内容之上只增加腾让义务（联合设计
-§6.11）。写入、读回、直接与捕获摘要、恢复、迁移日志和回放一起切换，不保留旧版读方，也不转换旧存档：LFRS 8 没有
-记录授权时计入了哪些车辆，不能补出。
+当前组合保留联合设计 §6.11 的腾让义务。历史快照缺少授权时计入的车辆或在用车型内容，不能补写为现行存档。
 
 **快照。** 每份非空冲突预约在授权终点之后，必带一个义务向量，按受益者的路线由近及远排列，没有义务时为空。每项
 依次为：
 
-| 字段顺序     | 表示与恢复约束                                                                                                 |
-| ------------ | -------------------------------------------------------------------------------------------------------------- |
-| 负义务的车辆 | `snapshot_vehicle_id`。须存在且为 Active，不是预约持有者，同一向量内不重复。                                   |
-| 出现偏移     | `u32`，从该车当前的 `route_edge_index` 起算，以受检加法还原所需位置在该车路线上的出现下标。                    |
-| 边内位置     | `progress_mm:u32`。规范坐标与授权终点相同：非末边接缝编码为下一边的零进度，只有路线末端可用末边全长。          |
+| 字段顺序     | 表示与恢复约束                                                                                        |
+| ------------ | ----------------------------------------------------------------------------------------------------- |
+| 负义务的车辆 | `snapshot_vehicle_id`。须存在且为 Active，不是预约持有者，同一向量内不重复。                          |
+| 出现偏移     | `u32`，从该车当前的 `route_edge_index` 起算，以受检加法还原所需位置在该车路线上的出现下标。           |
+| 边内位置     | `progress_mm:u32`。规范坐标与授权终点相同：非末边接缝编码为下一边的零进度，只有路线末端可用末边全长。 |
 
 车头须尚未到达所需位置。读方在分配以前核对数量，拒绝缺失的向量、悬空或重复的车辆、越界、溢出和不规范的坐标，再按
 联合设计 §6.11 的有效性谓词核对各项。任一项不符，整体拒绝，零发布，不删去单项后继续恢复。
@@ -272,7 +269,7 @@ LFRS 9、runtime state 7、deterministic digest 10 是现行的唯一组合，�
 分不出来，例如漏记一项义务，或者在循环路线上记错经过次数而各款仍成立（联合设计 §6.11）。快照与原世界是否一致，由
 可信的检查点摘要核对。
 
-**摘要。** 摘要 10 在 live 更新序列之后追加一段：先写 `u64` 总项数，再按受益者的更新次序、同一受益者由近及远，
+**摘要。** 在 live 更新序列之后写入腾让义务段：先写 `u64` 总项数，再按受益者的更新次序、同一受益者由近及远，
 逐项写受益者和负义务车辆各自在 live 更新序列中的位置（各 `u64`）、出现偏移和边内位置（各 `u32`），整数用小端。
 以更新次序指认车辆，因此局部标识和句柄仍不进入原像。捕获与直接摘要使用同一原像。只有义务不同的两个世界，摘要
 不同。
@@ -285,24 +282,39 @@ LFRS 9、runtime state 7、deterministic digest 10 是现行的唯一组合，�
 
 **验收。** 使用同一组位置、速度、路线与授权终点相同、只有义务不同的两个世界：各自保存、恢复，摘要彼此不同，恢复
 后对同一条停车命令给出各自原来的结论。`A → B → A` 上所需位置分别在第一次和第二次经过 A 时，恢复后仍能区分。读方
-拒绝 8/6/9 和混用版本，包括空路线、没有车辆或没有预约的世界。
+拒绝旧组合和混用版本，包括空路线、没有车辆或没有预约的世界。
+
+### 2.3 配置集标识和在用车型表
+
+`profile_set_id` 是捕获时绑定的 32 字节配置集标识。`used_profiles` 是按车型稳定标识升序、
+逐款去重的必填向量。每项 `UsedVehicleProfile` 含 16 字节稳定标识 `id` 和 32 字节车辆配置内容摘要
+`content`。所有在用车辆都计入，含停放和已完成但尚未移除的车辆。无车时向量为空。
+
+恢复先绑定宿主提供的受检配置集，并解析全部车型的类别。再要求在用表与存档车辆的实际引用集合完全
+一致。重复、乱序、多项或缺项均返回 `InvalidUsedProfiles`。按稳定标识重新解析车型，
+缺失和内容改变分别返回
+`MissingUsedProfile` 与 `ChangedUsedProfile`。允许增删闲置车型和序号平移，恢复后再次捕获写入
+新配置集标识。叠放间距和搜索上界按世界绑定重建，不从快照读取。
+
+捕获摘要与直接摘要在腾让义务段之后写在用车型数（`u64` 小端），再依次写每项的 `id` 和 `content`，
+每项恰好 48 字节。配置集标识和车型序号不进入摘要。
 
 ## 3. 每世界可变状态
 
-下表列出 LFRS 9 的各类状态。路线窗口、活动横移与两类预约的字段次序见 §2.1，腾让义务见 §2.2。
+下表列出 LFRS 10 的各类状态。路线窗口、活动横移与两类预约的字段次序见 §2.1，腾让义务见 §2.2。
 
-| 状态        | 快照表示                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 路线表      | ADR 0029 §6 形状：`snapshot_route_id` + 有序边 `StableId128` 序列（允许重复边）及其登记窗口；机动、等待区与冲突 passage 出现记录均由目标共享路网修订重新编译，不入快照                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| 车辆        | ADR 0029 §6 形状 + 每车唯一 `snapshot_vehicle_id`：所属 `snapshot_route_id`、`route_edge_index`、`progress_mm` / `carry_um` / `speed_mm_s` / `status`；profile / class 等静态绑定用 `StableId128`                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| 停车状态    | 保存 `Reserved | Occupied` + tagged target；显式 target 保存 `ParkingSpace StableId128`，虚拟 target 保存 `ParkingFacility StableId128`；Reserved 保存 entry route occurrence，所属 route 即同一车辆的 `snapshot_route_id`，Reserved virtual 另存 `(entry LaneEdge StableId128, progress_mm)`；counts/capacity 不作为第二 authority 入档                                                                                                                                                                                                                                                                                |
-| Waiting     | 每车保存可选 maneuver traversal 与 semantic membership；每个有逻辑历史的 zone 保存 `WaitingZone StableId128`、occupancy 与单调 `nextAdmissionSequence`。queue link、tick-local claim 与 latest output batch 不入档                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 状态        | 快照表示                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 路线表      | ADR 0029 §6 形状：`snapshot_route_id` + 有序边 `StableId128` 序列（允许重复边）及其登记窗口；机动、等待区与冲突 passage 出现记录均由目标共享路网修订重新编译，不入快照                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| 车辆        | ADR 0029 §6 形状 + 每车唯一 `snapshot_vehicle_id`：所属 `snapshot_route_id`、`route_edge_index`、`progress_mm` / `carry_um` / `speed_mm_s` / `status`；profile / class 等静态绑定用 `StableId128`                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 停车状态    | 保存 `Reserved | Occupied` + tagged target；显式 target 保存 `ParkingSpace StableId128`，虚拟 target 保存 `ParkingFacility StableId128`；Reserved 保存 entry route occurrence，所属 route 即同一车辆的 `snapshot_route_id`，Reserved virtual 另存 `(entry LaneEdge StableId128, progress_mm)`；counts/capacity 不作为第二 authority 入档                                                                                                                                                                                                                                                                                     |
+| Waiting     | 每车保存可选 maneuver traversal 与 semantic membership；每个有逻辑历史的 zone 保存 `WaitingZone StableId128`、occupancy 与单调 `nextAdmissionSequence`。queue link、tick-local claim 与 latest output batch 不入档                                                                                                                                                                                                                                                                                                                                                                                                           |
 | Conflict    | 每车保存可选 exact Gate occurrence eligibility（含 `firstEligibleTick`），或 `Clearing` Gate marker 与该车的 reservation wire row（acquired tick、passage stable locator/route occurrence 证明、逐车授权终点 `E_f`、尚未兑现的腾让义务）；restore 后 eligibility 必须同时满足 exact locator/位置与所选 policy 在已恢复时刻对 admission Gate 的 `Candidate` 决策，`DenyAndStop` 整体拒绝；完整 reservation 只安装进 `ConflictArbiter`，vehicle 不保留副本。每个非 `NoHistory` cell 保存 tagged `ActualClear | CutoverFloor` 与时间。occupant/cleared、profile 派生的跟车间隙、frontier、tick-local grant 和内部 serial 不入档 |
-| live 顺序   | 车辆 `snapshot_vehicle_id` 的规范排序序列                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| tick / 时钟 | `tick` / `time_ms` / 输入命令游标 / 已提交事件游标                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| live 顺序   | 车辆 `snapshot_vehicle_id` 的规范排序序列                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| tick / 时钟 | `tick` / `time_ms` / 输入命令游标 / 已提交事件游标                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 车辆是运行时实体，没有 `StableId128`：它以 `snapshot_vehicle_id` 持存并被
-停车、live 序引用；静态实体（边、profile、class、停车位和停车设施）用 `StableId128`。
+停车、live 序引用；车型和路网实体（边、类别、停车位和停车设施）各用 `StableId128`，分别在配置集和路网修订中解析。
 快照局部标识只在单个快照内稳定，恢复经 `SharedIdentityIndex` 与局部标识表
 重建。边上纵向进度、跨拍积分余量、车速分别为整数毫米、微米与 `u32` 毫米每秒。窗口的走廊站位、候选后轴的走廊站位、准入速度与沿轨迹行程分别按 §2.1 解释。
 
@@ -329,20 +341,20 @@ Reserved entry 还必须从保存的 vehicle cursor 前向可达。对同一 rou
 
 ## 4. 容器
 
-封闭契约：size-prefixed FlatBuffers、file identifier `LFRS`、`formatVersion = 9`；
-schema 位于 `schemas/runtime-snapshot/v9`；生成物隔离于私有 wire package（沿
+封闭契约：size-prefixed FlatBuffers、file identifier `LFRS`、`formatVersion = 10`；
+schema 位于 `schemas/runtime-snapshot/v10`；生成物隔离于私有 wire package（沿
 `laneflow-road-editing-wire` 先例）。读取 verifier-first：语义 lowering 前完成
-长度、基数与版本预检。确认 `formatVersion = 9` / `runtime_state_version = 7` 后，
+长度、基数与版本预检。确认 `formatVersion = 10` / `runtime_state_version = 8` 后，
 reader 还逐 table 拒绝超过现行 schema 对该 table 登记字段数的 vtable 槽；该上界只在
-容器 9 和状态 7 两个版本 gate 成功后选择。FlatBuffers verifier
+容器 10 和状态 8 两个版本 gate 成功后选择。FlatBuffers verifier
 本身允许旧 reader 忽略未知字段，不能替代禁绑字段的封闭性检查。发布链的自定义
-规范制品仍只有 LFCA / LFSM / LFSD / LFCP；
+路网制品为 LFCA / LFSM / LFSD / LFCP。LFPS 独立编制和读取。
 快照不是发布对象，不要求跨实现字节规范序，只要求逻辑确定性（§6）。
 G2 writer 入口为 `encode_lfrs(&CapturedSnapshot)`：它只读边界捕获，不回读活动
 world；输出为带 `LFRS` file identifier 的 size-prefixed buffer，必需空表也编码为
 存在的空 vector。
 
-当前实现只读取 `schemas/runtime-snapshot/v9`；旧 reader/writer 不保留。来源种类与宿主提供的
+当前实现只读取 `schemas/runtime-snapshot/v10`；旧 reader/writer 不保留。来源种类与宿主提供的
 目标来源种类必须一致；`Published` 只能携带发布来源表，`Editable` 只能携带编辑来源表，
 缺失、多余或未知种类都在交通状态 lowering 之前拒绝。恢复先解析
 全部 target/anchor StableId，再验证
@@ -403,7 +415,7 @@ world；输出为带 `LFRS` file identifier 的 size-prefixed buffer，必需空
   `Clearing`、tail-clear 与 lag history，不丢失或重新授予既有 authority。
 - G2 fresh restore 入口 `restore_lfrs` 的顺序不可绕过：调用方 wire / asset-key
   上限 → size prefix / file identifier → 有界 FlatBuffers verifier → 版本/绑定/配置与
-  表基数预检 → 标识、引用、排列、停车和值不变量 lowering → 局部 world 路线/车辆/
+  表基数预检 → 配置集绑定与在用车型核对 → 标识、引用、排列、停车和值不变量 lowering → 局部 world 路线/车辆/
   占用重建 → 执行能力校验。任一失败只丢弃 staging；成功才返回 world 与快照局部路线/车辆 ID 到新
   句柄的映射。fresh restore 从初始 `WorldGeneration` / 初始观测 stream 建立；调用方
   不得让同一 `world_id` 的旧 world 或旧 session 并存。Published 目标允许同修订
@@ -414,6 +426,10 @@ world；输出为带 `LFRS` file identifier 的 size-prefixed buffer，必需空
 
 - 输入命令序列由宿主记录并按序重放（术语表：输入命令序列）；Runtime 不新增
   隐藏输入来源。
+- **配置集核对**：精确回放前，宿主调用 `RestoredSnapshot::check_replay_profiles`，
+  要求配置集标识与捕获时相同，否则返回 `ReplayProfileSetMismatch`。
+  命令以车型稳定标识记录，在重放时重新解析。
+  两次检查点之间短暂在用的车型和只在失败命令中引用的车型，可能不出现在任一检查点的在用表中。
 - **回放身份**：命令目标用耐久身份（快照局部标识或宿主自有 ID），不用进程
   句柄；恢复经「局部标识 → 新分配句柄」映射重提交；检查点之后由命令新建的
   实体，其耐久 ID 由命令载荷自带。
@@ -441,14 +457,15 @@ world；输出为带 `LFRS` file identifier 的 size-prefixed buffer，必需空
   `deterministic_state_digest` 与 `TrafficWorld::direct_state_digest` 返回按角色命名的
   32 字节类型 `StateDigest`，不再复用 `Sha256Digest`。域分隔字节保持
   `laneflow:runtime-state-digest:v1\0`，摘要版本字段已在原像内区分算法更换；随后写
-  `9:u16`（摘要版本）和 `6:u16`（运行时状态版本），整数均小端。fixed dt 后、tick 前写 §2.1 的世界净空驾驶配置。路线和车辆记录的新增字段亦见 §2.1。顶层依次写：
+  `11:u16`（摘要版本）和 `8:u16`（运行时状态版本），整数均小端。fixed dt 后、tick 前写 §2.1 的世界净空驾驶配置。路线和车辆记录的新增字段亦见 §2.1。顶层依次写：
   `world_id`、语义
   `NetworkRevisionId`、六轴静态契约版本、行为语义配置（vehicle/route、edge/conflict
   两类 occurrence 容量与 fixed dt；不写 worker）、tick/时间/双游标、策略选择
   （`u8`：NotRequired=0，Pinned=1 后紧跟 16 字节 policy StableId）、按 stable
-  WaitingZone identity 排序的 `occupancy + nextAdmissionSequence` 记录，再写路线实例
-  分组多重集和 live 更新序列。每条记录写 `u64 byteLength + bytes`，每个集合先写
-  `u64` 数量。路线实例
+  WaitingZone identity 排序的 `occupancy + nextAdmissionSequence` 记录、按记录字节升序的冲突滞后历史、
+  路线实例分组多重集、live 更新序列、腾让义务段（§2.2），最后写在用车型表（§2.3）。
+  每个集合先写 `u64` 数量。等待区、冲突滞后历史、路线分组、车辆与路线记录按 `u64 byteLength + bytes`
+  写入，腾让义务和在用车型分别按 §2.2 和 §2.3 写入。路线实例
   分组 = 路线记录 + `u64` 绑定车辆数 + 按记录字节升序的绑定车辆记录多重集；路线记录 =
   `u64 edgeCount`、有序边 `StableId128` 和 §2.1 的窗口向量。车辆记录依次写 route index / progress / carry /
   speed、status 封闭 `u8`（Active=1/Parked=2/Completed=3）、profile/class
@@ -560,14 +577,14 @@ workload `signalized-corridor-v1`，LFCA exact `420,332` bytes、28 条 catalog 
 `3,248` bytes；主线程 `capture_snapshot` 中位 `0.002 ms`、`encode_lfrs` 中位
 `0.0072 ms`；published `restore_lfrs` 整次中位 `0.063 ms`；恢复增量堆高水位
 `19,240` bytes / 272 blocks；保存前后稳态 tick 分配账本相等（实测均 0），后台
-4,096 次 encode 竞争下 tick 墙钟与无竞争基线相同。不得作为当前版本（v9）exact
+4,096 次 encode 竞争下 tick 墙钟与无竞争基线相同。不得作为当前版本（v10）exact
 bytes 或性能结论复用；仪器隔离、逐项分配账本与完整表格见基线提交 3f80b65f 的
 本文副本。editable load 的现行初值见下文「2026-10-28 editable load 初值」。
 ### 2026-10-19 再登记（#537，exact head `6cf9056365dcf106bedeba85035863c4fda5a8c1`，v6）
 
 同机 LF-P100-REF-01、rustc 1.98.0、Windows build 29683；fixture 为当前 corridor
 （LFCA exact `425,418 B`，28 路线、2 车、4 ms 步进），故与B 部分 初值（v1、`420,332 B`）
-不作回归比较；本节为 v6 当期登记基线，现行版本为 v9（见 §9），v6 数值保持原身份。未插桩墙钟中位：`capture_snapshot` 主线程
+不作回归比较；本节为 v6 当期登记基线，现行版本为 v10（见 §9），v6 数值保持原身份。未插桩墙钟中位：`capture_snapshot` 主线程
 `0.0016 ms`；`encode_lfrs` 无竞争主线程中位 `0.0029 ms`（后台化可行性沿 §8 初值节
 口径，竞争影响由竞争 tick 行覆盖）；published `restore_lfrs` 整次
 `0.0324 ms`；基线 tick `0.0012 ms` / 后台 4,096 次 encode 竞争下 `0.0027 ms`。
@@ -609,11 +626,11 @@ editable load 停顿 = 宿主重编译 + 修订构建 + `restore_lfrs`，由重�
 cargo test --release --locked -p laneflow-urban-harness --lib editable_load_evidence -- --ignored --nocapture
 ```
 
-## 9. Runtime Snapshot v9 的 G2 边界与必测义务
+## 9. Runtime Snapshot v10 的 G2 边界与必测义务
 
-v9 的 schema 与版本轴到字段映射已在
-`schemas/runtime-snapshot/v9/README.md` clean-generate 并逐项绑定本文 §3–§6；摘要输入的
-精确规范化序列化见 §6。历史版本的 G2 证据不能自动替 v9 通过；不受当前字段集改变的
+v10 的 schema 与版本轴到字段映射已在
+`schemas/runtime-snapshot/v10/README.md` clean-generate 并逐项绑定本文 §3–§6；摘要输入的
+精确规范化序列化见 §6。历史版本的 G2 证据不能自动替 v10 通过；不受当前字段集改变的
 义务继续作为回归 oracle。
 
 必测义务：save → load exact oracle（逻辑状态含双游标与 `time_ms` 全等，句柄
@@ -656,19 +673,19 @@ virtual semantic entry、两类路线 occurrence 容量、资源守恒、未知 
 Waiting traversal/membership/counter、Conflict eligibility/reservation/lag、digest 往返均纳入
 现行回归测试。
 
-| 义务                        | 当前事实                                                                                                                                                                                                                                                                                                                           |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| save → load exact oracle    | 已覆盖：完整逻辑状态、双游标、`time_ms` 与局部 ID → 新句柄映射；句柄值不作 oracle                                                                                                                                                                                                                                                  |
-| 检查点回放 / 首个失同步区间 | 已覆盖：宿主耐久 ID 重绑、检查点后新实体 ID、已准入路线稳定边序列重放；逐点 `(command_cursor, tick, digest)` 相等，偏移 spawn 命令定位首个分歧区间                                                                                                                                                                                 |
-| 配置判据                    | 已覆盖：fixed dt 不等拒绝，vehicle/route/edge occurrence/conflict occurrence 四类语义容量缩小拒绝/放大允许，执行配置另行显式提供，交通错误先于执行能力错误；容量不同不冒充 exact replay                                                                                                                                            |
-| 容器与完整性拒绝面          | 已覆盖：framing / identifier / verifier / wire 与 asset-key 上限、format/runtime/静态版本、未知 vtable 槽/枚举、过短 vtable（verifier 只保证缓冲区内且偶对齐，显式拒绝先于字段计数）、必需字段、标识/引用/live 排列/停车/数值/时钟/Active 重叠；错误只返回失败，不暴露 staging                                                     |
-| Published 来源              | 已覆盖：端到端 fresh restore；同语义修订、不同 asset key / exact-byte digest / length 的已认证重发布来源允许恢复                                                                                                                                                                                                                   |
-| Editable 来源               | 已覆盖：安装、快照恢复、同修订换根与跨修订直移的差异基线对应关系，四种来源转换，编辑来源绑定往返与拒绝面；宿主重编译后先认证再恢复的端到端 exact oracle（逻辑状态摘要全等、继续运行逐 tick 相等），含同修订不同构建字节的恢复（#529）                                                                                              |
-| 边界捕获 / 候选准备期保存   | 现行实现保持结构闭合：`capture_snapshot(&self)` 与所有提交入口 `&mut self` 不能在 safe Rust 中交错。切换候选在同步 `&mut self` 调用内局部持有、无可并发观测的半提交 world，调用前捕获旧聚合、成功返回后捕获新聚合；未来异步候选形态必须补可交错定向测试                                                                            |
-| occurrence max / max+1      | 已覆盖：edge 与 conflict 两类总 occurrence 正好等于保存/目标上限时恢复成功；max+1 分别以 `RouteEdgeOccurrences` / `RouteConflictOccurrences` 上限错误失败；实际 conflict 总数由完整 staging 路线表重建后核对                                                                                                                       |
-| 冲突能力保护                | 已覆盖：以路线车头毫米进度扣除整车长得到车尾下界；下界位于清空线前时拒绝、抵达时允许，包括跨边及重复边；Completed 直接恢复最终态，不经过瞬时 Active；失败零发布                                                                                                                                                                                                   |
+| 义务                        | 当前事实                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| save → load exact oracle    | 已覆盖：完整逻辑状态、双游标、`time_ms` 与局部 ID → 新句柄映射；句柄值不作 oracle                                                                                                                                                                                                                                              |
+| 检查点回放 / 首个失同步区间 | 已覆盖：宿主耐久 ID 重绑、检查点后新实体 ID、已准入路线稳定边序列重放；逐点 `(command_cursor, tick, digest)` 相等，偏移 spawn 命令定位首个分歧区间                                                                                                                                                                             |
+| 配置判据                    | 已覆盖：fixed dt 不等拒绝，vehicle/route/edge occurrence/conflict occurrence 四类语义容量缩小拒绝/放大允许，执行配置另行显式提供，交通错误先于执行能力错误；容量不同不冒充 exact replay                                                                                                                                        |
+| 容器与完整性拒绝面          | 已覆盖：framing / identifier / verifier / wire 与 asset-key 上限、format/runtime/静态版本、未知 vtable 槽/枚举、过短 vtable（verifier 只保证缓冲区内且偶对齐，显式拒绝先于字段计数）、必需字段、标识/引用/live 排列/停车/数值/时钟/Active 重叠；错误只返回失败，不暴露 staging                                                 |
+| Published 来源              | 已覆盖：端到端 fresh restore；同语义修订、不同 asset key / exact-byte digest / length 的已认证重发布来源允许恢复                                                                                                                                                                                                               |
+| Editable 来源               | 已覆盖：安装、快照恢复、同修订换根与跨修订直移的差异基线对应关系，四种来源转换，编辑来源绑定往返与拒绝面；宿主重编译后先认证再恢复的端到端 exact oracle（逻辑状态摘要全等、继续运行逐 tick 相等），含同修订不同构建字节的恢复（#529）                                                                                          |
+| 边界捕获 / 候选准备期保存   | 现行实现保持结构闭合：`capture_snapshot(&self)` 与所有提交入口 `&mut self` 不能在 safe Rust 中交错。切换候选在同步 `&mut self` 调用内局部持有、无可并发观测的半提交 world，调用前捕获旧聚合、成功返回后捕获新聚合；未来异步候选形态必须补可交错定向测试                                                                        |
+| occurrence max / max+1      | 已覆盖：edge 与 conflict 两类总 occurrence 正好等于保存/目标上限时恢复成功；max+1 分别以 `RouteEdgeOccurrences` / `RouteConflictOccurrences` 上限错误失败；实际 conflict 总数由完整 staging 路线表重建后核对                                                                                                                   |
+| 冲突能力保护                | 已覆盖：以路线车头毫米进度扣除整车长得到车尾下界；下界位于清空线前时拒绝、抵达时允许，包括跨边及重复边；Completed 直接恢复最终态，不经过瞬时 Active；失败零发布                                                                                                                                                                |
 | Conflict 持久状态           | 已覆盖：firstEligibleTick 的 None/tick 0 区分、Clearing owner/passages 与可重建 downstream 物理并集往返、预约终点越界拒绝、ActualClear tick 0、cleared cell 历史类别闭合、悬空 locator/错误 occurrence/重复及 future history 拒绝；same-revision 原样保持，cross-revision 使用最终 T_commit floor 并在连续再次切换时保留原基准 |
-| 快照五维预算                | Published 初值与 editable load 初值均已登记于 §8                                                                                                                                                                                                                                                                                   |
+| 快照五维预算                | Published 初值与 editable load 初值均已登记于 §8                                                                                                                                                                                                                                                                               |
 
 [adr-0020]: ../adr/0020-compiler-owned-static-network-and-static-image.md
 [adr-0021]: ../adr/0021-traffic-infrastructure-and-host-boundary.md

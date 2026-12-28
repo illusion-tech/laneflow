@@ -104,7 +104,7 @@ pub(crate) struct WireFamily {
 pub(crate) const ROAD_EDITING: WireFamily = WireFamily {
     label: "道路编辑",
     command: "check-road-editing-codegen",
-    schema_path: "schemas/road-editing/v11/road-editing.fbs",
+    schema_path: "schemas/road-editing/v12/road-editing.fbs",
     checked_rust_path: "crates/laneflow-road-editing-wire/src/generated/road-editing_generated.rs",
     wire_manifest_path: "crates/laneflow-road-editing-wire/Cargo.toml",
     wire_package_root: "crates/laneflow-road-editing-wire",
@@ -117,7 +117,7 @@ pub(crate) const ROAD_EDITING: WireFamily = WireFamily {
 pub(crate) const RUNTIME_SNAPSHOT: WireFamily = WireFamily {
     label: "运行时快照",
     command: "check-runtime-snapshot-codegen",
-    schema_path: "schemas/runtime-snapshot/v9/runtime-snapshot.fbs",
+    schema_path: "schemas/runtime-snapshot/v10/runtime-snapshot.fbs",
     checked_rust_path: "crates/laneflow-runtime-snapshot-wire/src/generated/runtime-snapshot_generated.rs",
     wire_manifest_path: "crates/laneflow-runtime-snapshot-wire/Cargo.toml",
     wire_package_root: "crates/laneflow-runtime-snapshot-wire",

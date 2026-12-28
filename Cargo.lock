@@ -3158,8 +3158,10 @@ dependencies = [
  "laneflow-static-contract",
  "laneflow-static-network",
  "libm",
+ "serde",
  "sha2",
  "stats_alloc",
+ "toml",
 ]
 
 [[package]]
@@ -3183,6 +3185,7 @@ dependencies = [
 name = "laneflow-format"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "laneflow-format-mmap",
  "laneflow-static-contract",
  "sha2",

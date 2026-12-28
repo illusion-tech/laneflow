@@ -32,15 +32,14 @@ use super::{
     LIR_SIGNAL_PHASE_LOGICAL_BYTES, LIR_SIGNAL_PHASE_STATE_LOGICAL_BYTES,
     LIR_SPATIAL_GEOMETRY_LOGICAL_BYTES, LIR_SPATIAL_SEGMENT_LOGICAL_BYTES,
     LIR_STOP_LINE_LOGICAL_BYTES, LIR_SUCCESSOR_LOGICAL_BYTES, LIR_TYPED_ORDINAL_LOGICAL_BYTES,
-    LIR_VEHICLE_PROFILE_LOGICAL_BYTES, LIR_WAITING_ZONE_LOGICAL_BYTES, LirAccessRule,
-    LirAuthoringLane, LirCanonicalFrame, LirCanonicalPoint2F32, LirCanonicalPoint3F32,
-    LirConflictPassage, LirConflictZone, LirConflictZoneRegion, LirCorridorElement,
-    LirFacilityBand, LirFacilityBandGeometry, LirIdentityField, LirJunction,
-    LirJunctionInternalEdge, LirLaneEdge, LirLaneEdgeGeometry, LirLaneGroup, LirManeuverGate,
-    LirManeuverPath, LirMovement, LirParkingFacility, LirParkingSpace, LirParticipantClass,
-    LirParticipantStream, LirPolicy, LirRoadCorridor, LirRoadSection, LirSignalController,
-    LirSignalGroup, LirSignalPhase, LirSignalPhaseState, LirSpatialSegment, LirStopLine,
-    LirVehicleProfile, LirWaitingZone, identity_field_byte_count,
+    LIR_WAITING_ZONE_LOGICAL_BYTES, LirAccessRule, LirAuthoringLane, LirCanonicalFrame,
+    LirCanonicalPoint2F32, LirCanonicalPoint3F32, LirConflictPassage, LirConflictZone,
+    LirConflictZoneRegion, LirCorridorElement, LirFacilityBand, LirFacilityBandGeometry,
+    LirIdentityField, LirJunction, LirJunctionInternalEdge, LirLaneEdge, LirLaneEdgeGeometry,
+    LirLaneGroup, LirManeuverGate, LirManeuverPath, LirMovement, LirParkingFacility,
+    LirParkingSpace, LirParticipantClass, LirParticipantStream, LirPolicy, LirRoadCorridor,
+    LirRoadSection, LirSignalController, LirSignalGroup, LirSignalPhase, LirSignalPhaseState,
+    LirSpatialSegment, LirStopLine, LirWaitingZone, identity_field_byte_count,
 };
 
 /// 一次冻结前形成的 LIR 计数、容量与限额观测值。
@@ -155,7 +154,6 @@ pub(crate) struct LirSpatialCounts {
 /// 准入领域各 LIR 表与规则类别引用辅表的记录计数。
 pub(crate) struct LirAccessCounts {
     pub(crate) participant_classes: u64,
-    pub(crate) vehicle_profiles: u64,
     pub(crate) access_rules: u64,
     pub(crate) rule_class_references: u64,
 }
@@ -240,7 +238,6 @@ impl LirFreezePlan {
         };
         let access = LirAccessCounts {
             participant_classes: mir_len(mir.participant_classes.len()),
-            vehicle_profiles: mir_len(mir.vehicle_profiles.len()),
             access_rules: mir_len(mir.access_rules.len()),
             rule_class_references: mir_len(mir.access_rule_participant_classes.len()),
         };
@@ -291,7 +288,6 @@ impl LirFreezePlan {
             parking.virtual_entries,
             parking.virtual_exits,
             access.participant_classes,
-            access.vehicle_profiles,
             spatial.canonical_frames,
             spatial.lane_edge_geometries,
             spatial.facility_band_geometries,
@@ -332,7 +328,6 @@ impl LirFreezePlan {
             .saturating_add(parking.areas.saturating_mul(2))
             .saturating_add(parking.spaces.saturating_mul(2))
             .saturating_add(access.participant_classes.saturating_mul(2))
-            .saturating_add(access.vehicle_profiles.saturating_mul(2))
             .saturating_add(spatial.canonical_frames.saturating_mul(2))
             .saturating_add(access.access_rules.saturating_mul(2));
         let identity_field_byte_count = identity_field_byte_count(mir);
@@ -407,7 +402,6 @@ impl LirFreezePlan {
             parking.areas,
             parking.spaces,
             access.participant_classes,
-            access.vehicle_profiles,
             spatial.canonical_frames,
             access.access_rules,
         ];
@@ -624,11 +618,6 @@ impl LirFreezePlan {
                     .saturating_mul(LIR_PARTICIPANT_CLASS_LOGICAL_BYTES),
             )
             .saturating_add(
-                access
-                    .vehicle_profiles
-                    .saturating_mul(LIR_VEHICLE_PROFILE_LOGICAL_BYTES),
-            )
-            .saturating_add(
                 spatial
                     .canonical_frames
                     .saturating_mul(LIR_CANONICAL_FRAME_LOGICAL_BYTES),
@@ -732,7 +721,6 @@ impl LirFreezePlan {
             .array::<super::parking::LirParkingLaneAnchor>(cap(parking.virtual_exits))
             .array::<LirParkingSpace>(cap(parking.spaces))
             .array::<LirParticipantClass>(cap(access.participant_classes))
-            .array::<LirVehicleProfile>(cap(access.vehicle_profiles))
             .array::<LirAccessRule>(cap(access.access_rules))
             .array::<ParticipantClassOrdinal>(cap(access.rule_class_references))
             .array::<LirCanonicalFrame>(cap(spatial.canonical_frames))

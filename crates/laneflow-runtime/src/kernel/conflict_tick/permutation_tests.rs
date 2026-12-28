@@ -42,6 +42,7 @@ fn competing_gate_winner_events_and_digest_survive_proposal_and_decision_permuta
         let sample =
             crate::admin::cutover_migration::tests::conflict_scale_world(revision.clone(), 1);
         let mut world = crate::TrafficWorld::install(WorldInstallInput {
+            profiles: sample.profiles().profile_set().clone(),
             world_id: WorldId::new(151111),
             source: sample.committed_source().clone(),
             policy_selection: sample.policy_selection(),

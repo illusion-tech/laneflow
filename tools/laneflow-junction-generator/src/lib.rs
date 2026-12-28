@@ -22,6 +22,7 @@ pub use laneflow_scenario::complex_junction::{
 pub struct OutputPaths {
     pub catalog: PathBuf,
     pub lfca: PathBuf,
+    pub lfps: PathBuf,
 }
 
 pub fn load_config(path: &Path) -> Result<JunctionConfig, Error> {
@@ -35,6 +36,9 @@ pub fn output_paths(config_path: &Path, config: &JunctionConfig) -> OutputPaths 
     OutputPaths {
         catalog: directory.join(&config.output.catalog_file_name),
         lfca: directory.join(&config.output.lfca_file_name),
+        lfps: directory
+            .join(&config.output.lfca_file_name)
+            .with_extension("lfps"),
     }
 }
 
@@ -50,16 +54,20 @@ pub fn generate_files(config_path: &Path) -> Result<ScenarioCounts, Error> {
     std::fs::create_dir_all(parent).at(parent)?;
     write(&paths.catalog, generated.catalog_bytes())?;
     write(&paths.lfca, generated.lfca_bytes())?;
+    write(&paths.lfps, generated.lfps_bytes())?;
     Ok(generated.counts())
 }
 
-/// 输出文件不得解析回源 config 自身、两个输出文件也不得互为别名（同名
-/// 符号链接或大小写变体），否则 `generate` 会静默覆写编制输入或让后写的
-/// LFCA 覆盖先写的 catalog。
+/// 目录、LFCA 和 LFPS 必须互相独立，也不得解析回源配置文件。
 fn reject_config_alias(config_path: &Path, paths: &OutputPaths) -> Result<(), Error> {
     let config_resolved = resolve_for_compare(config_path)?;
     let catalog_resolved = resolve_for_compare(&paths.catalog)?;
     let lfca_resolved = resolve_for_compare(&paths.lfca)?;
+    let lfps_resolved = resolve_for_compare(&paths.lfps)?;
+    if paths_alias(&catalog_resolved, &lfps_resolved) || paths_alias(&lfca_resolved, &lfps_resolved)
+    {
+        return Err(Error::Config("LFPS 输出路径冲突".into()));
+    }
     if paths_alias(&catalog_resolved, &lfca_resolved) {
         return Err(Error::Config(format!(
             "output paths {:?} and {:?} resolve to the same file",
@@ -69,6 +77,7 @@ fn reject_config_alias(config_path: &Path, paths: &OutputPaths) -> Result<(), Er
     for (resolved, output) in [
         (&catalog_resolved, &paths.catalog),
         (&lfca_resolved, &paths.lfca),
+        (&lfps_resolved, &paths.lfps),
     ] {
         if paths_alias(resolved, &config_resolved) {
             return Err(Error::Config(format!(
@@ -226,6 +235,7 @@ pub fn check_files(config_path: &Path) -> Result<ScenarioCounts, Error> {
     let paths = output_paths(config_path, &config);
     compare(&paths.catalog, generated.catalog_bytes())?;
     compare(&paths.lfca, generated.lfca_bytes())?;
+    compare(&paths.lfps, generated.lfps_bytes())?;
     Ok(generated.counts())
 }
 

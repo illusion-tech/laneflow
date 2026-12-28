@@ -56,10 +56,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         };
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
+            .profiles
+            .get(state.profile)
             .ok_or(StepError::ConflictInvariantViolation)?;
         let cached = self
             .workspace

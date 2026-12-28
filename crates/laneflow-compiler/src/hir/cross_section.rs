@@ -417,7 +417,6 @@ pub(crate) fn build_cross_section_hir(
                 | TypedAstDeclaration::ParkingFacility(_)
                 | TypedAstDeclaration::ParkingSpace(_)
                 | TypedAstDeclaration::ParticipantClass(_)
-                | TypedAstDeclaration::VehicleProfile(_)
                 | TypedAstDeclaration::CanonicalFrame(_)
                 | TypedAstDeclaration::ConflictZone(_)
                 | TypedAstDeclaration::ParticipantStream(_)

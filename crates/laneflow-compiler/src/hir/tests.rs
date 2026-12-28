@@ -8,16 +8,16 @@ use crate::{
     AccessRuleInput, AccessRuleTargetInput, AuthoringLaneInput, CanonicalFrameInput,
     CompilationUnitBuilder, CompileProfile, CorridorElementReference, DiagnosticCode,
     DiagnosticPayload, FacilityBandInput, FacilityBandReference, GeometryAccuracyProfile,
-    GeometryDirectionProfile, IidmVehicleProfileInput, JunctionInput, JunctionReference,
-    LaneEdgeGeometryInput, LaneEdgeInput, LaneEdgeReference, LaneGroupInput, LaneGroupReference,
-    ManeuverGateInput, ManeuverGateReference, ManeuverPathInput, ManeuverPathReference,
-    MovementInput, MovementReference, ParkingFacilityInput, ParkingFacilityReference,
-    ParkingLaneAnchorInput, ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput,
-    ParticipantClassReference, RegulationIdentity, RoadCorridorInput, RoadSectionInput,
-    RoadSectionReference, SignalControlInput, SignalControllerInput, SignalGroupInput,
-    SignalGroupReference, SignalGroupStateInput, SignalPhaseInput, SourceModuleHeader,
-    SourceModuleHeaderInput, SourceSpan, StopLineInput, StopLineReference, SyntheticModule,
-    SyntheticModuleBuilder, VehicleProfileInput, WaitingZoneInput,
+    GeometryDirectionProfile, JunctionInput, JunctionReference, LaneEdgeGeometryInput,
+    LaneEdgeInput, LaneEdgeReference, LaneGroupInput, LaneGroupReference, ManeuverGateInput,
+    ManeuverGateReference, ManeuverPathInput, ManeuverPathReference, MovementInput,
+    MovementReference, ParkingFacilityInput, ParkingFacilityReference, ParkingLaneAnchorInput,
+    ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput, ParticipantClassReference,
+    RegulationIdentity, RoadCorridorInput, RoadSectionInput, RoadSectionReference,
+    SignalControlInput, SignalControllerInput, SignalGroupInput, SignalGroupReference,
+    SignalGroupStateInput, SignalPhaseInput, SourceModuleHeader, SourceModuleHeaderInput,
+    SourceSpan, StopLineInput, StopLineReference, SyntheticModule, SyntheticModuleBuilder,
+    WaitingZoneInput,
 };
 use laneflow_static_contract::{
     CanonicalFrameKind, LaneEdgeKind, PARKING_ANCHOR_ENDPOINT_CLEARANCE_MM, millimetres_from_si,
@@ -1506,21 +1506,6 @@ fn full_domain_unit() -> CompilationUnit {
         .add_participant_class(ParticipantClassInput {
             participant_class_key: "car",
             extends: Some(ParticipantClassReference::local("road-user")),
-        })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("car"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
         })
         .unwrap()
         .add_access_rule(AccessRuleInput {

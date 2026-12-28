@@ -50,7 +50,7 @@ fn many_policy_fixture(count: u32, all_member_kinds: bool) -> Fixture {
         *value(&mut fields[0], 2) = OwnedValue::Bytes(namespace.as_bytes().into());
         *value(&mut fields[1], 2) = OwnedValue::Bytes(key.as_bytes().into());
         identities.push(identity);
-        let mut policy = template.sections[2].tables[23].rows[0].clone();
+        let mut policy = template.sections[2].tables[22].rows[0].clone();
         *value(&mut policy, 1) = OwnedValue::U32(ordinal);
         *value(&mut policy, 2) = OwnedValue::StableId128(id);
         policies.push(policy);
@@ -87,7 +87,7 @@ fn many_policy_fixture(count: u32, all_member_kinds: bool) -> Fixture {
         }
     }
     artifact.sections[1].tables[0].rows = identities.into();
-    artifact.sections[2].tables[23].rows = policies.into();
+    artifact.sections[2].tables[22].rows = policies.into();
     for (kind, rows) in members.into_iter().enumerate() {
         artifact.sections[3].tables[kind + 1].rows = rows.into();
     }
@@ -152,7 +152,7 @@ fn many_policy_owners_and_identities_close_across_distinct_chunk_boundaries() {
     )
     .unwrap()
     .registry_view();
-    for (section, table) in [(1, 0), (2, 23), (3, 1)] {
+    for (section, table) in [(1, 0), (2, 22), (3, 1)] {
         assert!(
             root.section(section)
                 .unwrap()

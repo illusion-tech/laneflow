@@ -60,7 +60,10 @@ pub(super) fn build_catalog(
     catalog: &CorridorCatalog,
 ) -> Result<Scene, Box<dyn Error>> {
     let revision = scene_loader::shared_revision(LFCA)?;
-    let bound = bind(catalog, &revision)?;
+    let profiles = scene_loader::shared_profiles(include_bytes!(
+        "../../../../examples/data/v0.2-signalized-corridor.lfps"
+    ))?;
+    let bound = bind(catalog, &revision, &profiles)?;
     let profile = *bound
         .profiles
         .get(PASSENGER_CAR_PROFILE_KEY)
@@ -69,6 +72,7 @@ pub(super) fn build_catalog(
     build_bound(
         config,
         revision,
+        profiles.clone(),
         bound,
         profile,
         WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
@@ -84,21 +88,19 @@ pub(super) fn build_catalog(
 fn build_bound(
     config: CorridorPopulationConfig,
     revision: Arc<SharedNetworkRevision>,
+    profiles: std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     bound: BoundCorridorCatalog,
     profile: VehicleProfileOrdinal,
     world_config: WorldConfig,
 ) -> Result<Scene, Box<dyn Error>> {
     let policy = bound.policy_selection;
-    let vehicle_length = revision
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
-        .ok_or("profile 不在共享路网修订内")?
-        .length_mm() as f32
-        / 1_000.0;
-    let mut prepared = CorridorPopulationPrepare::prepare(config, bound, &revision, profile)?;
+    let vehicle_length =
+        profiles.get(profile).ok_or("配置集中缺少车型")?.length_mm() as f32 / 1_000.0;
+    let mut prepared =
+        CorridorPopulationPrepare::prepare(config, bound, &revision, &profiles, profile)?;
     let mut runtime = scene_loader::install_world(
         &revision,
+        profiles.clone(),
         "scenario://corridor-traffic",
         world_config,
         policy,
@@ -208,13 +210,18 @@ mod tests {
     #[test]
     fn c02_profile_and_partial_admission_fail_without_publishing_a_session() {
         let revision = scene_loader::shared_revision(LFCA).unwrap();
+        let profiles = scene_loader::shared_profiles(include_bytes!(
+            "../../../../examples/data/v0.2-signalized-corridor.lfps"
+        ))
+        .unwrap();
         let catalog = toml::from_str(CATALOG).unwrap();
-        let bound = bind(&catalog, &revision).unwrap();
+        let bound = bind(&catalog, &revision, &profiles).unwrap();
         let profile = bound.profiles[PASSENGER_CAR_PROFILE_KEY];
         let config = CorridorPopulationConfig::default();
         let bad_profile = build_bound(
             config,
             Arc::clone(&revision),
+            profiles.clone(),
             bound.clone(),
             VehicleProfileOrdinal::from_raw(u32::MAX),
             WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
@@ -228,10 +235,11 @@ mod tests {
         )
         .err()
         .unwrap();
-        assert!(bad_profile.to_string().contains("profile"));
+        assert!(bad_profile.to_string() == "配置集中缺少车型");
         let rejected = build_bound(
             config,
             revision,
+            profiles.clone(),
             bound,
             profile,
             WorldConfig::try_new(laneflow_runtime::WorldConfigInput {

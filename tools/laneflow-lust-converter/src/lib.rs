@@ -59,7 +59,7 @@ pub fn verify_source(source_dir: &Path) -> Result<VerifiedSourceSet> {
 /// provenance under the configured `output_dir`.
 ///
 /// 默认交付全网不可行诊断清单。`delivery = "executable"` 要求先编译完整路网，
-/// 再展开每条入选行程，成功时交付配对的 LFCA、路线目录与静态制品包。
+/// 再展开每条入选行程，成功时交付配对的 LFCA、LFPS、路线目录与静态制品包。
 ///
 /// # Errors
 ///

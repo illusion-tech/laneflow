@@ -84,6 +84,7 @@ fn parking_replay_world() -> TrafficWorld {
 fn install_world(revision: Arc<SharedNetworkRevision>) -> TrafficWorld {
     let origin = *revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -223,10 +224,10 @@ fn replay_suffix(
     points.push(capture_point(world));
 
     let profile = world
-        .revision()
-        .identity()
+        .profiles()
+        .profile_set()
         .ordinal(profile_id)
-        .expect("durable profile ID resolves in the bound revision");
+        .expect("durable profile ID resolves in the bound profile set");
     let replay_vehicle = world
         .spawn_vehicle(
             VehicleSpawnInput::new(
@@ -256,6 +257,7 @@ fn restored_checkpoint(checkpoint_bytes: &[u8], original: &TrafficWorld) -> Rest
     restore_lfrs(
         checkpoint_bytes,
         original.revision(),
+        original.profiles().profile_set().clone(),
         original.committed_source().clone(),
         original.config(),
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -317,6 +319,7 @@ fn replay_divergence_under_capacity_mismatch_is_a_desync_signal() {
     let restored = restore_lfrs(
         &bytes,
         original.revision(),
+        original.profiles().profile_set().clone(),
         original.committed_source().clone(),
         WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -406,9 +409,7 @@ fn checkpoint_replay_is_pointwise_equal_and_locates_first_desync_interval() {
     let parking_id = identity
         .stable_id(ParkingSpaceOrdinal::from_raw(0))
         .expect("parking stable ID");
-    let profile_id = identity
-        .stable_id(VehicleProfileOrdinal::from_raw(0))
-        .expect("profile stable ID");
+    let profile_id = original.profiles().profile_set().profiles()[0].id();
     let bytes = encode_lfrs(&checkpoint);
 
     let expected = replay_suffix(

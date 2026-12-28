@@ -24,6 +24,7 @@ const NETWORK_BYTE_LIMIT: u64 = 2 * 1_024 * 1_024 * 1_024;
 pub(crate) fn build_catalog(
     config: &JunctionConfig,
     topology: &TopologyBuild,
+    profile_set_id: laneflow_static_contract::ParticipantProfileSetId,
 ) -> Result<JunctionCatalog, Error> {
     let dimensions = config.profile.dimensions()?;
     let clearance = dimensions.endpoint_clearance_meters();
@@ -149,6 +150,7 @@ pub(crate) fn build_catalog(
 
     Ok(JunctionCatalog {
         catalog_version: CATALOG_VERSION.to_owned(),
+        profile_set_id: format!("{:x}", profile_set_id.as_digest()),
         policy_selection: laneflow_scenario::complex_junction::CatalogPolicySelection::Pinned {
             policy: laneflow_static_contract::RightOfWayPolicySetId::from_untyped(
                 laneflow_compiler::derive_canonical_stable_id_v1(
@@ -174,6 +176,7 @@ pub(crate) fn build_catalog(
 pub(crate) fn drop_uncleared_slots(
     catalogs: &mut [JunctionCatalog],
     lfca: &[u8],
+    lfps: &[u8],
 ) -> Result<(), Error> {
     let network_error = |message| Error::Validation {
         stage: "spawn slot clearance",
@@ -189,15 +192,19 @@ pub(crate) fn drop_uncleared_slots(
         ),
     )
     .map_err(|error| network_error(format!("{error:?}")))?;
+    let profiles =
+        laneflow_static_network::CheckedParticipantProfileSet::read(lfps, FormatLimits::HARD)
+            .map_err(|e| network_error(e.to_string()))?;
     let traffic = revision.traffic();
     let lengths = traffic.lane_lengths_millimetres();
     for catalog in catalogs {
-        let bound = bind(catalog, &revision).map_err(|error| Error::Catalog(error.to_string()))?;
+        let bound = bind(catalog, &revision, &profiles)
+            .map_err(|error| Error::Catalog(error.to_string()))?;
         let vehicle_length = bound
             .profiles
             .get(VEHICLE_PROFILE_KEY)
-            .and_then(|profile| traffic.relations().vehicle_profile(*profile))
-            .ok_or_else(|| Error::Catalog("vehicle profile is not in the network".to_owned()))?
+            .and_then(|profile| profiles.get(*profile))
+            .ok_or_else(|| Error::Catalog("vehicle profile is not in the set".to_owned()))?
             .length_mm();
         let uncleared = bound
             .spawn_slots

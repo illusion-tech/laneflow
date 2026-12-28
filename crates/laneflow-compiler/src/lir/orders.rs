@@ -8,7 +8,7 @@ use laneflow_static_contract::{
     ManeuverPathOrdinal, MovementOrdinal, ParkingFacilityOrdinal, ParkingSpaceOrdinal,
     ParticipantClassOrdinal, ParticipantStreamOrdinal, RoadCorridorOrdinal, RoadSectionOrdinal,
     SignalControllerOrdinal, SignalGroupOrdinal, SignalPhaseOrdinal, StopLineOrdinal,
-    VehicleProfileOrdinal, WaitingZoneOrdinal,
+    WaitingZoneOrdinal,
 };
 
 use crate::arena::ArenaKey;
@@ -18,7 +18,7 @@ use crate::mir::{
     MirManeuverPathKey, MirMovementKey, MirParkingFacilityKey, MirParkingSpaceKey,
     MirParticipantClassKey, MirParticipantStreamKey, MirRoadCorridorKey, MirRoadSectionKey,
     MirSignalControllerKey, MirSignalGroupKey, MirSignalPhaseKey, MirStopLineKey, MirUnit,
-    MirVehicleProfileKey, MirWaitingZoneKey,
+    MirWaitingZoneKey,
 };
 use crate::{DiagnosticBundle, SourceLocation};
 
@@ -134,7 +134,6 @@ pub(crate) struct CanonicalOrders {
     pub(crate) parking_facilities: LirEntityOrder<MirParkingFacilityKey, ParkingFacilityOrdinal>,
     pub(crate) parking_spaces: LirEntityOrder<MirParkingSpaceKey, ParkingSpaceOrdinal>,
     pub(crate) participant_classes: LirEntityOrder<MirParticipantClassKey, ParticipantClassOrdinal>,
-    pub(crate) vehicle_profiles: LirEntityOrder<MirVehicleProfileKey, VehicleProfileOrdinal>,
     pub(crate) canonical_frames: LirEntityOrder<MirCanonicalFrameKey, CanonicalFrameOrdinal>,
     pub(crate) access_rules: LirEntityOrder<MirAccessRuleKey, AccessRuleOrdinal>,
 }
@@ -858,36 +857,6 @@ impl CanonicalOrders {
             primary_span.clone(),
         )?;
 
-        let mut canonical_mir_vehicle_profile_order: BoundedVec<MirVehicleProfileKey> =
-            dense_mir_keys(
-                pass,
-                LirFreezePlan::capacity(
-                    plan.access.vehicle_profiles,
-                    limits,
-                    primary_span.clone(),
-                )?,
-            )?;
-        canonical_mir_vehicle_profile_order.sort_unstable_by(|left, right| {
-            let left = &mir.vehicle_profiles[left.index()];
-            let right = &mir.vehicle_profiles[right.index()];
-            compare_identity_parts(
-                &mir.modules[left.module.index()].authoring_namespace_id,
-                &left.stable_key,
-                None,
-                &mir.modules[right.module.index()].authoring_namespace_id,
-                &right.stable_key,
-                None,
-            )
-        });
-        let mir_vehicle_profile_to_lir = ordinal_mapping(
-            pass,
-            LirFreezePlan::capacity(plan.access.vehicle_profiles, limits, primary_span.clone())?,
-            &canonical_mir_vehicle_profile_order,
-            VehicleProfileOrdinal::try_from_usize,
-            limits,
-            primary_span.clone(),
-        )?;
-
         let mut canonical_mir_canonical_frame_order: BoundedVec<MirCanonicalFrameKey> =
             dense_mir_keys(
                 pass,
@@ -1011,10 +980,6 @@ impl CanonicalOrders {
             participant_classes: LirEntityOrder::from_parts(
                 canonical_mir_participant_class_order,
                 mir_participant_class_to_lir,
-            )?,
-            vehicle_profiles: LirEntityOrder::from_parts(
-                canonical_mir_vehicle_profile_order,
-                mir_vehicle_profile_to_lir,
             )?,
             canonical_frames: LirEntityOrder::from_parts(
                 canonical_mir_canonical_frame_order,

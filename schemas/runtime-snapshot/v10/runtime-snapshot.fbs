@@ -1,12 +1,17 @@
-// LaneFlow 运行时快照容器 v9。联合保存动态路线窗口、横移、组合预约、路口下游授权终点及腾让义务。
+// LaneFlow 运行时快照容器 v10。联合保存动态路线窗口、横移、组合预约、路口下游授权终点及腾让义务。
 // 保存策略选择、Conflict 资格/reservation/lag history 与 Clearing；派生
 // queue link、occupancy index、frontier、latest decision/event batch 和 tick-local claim 不持久化。
 // 编辑来源只绑定道路编辑状态摘要、精确总长度与模块数，不内嵌 LFRE 字节。
 
-namespace LaneFlow.RuntimeSnapshot.V9;
+namespace LaneFlow.RuntimeSnapshot.V10;
 
 struct Digest256 { bytes:[ubyte:32]; }
 struct StableId128 { bytes:[ubyte:16]; }
+
+struct UsedVehicleProfile {
+  id:StableId128;
+  content:Digest256;
+}
 
 struct StaticContractVersionSet {
   canonical_format_version:ushort;
@@ -254,6 +259,8 @@ table RuntimeSnapshot {
   world_policy:WorldPolicyBinding (required);
   conflict_lag_states:[ConflictLagState] (required);
   source_editable:EditableSourceBinding;
+  profile_set_id:Digest256;
+  used_profiles:[UsedVehicleProfile] (required);
 }
 
 root_type RuntimeSnapshot;

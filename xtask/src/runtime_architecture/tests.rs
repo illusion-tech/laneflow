@@ -41,7 +41,7 @@ use laneflow_static_network::{CanonicalNetworkOrigin, SharedNetworkRevision};
 use std::sync::Arc;
 pub(super) fn verify_semantic_diff(binding: Option<&SemanticDiffOriginBinding>, bytes: &[u8], base: CanonicalNetworkOrigin, target: CanonicalNetworkOrigin) -> Result<(), CutoverDescriptorError> { todo!() }
 pub(super) fn encode_lfrs(snapshot: &CapturedSnapshot) -> Vec<u8> { todo!() }
-pub(super) fn restore_lfrs(bytes: &[u8], revision: Arc<SharedNetworkRevision>, source: CommittedNetworkSource, config: WorldConfig, execution: ExecutionConfig, limits: SnapshotRestoreLimits) -> Result<RestoredSnapshot, SnapshotRestoreError> { todo!() }
+pub(super) fn restore_lfrs(bytes: &[u8], revision: Arc<SharedNetworkRevision>, profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>, source: CommittedNetworkSource, config: WorldConfig, execution: ExecutionConfig, limits: SnapshotRestoreLimits) -> Result<RestoredSnapshot, SnapshotRestoreError> { todo!() }
 "#;
 
 struct SourceFixture {
@@ -110,7 +110,7 @@ pub(crate) mod snapshot_restore { pub struct RestoredSnapshot; pub struct Snapsh
     fn compile_with(&self, extra_args: &[&str]) {
         self.directory.write(
             "static.rs",
-            "pub struct SharedNetworkRevision; pub struct CanonicalNetworkOrigin;",
+            "pub struct SharedNetworkRevision; pub struct CanonicalNetworkOrigin; pub struct CheckedParticipantProfileSet;",
         );
         let library = self.directory.0.join("liblaneflow_static_network.rlib");
         rustc(

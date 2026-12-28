@@ -550,12 +550,6 @@ pub(crate) struct OccupancyScratch {
     positions: Vec<usize>,
     maneuver_upstream_offsets: Vec<u32>,
     maneuver_upstream_sources: Vec<u32>,
-    /// 当前路网和步长下的最大跟车窗。路网不变就复用，不在每辆新车上重扫限速。
-    follower_bumper_mm: Option<u32>,
-    /// 任一车型停稳时可能留在车头前方的最远距离，同样按当前路网和步长记一次。
-    rest_reach_mm: Option<u32>,
-    /// 一次前车链查询可能看到的最远距离，以及算出它的证明时窗。
-    chain_reach: Option<(u64, u32)>,
     /// 上游最短距离的代次。同一条边用下标读取，不在松弛时线性查找。
     upstream_generation: u32,
     upstream_seen: Vec<u32>,
@@ -595,9 +589,6 @@ impl OccupancyScratch {
             positions,
             maneuver_upstream_offsets,
             maneuver_upstream_sources,
-            follower_bumper_mm: _,
-            rest_reach_mm: _,
-            chain_reach: _,
             upstream_generation: _,
             upstream_seen,
             upstream_distance,
@@ -618,34 +609,8 @@ impl OccupancyScratch {
         self.positions.capacity()
     }
 
-    pub(crate) fn chain_reach_mm(&self, horizon_ms: u64) -> Option<u32> {
-        self.chain_reach
-            .filter(|(horizon, _)| *horizon == horizon_ms)
-            .map(|(_, reach_mm)| reach_mm)
-    }
-
-    pub(crate) fn remember_chain_reach_mm(&mut self, horizon_ms: u64, reach_mm: u32) {
-        self.chain_reach = Some((horizon_ms, reach_mm));
-    }
-
     fn record_total(&self, bucket_count: usize) -> usize {
         self.positions.iter().take(bucket_count).copied().sum()
-    }
-
-    pub(crate) fn follower_bumper_mm(&self) -> Option<u32> {
-        self.follower_bumper_mm
-    }
-
-    pub(crate) fn remember_follower_bumper_mm(&mut self, reach_mm: u32) {
-        self.follower_bumper_mm = Some(reach_mm);
-    }
-
-    pub(crate) fn rest_reach_mm(&self) -> Option<u32> {
-        self.rest_reach_mm
-    }
-
-    pub(crate) fn remember_rest_reach_mm(&mut self, reach_mm: u32) {
-        self.rest_reach_mm = Some(reach_mm);
     }
 
     /// 开始一次上游搜索。边数不变时复用距离表，只推进代次。
@@ -835,9 +800,6 @@ impl OccupancyIndex {
             positions: Vec::new(),
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
-            follower_bumper_mm: None,
-            rest_reach_mm: None,
-            chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
@@ -859,9 +821,6 @@ impl OccupancyIndex {
             positions: vec![0; bucket_count],
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
-            follower_bumper_mm: None,
-            rest_reach_mm: None,
-            chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
@@ -2693,10 +2652,9 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     use laneflow_compiler::{
-        CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
-        ParticipantClassInput, ParticipantClassReference, PortableDiffBase,
-        PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
-        SyntheticModuleBuilder, VehicleProfileInput, emit_portable_candidate,
+        CompilationUnitBuilder, CompileProfile, Compiler, LaneEdgeInput, ParticipantClassInput,
+        PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
+        SyntheticModuleBuilder, emit_portable_candidate,
     };
     use laneflow_format::{
         FormatLimits, check_canonical_network_input, check_post_emission_bundle,
@@ -2723,6 +2681,7 @@ pub(crate) mod tests {
     ) -> Result<crate::TrafficWorld, crate::InstallError> {
         let origin = *revision.canonical_origin();
         crate::TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config,
             execution: crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -2762,18 +2721,6 @@ pub(crate) mod tests {
                 edge_for_length(world, 12_000),
             ]))
             .expect("register full-spatial route")
-    }
-
-    fn iidm() -> IidmVehicleProfileInput {
-        IidmVehicleProfileInput {
-            length_meters: 4.5,
-            desired_speed_meters_per_second: 13.75,
-            min_gap_meters: 2.0,
-            time_headway_seconds: 1.4,
-            max_acceleration_meters_per_second_squared: 1.8,
-            comfortable_deceleration_meters_per_second_squared: 2.0,
-            emergency_deceleration_meters_per_second_squared: 4.5,
-        }
     }
 
     pub(super) fn compile_revision(
@@ -2835,14 +2782,7 @@ pub(crate) mod tests {
                 participant_class_key: "road-user",
                 extends: None,
             })
-            .expect("class")
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-                vehicle_profile_key: "car",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: iidm(),
-            })
-            .expect("profile");
+            .expect("class");
     }
 
     fn two_edge_revision() -> Arc<SharedNetworkRevision> {
@@ -3672,10 +3612,8 @@ pub(crate) mod tests {
         let profile = world
             .state
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles
+            .get(VehicleProfileOrdinal::from_raw(0))
             .unwrap();
         world
             .spawn_vehicle(
@@ -3769,10 +3707,8 @@ pub(crate) mod tests {
         let profile = world
             .state
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles
+            .get(VehicleProfileOrdinal::from_raw(0))
             .unwrap();
         world
             .spawn_vehicle(
@@ -3824,10 +3760,8 @@ pub(crate) mod tests {
         let profile = world
             .state
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles
+            .get(VehicleProfileOrdinal::from_raw(0))
             .unwrap();
         world
             .spawn_vehicle(
@@ -4153,10 +4087,8 @@ pub(crate) mod tests {
         let profile = world
             .state
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles
+            .get(VehicleProfileOrdinal::from_raw(0))
             .unwrap();
         let _parked = world
             .spawn_parked_vehicle(
@@ -4411,10 +4343,8 @@ pub(crate) mod tests {
         let profile = world
             .state
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles
+            .get(VehicleProfileOrdinal::from_raw(0))
             .unwrap();
         let spacing = profile.length_mm() + profile.min_gap_mm() + 1_000;
         for slot in 0..n {
@@ -4697,11 +4627,12 @@ pub(crate) mod tests {
     #[test]
     fn leader_query_horizon_ceils_bumper_then_adds_max_vehicle_length() {
         let revision = two_edge_revision();
-        let profile = revision
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
-            .unwrap();
+        let profiles = laneflow_static_network::ResolvedVehicleProfiles::bind(
+            &revision,
+            laneflow_synth_generator::test_profiles::road("city/occupancy-index"),
+        )
+        .unwrap();
+        let profile = profiles.get(VehicleProfileOrdinal::from_raw(0)).unwrap();
         let delta_s = 0.1_f32;
         let horizon = leader_query_horizon(0, profile, delta_s).expect("finite horizon");
         let expected_bumper =
@@ -4800,9 +4731,6 @@ pub(crate) mod tests {
             positions: Vec::new(),
             maneuver_upstream_offsets: Vec::new(),
             maneuver_upstream_sources: Vec::new(),
-            follower_bumper_mm: None,
-            rest_reach_mm: None,
-            chain_reach: None,
             upstream_generation: 0,
             upstream_seen: Vec::new(),
             upstream_distance: Vec::new(),
@@ -5113,10 +5041,8 @@ pub(crate) mod tests {
         let profile = world
             .state
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles
+            .get(VehicleProfileOrdinal::from_raw(0))
             .unwrap();
         let horizon = leader_query_horizon(0, profile, 0.1).expect("finite horizon");
         let follower_progress = 1_000_u32;

@@ -117,10 +117,8 @@ impl crate::kernel::state::WorldState {
         };
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(input.profile())
+            .profiles
+            .get(input.profile())
             .expect("未停车校验已经解析过车辆 profile");
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
         match departure_bound(

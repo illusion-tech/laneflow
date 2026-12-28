@@ -74,6 +74,7 @@ fn restore(world: &TrafficWorld, kernel: Kernel, workers: u32) -> TrafficWorld {
     let mut restored = restore_lfrs(
         &encode_lfrs(&snapshot),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         ExecutionConfig::new(NonZeroU32::MIN),

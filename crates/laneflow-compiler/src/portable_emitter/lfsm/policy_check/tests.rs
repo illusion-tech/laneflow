@@ -11,7 +11,7 @@ fn policy_owner_index_is_granted_within_the_pass_plan_before_allocation() {
     )
     .unwrap()
     .registry_view();
-    let policies = table(root, 2, 23).unwrap();
+    let policies = table(root, 2, 22).unwrap();
     let required = u64::from(policies.row_count()) * size_of::<[u8; 16]>() as u64;
     assert!(required > 0);
     let accounting = crate::portable_emitter::budget::test_accounting(u64::MAX);

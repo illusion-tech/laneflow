@@ -184,6 +184,7 @@ fn tail_clearance_and_route_completion_commit_in_the_same_tick() {
     let restored = restore_lfrs(
         &encode_lfrs(&world.capture_snapshot().unwrap()),
         revision,
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
             vehicle_capacity: 4,

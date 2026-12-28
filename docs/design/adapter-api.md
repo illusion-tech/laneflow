@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-adapter-api"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义引擎适配器与运行时、空间层的接口边界。"
 scope = "交通运行时（Traffic Runtime）、Spatial 与引擎适配器（Engine Adapter）之间的只读位姿与生命周期契约；具体 Bevy 0.20 specialization 见 bevy-reference-adapter.md"
 applicability = "#applicability"
@@ -18,9 +18,9 @@ related = ["adr-0001", "adr-0012", "adr-0013", "adr-0015", "adr-0016", "adr-0020
 
 现行运行时与空间层分别为 `TrafficWorld` 和 `SpatialSession`。
 
-世界安装输入和按车型选路的查询由 [#1904][issue-1904] 接受修改（[ADR 0036][adr-0036]），尚未实现：安装须提供受检参与者
-配置集，选路查询增加可选的车体尺寸参数，见[参与者配置集与设计车辆][participant-profile-set] §5.1 和
-§5.2。在此之前，本文仍指当前生产合同。
+按 [#1904][issue-1904] 与 [ADR 0036][adr-0036]，宿主在安装世界时分别提供共享路网修订与受检参与者配置集。
+静态选路查询可按参与者类别和车体尺寸过滤。适配器缓存车型序号或派生数据时，使用前须核对路网修订、
+策略选择与配置集标识。见[参与者配置集与设计车辆][participant-profile-set] §5.1、§5.2 和 §5.6。
 
 停车生命周期通过有类型的适配器入口表达，具体合同见正文；修订依据见 #541。
 
@@ -100,7 +100,8 @@ current 路径：
 ```text
 读取引擎资源
   -> 加载认证 LFCP v2 / 已提交道路状态，构建 Arc<SharedNetworkRevision>
-  -> TrafficWorld::install(同一根 Arc)
+  -> 从独立的 LFPS 载入 Arc<CheckedParticipantProfileSet>
+-> TrafficWorld::install(同一根 Arc、受检配置集和显式策略选择)
   -> SpatialSession::bind(同一根 Arc)；配对 Arc::ptr_eq
   -> 建立 PoseRecordId 与宿主实体的绑定
   -> 在 LaneFlowFixedSet::Lifecycle 经 world_mut 提交生命周期命令
@@ -326,7 +327,9 @@ LaneFlowSession::{consumption_context, consumption_context_is_current}
   固定 O(1) 配对检查（与车辆数无关），失配失败关闭。Adapter 不提供绕过配对检查的
   裸可变 Spatial 访问。
 - 成功修订切换后，先前的 Adapter 消费上下文过期；当前消费资格由世界身份、世界
-  世代与根配对检查共同保证。世代复用 Runtime 签发的 `(world_id, WorldGeneration)`，
+  世代、路网修订、策略选择、配置集标识与根配对检查共同保证。
+  `LaneFlowConsumptionContext` 在采集时记录这些绑定，初始空批次没有有效绑定。
+  世界身份和世代使用 Runtime 的 `(world_id, WorldGeneration)`，
   不建立第二套切换计数器，也不挪用含双基线游标的完整切换描述符作长期位姿绑定
   令牌。
 - 旧根对象借用可以继续完成（Arc 存活语义；换出的旧 `SpatialSession` 由

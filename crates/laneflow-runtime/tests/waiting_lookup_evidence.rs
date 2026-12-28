@@ -3,13 +3,12 @@
 mod test_policy;
 
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, GateInterpretation, IidmVehicleProfileInput,
-    JunctionInput, JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput,
-    ManeuverGateReference, ManeuverPathInput, ManeuverPathReference, MovementInput,
-    MovementReference, ParticipantClassInput, ParticipantClassReference, PortableDiffBase,
-    PortableEmissionProvenance, SignalControlInput, SourceModuleHeader, SourceModuleHeaderInput,
-    StopLineInput, StopLineReference, SyntheticModuleBuilder, VehicleProfileInput,
-    WaitingZoneInput, emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, GateInterpretation, JunctionInput,
+    JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput, ManeuverGateReference,
+    ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
+    ParticipantClassInput, PortableDiffBase, PortableEmissionProvenance, SignalControlInput,
+    SourceModuleHeader, SourceModuleHeaderInput, StopLineInput, StopLineReference,
+    SyntheticModuleBuilder, WaitingZoneInput, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_runtime::{
@@ -49,21 +48,6 @@ fn revision() -> Arc<SharedNetworkRevision> {
         .add_participant_class(ParticipantClassInput {
             participant_class_key: "road-user",
             extends: None,
-        })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
         })
         .unwrap();
     for (key, length, next) in [
@@ -173,6 +157,7 @@ fn run(count: usize, samples: usize, warmup: usize) {
     let revision = revision();
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("city/waiting-scale"),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 1,

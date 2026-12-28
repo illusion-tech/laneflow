@@ -20,6 +20,7 @@ pub use admin::cutover_transaction::{
     DEFAULT_MAX_RECORDS_PER_PUMP, PumpOutcome,
 };
 pub use admin::migration_journal::{DEFAULT_MIGRATION_DELTA_JOURNAL_BYTES, MigrationJournalStats};
+pub use admin::profile_audit::ProfileAuditError;
 pub use admin::root_attestation::{
     attest_editable_shared_network_revision, attest_published_shared_network_revision,
 };
@@ -89,6 +90,7 @@ pub use kernel::handoff::{
     RouteHandoffSampleReport, RouteHandoffTraffic, RouteHandoffTrafficError,
     RouteHandoffTravelTarget, RouteHandoffTrial, RouteHandoffTrialError,
 };
+pub use kernel::profile_audit::ProfileBindingError;
 pub use laneflow_static_contract::{DimensionError, DimensionField, DimensionLimit};
 
 pub use kernel::handoff::{

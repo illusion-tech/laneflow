@@ -217,13 +217,7 @@ impl StepWorkspace<'_> {
                 continue;
             }
             let route = read.compiled_route(state.route).ok_or(invariant)?;
-            let profile = read
-                .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-                .ok_or(invariant)?;
+            let profile = read.binding.profiles.get(state.profile).ok_or(invariant)?;
             let stop_mm = stop_from_cursor_mm(
                 service_stop_distance_um(
                     state.speed_mm_s,

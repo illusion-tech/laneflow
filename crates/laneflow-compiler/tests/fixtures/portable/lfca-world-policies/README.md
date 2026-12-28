@@ -9,6 +9,9 @@
 信号 Gate 及两个无信号 conflict Gate/stream，并与原 Access 的合成测试法规身份
 `CN-test / 2026-01` 相容。该字符串是不透明的测试版本，不是 Runtime 公历或真实法规依据。
 
+`full-spatial.lfps` 由同一测试独立编制，包含车型 `standard-car`，按稳定标识引用
+路网中的 `passenger-car` 类别。LFPS 1 不参与 LFCA 13 的路网修订派生。
+
 从仓库根运行 `cargo run --locked -p xtask -- format-derived --write` 可重生成；
 `format-derived --check` 只检查不写入。Synthetic 贡献来源包含调用行列，修改来源后
 应先格式化再生成。

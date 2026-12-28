@@ -103,9 +103,13 @@ pub struct JunctionDebugScene {
 pub fn build() -> Result<JunctionDebugScene, Box<dyn Error>> {
     let catalog: JunctionCatalog = toml::from_str(JUNCTION_CATALOG)?;
     let revision = scene_loader::shared_revision(JUNCTION_LFCA)?;
-    let bound = bind(&catalog, &revision).map_err(|error| error.to_string())?;
+    let profiles = scene_loader::shared_profiles(include_bytes!(
+        "../../../../examples/data/v0.1-complex-junction.lfps"
+    ))?;
+    let bound = bind(&catalog, &revision, &profiles).map_err(|error| error.to_string())?;
     let mut world = scene_loader::install_world(
         &revision,
+        profiles.clone(),
         "scenario://complex-junction",
         WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 16,
@@ -164,7 +168,11 @@ pub fn edge_ordinals(
     revision: &laneflow_static_network::SharedNetworkRevision,
 ) -> std::collections::BTreeMap<String, laneflow_static_contract::LaneEdgeOrdinal> {
     let catalog: JunctionCatalog = toml::from_str(JUNCTION_CATALOG).expect("checked-in catalog");
-    let bound = bind(&catalog, revision).expect("checked-in catalog binds");
+    let profiles = scene_loader::shared_profiles(include_bytes!(
+        "../../../../examples/data/v0.1-complex-junction.lfps"
+    ))
+    .expect("checked-in profiles");
+    let bound = bind(&catalog, revision, &profiles).expect("checked-in catalog binds");
     let mut ordinals = std::collections::BTreeMap::new();
     for route in &catalog.routes {
         let bound_edges = bound

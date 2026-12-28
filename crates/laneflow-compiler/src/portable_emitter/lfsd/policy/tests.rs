@@ -29,17 +29,21 @@ fn own_row(input: RegistryCheckedRowView<'_>) -> OwnedRow {
 }
 
 fn stable_order(object: &OwnedObject, kind: u16) -> Box<[u32]> {
-    let mut entries = object.sections[2].tables[usize::from(kind - 1)]
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let OwnedValue::StableId128(id) = row.fields[1].value else {
-                panic!("stable ID")
-            };
-            (id, i as u32)
-        })
-        .collect::<Vec<_>>();
+    let mut entries =
+        object.sections[2].tables[laneflow_static_contract::EntityKind::from_code(kind)
+            .unwrap()
+            .network_table_index()
+            .unwrap() as usize]
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let OwnedValue::StableId128(id) = row.fields[1].value else {
+                    panic!("stable ID")
+                };
+                (id, i as u32)
+            })
+            .collect::<Vec<_>>();
     entries.sort_unstable();
     entries.into_iter().map(|(_, ordinal)| ordinal).collect()
 }
@@ -123,7 +127,7 @@ pub(crate) fn fixture_from(full_lfca: &[u8]) -> OwnedObject {
         ]));
     }
     object.sections[1].tables[0].rows = identities.into_boxed_slice();
-    object.sections[2].tables[23].rows = policies.into_boxed_slice();
+    object.sections[2].tables[22].rows = policies.into_boxed_slice();
     object.sections[3].tables[1].rows = [row([
         field(1, OwnedValue::U32(0)),
         field(2, OwnedValue::Utf8("a".into())),
@@ -270,8 +274,8 @@ fn every_rule_requires_inherited_or_resolved_evidence() {
         let mut object = fixture();
         replace_field(&mut object, table, evidence_tag, evidence_keys(&[]));
         check(&object, u64::MAX).unwrap();
-        object.sections[2].tables[23].rows[0].fields =
-            object.sections[2].tables[23].rows[0].fields[..4].into();
+        object.sections[2].tables[22].rows[0].fields =
+            object.sections[2].tables[22].rows[0].fields[..4].into();
         assert_eq!(check(&object, u64::MAX), Err(MISMATCH));
         replace_field(&mut object, table, evidence_tag, evidence_keys(&["a"]));
         check(&object, u64::MAX).unwrap();
@@ -282,7 +286,7 @@ fn every_rule_requires_inherited_or_resolved_evidence() {
             evidence_keys(&["missing"]),
         );
         assert_eq!(check(&object, u64::MAX), Err(MISMATCH));
-        object.sections[2].tables[23].rows[0] = fixture().sections[2].tables[23].rows[0].clone();
+        object.sections[2].tables[22].rows[0] = fixture().sections[2].tables[22].rows[0].clone();
         assert_eq!(check(&object, u64::MAX), Err(MISMATCH));
     }
 }

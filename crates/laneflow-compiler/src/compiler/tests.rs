@@ -6,17 +6,16 @@ use crate::{
     AccessCapability, AccessRuleInput, AccessRuleTargetInput, AuthoringLaneInput,
     CanonicalFrameInput, CanonicalPoint3F32Input, CompilationUnitBuilder, CompileLimitDimension,
     CompileProfile, CorridorElementReference, DiagnosticCode, DiagnosticPayload, FacilityBandInput,
-    FacilityBandReference, IidmVehicleProfileInput, JunctionInput, JunctionReference,
-    LaneEdgeGeometryInput, LaneEdgeInput, LaneEdgeReference, LaneGroupInput, LaneGroupReference,
-    ManeuverGateInput, ManeuverGateReference, ManeuverPathInput, ManeuverPathReference,
-    MovementInput, MovementReference, ParkingFacilityInput, ParkingFacilityReference,
-    ParkingLaneAnchorInput, ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput,
-    ParticipantClassReference, RegulationIdentity, RoadCorridorInput, RoadSectionInput,
-    RoadSectionReference, SignalControlInput, SignalControllerInput, SignalGroupInput,
-    SignalGroupReference, SignalGroupStateInput, SignalPhaseInput, SourceModuleDescriptor,
-    SourceModuleHeader, SourceModuleHeaderInput, SourceRelationRole, SourceSpan, StopLineInput,
-    StopLineReference, SyntheticModule, SyntheticModuleBuilder, VehicleProfileInput,
-    WaitingZoneInput,
+    FacilityBandReference, JunctionInput, JunctionReference, LaneEdgeGeometryInput, LaneEdgeInput,
+    LaneEdgeReference, LaneGroupInput, LaneGroupReference, ManeuverGateInput,
+    ManeuverGateReference, ManeuverPathInput, ManeuverPathReference, MovementInput,
+    MovementReference, ParkingFacilityInput, ParkingFacilityReference, ParkingLaneAnchorInput,
+    ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput, ParticipantClassReference,
+    RegulationIdentity, RoadCorridorInput, RoadSectionInput, RoadSectionReference,
+    SignalControlInput, SignalControllerInput, SignalGroupInput, SignalGroupReference,
+    SignalGroupStateInput, SignalPhaseInput, SourceModuleDescriptor, SourceModuleHeader,
+    SourceModuleHeaderInput, SourceRelationRole, SourceSpan, StopLineInput, StopLineReference,
+    SyntheticModule, SyntheticModuleBuilder, WaitingZoneInput,
 };
 use laneflow_static_contract::{CanonicalFrameKind, HEADING_MINUS_PI_F32_BITS};
 use std::sync::Arc;
@@ -891,18 +890,6 @@ fn access_builder(document: &str) -> SyntheticModuleBuilder {
     builder
 }
 
-fn canonical_iidm_profile() -> IidmVehicleProfileInput {
-    IidmVehicleProfileInput {
-        length_meters: 4.5,
-        desired_speed_meters_per_second: 13.75,
-        min_gap_meters: 2.0,
-        time_headway_seconds: 1.4,
-        max_acceleration_meters_per_second_squared: 1.8,
-        comfortable_deceleration_meters_per_second_squared: 2.0,
-        emergency_deceleration_meters_per_second_squared: 4.5,
-    }
-}
-
 #[test]
 fn access_rule_repeated_class_references_normalize_to_one_member() {
     // 类别引用允许重复并按集合语义规范化；输出成员表按去重后的成员数冻结。
@@ -1484,13 +1471,6 @@ fn portable_emitter_closes_every_current_relation_family_and_spatial_projection(
             participant_class_key: "passenger-car",
             extends: None,
         })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("passenger-car"),
-            iidm: canonical_iidm_profile(),
-        })
         .unwrap();
     let vehicle = Compiler::new()
         .compile(unit([vehicle_builder.finish().unwrap()]))
@@ -1502,7 +1482,8 @@ fn portable_emitter_closes_every_current_relation_family_and_spatial_projection(
         .unwrap();
     emit(&spatial);
 
-    let expected_roles: std::collections::BTreeSet<u8> = (1_u8..=12).chain(17_u8..=29).collect();
+    let expected_roles: std::collections::BTreeSet<u8> =
+        (1_u8..=12).chain(17_u8..=26).chain(28..=29).collect();
     assert_eq!(emitted_roles, expected_roles);
 }
 
@@ -3645,65 +3626,6 @@ fn compiler_freezes_ten_kilometre_edge_as_one_millimetre_closure() {
 }
 
 #[test]
-fn compiler_freezes_vehicle_profile_values_identity_and_class_source() {
-    let mut builder = access_builder("vehicle-profile.document");
-    builder
-        .add_participant_class(ParticipantClassInput {
-            participant_class_key: "passenger-car",
-            extends: None,
-        })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("passenger-car"),
-            iidm: canonical_iidm_profile(),
-        })
-        .unwrap();
-
-    let output = Compiler::new()
-        .compile(unit([builder.finish().unwrap()]))
-        .unwrap();
-    let profile = output.lir().vehicle_profiles().next().unwrap();
-    assert_eq!(
-        stable_key(profile.identity_fields(), FieldTag::VehicleProfileKey),
-        "standard-car"
-    );
-    assert_eq!(profile.length_mm(), 4_500);
-    assert_eq!(profile.desired_speed_mm_s(), 13_750);
-    assert_eq!(profile.min_gap_mm(), 2_000);
-    assert_eq!(profile.time_headway_seconds(), 1.4);
-    assert_eq!(profile.max_acceleration_meters_per_second_squared(), 1.8);
-    assert_eq!(
-        profile.comfortable_deceleration_meters_per_second_squared(),
-        2.0
-    );
-    assert_eq!(
-        profile.emergency_deceleration_meters_per_second_squared(),
-        4.5
-    );
-    assert_eq!(
-        output
-            .lir()
-            .participant_class(profile.participant_class())
-            .unwrap()
-            .ordinal(),
-        profile.participant_class()
-    );
-    assert_eq!(output.source_map_input().vehicle_profile_sources().len(), 1);
-    let relation = output
-        .source_map_input()
-        .access_relation_sources()
-        .find(|source| source.role() == SourceRelationRole::VehicleProfileParticipantClass)
-        .unwrap();
-    assert!(matches!(
-        relation.owner(),
-        crate::AccessRelationOwner::VehicleProfile(ordinal, stable_id)
-            if ordinal == profile.ordinal() && stable_id == profile.stable_id()
-    ));
-}
-
-#[test]
 fn compiler_freezes_canonical_frames_in_identity_order_with_sources() {
     let mut builder = access_builder("canonical-frame.document");
     builder
@@ -4335,95 +4257,6 @@ fn spatial_geometry_requires_complete_coverage_once_enabled() {
             ..
         } if lane_edge_key.as_ref() == "edge-b"
     ));
-}
-
-#[test]
-fn vehicle_profile_frontend_rejects_invalid_scalars_and_deceleration_order() {
-    let mut invalid_scalar = access_builder("vehicle-profile-invalid-scalar.document");
-    invalid_scalar
-        .add_participant_class(ParticipantClassInput {
-            participant_class_key: "car",
-            extends: None,
-        })
-        .unwrap();
-    let mut iidm = canonical_iidm_profile();
-    iidm.min_gap_meters = -0.1;
-    let diagnostics = match invalid_scalar.add_vehicle_profile(VehicleProfileInput {
-        geometry: crate::test_support::CAR_GEOMETRY,
-        vehicle_profile_key: "invalid-gap",
-        participant_class: ParticipantClassReference::local("car"),
-        iidm,
-    }) {
-        Ok(_) => panic!("negative minGap must fail"),
-        Err(diagnostics) => diagnostics,
-    };
-    assert_eq!(
-        diagnostics.diagnostics()[0].code(),
-        DiagnosticCode::InvalidVehicleProfileValue
-    );
-
-    let mut invalid_order = access_builder("vehicle-profile-invalid-order.document");
-    invalid_order
-        .add_participant_class(ParticipantClassInput {
-            participant_class_key: "car",
-            extends: None,
-        })
-        .unwrap();
-    let mut iidm = canonical_iidm_profile();
-    iidm.emergency_deceleration_meters_per_second_squared = 1.0;
-    let diagnostics = match invalid_order.add_vehicle_profile(VehicleProfileInput {
-        geometry: crate::test_support::CAR_GEOMETRY,
-        vehicle_profile_key: "invalid-order",
-        participant_class: ParticipantClassReference::local("car"),
-        iidm,
-    }) {
-        Ok(_) => panic!("invalid deceleration order must fail"),
-        Err(diagnostics) => diagnostics,
-    };
-    assert_eq!(
-        diagnostics.diagnostics()[0].code(),
-        DiagnosticCode::InvalidVehicleProfileDecelerationOrder
-    );
-
-    let mut invalid_accel = access_builder("vehicle-profile-invalid-accel.document");
-    invalid_accel
-        .add_participant_class(ParticipantClassInput {
-            participant_class_key: "car",
-            extends: None,
-        })
-        .unwrap();
-    let mut iidm = canonical_iidm_profile();
-    iidm.max_acceleration_meters_per_second_squared = 0.499;
-    let diagnostics = match invalid_accel.add_vehicle_profile(VehicleProfileInput {
-        geometry: crate::test_support::CAR_GEOMETRY,
-        vehicle_profile_key: "invalid-accel",
-        participant_class: ParticipantClassReference::local("car"),
-        iidm,
-    }) {
-        Ok(_) => panic!("maxAccel below 0.5 must fail"),
-        Err(diagnostics) => diagnostics,
-    };
-    assert_eq!(
-        diagnostics.diagnostics()[0].code(),
-        DiagnosticCode::InvalidVehicleProfileValue
-    );
-}
-
-#[test]
-fn vehicle_profile_unknown_participant_class_fails_during_hir_resolution() {
-    let mut builder = access_builder("vehicle-profile-unknown-class.document");
-    builder
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("missing"),
-            iidm: canonical_iidm_profile(),
-        })
-        .unwrap();
-    assert_eq!(
-        compile_diagnostic_codes(builder),
-        [DiagnosticCode::UnknownReferenceTarget]
-    );
 }
 
 #[test]

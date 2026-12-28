@@ -6,7 +6,7 @@ mod layout;
 mod source;
 pub mod verified_write;
 
-pub use catalog::{AnchorRoute, Catalog, ParkingTarget, Route};
+pub use catalog::{AnchorRoute, CATALOG_VERSION, Catalog, ParkingTarget, Route};
 pub use compare::compare_artifacts;
 pub use config::{ProfileConfig, Scale, SignalConfig, UrbanConfig};
 pub use delivery::{Manifest, generate};

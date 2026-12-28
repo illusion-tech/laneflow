@@ -4,7 +4,7 @@ LaneFlow 交通运行时。`TrafficWorld` 是当前唯一的可运行交通世�
 
 ## 职责与边界
 
-世界安装一整份 `Arc<SharedNetworkRevision>`，只分配这个世界自己的可变状态。热路径借用共享修订里的静态数据，并读取本世界已经提交的表。路线、车辆、信号遵守、等待区与冲突区裁决、停车和固定步进都在这里。出行需求、出发计划和路线选择策略不在 `step` 里产生。
+世界安装时绑定 `Arc<SharedNetworkRevision>` 和 `Arc<CheckedParticipantProfileSet>`。两份不可变对象分别共享，每个世界单独保存类别对应表、搜索上界及叠放间距。热路径借用共享修订里的静态数据，并读取本世界已经提交的表。路线、车辆、信号遵守、等待区与冲突区裁决、停车和固定步进都在这里。出行需求、出发计划和路线选择策略不在 `step` 里产生。
 
 本 crate 的生产依赖不包括 Spatial、编译器、Serde、文件系统或引擎。位姿采样由宿主另接 `laneflow-spatial`。展示和实体生命周期由 Adapter 负责。
 
@@ -16,11 +16,15 @@ LaneFlow 交通运行时。`TrafficWorld` 是当前唯一的可运行交通世�
 cargo run --locked -p laneflow-runtime --example headless
 ```
 
-该程序检查检入走廊 LFCA、省略 Spatial 保留数据、在安装前认证共享修订（只有 `Pass` 才安装）、按 catalog 的 portal 入口注册一条路线并生成一辆车，再以 16 毫秒固定步进，最后导出 Full 观测。它不启动持续人口控制器。步骤、实跑输出和失败分类见[从源码接入无窗口交通运行时][source-integration]。
+该程序检查检入走廊 LFCA 和 LFPS、省略 Spatial 保留数据、在安装前认证共享修订（只有 `Pass` 才安装）、按 catalog 的 portal 入口注册一条路线并生成一辆车，再以 16 毫秒固定步进，最后导出 Full 观测。它不启动持续人口控制器。步骤、实跑输出和失败分类见[从源码接入无窗口交通运行时][source-integration]。
 
 宿主用 `WorldConfig::try_new(WorldConfigInput { … })` 构造交通配置，再用
-`TrafficWorld::install(WorldInstallInput { … })` 按字段指定修订、交通配置、执行配置、
+`TrafficWorld::install(WorldInstallInput { … })` 按字段指定修订、受检参与者配置集、交通配置、执行配置、
 已提交来源、`WorldId` 和路权策略。
+
+`TrafficWorld::profiles` 提供当前绑定的车型和类别，`profile_set_id` 返回配置集标识。
+`restore_lfrs` 要求同一修订和内容相同的全部在用车型。精确回放前还要调用
+`RestoredSnapshot::check_replay_profiles` 核对整份配置集标识。
 
 ## 主要约束与限制
 

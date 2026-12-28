@@ -140,10 +140,21 @@ fn w_reference_domain_rejects_drifted_reference_facts() {
     .unwrap();
     let state: InitialState = serde_json::from_slice(&bundle.files()["state.json"]).unwrap();
     let route_offsets = route_position_offsets(&state, &revision).unwrap();
-    assert!(validate_w_signal_reference_domain(&revision, &state, &route_offsets, 6_000).is_ok());
+    let profiles = crate::install::checked_profiles(&bundle).unwrap();
+    assert!(
+        validate_w_signal_reference_domain(&revision, &profiles, &state, &route_offsets, 6_000)
+            .is_ok()
+    );
     for drifted in [0_u64, 6_001, 9_000] {
         assert!(
-            validate_w_signal_reference_domain(&revision, &state, &route_offsets, drifted).is_err(),
+            validate_w_signal_reference_domain(
+                &revision,
+                &profiles,
+                &state,
+                &route_offsets,
+                drifted
+            )
+            .is_err(),
             "drifted emergency decel {drifted} must reject"
         );
     }

@@ -153,7 +153,14 @@ pub fn preflight_table_structure(
     limits: FormatLimits,
 ) -> Result<TableStructureSummary, FormatError> {
     let mut budget = PreflightBudget::default();
-    preflight_table_structure_with_registry(bytes, expected_table_kind, None, limits, &mut budget)
+    preflight_table_structure_with_registry(
+        bytes,
+        expected_table_kind,
+        None,
+        0,
+        limits,
+        &mut budget,
+    )
 }
 
 /// 携带附录 A table schema 对一张 exact TableV1 预检，并把结果计入共享预算。
@@ -163,13 +170,32 @@ pub(crate) fn preflight_table_with_registry(
     limits: FormatLimits,
     budget: &mut PreflightBudget,
 ) -> Result<TableStructureSummary, FormatError> {
-    preflight_table_structure_with_registry(bytes, schema.kind, Some(schema), limits, budget)
+    preflight_table_chunk_with_registry(bytes, schema, 0, limits, budget)
+}
+
+/// 分块目录已核对本块在逻辑表中的起始行。内嵌行不占用逻辑表的行号。
+pub(crate) fn preflight_table_chunk_with_registry(
+    bytes: &[u8],
+    schema: &'static PortableTableSchema,
+    first_row: u32,
+    limits: FormatLimits,
+    budget: &mut PreflightBudget,
+) -> Result<TableStructureSummary, FormatError> {
+    preflight_table_structure_with_registry(
+        bytes,
+        schema.kind,
+        Some(schema),
+        first_row,
+        limits,
+        budget,
+    )
 }
 
 fn preflight_table_structure_with_registry(
     bytes: &[u8],
     expected_table_kind: u16,
     schema: Option<&'static PortableTableSchema>,
+    first_row: u32,
     limits: FormatLimits,
     budget: &mut PreflightBudget,
 ) -> Result<TableStructureSummary, FormatError> {
@@ -271,6 +297,11 @@ fn preflight_table_structure_with_registry(
             },
         )
     } else {
+        let end_row = first_row
+            .checked_add(row_count)
+            .ok_or(FormatError::ArithmeticOverflow {
+                structure: FormatStructure::TableRows,
+            })?;
         let first_budget = *budget;
         let first_end = parse_row(
             bytes,
@@ -280,7 +311,8 @@ fn preflight_table_structure_with_registry(
             schema.map(|schema| schema.row),
             limits,
             budget,
-        )?;
+        )
+        .map_err(|error| vehicle_row_error(error, first_row))?;
         let first_row_metrics = CanonicalRowMetrics {
             exact_byte_length: first_end - TABLE_HEADER_BYTES,
             total_utf8_bytes: budget.total_utf8_bytes - first_budget.total_utf8_bytes,
@@ -290,7 +322,7 @@ fn preflight_table_structure_with_registry(
             bytes,
             first_end,
             boundary,
-            row_count - 1,
+            first_row + 1..end_row,
             0,
             schema.map(|schema| schema.row),
             limits,
@@ -334,12 +366,13 @@ fn parse_rows(
     bytes: &[u8],
     mut cursor: u64,
     boundary: ContainerBoundary,
-    row_count: u32,
+    rows: core::ops::Range<u32>,
     depth: u8,
     row_schema: Option<&'static PortableRowSchema>,
     limits: FormatLimits,
     budget: &mut PreflightBudget,
 ) -> Result<u64, FormatError> {
+    let row_count = rows.end - rows.start;
     let available = boundary
         .end
         .checked_sub(cursor)
@@ -359,8 +392,16 @@ fn parse_rows(
         });
     }
 
-    for _ in 0..row_count {
-        cursor = parse_row(bytes, cursor, boundary, depth, row_schema, limits, budget)?;
+    for ordinal in rows {
+        cursor = parse_row(bytes, cursor, boundary, depth, row_schema, limits, budget).map_err(
+            |error| {
+                if depth == 0 {
+                    vehicle_row_error(error, ordinal)
+                } else {
+                    error
+                }
+            },
+        )?;
     }
     Ok(cursor)
 }
@@ -515,16 +556,7 @@ fn parse_row(
             limits,
             budget,
         )
-        .map_err(|error| {
-            vehicle_field_error(
-                error,
-                row_schema,
-                actual_tag,
-                bytes,
-                row_offset,
-                seen_fields,
-            )
-        })?;
+        .map_err(|error| vehicle_field_error(error, row_schema, actual_tag))?;
         if let Some(schema) = row_schema
             && let Some((tag, _)) = schema.shape.discriminant()
             && actual_tag == tag
@@ -547,14 +579,7 @@ fn parse_row(
                     && seen_fields & portable_field_mask(f.tag) == 0
             });
             missing.map_or(error, |field| {
-                vehicle_field_error(
-                    error,
-                    Some(schema),
-                    field.tag,
-                    bytes,
-                    row_offset,
-                    seen_fields,
-                )
+                vehicle_field_error(error, Some(schema), field.tag)
             })
         })?;
         if schema.shape == PortableRowShape::PolicyLocalChange {
@@ -563,35 +588,6 @@ fn parse_row(
                 limits,
                 budget,
             )?;
-        }
-        if schema.shape == PortableRowShape::EntityChange && discriminant == Some(2) {
-            let row = checked_slice(bytes, row_offset, row_byte_length, FormatStructure::Row)?;
-            let mut vehicle_profile = false;
-            let mut geometry = false;
-            crate::policy_value::visit_fields(row, |tag, value| {
-                match tag {
-                    2 => {
-                        vehicle_profile = value
-                            == laneflow_static_contract::EntityKind::VehicleProfile
-                                .code()
-                                .to_le_bytes()
-                    }
-                    6 => geometry = value == 11_u16.to_le_bytes(),
-                    9 | 10 if vehicle_profile && geometry => {
-                        preflight_vehicle_geometry_value(value, limits, budget)?;
-                    }
-                    _ => {}
-                }
-                Ok(())
-            })?;
-            if vehicle_profile && geometry {
-                let sides = portable_field_mask(9) | portable_field_mask(10);
-                if seen_fields & sides != sides {
-                    return Err(FormatError::BindingMismatch {
-                        structure: FormatStructure::RowFields,
-                    });
-                }
-            }
         }
     }
     Ok(row_end)
@@ -603,14 +599,18 @@ struct ParsedField {
     u8_value: Option<u8>,
 }
 
-// 只在失败路径补充字段位置。车型序号的标签、类型与长度已检查后才读取其值。
+// LFPS 的车型序号由逻辑表行序确定。内嵌几何只提供字段位置。
+fn vehicle_row_error(mut error: FormatError, ordinal: u32) -> FormatError {
+    if let FormatError::VehicleGeometry { profile, .. } = &mut error {
+        *profile = Some(ordinal);
+    }
+    error
+}
+
 fn vehicle_field_error(
     error: FormatError,
     schema: Option<&PortableRowSchema>,
     tag: u16,
-    bytes: &[u8],
-    row_offset: u64,
-    seen_fields: u32,
 ) -> FormatError {
     use crate::FormatErrorClass::{
         BindingMismatch, LengthMismatch, NonCanonicalValue, UnknownKind,
@@ -631,58 +631,19 @@ fn vehicle_field_error(
             class,
         };
     }
-    if tag == 11
-        && schema
-            .fields
-            .last()
-            .is_some_and(|f| f.tag == tag && f.nested_row == Some(geometry))
+    if schema
+        .fields
+        .iter()
+        .any(|f| f.tag == tag && f.nested_row == Some(geometry))
+        && !matches!(error, FormatError::VehicleGeometry { .. })
     {
-        let profile = if seen_fields & portable_field_mask(1) != 0 {
-            read_u32(
-                bytes,
-                row_offset + ROW_HEADER_BYTES + FIELD_HEADER_BYTES,
-                FormatStructure::FieldValue,
-            )
-            .ok()
-        } else {
-            None
-        };
-        let field = if let FormatError::VehicleGeometry { field, .. } = error {
-            field
-        } else {
-            None
-        };
         return FormatError::VehicleGeometry {
-            profile,
-            field,
+            profile: None,
+            field: None,
             class,
         };
     }
     error
-}
-
-/// LFSD 的车型几何前后值与 LFCA 的单行记录使用同一登记及向量预算。
-pub(crate) fn preflight_vehicle_geometry_value(
-    value: &[u8],
-    limits: FormatLimits,
-    budget: &mut PreflightBudget,
-) -> Result<(), FormatError> {
-    if read_u32(value, 0, FormatStructure::RecordVector)? != 1 {
-        return Err(FormatError::BindingMismatch {
-            structure: FormatStructure::RecordVector,
-        });
-    }
-    let len = value.len() as u64;
-    precheck_variable_limits(PortableFieldType::RecordVector, len, 0, limits, budget)?;
-    validate_record_vector(
-        value,
-        0,
-        len,
-        0,
-        Some(&laneflow_static_contract::ROAD_VEHICLE_GEOMETRY_ROW),
-        limits,
-        budget,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -957,7 +918,7 @@ fn validate_record_vector(
             end: rows_end,
             structure: FormatStructure::RecordVector,
         },
-        count,
+        0..count,
         depth + 1,
         nested_row,
         limits,

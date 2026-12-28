@@ -127,6 +127,7 @@ fn direct_digest_wall_clock_evidence() {
             .min(synthetic_network::WorkloadShape::for_stable_entities(tier).synthetic_tiles);
         let fixture = build_tier(tier);
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::resource(),
             revision: Arc::clone(&fixture.root),
             config: WorldConfig::try_new(WorldConfigInput {
                 vehicle_capacity: vehicles,
@@ -207,6 +208,7 @@ fn concurrent_attest_tick_interference_evidence() {
     let fixture = build_tier(tier);
     let make_world = || {
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::resource(),
             revision: Arc::clone(&fixture.root),
             config: WorldConfig::try_new(WorldConfigInput {
                 vehicle_capacity: vehicles,

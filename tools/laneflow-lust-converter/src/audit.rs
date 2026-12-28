@@ -187,8 +187,12 @@ pub(crate) fn audit_population(
     )
     .map_err(unavailable)?;
     let revision = checked_revision(&topology.network_lfca).map_err(unavailable)?;
-    drop(topology);
-    let mut report = audit_revision(network, population, &arrivals, &cuts, &revision, host)?;
+    let profiles =
+        crate::convert::routes::compiled::checked_profiles(&revision, &topology.profiles_lfps)
+            .map_err(unavailable)?;
+    let mut report = audit_revision(
+        network, population, &arrivals, &cuts, &revision, &profiles, host,
+    )?;
     report.source_shape_recovery = options
         .source_shape_recovery
         .enabled(options.emit_infeasibility_report);
@@ -201,6 +205,7 @@ fn audit_revision(
     arrivals: &Arrivals,
     cuts: &LaneCuts,
     revision: &Arc<SharedNetworkRevision>,
+    profiles: &laneflow_static_network::ResolvedVehicleProfiles,
     host: RouteAuditHost,
 ) -> Result<RouteAudit> {
     let routes = Network::new(revision, network, cuts)?;
@@ -211,6 +216,7 @@ fn audit_revision(
         });
     let mut world = world::install(
         revision,
+        profiles.profile_set().clone(),
         policy,
         WorldConfigInput {
             vehicle_capacity: 0,
@@ -223,15 +229,15 @@ fn audit_revision(
     );
     let mut rows = Vec::with_capacity(population.len());
     for (record, &position) in population.iter().zip(&arrivals.positions) {
-        let (expansion, registration) = match routes.expand_record(record, position) {
+        let (expansion, registration) = match routes.expand_record(profiles, record, position) {
             Err(error) => (
                 Expansion::Failed {
                     reason: error.to_string(),
                 },
                 Registration::NotAttempted,
             ),
-            Ok((route, class)) => {
-                let input = registration_input(revision, &route, [class]);
+            Ok((route, vehicle)) => {
+                let input = registration_input(revision, &route, [vehicle.registration()]);
                 let registration = register(world.as_mut().ok(), input)?;
                 (Expansion::Expanded, registration)
             }

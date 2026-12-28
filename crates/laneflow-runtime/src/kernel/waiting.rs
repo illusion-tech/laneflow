@@ -346,10 +346,8 @@ fn waiting_plan_for_preview(
         // 同一判据与证据来源，空区/窗外远区不再重复完整运动计算。
         let profile = view
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
+            .profiles
+            .get(state.profile)
             .ok_or(crate::StepError::WaitingInvariantViolation)?;
         let tick_stop_hop = super::conflict_tick::application_stop_barrier(
             view,

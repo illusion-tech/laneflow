@@ -527,11 +527,13 @@ pub(crate) fn published_policy_id() -> laneflow_static_contract::RightOfWayPolic
 #[cfg(test)]
 pub(crate) fn assert_runtime_yield(
     revision: &std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
+    lfps: &[u8],
     yielding_route: &[laneflow_static_contract::LaneEdgeOrdinal],
     priority_route: &[laneflow_static_contract::LaneEdgeOrdinal],
 ) {
     assert_runtime_yield_with_profiles(
         revision,
+        lfps,
         yielding_route,
         priority_route,
         [laneflow_static_contract::VehicleProfileOrdinal::from_raw(0); 2],
@@ -541,6 +543,7 @@ pub(crate) fn assert_runtime_yield(
 #[cfg(test)]
 pub(crate) fn assert_runtime_yield_with_profiles(
     revision: &std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
+    lfps: &[u8],
     yielding_route: &[laneflow_static_contract::LaneEdgeOrdinal],
     priority_route: &[laneflow_static_contract::LaneEdgeOrdinal],
     [yielding_profile, priority_profile]: [laneflow_static_contract::VehicleProfileOrdinal; 2],
@@ -632,6 +635,7 @@ pub(crate) fn assert_runtime_yield_with_profiles(
     for with_foe in [false, true] {
         let mut world = install(
             revision,
+            crate::output::emit::test_profiles(lfps),
             WorldPolicySelection::Pinned(PolicyPin { policy }),
             WorldConfigInput {
                 vehicle_capacity: 4,

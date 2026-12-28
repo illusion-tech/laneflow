@@ -47,15 +47,21 @@ fn install_fixture(
                 .expect("full-spatial fixture policy identity"),
             ),
         }),
+        std::sync::Arc::new(laneflow_static_network::CheckedParticipantProfileSet::read(
+            include_bytes!("../../laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfps"),
+            FormatLimits::HARD,
+        ).expect("full-spatial fixture profiles")),
     )
 }
 
 fn install_with_policy(
     revision: std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
     policy_selection: laneflow_runtime::WorldPolicySelection,
+    profiles: std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
     let origin = *revision.canonical_origin();
     laneflow_runtime::TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -128,21 +134,6 @@ fn virtual_parking_revision() -> Arc<laneflow_static_network::SharedNetworkRevis
             extends: None,
         })
         .expect("participant class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: support::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("vehicle profile")
         .add_lane_edge(LaneEdgeInput {
             lane_edge_key: "edge",
             length_meters: 100.0,
@@ -373,6 +364,34 @@ fn virtual_parking_echoes_typed_selectors_and_keeps_mapping_without_pose() {
     let mut world = install_with_policy(
         virtual_parking_revision(),
         laneflow_runtime::WorldPolicySelection::NotRequired,
+        {
+            let compiled = laneflow_compiler::profile_set::compile_profile_set(
+                "bevy/virtual-parking-acceptance",
+                &[VehicleProfileInput {
+                    geometry: support::PASSENGER_CAR_GEOMETRY,
+                    vehicle_profile_key: "car",
+                    participant_class: ParticipantClassReference::local("road-user"),
+                    iidm: IidmVehicleProfileInput {
+                        length_meters: 4.5,
+                        desired_speed_meters_per_second: 13.75,
+                        min_gap_meters: 2.0,
+                        time_headway_seconds: 1.4,
+                        max_acceleration_meters_per_second_squared: 1.8,
+                        comfortable_deceleration_meters_per_second_squared: 2.0,
+                        emergency_deceleration_meters_per_second_squared: 4.5,
+                    },
+                }],
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap();
+            std::sync::Arc::new(
+                laneflow_static_network::CheckedParticipantProfileSet::read(
+                    compiled.bytes(),
+                    laneflow_format::FormatLimits::HARD,
+                )
+                .unwrap(),
+            )
+        },
     )
     .expect("install virtual parking fixture");
     let route = world
@@ -744,21 +763,6 @@ fn speed_drop_revision() -> Arc<laneflow_static_network::SharedNetworkRevision> 
             extends: None,
         })
         .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: support::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 15.0,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.5,
-                max_acceleration_meters_per_second_squared: 1.5,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.0,
-            },
-        })
-        .expect("profile")
         .add_lane_edge(LaneEdgeInput {
             lane_edge_key: "fast",
             length_meters: 50.0,
@@ -810,6 +814,34 @@ fn completed_on_slow_edge() -> (App, laneflow_runtime::VehicleHandle, RouteHandl
     let mut world = install_with_policy(
         speed_drop_revision(),
         laneflow_runtime::WorldPolicySelection::NotRequired,
+        {
+            let compiled = laneflow_compiler::profile_set::compile_profile_set(
+                "bevy/speed-drop-replace",
+                &[VehicleProfileInput {
+                    geometry: support::PASSENGER_CAR_GEOMETRY,
+                    vehicle_profile_key: "car",
+                    participant_class: ParticipantClassReference::local("road-user"),
+                    iidm: IidmVehicleProfileInput {
+                        length_meters: 4.5,
+                        desired_speed_meters_per_second: 15.0,
+                        min_gap_meters: 2.0,
+                        time_headway_seconds: 1.5,
+                        max_acceleration_meters_per_second_squared: 1.5,
+                        comfortable_deceleration_meters_per_second_squared: 2.0,
+                        emergency_deceleration_meters_per_second_squared: 4.0,
+                    },
+                }],
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap();
+            std::sync::Arc::new(
+                laneflow_static_network::CheckedParticipantProfileSet::read(
+                    compiled.bytes(),
+                    laneflow_format::FormatLimits::HARD,
+                )
+                .unwrap(),
+            )
+        },
     )
     .expect("install");
     let route = world

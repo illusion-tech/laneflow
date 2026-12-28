@@ -310,6 +310,7 @@ impl crate::kernel::state::WorldState {
     /// 才能向宿主返回；fresh restore 还须先完成路线、车辆与资源重建。
     pub(crate) fn prepare_traffic_state(
         revision: Arc<SharedNetworkRevision>,
+        profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
         config: WorldConfig,
         source: CommittedNetworkSource,
         world_id: WorldId,
@@ -325,6 +326,11 @@ impl crate::kernel::state::WorldState {
         if !source.diff_base_corresponds_to(*revision.canonical_origin()) {
             return Err(InstallError::EditableDiffBaseMismatch);
         }
+        let expected_profiles = profiles;
+        let profiles = laneflow_static_network::ResolvedVehicleProfiles::bind(
+            &revision,
+            Arc::clone(&expected_profiles),
+        )?;
         let dt = config.fixed_delta_time_ms();
         validate_signal_programs(revision.as_ref(), dt)?;
         let policy_binding =
@@ -420,18 +426,25 @@ impl crate::kernel::state::WorldState {
         let next_states = Vec::with_capacity(vehicle_capacity);
         let motion_next = super::motion_updates::MotionUpdates::with_capacity(vehicle_capacity);
         let (occupancy, occupancy_scratch) = OccupancyIndex::with_capacity(0, 0);
-        let migration_journal = None;
-        let migration_epoch = 0;
-        let stack_gaps_mm = crate::kernel::tick::stack_gaps_mm(&revision, config).collect();
+        let admin = crate::admin::state::AdministrativeState::new(dt, &expected_profiles);
+        let mut stack_gaps_mm = Vec::with_capacity(profiles.classes().len());
+        let profile_bounds = super::profile_bounds::ProfileSearchBounds::from_profiles(
+            revision.traffic(),
+            config,
+            profiles.vehicles(),
+            &mut stack_gaps_mm,
+        );
         let mut world = Self {
             binding: crate::kernel::state::WorldBindingState {
+                profiles,
                 revision,
                 source,
                 world_id,
                 world_generation,
                 config,
                 policy_binding,
-                stack_gaps_mm,
+                stack_gaps_mm: stack_gaps_mm.into_boxed_slice(),
+                profile_bounds,
             },
             committed: crate::kernel::state::CommittedWorldState {
                 handoffs: Vec::new(),
@@ -519,11 +532,11 @@ impl crate::kernel::state::WorldState {
                 conflict_slots: Vec::new(),
                 frontier_maintenance: crate::kernel::entry_frontier::FrontierMaintenance::default(),
             },
-            admin: crate::admin::state::AdministrativeState {
-                migration_journal,
-                migration_epoch,
-            },
+            admin,
         };
+        world
+            .binding
+            .check_profiles(&world.binding.revision, expected_profiles, dt)?;
         world.refresh_signals();
         Ok(world)
     }
@@ -1420,10 +1433,8 @@ impl crate::kernel::state::WorldState {
         }
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(input.profile())
+            .profiles
+            .get(input.profile())
             .ok_or(SpawnError::UnknownProfile)?;
         let class = profile.class();
         let vehicle_length = profile.length_mm();
@@ -1673,10 +1684,8 @@ impl crate::kernel::state::WorldState {
 
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(input.profile())
+            .profiles
+            .get(input.profile())
             .ok_or(ReplaceError::UnknownProfile)?;
         let class = profile.class();
         let vehicle_length = profile.length_mm();
@@ -2438,6 +2447,25 @@ impl crate::kernel::state::WorldState {
 }
 
 impl TrafficWorld {
+    /// 世界安装时绑定的配置集标识，可用于核对计划和回放。
+    ///
+    /// # Panics
+    /// 世界因执行 panic 失效时拒绝查询。
+    #[must_use]
+    pub fn profile_set_id(&self) -> laneflow_static_contract::ParticipantProfileSetId {
+        self.profiles().profile_set().id()
+    }
+
+    /// 世界绑定的车型与类别对应表。切换路网修订后应重新获取。
+    ///
+    /// # Panics
+    /// 世界因执行 panic 失效时拒绝查询。
+    #[must_use]
+    pub fn profiles(&self) -> &laneflow_static_network::ResolvedVehicleProfiles {
+        self.execution.assert_usable();
+        &self.state.binding.profiles
+    }
+
     /// 安装完整共享路网修订并指名已提交来源（#302 活动聚合）。失败不留下
     /// 可观察的半个 world。
     ///
@@ -2460,6 +2488,7 @@ impl TrafficWorld {
     pub fn install(input: crate::WorldInstallInput) -> Result<Self, InstallError> {
         let state = crate::kernel::state::WorldState::prepare_traffic_state(
             input.revision,
+            input.profiles,
             input.config,
             input.source,
             input.world_id,
@@ -3375,10 +3404,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     /// 车辆自身的最小间距。
     pub(crate) fn min_gap_mm(self, state: &VehicleState) -> Option<u32> {
         self.binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
+            .profiles
+            .get(state.profile)
             .map(|profile| profile.min_gap_mm())
     }
 
@@ -3829,6 +3856,7 @@ mod overflow_tests {
         .expect("shared network revision");
         let origin = *revision.canonical_origin();
         TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 8,
@@ -3932,12 +3960,7 @@ mod overflow_tests {
         assert_eq!(world.state.committed.live_order.len(), 4);
         assert_eq!(world.state.derived.active_order.len(), 1);
 
-        let vehicle_length = world
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
-            .expect("profile")
-            .length_mm();
+        let vehicle_length = world.profiles().get(profile).expect("profile").length_mm();
         reset_overlap_blocker_inspections();
         assert_eq!(
             world.state.overlap_blocker(route, 0, 1, vehicle_length),
@@ -3976,6 +3999,7 @@ mod route_gate_tests {
         .expect("shared network revision");
         let origin = *revision.canonical_origin();
         let mut world = TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 8,
@@ -4169,6 +4193,7 @@ mod source_tests {
         // digest / length 与修订 origin 不同（重发布语义），同修订判据只比对修订标识。
         let reference = reference_for(origin.network_revision());
         let world = TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: revision.clone(),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 8,
@@ -4202,6 +4227,7 @@ mod source_tests {
         let revision = revision();
         let mismatched = NetworkRevisionId::from_digest(Sha256Digest::from_bytes([1; 32]));
         let error = match TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: revision.clone(),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 8,

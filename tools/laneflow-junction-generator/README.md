@@ -1,8 +1,8 @@
 # LaneFlow Complex Junction Generator
 
 本工具提供复杂路口参考场景（#285 阶段二）的可复现离线生成路径。它读取仓库内部 TOML
-配置，经 RoadEditing 编制单四岔信号路口，写出 scenario-local catalog 0.1 TOML 与可
-`install` 的 LFCA（含 Spatial）。不写出 current JSON。
+配置，经 RoadEditing 编制单四岔信号路口，写出 scenario-local catalog 0.2 TOML、
+LFCA（含 Spatial）和独立的 LFPS。不写出 current JSON。
 
 ## 使用
 
@@ -18,7 +18,7 @@ cargo run --locked -p laneflow-junction-generator -- generate --config examples/
 cargo run --locked -p laneflow-junction-generator -- check --config examples/config/v0.1-complex-junction.toml
 ```
 
-`check` 不写文件。两个命令比较 catalog 与 LFCA 字节，并做 catalog cross-reference 校验。
+`check` 不写文件。两个命令比较 catalog、LFCA 和 LFPS 字节，核对目录引用和配置集标识。
 
 示例中的 `frame_id = "complex-junction-local"` 是道路编辑模块
 `laneflow/complex-junction` 的框架局部键。它接受 1–53 个 ASCII 字节，区分大小写。
@@ -73,7 +73,7 @@ cargo run --locked -p laneflow-junction-generator -- check --config examples/con
 - 北进口右转由相切直线和四分之一圆弧编制，圆弧转换为同一三次 Bé塞尔来源；
   起止切向与外部道路对齐，避免任意控制柄让轨迹斜切街角。其他机动门、Waiting、
   信号相位与冲突关系保持原场景合同。
-- catalog 0.1 由 Portal 拥有 ordered PortalLane（每 portal 2 条回连边车道），
+- catalog 0.2 由 Portal 拥有 ordered PortalLane（每 portal 2 条回连边车道），
   PortalLane 拥有共享 entry SpawnSlot 与 weighted RouteChoice；spawn slot
   只放在环路回连边上。端点净距为发布后的车长加最小间距，两者均取整数毫米。
   同一 portal 内 lane 1 的候选按半 pitch 相位起错。生成器将候选站位取最近偶数毫米，
@@ -89,7 +89,7 @@ cargo run --locked -p laneflow-junction-generator -- check --config examples/con
 ## 确定性约束
 
 - 编制只用 IEEE 精确运算（加减乘除、`sqrt`、硬编码常量），禁止三角函数与
-  `hypot`；两次 `generate` 必须产出逐字节相同的 catalog、LFCA 与 portable sidecars。
+  `hypot`；两次 `generate` 必须产出逐字节相同的 catalog、LFCA、LFPS 与 portable sidecars。
 - 编译/发射用 `CompileProfile::single_network_1m_stable_entities()`（场景规模按大型配置档选择）；
   catalog policy pin 与 binder 都使用不接收编译配置档的 Identity v1 派生入口，
   执行相同的固定 token 规则和 53 字节身份键长上限，两侧结果一致。
@@ -108,8 +108,9 @@ cargo run --locked -p laneflow-junction-generator -- check --config examples/con
 ## 边界
 
 - `vehicles`、`seed`、回流策略、Bevy Entity 和展示资源不属于本工具配置。
-- 工具不进入 Runtime fixed-step 热路径。可运行世界只从检入的 LFCA 安装共享路网修订；
-  catalog 字符串在 bind 用 Identity v1 绑到该修订，不查 LIR。
+- 工具不进入 Runtime fixed-step 热路径。调用方分别读取检入的 LFCA 和 LFPS，在 `bind` 时
+  核对目录中的 `profile_set_id` 并按稳定标识绑定引用。安装世界时显式传入共享路网修订、
+  受检参与者配置集和目录指定的路权策略选择。
 - `policy_selection` 是 catalog 顶层必填的闭合选择；本场景带 Gate/ConflictZone/
   ParticipantStream，`not_required` 会被绑定阶段拒绝。调用方把 bind 结果的
   `policy_selection` 传入唯一世界安装入口。

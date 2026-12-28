@@ -41,7 +41,7 @@ pub struct FileRecord {
     pub digest: String,
 }
 
-/// 规范输入包的身份、计数与三个文件记录。
+/// 规范输入包的身份、计数与四个文件记录。
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -50,6 +50,8 @@ pub struct Manifest {
     pub source_commit: String,
     pub generator_commit: String,
     pub config_digest: String,
+    /// 与独立 LFPS 对应的配置集标识。外层文件摘要另行覆盖完整字节。
+    pub profile_set_id: String,
     pub counts: BTreeMap<String, u32>,
     pub files: Vec<FileRecord>,
 }
@@ -67,11 +69,13 @@ impl Manifest {
                 && s.bytes()
                     .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
         };
-        if self.format != "lf-synth-manifest-1"
+        if self.format != "lf-synth-manifest-2"
             || !valid_digest(&self.config_digest)
+            || !valid_digest(&self.profile_set_id)
             || self.files.iter().map(|f| f.name.as_str()).ne([
                 "input-plan.json",
                 "network.lfca",
+                "profiles.lfps",
                 "state.json",
             ])
             || self
@@ -94,7 +98,7 @@ impl Manifest {
     }
 }
 
-/// 已从冻结合同构造的四文件输入包。
+/// 已从冻结合同构造的五文件输入包，包含清单。
 #[derive(Debug)]
 pub struct Bundle {
     manifest: Manifest,
@@ -121,6 +125,7 @@ impl Bundle {
         fs::create_dir(directory)?;
         for name in [
             "network.lfca",
+            "profiles.lfps",
             "state.json",
             "input-plan.json",
             "manifest.json",
@@ -163,6 +168,12 @@ pub(crate) fn generate_inputs(identity: Identity, provenance: Provenance) -> Res
     };
     let windows = lane_change_window::handoff_windows(&network_bytes, &identity, &sections)?;
     files.insert("network.lfca".into(), network_bytes);
+    let profiles = if identity.lane_change().is_some() {
+        network_lane_change::profiles()?
+    } else {
+        network::profiles()?
+    };
+    files.insert("profiles.lfps".into(), profiles.bytes().to_vec());
     files.insert(
         "state.json".into(),
         canonical_json(&initial_state(&identity, &windows)?)?,
@@ -205,8 +216,9 @@ pub(crate) fn generate_inputs(identity: Identity, provenance: Provenance) -> Res
     .map(|(key, value)| (key.into(), value))
     .collect();
     let manifest = Manifest {
-        format: "lf-synth-manifest-1".into(),
+        format: "lf-synth-manifest-2".into(),
         config_digest: hex(&digest(&config_bytes(&identity)?)),
+        profile_set_id: format!("{:x}", profiles.id().as_digest()),
         identity,
         source_commit: provenance.source_commit,
         generator_commit: provenance.generator_commit,
@@ -229,6 +241,7 @@ fn limit(name: &str) -> u64 {
         "manifest.json" => 65_536,
         "input-plan.json" => 4 * 1_024 * 1_024,
         "state.json" => 64 * 1_024 * 1_024,
+        "profiles.lfps" => 1_024 * 1_024,
         "network.lfca" => 256 * 1_024 * 1_024,
         _ => 0,
     }
@@ -265,10 +278,11 @@ pub fn verify_directory(directory: &Path) -> Result<Bundle, Error> {
             "input-plan.json",
             "manifest.json",
             "network.lfca",
+            "profiles.lfps",
             "state.json",
         ]
     {
-        return Err(Error::Invalid("目录必须恰有四个规范文件".into()));
+        return Err(Error::Invalid("目录必须恰有五个规范文件".into()));
     }
     let manifest_bytes = read_bounded(&directory.join("manifest.json"), limit("manifest.json"))?;
     let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
@@ -287,6 +301,14 @@ pub fn verify_directory(directory: &Path) -> Result<Bundle, Error> {
             )));
         }
         actual.insert(record.name.clone(), bytes);
+    }
+    let profiles = laneflow_static_network::CheckedParticipantProfileSet::read(
+        &actual["profiles.lfps"],
+        laneflow_format::FormatLimits::HARD,
+    )
+    .map_err(|e| Error::Invalid(format!("LFPS 校验失败：{e}")))?;
+    if manifest.profile_set_id != format!("{:x}", profiles.id().as_digest()) {
+        return Err(Error::Invalid("清单与配置集标识不符".into()));
     }
     actual.insert("manifest.json".into(), manifest_bytes);
     let expected = generate(manifest.identity, provenance)?;

@@ -59,6 +59,9 @@ impl Formal {
         )
         .unwrap();
         let mut world = TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::read(
+                &bundle.files()["profiles.lfps"],
+            ),
             revision: revision.clone(),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: state.identity.scale,

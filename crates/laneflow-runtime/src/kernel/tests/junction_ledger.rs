@@ -46,6 +46,7 @@ fn junction_reference_ledger() {
     let restored = restore_lfrs(
         &snapshot,
         root,
+        laneflow_synth_generator::test_profiles::full(),
         source,
         WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: vehicles,

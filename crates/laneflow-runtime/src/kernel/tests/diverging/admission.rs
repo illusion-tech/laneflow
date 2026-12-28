@@ -546,14 +546,16 @@ fn wider_road_design_may_relate_vehicles_again() {
 
 #[test]
 fn unchanged_relations_are_not_checked_again() {
-    // 间隙只有 1 m、后车已经停不住的两辆：恢复和只增加同宽车型的切换都照常成立。
+    // 间隙只有 1 m、后车已经停不住的两辆：恢复和仅改变提前间隙的切换都照常成立。
     let scene = bench(fan(vec![CAR]), 100, 1, &[]);
     let [_, advance_mm] = scene.relation("in", "mid", "left");
     let cars = [
         (LEFT, 0, FORK_MM + 3_000 + CAR_MM, 0),
         (MID, 0, FORK_MM + 2_000 - advance_mm, 5_000),
     ];
-    let (mut scene, revision) = revise(fan(vec![CAR]), fan(vec![CAR, CAR]), &cars);
+    let mut target = fan(vec![CAR]);
+    target.gap_ms.0 += 1;
+    let (mut scene, revision) = revise(fan(vec![CAR]), target, &cars);
     assert_eq!(scene.branch_gap(1, 0), Some(1_000));
     assert!(!scene.accepted_by_scan(1));
     let mut restored = reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();

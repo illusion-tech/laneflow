@@ -272,6 +272,7 @@ fn successful_entry_persists_counter_membership_journal_and_despawn_release() {
     let restored = restore_lfrs(
         &encode_lfrs(&captured),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -354,6 +355,7 @@ fn successful_entry_persists_counter_membership_journal_and_despawn_release() {
     let restored_empty = restore_lfrs(
         &encode_lfrs(&empty_with_history),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -375,6 +377,7 @@ fn roundtrip(world: &TrafficWorld) -> TrafficWorld {
     let restored = restore_lfrs(
         &encode_lfrs(&snapshot),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -861,6 +864,7 @@ fn malformed_waiting_snapshot_aggregate_fails_closed() {
         restore_lfrs(
             &encode_lfrs(captured),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -926,11 +930,7 @@ fn restore_rejects_actual_waiting_gap_below_profile_minimum() {
     let front = VehicleHandle::new(0, 0);
     let front_state = world.state.vehicle_state(front).expect("front state");
     let membership = front_state.waiting_membership.expect("front membership");
-    let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(front_state.profile)
-        .expect("profile");
+    let profile = world.profiles().get(front_state.profile).expect("profile");
     let front_progress_mm = 15_000_u32;
     let follower_progress_at_minimum = front_progress_mm
         .checked_sub(front_state.length_mm)
@@ -976,6 +976,7 @@ fn restore_rejects_actual_waiting_gap_below_profile_minimum() {
         restore_lfrs(
             &encode_lfrs(captured),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1179,9 +1180,8 @@ fn release_gate_wins_zero_travel_tie_then_green_leader_stop_is_committed() {
     });
     drop(vehicle_slot);
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let _leader = world
         .spawn_vehicle(

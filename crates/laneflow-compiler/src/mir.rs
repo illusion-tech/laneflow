@@ -19,7 +19,7 @@ use laneflow_static_contract::{
     JunctionId, LaneEdgeId, LaneGroupId, ManeuverGateId, ManeuverPathId, MovementId,
     ParkingFacilityId, ParkingSpaceId, ParticipantClassId, ParticipantStreamId, RoadCorridorId,
     RoadSectionId, SignalAspect, SignalControllerId, SignalGroupId, SignalPhaseId, StopLineId,
-    VehicleProfileId, WaitingZoneId,
+    WaitingZoneId,
 };
 
 use crate::arena::{ArenaKey, ArenaKeyOverflow, TableRange};
@@ -54,7 +54,6 @@ pub(crate) enum MirSignalPhaseTag {}
 pub(crate) enum MirParkingFacilityTag {}
 pub(crate) enum MirParkingSpaceTag {}
 pub(crate) enum MirParticipantClassTag {}
-pub(crate) enum MirVehicleProfileTag {}
 pub(crate) enum MirCanonicalFrameTag {}
 pub(crate) enum MirAccessRuleTag {}
 pub(crate) enum MirConflictZoneTag {}
@@ -81,7 +80,6 @@ pub(crate) type MirSignalPhaseKey = ArenaKey<MirSignalPhaseTag>;
 pub(crate) type MirParkingFacilityKey = ArenaKey<MirParkingFacilityTag>;
 pub(crate) type MirParkingSpaceKey = ArenaKey<MirParkingSpaceTag>;
 pub(crate) type MirParticipantClassKey = ArenaKey<MirParticipantClassTag>;
-pub(crate) type MirVehicleProfileKey = ArenaKey<MirVehicleProfileTag>;
 pub(crate) type MirCanonicalFrameKey = ArenaKey<MirCanonicalFrameTag>;
 pub(crate) type MirAccessRuleKey = ArenaKey<MirAccessRuleTag>;
 pub(crate) type MirConflictZoneKey = ArenaKey<MirConflictZoneTag>;
@@ -435,23 +433,6 @@ pub(crate) struct MirParticipantClass {
     pub(crate) source_span: SourceLocation,
 }
 
-pub(crate) struct MirVehicleProfile {
-    pub(crate) geometry: laneflow_static_contract::RoadVehicleGeometry,
-    pub(crate) module: MirModuleKey,
-    pub(crate) stable_key: Arc<str>,
-    pub(crate) stable_id: VehicleProfileId,
-    pub(crate) participant_class: MirParticipantClassKey,
-    pub(crate) participant_class_source_span: SourceLocation,
-    pub(crate) length_mm: u32,
-    pub(crate) desired_speed_mm_s: u32,
-    pub(crate) min_gap_mm: u32,
-    pub(crate) time_headway_seconds: f32,
-    pub(crate) max_acceleration_meters_per_second_squared: f32,
-    pub(crate) comfortable_deceleration_meters_per_second_squared: f32,
-    pub(crate) emergency_deceleration_meters_per_second_squared: f32,
-    pub(crate) source_span: SourceLocation,
-}
-
 pub(crate) struct MirCanonicalFrame {
     pub(crate) module: MirModuleKey,
     pub(crate) stable_key: Arc<str>,
@@ -629,7 +610,6 @@ pub(crate) struct MirUnit {
     pub(crate) parking_facility_virtual_entries: Frozen<MirParkingLaneAnchor>,
     pub(crate) parking_facility_virtual_exits: Frozen<MirParkingLaneAnchor>,
     pub(crate) participant_classes: Frozen<MirParticipantClass>,
-    pub(crate) vehicle_profiles: Frozen<MirVehicleProfile>,
     pub(crate) canonical_frames: Frozen<MirCanonicalFrame>,
     pub(crate) lane_edge_geometries: Frozen<MirLaneEdgeGeometry>,
     pub(crate) geometry_source_ranges: Frozen<MirGeometrySourceRange>,
@@ -751,7 +731,6 @@ pub(crate) fn lower_to_mir_in(
     });
     let access_record_count = [
         hir.participant_classes.len(),
-        hir.vehicle_profiles.len(),
         hir.access_rules.len(),
         hir.access_rule_participant_classes.len(),
     ]
@@ -813,7 +792,6 @@ pub(crate) fn lower_to_mir_in(
             )))
         .array::<u32>(cap(u64::try_from(hir.participant_classes.len())
             .unwrap_or(u64::MAX)
-            .saturating_add(u64::try_from(hir.vehicle_profiles.len()).unwrap_or(u64::MAX))
             .saturating_add(
                 u64::try_from(hir.access_rules.len()).unwrap_or(u64::MAX),
             )))
@@ -986,11 +964,6 @@ pub(crate) fn lower_to_mir_in(
             .unwrap_or(u64::MAX)))
         .array::<MirParticipantClass>(cap(hir
             .participant_classes
-            .len()
-            .try_into()
-            .unwrap_or(u64::MAX)))
-        .array::<MirVehicleProfile>(cap(hir
-            .vehicle_profiles
             .len()
             .try_into()
             .unwrap_or(u64::MAX)))
@@ -1741,36 +1714,6 @@ pub(crate) fn lower_to_mir_in(
                     source_span: participant_class.source_span.clone(),
                 }
             }))?;
-        let vehicle_profile_mapping =
-            dense_mapping::<MirVehicleProfileTag>(&pass, hir.vehicle_profiles.len())?;
-        let vehicle_profiles =
-            pass.collect(
-                hir.vehicle_profiles
-                    .iter()
-                    .map(|profile| MirVehicleProfile {
-                        geometry: profile.geometry,
-                        module: hir_module_to_mir[profile.module.index()],
-                        stable_key: Arc::clone(&profile.stable_key),
-                        stable_id: profile.stable_id,
-                        participant_class: participant_class_mapping
-                            [profile.participant_class.index()],
-                        participant_class_source_span: profile
-                            .participant_class_source_span
-                            .clone(),
-                        length_mm: profile.length_mm,
-                        desired_speed_mm_s: profile.desired_speed_mm_s,
-                        min_gap_mm: profile.min_gap_mm,
-                        time_headway_seconds: profile.time_headway_seconds,
-                        max_acceleration_meters_per_second_squared: profile
-                            .max_acceleration_meters_per_second_squared,
-                        comfortable_deceleration_meters_per_second_squared: profile
-                            .comfortable_deceleration_meters_per_second_squared,
-                        emergency_deceleration_meters_per_second_squared: profile
-                            .emergency_deceleration_meters_per_second_squared,
-                        source_span: profile.source_span.clone(),
-                    }),
-            )?;
-        debug_assert_eq!(vehicle_profile_mapping.len(), vehicle_profiles.len());
         let access_rule_mapping = dense_mapping::<MirAccessRuleTag>(&pass, hir.access_rules.len())?;
         let access_rules =
             pass.try_collect::<_, DiagnosticBundle>(hir.access_rules.iter().map(|rule| {
@@ -1893,7 +1836,6 @@ pub(crate) fn lower_to_mir_in(
             conflict_region_points: conflict_region_points.freeze()?,
             spatial_segments: spatial_segments.freeze()?,
             participant_classes: participant_classes.freeze()?,
-            vehicle_profiles: vehicle_profiles.freeze()?,
             access_rules: access_rules.freeze()?,
             access_rule_participant_classes: access_rule_participant_classes.freeze()?,
             mir_record_count,

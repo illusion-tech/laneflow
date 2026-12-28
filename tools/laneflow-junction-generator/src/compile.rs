@@ -38,10 +38,7 @@ pub(crate) fn compile_cells(
         ));
     }
     let header = re::RoadEditingModuleHeader::try_new(
-        re::VehicleProfileInput::road_design(
-            config.profile.length_meters,
-            config.profile.geometry()?,
-        )?,
+        re::vehicle_road_design(config.profile.length_meters, config.profile.geometry()?)?,
         laneflow_scenario::complex_junction::AUTHORING_NAMESPACE,
         DOCUMENT_KEY,
         Vec::new(),
@@ -62,26 +59,6 @@ pub(crate) fn compile_cells(
 
     builder.add_declaration(re::RoadEditingDeclaration::ParticipantClass(
         re::ParticipantClassInput::try_new(PARTICIPANT_CLASS_KEY)?,
-    ))?;
-    builder.add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-        re::VehicleProfileInput::try_new(
-            laneflow_scenario::complex_junction::VEHICLE_PROFILE_KEY,
-            re::ParticipantClassReference::local(PARTICIPANT_CLASS_KEY)?,
-            re::IidmVehicleProfileInput::try_new(
-                config.profile.length_meters,
-                config.profile.desired_speed_meters_per_second,
-                config.profile.min_gap_meters,
-                config.profile.time_headway_seconds,
-                config.profile.max_acceleration_meters_per_second_squared,
-                config
-                    .profile
-                    .comfortable_deceleration_meters_per_second_squared,
-                config
-                    .profile
-                    .emergency_deceleration_meters_per_second_squared,
-            )?,
-            config.profile.geometry()?,
-        )?,
     ))?;
     builder.add_declaration(re::RoadEditingDeclaration::CanonicalFrame(
         re::CanonicalFrameInput::try_new(&config.frame_id)?,
@@ -780,4 +757,37 @@ impl From<laneflow_compiler::DiagnosticBundle> for Error {
             message: diagnostics(&value),
         }
     }
+}
+
+pub(crate) fn emit_lfps(
+    config: &JunctionConfig,
+) -> Result<laneflow_compiler::profile_set::CompiledProfileSet, Error> {
+    let profile = laneflow_compiler::VehicleProfileInput {
+        vehicle_profile_key: laneflow_scenario::complex_junction::VEHICLE_PROFILE_KEY,
+        participant_class: laneflow_compiler::ParticipantClassReference::local(
+            PARTICIPANT_CLASS_KEY,
+        ),
+        geometry: config.profile.geometry()?,
+        iidm: laneflow_compiler::IidmVehicleProfileInput {
+            length_meters: config.profile.length_meters,
+            desired_speed_meters_per_second: config.profile.desired_speed_meters_per_second,
+            min_gap_meters: config.profile.min_gap_meters,
+            time_headway_seconds: config.profile.time_headway_seconds,
+            max_acceleration_meters_per_second_squared: config
+                .profile
+                .max_acceleration_meters_per_second_squared,
+            comfortable_deceleration_meters_per_second_squared: config
+                .profile
+                .comfortable_deceleration_meters_per_second_squared,
+            emergency_deceleration_meters_per_second_squared: config
+                .profile
+                .emergency_deceleration_meters_per_second_squared,
+        },
+    };
+    laneflow_compiler::profile_set::compile_profile_set(
+        laneflow_scenario::complex_junction::AUTHORING_NAMESPACE,
+        &[profile],
+        FormatLimits::HARD,
+    )
+    .map_err(|e| Error::Config(e.to_string()))
 }

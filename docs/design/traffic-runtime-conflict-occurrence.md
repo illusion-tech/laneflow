@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-conflict-occurrence"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-28"
 summary = "定义路线冲突出现记录与正式仲裁能力边界。"
 scope = "TrafficWorld 路线冲突出现记录、路线坐标规范化、资源容量，以及 正式 Conflict authority 的活动车辆边界"
 applicability = "#applicability"
@@ -212,12 +212,12 @@ edge/hop 数增长，继续由 `route_edge_occurrence_capacity` 约束。若后�
 确定性摘要。现行唯一生产版本轴为：
 
 ```text
-LFRS formatVersion               = 6
-runtime_state_version            = 5
-RUNTIME_STATE_DIGEST_VERSION     = 7
+LFRS formatVersion               = 10
+runtime_state_version            = 8
+RUNTIME_STATE_DIGEST_VERSION     = 11
 ```
 
-v6 `WorldConfigBinding` 继续包含 `route_conflict_occurrence_capacity: ulong`。旧 reader、writer
+v10 `WorldConfigBinding` 继续包含 `route_conflict_occurrence_capacity: ulong`。旧 reader、writer
 和 schema 不属于当前生产入口，不双读、不自动迁移。其它需要修改 Runtime Snapshot
 的设计必须遵循 `traffic-runtime-snapshot.md` 与 #284 实施合同的统一版本安排，
 不能并行占用同一版本值。#284 已在 5/5 与 digest 7 上交付组合 reservation、
@@ -300,7 +300,7 @@ Active 时必须经过上表入口。
 `SharedNetworkRevision` 确定，不进入 LFRS：
 
 - capture 保存路线边稳定标识序列及其已登记交接窗口；
-- 现行 LFRS 9 保存 `WorldConfig` 容量并把它纳入 deterministic digest 10；
+- 现行 LFRS 10 保存 `WorldConfig` 容量并把它纳入 deterministic digest 11；
 - restore 使用目标修订的唯一路线编译器重建出现记录，先核对 edge 与 conflict 两个总容量，
   再重建并验证 Active 车辆的 reservation、Gate side、物理 footprint 和历史，全部成功后
   才发布 world；

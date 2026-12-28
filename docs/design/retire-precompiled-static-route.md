@@ -3,9 +3,9 @@ schema_version = 1
 id = "design-retire-precompiled-static-route"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-26"
+revised_date = "2026-12-28"
 summary = "定义移除静态路线后的场景目录与运行时接入。"
-scope = "从路网产品删除 StaticRoute 后的制品表、连续身份登记、运行时编译、 场景 catalog 0.4 与每世界路线表形状"
+scope = "从路网产品删除 StaticRoute 后的制品表、连续身份登记、运行时编译、 走廊场景 catalog 0.5 与每世界路线表形状"
 applicability = "#applicability"
 related = ["adr-0029", "design-compiler-foundation", "design-example-scenarios", "design-portable-canonical-artifact", "design-route-system", "design-shared-static-network", "design-traffic-runtime-shared-consumption"]
 +++
@@ -87,21 +87,20 @@ hop 是否受控：用已编译机动出现记录定位 path，再在共享静�
 `speed_limit_transitions`。这些索引改由本世界 compiled 在 `register_route` 时物化。
 
 编制 `StaticRoute.canvas_selection` 随 table 删除，不迁入 Runtime。走廊生成器停止
-`add_static_route`，把有序边键写进 catalog 0.4。LFSM/LFSD 的现行来源登记连续；旧
+`add_static_route`，把有序边键写进走廊目录。LFSM/LFSD 的现行来源登记排除静态路线，旧
 StaticRoute table、关系和 property path 不能通过新格式闭合。
 
 ## 2. LFCA / 关系 / 身份删除清单
 
 ### 2.1 实体表
 
-第 2 节与 §6 中 format 4、23 张实体表和 33 张逻辑表记录 #498 路线退役时的基线。
-#284 W1 已将当前 LFCA 升至 5，实体表扩展为 24 张、逻辑表共 38 张；当前读取器只接受
-LFCA 5。后续版本及来源登记增量以
+下文 format 4、23 张实体表和 33 张逻辑表记录 #498 路线退役时的基线。
+#284 W1 的 LFCA 5 有 24 张实体表、38 张逻辑表。现行 LFCA 13 已移出车型，保留 23 张道路实体表。具体登记以
 [`portable-canonical-artifact.md`][portable-artifact] 和
 [`traffic-runtime-right-of-way-policy.md`][right-of-way] §8 为准。
 以下退役语义继续适用，历史数量不作为当前 reader 的接纳条件。
 
-`CanonicalEntityTables` 精确包含连续 `0x0001..=0x0017` 共 23 个逻辑表种类。
+退役时的 `CanonicalEntityTables` 包含连续 `0x0001..=0x0017`；现行表号为 `0x0001..=0x0013` 和 `0x0015..=0x0018`。其中以下三项沿用退役时的编号。
 
 | tableKind | 现行名称            |
 | --------- | ------------------- |
@@ -130,7 +129,7 @@ StaticRoute 行上的 `3:edges`、`4:transitionGates` 一并消失。
 
 ### 2.3 Identity 登记表修订 3
 
-`identityRegistryRevision = 3`。
+路线退役时使用 `identityRegistryRevision = 3`。
 
 | 编号空间     | 代码 | 修订 3                 |
 | ------------ | ---: | ---------------------- |
@@ -141,22 +140,21 @@ StaticRoute 行上的 `3:edges`、`4:transitionGates` 一并消失。
 | field tag    |   30 | `ParticipantStreamKey` |
 | field tag    |   31 | `CanonicalFrameKey`    |
 
-`EntityKind` 可构造集合为连续种类 1–23，共 23 项。共享身份表按
+修订 3 的 `EntityKind` 可构造集合为连续种类 1–23，共 23 项。共享身份表按
 `kind_index = code() - 1` 寻址，backing 精确为 23 格。字段标签连续为 1–34；
 `ConflictZone` 与 `ParticipantStream` 的 required tag 分别为 `[1,23,34]` 与
 `[1,30,34]`。身份编码版本仍为 1，既有合法实体的规范字节不变。
 
+现行身份登记修订为 4，种类 1 至 24，字段标签 1 至 35。路网身份索引按种类编号保留 24 格，
+其中种类 20 只用于 LFPS，路网没有对应行。种类 24 由路权策略使用。
 `CanonicalIdentityTable` 的 kind 21 行只允许 `ConflictZone` 原像；旧路线原像失败关闭。
 
 ### 2.4 编制来源与 IR
 
-道路编辑 FlatBuffers：`format_version = 7`；删除 `StaticRoute` table 与
-`RoadEditingSource.static_routes`；顶层稳定声明向量 24 个（可构造 Identity 种类）。
-`canonical_frames` 为根表 field id 25，`conflict_zones` 与 `participant_streams`
-分别为 26、27；stock `flatc` 要求 field id 连续，不保留空号。schema 为
-`schemas/road-editing/v11/road-editing.fbs`。其它版本失败关闭。
-路权登记在 wire 4 增加策略，原生曲线在 wire 5 扩充曲线段。现行 `frontendVersion = 6`，
-`SourceLanguage::RoadEditingSource = 2`，file identifier 仍 `LFRE`；field 29 是路权策略声明向量。
+现行道路编辑来源采用 `LFRE`，`format_version = 12`，`frontendVersion = 12`，
+`SourceLanguage::RoadEditingSource = 2`。没有 `StaticRoute` 或 `RoadEditingSource.static_routes`。
+顶层 23 个稳定声明向量中，`canonical_frames`、`conflict_zones`、`participant_streams` 的字段号依次为 24 至 26，
+路权策略声明向量为字段 28。字段号由 `schemas/road-editing/v12/road-editing.fbs` 冻结。
 
 合成 DSL / typed AST / HIR / MIR / LIR：不再有静态路线声明或出现记录表。
 首批支持矩阵「静态路线」行改为明确拒绝。
@@ -178,12 +176,12 @@ StaticRoute 行上的 `3:edges`、`4:transitionGates` 一并消失。
 seal 不再为路线做 owner-local 分区或出现记录闭合。空路线不是合法可选；根本不存在
 该实体。
 
-## 4. 场景 catalog 0.4
+## 4. 走廊场景 catalog 0.5
 
-`catalog_version = "0.4"`，拒绝 `0.3` 及更早版本。顶层必填
+`catalog_version = "0.5"`，只接受当前版。顶层必填 `profile_set_id` 和
 `policy_selection`，闭合形状与世界策略绑定见
 [`signalized-corridor-population.md`][corridor-population-catalog]。
-`bind` 解析策略与边序号，宿主显式选策略安装世界后再 `install_routes`。
+`bind` 核对配置集标识，解析策略、车型与边序号。宿主提供共享路网修订、受检配置集与路权策略选择，安装世界后再 `install_routes`。
 
 `RouteCatalogEntry` 使用有序边键，语义如下：
 
@@ -246,7 +244,7 @@ profile / class / parking: StableId128
 
 **同进程在线切修订**：允许原地改现有槽位的 compiled（新序号 + 重编译出现记录），
 当期 `RouteHandle` 保持到该进程结束。不得把该布局写进快照。走廊 catalog
-controller 校验的是 `(NetworkRevisionId, WorldPolicySelection)`，宿主保证同一世界
+controller 校验的是 `(NetworkRevisionId, WorldPolicySelection, ParticipantProfileSetId)`，宿主保证同一世界
 实例与局部句柄的对应关系（详见人口设计 §2、§6）：修订变化后 controller **失效**，
 调用方按新修订重新 bind。重绑不得新分配句柄，也不得丢掉切修订已保住的句柄。本合同
 不设计 catalog 原子热切换，也不让人口层在切修订后继续用旧修订句柄。
@@ -255,12 +253,12 @@ controller 校验的是 `(NetworkRevisionId, WorldPolicySelection)`，宿主保�
 
 - 版本不匹配当前登记的 LFCA 失败关闭；旧 `StaticRoute` 行不能通过当前
   `ConflictZone` 表、身份与关系闭合。
-- format 4 LFCA 精确逻辑表种类数为 33；实体表种类 `0x0001..=0x0017` 连续。
-- Identity kind `1..=23`、field tag `1..=34` 连续；kind 21 / tag 23 是
+- LFCA 13 登记 51 张逻辑表，23 张道路实体表按 §2.1 编号。
+- Identity kind `1..=24`、field tag `1..=35` 连续；kind 21 / tag 23 是
   `ConflictZone`，kind 23 / tag 30 是 `ParticipantStream`。
-- identity backing 长度为 23，`kind_index(CanonicalFrame/ConflictZone/ParticipantStream)`
+- identity backing 长度为 24，`kind_index(CanonicalFrame/ConflictZone/ParticipantStream)`
   均可寻址。
-- 道路编辑只接受 `format_version = 7`。根表无
+- 道路编辑只接受 `format_version = 12`。根表无
   `static_routes` 字段，field id 连续。其它未知槽仍忽略。
 - 三边 `entry → middle → exit` fixture：`register_route` 后两车跟车，行为不弱于原
   `static_route(0)`。
@@ -276,9 +274,9 @@ controller 校验的是 `(NetworkRevisionId, WorldPolicySelection)`，宿主保�
   里存当前红灯。
 - 下游限速下降读本世界 `speed_limit_drop`，不扫剩余边；限速值仍读共享静态路网边热列。
 - 同一修订上两个 `TrafficWorld` 各自 `register_route`；catalog / scenario 校验
-  修订与策略，宿主保持 controller 与 world 的一对一绑定。`RouteHandle` 只有槽位
+  修订、配置集与策略，宿主保持 controller 与 world 的一对一绑定。`RouteHandle` 只有槽位
   与 generation，不编码 world。spawn 只查本世界表。跨 world 把句柄塞进另一个
-  world 是调用方错误；不同策略必须在场景生命周期入口被拒绝。
+  world 是调用方错误；不同配置集或策略必须在场景生命周期入口被拒绝。
 - 同进程切修订后走廊 catalog controller 不得继续 `consume_world` / `apply_pending`；
   必须按新修订重新 bind。重绑不得新分配句柄、不得丢掉已保住的句柄。不测 catalog
   原子热切换。

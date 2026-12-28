@@ -42,6 +42,8 @@ pub(crate) mod phase;
 pub(crate) mod placement;
 /// 显式世界策略绑定与步长派生表。
 pub(crate) mod policy;
+pub(crate) mod profile_audit;
+pub(crate) mod profile_bounds;
 mod resource_rows;
 /// 按组序号返回的已提交信号指示。
 pub(crate) mod signal;

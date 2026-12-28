@@ -11,6 +11,7 @@ use std::{num::NonZeroU32, sync::Arc};
 /// 与车辆执行对照使用相同的横移驾驶能力。逐车登记只使用一个路线槽，不进行车辆步进。
 pub(crate) fn install(
     revision: &Arc<SharedNetworkRevision>,
+    profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     policy_selection: WorldPolicySelection,
     config: WorldConfigInput,
 ) -> Result<TrafficWorld> {
@@ -42,6 +43,7 @@ pub(crate) fn install(
     )
     .map_err(|e| error(format!("LFCA reference: {e:?}")))?;
     TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(revision),
         config,
         execution: ExecutionConfig::new(NonZeroU32::MIN),

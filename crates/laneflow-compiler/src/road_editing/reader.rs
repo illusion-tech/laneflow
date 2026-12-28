@@ -493,10 +493,6 @@ fn root_vector_site(field_name: &str) -> Option<(RoadEditingRootVectorKind, Road
             RoadEditingRootVectorKind::AccessRule,
             RoadEditingTableKind::AccessRule,
         ),
-        "vehicle_profiles" => (
-            RoadEditingRootVectorKind::VehicleProfile,
-            RoadEditingTableKind::VehicleProfile,
-        ),
         "canonical_frames" => (
             RoadEditingRootVectorKind::CanonicalFrame,
             RoadEditingTableKind::CanonicalFrame,
@@ -626,9 +622,6 @@ fn table_count(root: wire::RoadEditingSource<'_>) -> u64 {
     count = count.saturating_add(len_u64(root.participant_classes()));
     for value in root.access_rules() {
         count = count.saturating_add(1 + u64::from(value.regulation().is_some()));
-    }
-    for value in root.vehicle_profiles() {
-        count = count.saturating_add(2 + u64::from(value.geometry().is_some()));
     }
     count = count.saturating_add(len_u64(root.canonical_frames()));
     count = count.saturating_add(len_u64(root.conflict_zones()));
@@ -1158,7 +1151,6 @@ mod tests {
         let facility_bands = empty_table_vector::<wire::FacilityBand>(&mut fbb);
         let participant_classes = empty_table_vector::<wire::ParticipantClass>(&mut fbb);
         let access_rules = empty_table_vector::<wire::AccessRule>(&mut fbb);
-        let vehicle_profiles = empty_table_vector::<wire::VehicleProfile>(&mut fbb);
         let canonical_frames = empty_table_vector::<wire::CanonicalFrame>(&mut fbb);
         let conflict_zones = empty_table_vector::<wire::ConflictZone>(&mut fbb);
         let participant_streams = empty_table_vector::<wire::ParticipantStream>(&mut fbb);
@@ -1191,7 +1183,6 @@ mod tests {
                 facility_bands: Some(facility_bands),
                 participant_classes: Some(participant_classes),
                 access_rules: Some(access_rules),
-                vehicle_profiles: Some(vehicle_profiles),
                 canonical_frames: Some(canonical_frames),
                 conflict_zones: Some(conflict_zones),
                 participant_streams: Some(participant_streams),
@@ -1579,7 +1570,7 @@ mod tests {
         let limits = CompileProfile::single_network_10k_stable_entities();
         let buffer = source_buffer(&limits, "roads/main");
         let mut bytes = buffer.as_bytes().to_vec();
-        for old in [1, 4, 5, 6, 7, 8, 9, 10, 12] {
+        for old in [1, 4, 5, 6, 7, 8, 9, 10, 11, 13] {
             overwrite_format_version(&mut bytes, old);
             let input = RoadEditingModuleInput::try_new("roads/main", &bytes, None).expect("input");
 

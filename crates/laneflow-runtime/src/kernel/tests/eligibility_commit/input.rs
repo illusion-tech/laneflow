@@ -66,6 +66,7 @@ pub fn create(case: &str) -> (rt::TrafficWorld, String) {
     );
     let capacity = if case == "conflict-small" { 8 } else { 100_000 };
     let mut world = rt::TrafficWorld::install(rt::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&root),
         revision: Arc::clone(&root),
         config: rt::WorldConfig::try_new(rt::WorldConfigInput {
             vehicle_capacity: capacity,

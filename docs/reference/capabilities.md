@@ -5,7 +5,7 @@ kind = "reference"
 status = "active"
 summary = "提供当前实现能力、条件与限制的阅读入口。"
 scope = "道路机动车特化的 TrafficWorld，以及按源码集成的宿主"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 applicability = "#applicability"
 +++
 
@@ -84,9 +84,17 @@ applicability = "#applicability"
 
 调用方在路线相邻的两次有向边出现间登记走廊站位窗口，按车辆向 `step_with_route_handoffs` 提交换道申请。世界按车型、可用路幅、净空限速、两侧占用与进入者制动条件裁决，保留已提交的保护直到车尾清空。活动横移可从同一修订的快照恢复。共享静态路网的 `handoff_targets` 从一条车道边枚举可登记的交接目标与静态允许站位，见[交接目标查询][handoff-targets]。见[路线系统][route-system]和[换道行为验收][lane-change-related]。
 
+### 参与者配置集与车辆准入
+
+道路声明参与者类别和设计车辆，LFPS 单独保存车型。更换车型组合不改变路网修订。
+每个世界安装时须绑定受检配置集，所有车型的类别都须能在路网中解析，含闲置车型。
+尺寸在车辆绑定路线时检查。宿主计划和缓存中的车型序号只在路网修订、策略选择和配置集标识都匹配时有效。
+见 [ADR 0036][adr-0036] 和[参与者配置集与设计车辆][participant-profile-set]。
+
 ### 快照与恢复
 
-**已实现**：可以按固定步长、修订和来源绑定保存并恢复世界。执行配置由宿主另外提供。
+**已实现**：可以按固定步长、修订和来源绑定保存并恢复世界。执行配置和受检参与者配置集由宿主另外提供。
+恢复按稳定标识和内容核对在用车型，允许增删闲置车型。整段精确回放还要求配置集标识相同。
 
 - **条件与边界**：恢复核对语义容量和完整性，容量不能缩小。登记窗口、已提交横移及组合预约随普通路口的逐车预约终点按快照 §2.1 保存与恢复，腾让义务按 §2.2。生产版本以
   `SNAPSHOT_FORMAT_VERSION`、`RUNTIME_STATE_VERSION` 和 `RUNTIME_STATE_DIGEST_VERSION` 为准，本页不另立版本表。
@@ -97,7 +105,7 @@ applicability = "#applicability"
 
 ### 修订切换
 
-**已实现**：候选在事务里追赶。只有成功提交才发布目标修订和切换事件。
+**已实现**：候选在事务里追赶。切换保留世界的配置集，按目标修订重新核对所有类别引用和存量车辆。只有成功提交才发布目标修订和切换事件。
 
 - **条件与边界**：空闲的路线窗口须在目标修订重新证明。有车辆正在横移或仍持有横移预约时拒绝跨修订接管，旧世界继续。
 - **依据**：[切换 §3][revision-cutover-strategy]、
@@ -185,8 +193,6 @@ applicability = "#applicability"
   [横断面与准入 §6.2][cross-section-access-target]、
   [§6.5][cross-section-access-runtime] 和
   [`hir/access.rs`][access-rs]。
-- 车辆配置移出路网、道路声明设计车辆已接受但未实现。当前车辆配置仍编入路网，新增车型须重编路网并改变路网修订。见
-  [ADR 0036][adr-0036] 和[参与者配置集与设计车辆][participant-profile-set]。
 
 - 非机动车、行人、轨道执行域，感应或自适应信号，以及其他引擎的正式适配，都不是现行能力。`ParticipantClass` 只是准入分类，
   不表示这些执行域已经实现。
@@ -246,7 +252,7 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [runtime-snapshot-restore]: ../design/traffic-runtime-snapshot.md#5-保存与恢复
 [runtime-snapshot-replay]: ../design/traffic-runtime-snapshot.md#6-回放与确定性状态摘要
 [route-system]: ../design/route-system.md
-[runtime-snapshot-g2]: ../design/traffic-runtime-snapshot.md#9-runtime-snapshot-v9-的-g2-边界与必测义务
+[runtime-snapshot-g2]: ../design/traffic-runtime-snapshot.md#9-runtime-snapshot-v10-的-g2-边界与必测义务
 [snapshot-rs]: ../../crates/laneflow-runtime/src/admin/snapshot.rs
 [revision-cutover-strategy]: ../design/traffic-runtime-revision-cutover.md#3-迁移策略封闭种类选择器
 [revision-cutover-state-machine]: ../design/traffic-runtime-revision-cutover.md#4-状态机

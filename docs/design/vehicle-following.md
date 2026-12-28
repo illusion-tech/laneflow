@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-vehicle-following"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
@@ -146,30 +146,30 @@ Validation：
 
 ### 4.2 持久化
 
-Vehicle Profile 现行持久化使用 [LFCA 12 的 `VehicleProfile` 表][artifact]（毫米 /
-受检 `f32`）。
+车辆配置持久化在独立的 [LFPS 1 车辆配置表][artifact]。每行含车型和类别的稳定标识、纵向参数、构型与几何。
 
-- 每个 VehicleProfile 必须引用已声明 ParticipantClass；静态 AccessRule 在
+- 每个车型按稳定标识引用一个参与者类别，安装时在目标路网中解析；静态 AccessRule 在
   `(ParticipantClass, Route)` 绑定期校验，不改变 IIDM profile 数值或 longitudinal solver。
 - 不隐式合成 profile。
 - 路网制品不持久化 initial vehicles、spawn schedule、demand、运行时句柄或 Adapter metadata。
 
 ### 4.3 Runtime identity
 
-Profile 在共享路网修订内以 `VehicleProfileOrdinal` 标识，修订内不可变，不公开 runtime
-register/remove/mutate API。tick 热路径只读取序号和紧凑 profile 数据。
+`VehicleProfileOrdinal` 是受检参与者配置集内的序号。世界安装后配置集不变，切换路网时只重新解析类别、
+复算世界绑定并核对存量车辆。稳态步进按序号读取连续数组。恢复时须按稳定标识和内容重新解析，
+持久缓存的车型序号须先核对路网修订、策略选择和配置集标识。
 
 ### 4.4 Crate 边界
 
-现行生产路径是编译器发射 LFCA，再由 `laneflow-format` / `laneflow-static-network`
-构建共享静态路网。Runtime 不依赖 Serde、JSON 或文件系统。不公开 controller trait。
+编译器分别发射 LFCA 和 LFPS。`laneflow-format` 与 `laneflow-static-network` 分别检查并构建
+共享路网修订与受检参与者配置集。Runtime 不依赖 Serde、JSON 或文件系统。
 
 <a id="road-vehicle-profile-geometry"></a>
 ### 4.5 按构型编制的道路机动车型几何
 
 所有道路机动车型在编制时都须声明构型，并提供该构型完整的几何与转向参数，包括只参与普通跟驰的车型。首版支持单个刚性车身、双轴、前轮转向且前后轮距相同的构型。下表九项对该构型全部必填，车长沿用 §4.1。
-两种官方编制前端和受检制品读方均须校验这些参数。缺项、非有限值、量化后失效或
-尺寸互相矛盾时，报告对应的车型和字段，拒绝发布或加载。LFCA 8 的车型几何与 §4.1 的纵向字段共用车型身份和修订。[车型几何的制品格式][geometry-format]
+配置集的文本和程序化输入共用一套编制检查。读取 LFPS 时再次校验这些参数。缺项、非有限值、量化后失效或
+尺寸互相矛盾时，报告对应的车型和字段，拒绝发布或加载。车型几何与 §4.1 的纵向字段位于同一 LFPS 行，共用车型稳定标识。[车型几何的制品格式][geometry-format]
 
 | 参数                                       | 交通侧用途与校验                                                                                                             |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -180,8 +180,8 @@ register/remove/mutate API。tick 热路径只读取序号和紧凑 profile 数�
 
 半挂列车、全挂列车和铰接公交车需要各节车身、轴组及连接点的位置和运动约束。编制端遇到这些构型时先报告车型身份和未支持的构型，省略构型也须定位到声明。后续多节模型按一个交通参与单元维护路线与预约，逐节求姿态和扫过范围，源车道占用须等全部车节清空后才能释放。
 
-两个转向上限以受检 `f32` 保存。编制时向下量化，求证时无损提升为 `f64`。这些发布值随车型进入修订的规范语义。只改一项有效几何参数也须派生相应的新修订，
-并能在车型差异中定位。无头求证与同修订恢复从车辆绑定的车型读取同一组值。宿主
+两个转向上限以受检 `f32` 保存。编制时向下量化，求证时无损提升为 `f64`。改变规范几何值会改变
+该款车型的内容摘要与配置集标识，路网修订保持不变。无窗口求证与恢复从绑定车型读取同一组值。宿主
 轮位、动画和悬架只消费交通输出。对一个车长 4.15 米、轴距 2.60 米、后悬 0.75 米的
 车型，前保险杠在后轴前方 3.40 米，前悬为 0.80 米。独立切边与交接的算例见
 [走廊横向交接合同][handoff]。
@@ -356,7 +356,7 @@ projected_rear = max(0, s - c)    // 从分流点沿后车路线量起
   新旧两条路线都已让开的除外。只按原路线让开、按新路线没有让开的，也要拒绝。因此其他车辆看到的投影和
   让开位置不变，已经解除的关系不会恢复。本车前方的分流点可以改变，这时本车作为后车检查以上两项。
 - **修订切换**：在目标修订中，路线须满足放入时的要求，新出现或改变的旁支关系检查以上两项，最小间距、
-  余数和容差按切换后的状态取值。例如新制品只增加一款更宽的车型，也可能使并排的两车重新成为前后车。
+  余数和容差按切换后的状态取值。例如调高可达边的车宽上限，可能使并排的两车重新成为前后车。增删闲置车型不影响分流判定间距。
   车辆驶离后可以再次尝试。
 
 快照恢复沿用已提交的状态，不重新检查。
@@ -817,7 +817,7 @@ final_speed = min(candidate_speed, speed_from_travel)
 
 Public：
 
-- `VehicleProfileOrdinal` 与共享静态路网的 profile 只读视图。
+- `VehicleProfileOrdinal` 与世界绑定的车型只读视图。
 - `VehicleState` / `VehicleSpawnInput`。
 - 结构化 spawn / overlap / 纵向错误。
 - 固定步进 `TrafficWorld::step` / `StepOutcome`。
@@ -858,7 +858,7 @@ Private：
   并排驶入后都能继续前进；来自同一入口的两车只有一种次序。生成次序和枚举次序颠倒后结果相同。
 - §6.6 重新汇合：两条分支经不同里程重新汇合，里程差分别小于和大于车长，汇合处分别在两个让开位置之前和
   之后；另有第三条分支与两者都未让开。任意驶入次序下，车辆都能走完，投影间隙不为负。
-- §6.6 修订切换：只增加一款更宽的车型，使原已让开的两车或三车重新成为前后车。投影间隙为负时拒绝；间隙为
+- §6.6 修订切换：只调高可达边的车宽上限，使原已让开的两车或三车重新成为前后车。投影间隙为负时拒绝；间隙为
   正、第一拍可行但后车无法刹停时也拒绝。拒绝后旧世界不变，车辆驶离后切换成功。
 - §6.6 通行：四个入口各有直行和右转，右转依次汇入下一组的出口，八辆车的间隙都为正但小于最小间距。汇入
   编制冲突区时，车辆依次驶入后都能走完。没有编制时允许互相等待，车身不重叠；去掉一辆后其余能走完。
@@ -919,7 +919,7 @@ Private：
 [adr-0019]: ../adr/0019-waiting-zone-conflict-right-of-way-authority.md
 [placement]: traffic-runtime-vehicle-placement.md
 [lane-change-contract]: lane-change-minimal-contract.md
-[artifact]: portable-canonical-artifact.md#3-lfca-12
+[artifact]: portable-canonical-artifact.md#61-独立的参与者配置集-lfps-1
 [geometry-format]: portable-canonical-artifact.md#vehicle-profile-geometry-format
 [handoff]: cross-section-stationing-and-lateral-geometry.md#41-从换道意图到一次路线交接
 [parking-system]: parking-system.md

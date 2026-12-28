@@ -4,7 +4,7 @@ use crate::{
     convert::{
         arrival::{DERIVATION_ID, arrival_key, cut_key, station_mm},
         routes::compiled::{
-            can_end_on_external_lane, edge_ordinal, profile_class, reachable_station,
+            can_end_on_external_lane, edge_ordinal, reachable_station, route_vehicle,
         },
     },
     output::{
@@ -13,7 +13,7 @@ use crate::{
     },
 };
 use laneflow_runtime::{RouteHandoffOccurrence, RouteRegisterInput, StableRouteHandoffWindow};
-use laneflow_static_contract::{LaneEdgeOrdinal, ParticipantClassOrdinal};
+use laneflow_static_contract::{LaneEdgeOrdinal, ParticipantClassOrdinal, VehicleDimensions};
 use laneflow_static_network::{RouteStep, SharedNetworkRevision};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,7 @@ struct ManifestCounts {
 #[derive(Deserialize)]
 struct Catalog {
     format_version: String,
+    profile_set_id: String,
     selection: Selection,
     routes: Vec<Route>,
     records: Vec<PopulationTableRecord>,
@@ -43,7 +44,7 @@ struct Selection {
     route_catalog_count: usize,
 }
 
-/// 以工作负载清单核对 LFCA 与路线目录，返回可传给 `TrafficWorld::register_route` 的输入。
+/// 以工作负载清单核对 LFCA、LFPS 与路线目录，返回可传给 `TrafficWorld::register_route` 的输入。
 /// 按记录复算来源位置，核对目标片段属于实际终到车道。每种入选车型均须能通过完整机动和横向窗口。
 ///
 /// # Errors
@@ -51,6 +52,7 @@ struct Selection {
 /// 清单、目录、版本、摘要或长度不符，引用、类别、路线出现、机动或物理窗口无效时拒绝整份目录。
 pub fn read_route_catalog(
     revision: &SharedNetworkRevision,
+    lfps: &[u8],
     manifest: &[u8],
     routes: &[u8],
 ) -> Result<BTreeMap<String, RouteRegisterInput>> {
@@ -72,6 +74,7 @@ pub fn read_route_catalog(
             origin.canonical_artifact_byte_length().get(),
             digest,
         ),
+        ("profiles.lfps", lfps.len() as u64, sha256_digest(lfps)),
         ("routes.toml", routes.len() as u64, sha256_digest(routes)),
     ] {
         if !manifest
@@ -84,8 +87,13 @@ pub fn read_route_catalog(
             );
         }
     }
+    let profiles = crate::convert::routes::compiled::checked_profiles(revision, lfps)?;
     let catalog: Catalog = toml::from_slice(routes)?;
-    if catalog.format_version != "0.3" {
+    if catalog.profile_set_id != format!("{:x}", profiles.profile_set().id().as_digest()) {
+        return Err(CheckFault::RouteCatalogInvalid
+            .because("routes.toml and profiles.lfps have different profile set ids"));
+    }
+    if catalog.format_version != crate::output::model::ROUTES_FORMAT_VERSION {
         return Err(CheckFault::RouteCatalogInvalid.because(format!(
             "unsupported routes.toml version {:?}",
             catalog.format_version
@@ -107,7 +115,8 @@ pub fn read_route_catalog(
         return Err(CheckFault::RouteCatalogInvalid
             .because("manifest, selection and catalog counts do not match"));
     }
-    let mut users = BTreeMap::<&str, BTreeSet<ParticipantClassOrdinal>>::new();
+    // 同类车型仍可能有不同宽度和前后悬，按路线和车型去重后逐一核对。
+    let mut users = BTreeMap::<&str, BTreeMap<&str, _>>::new();
     let mut ids = BTreeSet::new();
     let mut ordinals = BTreeSet::new();
     let terminals: BTreeMap<_, _> = catalog
@@ -157,7 +166,7 @@ pub fn read_route_catalog(
             let Some(edge) = edge_ordinal(revision, &format!("sumo:{raw}")) else {
                 return Err(error("unknown source lane"));
             };
-            if revision.traffic().route_steps(edge, None).is_err() {
+            if revision.traffic().route_steps(edge, None, None).is_err() {
                 return Err(error("arrival source must be an external lane"));
             }
             Ok(edge)
@@ -193,23 +202,26 @@ pub fn read_route_catalog(
                 format!("invalid SUMO profile id {:?}", record.vehicle_profile_id),
             ));
         }
-        let class = profile_class(revision, &record.vehicle_profile_id).ok_or_else(|| {
+        let vehicle = route_vehicle(&profiles, &record.vehicle_profile_id).ok_or_else(|| {
             CheckFault::RouteCatalogInvalid.at(
                 [&record.vehicle_profile_id],
                 format!("unknown vehicle profile {:?}", record.vehicle_profile_id),
             )
         })?;
-        users.entry(&record.route_id).or_default().insert(class);
+        users
+            .entry(&record.route_id)
+            .or_default()
+            .insert(&record.vehicle_profile_id, vehicle.registration());
     }
     let mut result = BTreeMap::new();
     for row in catalog.routes {
-        let classes = users.remove(row.id.as_str()).ok_or_else(|| {
+        let vehicles = users.remove(row.id.as_str()).ok_or_else(|| {
             CheckFault::RouteCatalogInvalid.at(
                 [&row.id],
                 format!("duplicate or unreferenced route {:?}", row.id),
             )
         })?;
-        let input = registration_input(revision, &row, classes)?;
+        let input = registration_input(revision, &row, vehicles.into_values())?;
         result.insert(row.id, input);
     }
     if let Some((id, _)) = users.first_key_value() {
@@ -223,7 +235,7 @@ pub fn read_route_catalog(
 pub(crate) fn registration_input(
     revision: &SharedNetworkRevision,
     row: &Route,
-    classes: impl IntoIterator<Item = ParticipantClassOrdinal>,
+    vehicles: impl IntoIterator<Item = (ParticipantClassOrdinal, Option<VehicleDimensions>)>,
 ) -> Result<RouteRegisterInput> {
     let edges = row
         .edge_ids
@@ -249,16 +261,16 @@ pub(crate) fn registration_input(
             format!("empty route or unordered windows in {:?}", row.id),
         ));
     }
-    let mut classes = classes.into_iter();
-    let first = classes.next().ok_or_else(|| {
+    let mut vehicles = vehicles.into_iter();
+    let (first, body) = vehicles.next().ok_or_else(|| {
         CheckFault::RouteCatalogInvalid.at(
             [&row.id],
             format!("no vehicle class for route {:?}", row.id),
         )
     })?;
-    let occurrences = read_occurrences(revision, row, &edges, first)?;
-    for class in classes {
-        read_occurrences(revision, row, &edges, class)?;
+    let occurrences = read_occurrences(revision, row, &edges, first, body)?;
+    for (class, body) in vehicles {
+        read_occurrences(revision, row, &edges, class, body)?;
     }
     Ok(RouteRegisterInput::new(edges).with_handoffs(occurrences))
 }
@@ -290,7 +302,7 @@ fn belongs_to_source_lane(
         let Some(index) = (first..2).find(|&i| seams[i] == Some(last)) else {
             return false;
         };
-        let Ok(mut steps) = revision.traffic().route_steps(last, None) else {
+        let Ok(mut steps) = revision.traffic().route_steps(last, None, None) else {
             return false;
         };
         let Some(RouteStep::Ordinary(next)) = steps.next() else {
@@ -309,12 +321,13 @@ fn read_occurrences(
     row: &Route,
     edges: &[LaneEdgeOrdinal],
     class: ParticipantClassOrdinal,
+    body: Option<VehicleDimensions>,
 ) -> Result<Vec<RouteHandoffOccurrence>> {
     let error = |index: usize| {
         CheckFault::RouteCatalogInvalid.at(
             [&row.id],
             format!(
-                "route {:?} has invalid occurrence {index} for this vehicle class",
+                "route {:?} has invalid occurrence {index} for this vehicle",
                 row.id
             ),
         )
@@ -327,7 +340,7 @@ fn read_occurrences(
         let from = edges[index];
         let mut steps = revision
             .traffic()
-            .route_steps(from, Some(class))
+            .route_steps(from, Some(class), body)
             .map_err(|_| error(index))?;
         if index + 1 == edges.len() {
             if !can_end_on_external_lane(revision, from) {

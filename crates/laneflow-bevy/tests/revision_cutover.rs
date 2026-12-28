@@ -65,22 +65,7 @@ fn compile(frame_offset_y: f32) -> laneflow_compiler::CompilationOutput {
             participant_class_key: "road-user",
             extends: None,
         })
-        .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: support::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("profile");
+        .expect("class");
     module
         .add_lane_edge(LaneEdgeInput {
             lane_edge_key: "edge-0",
@@ -224,6 +209,34 @@ struct Seeded {
 /// 单车世界：路线跨 edge-0 → edge-1，车辆静止在 edge-0 progress 1_000 mm。
 fn seeded(artifact: &Artifact, key: &str) -> Seeded {
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: {
+            let compiled = laneflow_compiler::profile_set::compile_profile_set(
+                "bevy/revision-cutover",
+                &[VehicleProfileInput {
+                    geometry: support::PASSENGER_CAR_GEOMETRY,
+                    vehicle_profile_key: "car",
+                    participant_class: ParticipantClassReference::local("road-user"),
+                    iidm: IidmVehicleProfileInput {
+                        length_meters: 4.5,
+                        desired_speed_meters_per_second: 13.75,
+                        min_gap_meters: 2.0,
+                        time_headway_seconds: 1.4,
+                        max_acceleration_meters_per_second_squared: 1.8,
+                        comfortable_deceleration_meters_per_second_squared: 2.0,
+                        emergency_deceleration_meters_per_second_squared: 4.5,
+                    },
+                }],
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap();
+            std::sync::Arc::new(
+                laneflow_static_network::CheckedParticipantProfileSet::read(
+                    compiled.bytes(),
+                    laneflow_format::FormatLimits::HARD,
+                )
+                .unwrap(),
+            )
+        },
         revision: Arc::clone(&artifact.root),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 4,

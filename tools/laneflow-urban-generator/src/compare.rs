@@ -4,13 +4,14 @@ use std::path::Path;
 
 use crate::{Result, validation};
 
-/// Compare the complete v1 canonical delivery, excluding nondeterministic measurements.
+/// 逐字节核对整套交付文件，排除不确定的计量记录。
 pub fn compare_artifacts(a: &Path, b: &Path) -> Result<()> {
     for name in [
         "config.toml",
         "common.lfre",
         "topology.lfre",
         "network.lfca",
+        "profiles.lfps",
         "source-map.lfsm",
         "genesis.lfsd",
         "routes.toml",

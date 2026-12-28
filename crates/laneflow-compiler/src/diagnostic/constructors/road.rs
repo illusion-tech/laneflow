@@ -71,48 +71,6 @@ impl Diagnostic {
         )
     }
 
-    /// 构造车辆配置的 IIDM 数值违反编译器车辆配置契约的诊断。
-    pub(crate) fn invalid_vehicle_profile_value(
-        vehicle_profile_key: &str,
-        field: &'static str,
-        value: f64,
-        violation: ScalarViolation,
-        primary_span: impl Into<SourceLocation>,
-    ) -> Self {
-        Self::error_with_context(
-            DiagnosticCode::InvalidVehicleProfileValue,
-            DiagnosticPayload::InvalidVehicleProfileValue {
-                vehicle_profile_key: vehicle_profile_key.into(),
-                field: field.into(),
-                value_bits: value.to_bits(),
-                violation,
-            },
-            Some(primary_span),
-            Box::default(),
-            Some(vehicle_profile_key.into()),
-        )
-    }
-
-    /// 构造车辆配置紧急减速度小于舒适减速度的诊断。
-    pub(crate) fn invalid_vehicle_profile_deceleration_order(
-        vehicle_profile_key: &str,
-        comfortable_deceleration: f64,
-        emergency_deceleration: f64,
-        primary_span: impl Into<SourceLocation>,
-    ) -> Self {
-        Self::error_with_context(
-            DiagnosticCode::InvalidVehicleProfileDecelerationOrder,
-            DiagnosticPayload::InvalidVehicleProfileDecelerationOrder {
-                vehicle_profile_key: vehicle_profile_key.into(),
-                comfortable_deceleration_bits: comfortable_deceleration.to_bits(),
-                emergency_deceleration_bits: emergency_deceleration.to_bits(),
-            },
-            Some(primary_span),
-            Box::default(),
-            Some(vehicle_profile_key.into()),
-        )
-    }
-
     /// 构造规范空间几何违反点、线段、长度绑定或覆盖完整性约束的诊断。
     pub(crate) fn invalid_spatial_geometry(
         canonical_frame_key: Option<&str>,

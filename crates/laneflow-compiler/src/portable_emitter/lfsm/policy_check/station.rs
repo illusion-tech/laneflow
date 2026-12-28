@@ -100,7 +100,7 @@ pub(super) fn check(
         EntityKind::FacilityBand,
     ] {
         let mut entries = sources.iter().filter(|s| s.kind == kind).peekable();
-        for r in table(root, 2, u32::from(kind.code() - 1))?.rows() {
+        for r in table(root, 2, kind.network_table_index().ok_or(MISMATCH)?)?.rows() {
             let ordinal = number(r, 1)? as u32;
             while entries.peek().is_some_and(|s| s.ordinal == ordinal) {
                 if entries.next().ok_or(MISMATCH)?.id != checked_stable_id_with(r, 2, MISMATCH)? {

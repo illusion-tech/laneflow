@@ -418,9 +418,15 @@ impl TrafficWorld {
         if binding.revision.network_revision() != revision.network_revision() {
             return Err(RouteHandoffTrialError::RevisionMismatch);
         }
+        let profiles = self.profiles();
+        let profile = profiles
+            .profile_set()
+            .ordinal(trial.profile)
+            .and_then(|ordinal| profiles.get(ordinal))
+            .ok_or(RouteHandoffTrialError::UnknownProfile)?;
         binding
             .as_route(revision)
-            .preview(source_index, trial, Admission::WholeRoute)
+            .preview(source_index, trial, profile, Admission::WholeRoute)
     }
 }
 
@@ -436,6 +442,7 @@ impl<'a> HandoffRouteRef<'a> {
         self,
         source_index: u32,
         trial: &RouteHandoffTrial,
+        profile: laneflow_static_network::VehicleProfileView,
         admission: Admission,
     ) -> Result<RouteHandoffPreview<'a>, RouteHandoffTrialError> {
         let revision = self.revision;
@@ -443,14 +450,6 @@ impl<'a> HandoffRouteRef<'a> {
             .boundary_at(source_index)
             .ok_or(RouteHandoffTrialError::UnboundOccurrence)?;
         let traffic = revision.traffic();
-        let profile_ordinal = revision
-            .identity()
-            .ordinal(trial.profile)
-            .ok_or(RouteHandoffTrialError::UnknownProfile)?;
-        let profile = traffic
-            .relations()
-            .vehicle_profile(profile_ordinal)
-            .ok_or(RouteHandoffTrialError::UnknownProfile)?;
         let window = boundary.window();
         if matches!(admission, Admission::WholeRoute)
             && route_access_denied(

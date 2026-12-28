@@ -16,7 +16,7 @@ use self::kinematics::trace_motion;
 use self::kinematics::*;
 pub(crate) use self::kinematics::{
     MotionCursorRow, MotionReach, follower_feasible, follower_safe_room_um, rests_behind_leader,
-    stack_gap_mm, stack_gaps_mm,
+    stack_gap_of,
 };
 use self::kinematics::{
     committed_speed_limit, finite_meters, hard_room_mm, hold_target_mm, iidm_step, leader_gap_m,
@@ -1299,12 +1299,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let compiled = self
             .compiled_route(state.route)
             .ok_or(StepError::ConflictInvariantViolation)?;
-        let profile = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile);
+        let profile = self.binding.profiles.get(state.profile);
         MotionTaskView {
             read: self.read_view(),
             waiting_plans: &self.workspace.waiting_plans,

@@ -2,14 +2,12 @@
 
 use super::candidate_limits;
 use super::workload::CANDIDATE_OPERATION_BYTES;
-use crate::test_support::CAR_GEOMETRY;
 use crate::{
     CanonicalFrameInput, CanonicalPoint3F32Input, CompilationOutput, CompilationUnitBuilder,
-    CompileLimitDimension, Compiler, IidmVehicleProfileInput, LaneEdgeGeometryInput, LaneEdgeInput,
-    LaneEdgeReference, ParticipantClassInput, ParticipantClassReference, PortableDiffBase,
-    PortableEmissionProvenance, PortablePublicationCandidate, SourceModuleHeader,
-    SourceModuleHeaderInput, SyntheticModuleBuilder, VehicleProfileInput, check_portable_candidate,
-    emit_portable_candidate,
+    CompileLimitDimension, Compiler, LaneEdgeGeometryInput, LaneEdgeInput, LaneEdgeReference,
+    ParticipantClassInput, ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance,
+    PortablePublicationCandidate, SourceModuleHeader, SourceModuleHeaderInput,
+    SyntheticModuleBuilder, check_portable_candidate, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, preflight_object_values};
 use laneflow_static_contract::{CanonicalNetworkDimension, PortableObjectKind};
@@ -42,19 +40,9 @@ fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput
             extends: None,
         })
         .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
+        .add_participant_class(ParticipantClassInput {
+            participant_class_key: "delivery",
+            extends: Some(ParticipantClassReference::local("road")),
         })
         .unwrap();
     let mut edges = Vec::new();

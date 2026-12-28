@@ -44,7 +44,7 @@ fn both_stop_lines_share_one_sweep_and_report_its_work_on_target_failure() {
                 },
             )
             .unwrap();
-        let mut trial = car_trial(&revision, rear_m.map(|m| m * 1_000));
+        let mut trial = car_trial(rear_m.map(|m| m * 1_000));
         trial.limits.sweep = budget;
         let check = world.preview_route_handoff(&binding, &trial)?;
         assert!(
@@ -114,7 +114,7 @@ fn reverse_handoff_uses_the_original_sweep_budget_to_clear_the_source_stop_line(
             )
             .unwrap()
     };
-    let trial = |start: u64| car_trial(&revision, [start, start - 30].map(|s| s * 1_000));
+    let trial = |start: u64| car_trial([start, start - 30].map(|s| s * 1_000));
     let binding = bind(46, 1);
     let relations = revision.traffic().relations();
     let source_lane = relations.lane_edge_authoring_lane(src[2]).unwrap();
@@ -192,7 +192,7 @@ fn target_access_denial_precedes_source_stop_line_sweep() {
             },
         )
         .unwrap();
-    let mut trial = car_trial(&revision, [4_000, 34_000]);
+    let mut trial = car_trial([4_000, 34_000]);
     let full = world.preview_route_handoff(&binding, &trial).unwrap();
     assert!(matches!(
         full.report.outcome,
@@ -207,10 +207,7 @@ fn target_access_denial_precedes_source_stop_line_sweep() {
         RouteHandoffTrialError::StopLineUnproven { edge, reason: Some(Failure::WorkLimit), .. }
             if edge == src[2]
     ));
-    trial.profile = revision
-        .identity()
-        .stable_id(conflict_profile(&revision, "denied"))
-        .unwrap();
+    trial.profile = crate::profile_id("denied");
     for sweep in [GeometryWorkLimits::STANDARD.sweep, before_stop] {
         trial.limits.sweep = sweep;
         assert_eq!(

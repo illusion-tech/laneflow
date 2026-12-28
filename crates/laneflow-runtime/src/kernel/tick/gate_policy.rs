@@ -176,13 +176,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .traffic()
             .relations()
             .maneuver_gate(gate)?;
-        let class = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
-            .map(|p| p.class())?;
+        let class = self.binding.profiles.get(profile).map(|p| p.class())?;
         let rule = self.policy().and_then(|policy| policy.gate(gate, class))?;
         Some((*rule, gate_view.signal_group()))
     }
@@ -226,10 +220,8 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }
         let Some(emergency) = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
+            .profiles
+            .get(profile)
             .map(|profile| profile.emergency_decel())
         else {
             return false;

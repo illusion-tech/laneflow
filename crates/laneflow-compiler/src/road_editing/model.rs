@@ -10,20 +10,20 @@ use laneflow_static_contract::{
     AccessEffect, AccessRuleKind, AuthoringLaneKind, CANONICAL_POINT_COMPONENT_MAX_METERS,
     CANONICAL_POINT_COMPONENT_MIN_METERS, CanonicalFrameKind, ConflictZoneKind, EntityKind,
     EntityKindMarker, FacilityBandKind, JunctionKind, LaneEdgeKind, LaneGroupKind,
-    MAX_CONFLICT_ZONE_REGION_RING_POINTS, MAX_LANE_EDGE_LENGTH_MM, MAX_MIN_GAP_MM,
+    MAX_CONFLICT_ZONE_REGION_RING_POINTS, MAX_LANE_EDGE_LENGTH_MM,
     MAX_PARKING_LATERAL_OFFSET_ABS_MM, MAX_SPEED_MM_S, MAX_VEHICLE_LENGTH_MM,
     MIN_PARKING_LATERAL_OFFSET_ABS_MM, MIN_SPEED_MM_S, MIN_VEHICLE_LENGTH_MM, ManeuverGateKind,
     ManeuverPathKind, MovementKind, PARKING_ANCHOR_ENDPOINT_CLEARANCE_MM, ParkingFacilityKind,
     ParkingSpaceKind, ParticipantClassKind, ParticipantStreamKind, RoadCorridorKind,
     RoadSectionKind, SignalAspect, SignalControllerKind, SignalGroupKind, SignalPhaseKind,
-    StopLineKind, VehicleProfileKind, WaitingZoneKind,
+    StopLineKind, WaitingZoneKind,
 };
 
 use super::rules::{
-    accel_violation, heading_violation, input_error, millimetre_i32_abs_range_violation,
-    millimetre_range_violation, require_non_empty, require_unique, time_headway_violation,
-    validate_facility_kind, validate_inclusive_range, validate_non_empty_text,
-    validate_non_negative, validate_positive, validate_token, validate_visible_ascii,
+    heading_violation, input_error, millimetre_i32_abs_range_violation, millimetre_range_violation,
+    require_non_empty, require_unique, validate_facility_kind, validate_inclusive_range,
+    validate_non_empty_text, validate_non_negative, validate_positive, validate_token,
+    validate_visible_ascii,
 };
 use crate::declaration::MAX_PORTABLE_SIGNAL_TIME_MS;
 use crate::{DiagnosticBundle, FacilityKindCategory, RoadEditingInputViolation};
@@ -252,8 +252,6 @@ pub type FacilityBandReference = RoadEditingReference<FacilityBandKind>;
 pub type ParticipantClassReference = RoadEditingReference<ParticipantClassKind>;
 /// 指向准入规则声明的有类型引用。
 pub type AccessRuleReference = RoadEditingReference<AccessRuleKind>;
-/// 指向车辆配置声明的有类型引用。
-pub type VehicleProfileReference = RoadEditingReference<VehicleProfileKind>;
 /// 指向规范坐标框架声明的有类型引用。
 pub type CanonicalFrameReference = RoadEditingReference<CanonicalFrameKind>;
 /// 指向冲突区声明的有类型引用。
@@ -2987,220 +2985,30 @@ impl AccessRuleInput {
 }
 impl_canvas!(AccessRuleInput);
 
-/// 当前道路机动车执行域的 IIDM 静态参数。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct IidmVehicleProfileInput {
+/// 生成器按已规范化的实际车型构造最小道路包络。多个车型逐项合并。
+///
+/// # Errors
+/// 非法的长度、几何或轴距关系返回来源诊断。
+pub fn vehicle_road_design(
     length_meters: f64,
-    desired_speed_meters_per_second: f64,
-    min_gap_meters: f64,
-    time_headway_seconds: f64,
-    max_acceleration_meters_per_second_squared: f64,
-    comfortable_deceleration_meters_per_second_squared: f64,
-    emergency_deceleration_meters_per_second_squared: f64,
-}
-
-impl IidmVehicleProfileInput {
-    /// 构造 IIDM 车辆参数并校验各字段范围与减速次序。
-    ///
-    /// # Errors
-    ///
-    /// 任一构造校验失败时返回携带相应输入诊断的 [`DiagnosticBundle`]；不产生部分构造。
-    #[allow(clippy::too_many_arguments)]
-    pub fn try_new(
-        length_meters: f64,
-        desired_speed_meters_per_second: f64,
-        min_gap_meters: f64,
-        time_headway_seconds: f64,
-        max_acceleration_meters_per_second_squared: f64,
-        comfortable_deceleration_meters_per_second_squared: f64,
-        emergency_deceleration_meters_per_second_squared: f64,
-    ) -> Result<Self, DiagnosticBundle> {
-        let length_meters = require_closed_mm(
-            length_meters,
-            MIN_VEHICLE_LENGTH_MM,
-            MAX_VEHICLE_LENGTH_MM,
-            "vehicleProfile.iidm.lengthMeters",
-        )?;
-        let desired_speed_meters_per_second = require_closed_mm(
-            desired_speed_meters_per_second,
-            MIN_SPEED_MM_S,
-            MAX_SPEED_MM_S,
-            "vehicleProfile.iidm.desiredSpeedMetersPerSecond",
-        )?;
-        let min_gap_meters = require_closed_mm(
-            min_gap_meters,
-            0,
-            MAX_MIN_GAP_MM,
-            "vehicleProfile.iidm.minGapMeters",
-        )?;
-        let time_headway_seconds = require_time_headway(
-            time_headway_seconds,
-            "vehicleProfile.iidm.timeHeadwaySeconds",
-        )?;
-        let max_acceleration_meters_per_second_squared = require_accel(
-            max_acceleration_meters_per_second_squared,
-            "vehicleProfile.iidm.maxAccelerationMetersPerSecondSquared",
-        )?;
-        let comfortable_deceleration_meters_per_second_squared = require_accel(
-            comfortable_deceleration_meters_per_second_squared,
-            "vehicleProfile.iidm.comfortableDecelerationMetersPerSecondSquared",
-        )?;
-        let emergency_deceleration_meters_per_second_squared = require_accel(
-            emergency_deceleration_meters_per_second_squared,
-            "vehicleProfile.iidm.emergencyDecelerationMetersPerSecondSquared",
-        )?;
-        if (emergency_deceleration_meters_per_second_squared as f32)
-            < (comfortable_deceleration_meters_per_second_squared as f32)
-        {
-            return Err(input_error(
-                "vehicleProfile.iidm.emergencyDecelerationMetersPerSecondSquared",
-                RoadEditingInputViolation::InvalidCombination,
-            ));
-        }
-        Ok(Self {
-            length_meters,
-            desired_speed_meters_per_second,
-            min_gap_meters,
-            time_headway_seconds,
-            max_acceleration_meters_per_second_squared,
-            comfortable_deceleration_meters_per_second_squared,
-            emergency_deceleration_meters_per_second_squared,
-        })
-    }
-
-    /// 返回车长（米）。
-    #[must_use]
-    pub const fn length_meters(self) -> f64 {
-        self.length_meters
-    }
-    /// 返回期望速度（米每秒）。
-    #[must_use]
-    pub const fn desired_speed_meters_per_second(self) -> f64 {
-        self.desired_speed_meters_per_second
-    }
-    /// 返回最小间距（米）。
-    #[must_use]
-    pub const fn min_gap_meters(self) -> f64 {
-        self.min_gap_meters
-    }
-    /// 返回车头时距（秒）。
-    #[must_use]
-    pub const fn time_headway_seconds(self) -> f64 {
-        self.time_headway_seconds
-    }
-    /// 返回最大加速度（米每二次方秒）。
-    #[must_use]
-    pub const fn max_acceleration_meters_per_second_squared(self) -> f64 {
-        self.max_acceleration_meters_per_second_squared
-    }
-    /// 返回舒适减速度（米每二次方秒）。
-    #[must_use]
-    pub const fn comfortable_deceleration_meters_per_second_squared(self) -> f64 {
-        self.comfortable_deceleration_meters_per_second_squared
-    }
-    /// 返回紧急减速度（米每二次方秒）。
-    #[must_use]
-    pub const fn emergency_deceleration_meters_per_second_squared(self) -> f64 {
-        self.emergency_deceleration_meters_per_second_squared
-    }
-}
-
-/// 当前道路机动车车辆配置声明。
-#[derive(Clone, Debug, PartialEq)]
-pub struct VehicleProfileInput {
-    vehicle_profile_key: Box<str>,
-    participant_class: ParticipantClassReference,
-    iidm: IidmVehicleProfileInput,
-    geometry: crate::RigidTwoAxleGeometryInput,
-    canvas_selection: Option<Box<str>>,
-}
-
-impl VehicleProfileInput {
-    /// 生成器按已规范化的实际车型构造最小道路包络。多个车型逐项合并。
-    ///
-    /// # Errors
-    /// 非法的长度、几何或轴距关系返回来源诊断。
-    pub fn road_design(
-        length_meters: f64,
-        geometry: crate::RoadVehicleGeometryInput,
-    ) -> Result<NetworkVehicleDesign, DiagnosticBundle> {
-        let invalid = || {
-            input_error(
-                "vehicleProfile.designVehicle",
-                RoadEditingInputViolation::InvalidCombination,
-            )
-        };
-        let length = laneflow_static_contract::millimetres_from_si(length_meters)
-            .filter(|length| (MIN_VEHICLE_LENGTH_MM..=MAX_VEHICLE_LENGTH_MM).contains(length))
-            .ok_or_else(invalid)?;
-        let g = geometry.canonical(length).map_err(|_| invalid())?;
-        Ok(
-            VehicleDimensions::new(g.width_mm, length, g.rear_overhang_mm)
-                .map_err(|_| invalid())?
-                .design(),
+    geometry: crate::RoadVehicleGeometryInput,
+) -> Result<NetworkVehicleDesign, DiagnosticBundle> {
+    let invalid = || {
+        input_error(
+            "vehicleProfile.designVehicle",
+            RoadEditingInputViolation::InvalidCombination,
         )
-    }
-
-    /// 构造车辆配置声明并校验配置键。
-    ///
-    /// # Errors
-    ///
-    /// 任一构造校验失败时返回携带相应输入诊断的 [`DiagnosticBundle`]；不产生部分构造。
-    pub fn try_new(
-        vehicle_profile_key: impl Into<String>,
-        participant_class: ParticipantClassReference,
-        iidm: IidmVehicleProfileInput,
-        geometry: crate::RoadVehicleGeometryInput,
-    ) -> Result<Self, DiagnosticBundle> {
-        let vehicle_profile_key = vehicle_profile_key.into();
-        validate_token(&vehicle_profile_key, "vehicleProfile.vehicleProfileKey")?;
-        let length_mm = laneflow_static_contract::millimetres_from_si(iidm.length_meters())
-            .expect("validated vehicle length");
-        let geometry = geometry
-            .rigid()
-            .and_then(|g| {
-                g.canonical(length_mm)?;
-                Ok(g)
-            })
-            .map_err(|error| {
-                DiagnosticBundle::single(crate::Diagnostic::invalid_named_road_editing_input(
-                    &vehicle_profile_key,
-                    super::vehicle_geometry::field_name(Some(error.field_index())),
-                    super::vehicle_geometry::violation(error),
-                ))
-            })?;
-        Ok(Self {
-            vehicle_profile_key: vehicle_profile_key.into_boxed_str(),
-            participant_class,
-            iidm,
-            geometry,
-            canvas_selection: None,
-        })
-    }
-
-    /// 返回车辆配置稳定键。
-    #[must_use]
-    pub fn vehicle_profile_key(&self) -> &str {
-        &self.vehicle_profile_key
-    }
-    /// 返回绑定的参与者类别引用。
-    #[must_use]
-    pub const fn participant_class(&self) -> &ParticipantClassReference {
-        &self.participant_class
-    }
-    /// 返回 IIDM 静态参数。
-    #[must_use]
-    pub const fn iidm(&self) -> IidmVehicleProfileInput {
-        self.iidm
-    }
-    /// 返回已校验的刚性双轴几何，保留 SI 输入精度。
-    #[must_use]
-    pub const fn geometry(&self) -> crate::RigidTwoAxleGeometryInput {
-        self.geometry
-    }
+    };
+    let length = laneflow_static_contract::millimetres_from_si(length_meters)
+        .filter(|length| (MIN_VEHICLE_LENGTH_MM..=MAX_VEHICLE_LENGTH_MM).contains(length))
+        .ok_or_else(invalid)?;
+    let g = geometry.canonical(length).map_err(|_| invalid())?;
+    Ok(
+        VehicleDimensions::new(g.width_mm, length, g.rear_overhang_mm)
+            .map_err(|_| invalid())?
+            .design(),
+    )
 }
-impl_canvas!(VehicleProfileInput);
-
 /// 与路口绑定的稳定冲突区声明。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConflictZoneInput {
@@ -3571,8 +3379,6 @@ pub enum RoadEditingDeclaration {
     ParticipantClass(ParticipantClassInput),
     /// 静态准入规则声明（[`AccessRuleInput`]）。
     AccessRule(AccessRuleInput),
-    /// 车辆配置声明（[`VehicleProfileInput`]）。
-    VehicleProfile(VehicleProfileInput),
     /// 规范坐标框架声明（[`CanonicalFrameInput`]）。
     CanonicalFrame(CanonicalFrameInput),
     /// 冲突区声明（[`ConflictZoneInput`]）。
@@ -3606,7 +3412,6 @@ impl RoadEditingDeclaration {
             Self::FacilityBand(_) => EntityKind::FacilityBand,
             Self::ParticipantClass(_) => EntityKind::ParticipantClass,
             Self::AccessRule(_) => EntityKind::AccessRule,
-            Self::VehicleProfile(_) => EntityKind::VehicleProfile,
             Self::CanonicalFrame(_) => EntityKind::CanonicalFrame,
             Self::ConflictZone(_) => EntityKind::ConflictZone,
             Self::ParticipantStream(_) => EntityKind::ParticipantStream,
@@ -3637,7 +3442,6 @@ impl RoadEditingDeclaration {
             Self::FacilityBand(value) => value.facility_band_key(),
             Self::ParticipantClass(value) => value.participant_class_key(),
             Self::AccessRule(value) => value.access_rule_key(),
-            Self::VehicleProfile(value) => value.vehicle_profile_key(),
             Self::CanonicalFrame(value) => value.canonical_frame_key(),
             Self::ConflictZone(value) => value.conflict_zone_key(),
             Self::ParticipantStream(value) => value.participant_stream_key(),
@@ -3669,7 +3473,6 @@ impl RoadEditingDeclaration {
             | Self::ParkingSpace(_)
             | Self::ParticipantClass(_)
             | Self::AccessRule(_)
-            | Self::VehicleProfile(_)
             | Self::CanonicalFrame(_) => Box::new([]),
         }
     }
@@ -3737,20 +3540,6 @@ fn require_closed_mm_i32_abs(
 
 fn require_heading(value: f64, field: &'static str) -> Result<f64, DiagnosticBundle> {
     if let Some(violation) = heading_violation(value) {
-        return Err(input_error(field, violation));
-    }
-    Ok(value)
-}
-
-fn require_time_headway(value: f64, field: &'static str) -> Result<f64, DiagnosticBundle> {
-    if let Some(violation) = time_headway_violation(value) {
-        return Err(input_error(field, violation));
-    }
-    Ok(value)
-}
-
-fn require_accel(value: f64, field: &'static str) -> Result<f64, DiagnosticBundle> {
-    if let Some(violation) = accel_violation(value) {
         return Err(input_error(field, violation));
     }
     Ok(value)

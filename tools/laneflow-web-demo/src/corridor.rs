@@ -23,6 +23,7 @@ use laneflow_static_network::{
 };
 use thiserror::Error;
 
+const LFPS: &[u8] = include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfps");
 const LFCA: &[u8] = include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfca");
 const CATALOG: &str = include_str!("../../../examples/data/v0.2-signalized-corridor.catalog.toml");
 
@@ -116,23 +117,26 @@ impl CorridorDemo {
         let config = CorridorPopulationConfig::try_new(vehicles, seed)?;
         let revision = shared_revision()?;
         let catalog: CorridorCatalog = toml::from_str(CATALOG).map_err(scene_error)?;
-        let bound = bind(&catalog, &revision).map_err(scene_error)?;
+        let profiles = Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(LFPS, FormatLimits::HARD)
+                .map_err(scene_error)?,
+        );
+        let bound = bind(&catalog, &revision, &profiles).map_err(scene_error)?;
         let policy_selection = bound.policy_selection;
         let route_capacity = u32::try_from(bound.routes.len()).map_err(scene_error)?;
         let profile = *bound
             .profiles
             .get(PASSENGER_CAR_PROFILE_KEY)
             .ok_or_else(|| scene_error("缺少乘用车 profile"))?;
-        let vehicle_length_mm = revision
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
-            .ok_or_else(|| scene_error("乘用车 profile 不在路网中"))?
+        let vehicle_length_mm = profiles
+            .get(profile)
+            .ok_or_else(|| scene_error("配置集中找不到乘用车配置"))?
             .length_mm();
         let (mut scene, signal_groups) = scene(&revision)?;
         scene.vehicle_length_m = vehicle_length_mm as f32 / 1_000.0;
 
-        let mut prepared = CorridorPopulationPrepare::prepare(config, bound, &revision, profile)?;
+        let mut prepared =
+            CorridorPopulationPrepare::prepare(config, bound, &revision, &profiles, profile)?;
         let origin = revision.canonical_origin();
         let reference = PublishedLfcaReference::new(
             "scenario://web-demo-corridor",
@@ -142,6 +146,7 @@ impl CorridorDemo {
         )
         .map_err(|error| scene_error(format!("{error:?}")))?;
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles,
             revision: Arc::clone(&revision),
             config: WorldConfig::try_new(WorldConfigInput {
                 vehicle_capacity: u32::try_from(vehicles).map_err(scene_error)?,
@@ -233,7 +238,7 @@ impl CorridorDemo {
         let world = &mut self.world;
         let report = self
             .population
-            .apply_pending(revision, policy, |old, input| {
+            .apply_pending(revision, policy, world.profile_set_id(), |old, input| {
                 CorridorReplaceAttemptOutcome::from_replace(
                     world.replace_completed_vehicle(old, input),
                 )

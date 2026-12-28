@@ -38,6 +38,7 @@ fn install(
 ) -> Result<TrafficWorld, InstallError> {
     let origin = root.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(root),
         revision: Arc::clone(root),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 4,
@@ -84,12 +85,7 @@ fn same_root_worlds_isolate_selection_attribution_targets_and_step_derivation() 
         assert!(Arc::ptr_eq(&a.revision(), &b.revision()));
         assert_ne!(a.policy_selection(), b.policy_selection());
         let profile = VehicleProfileOrdinal::from_raw(0);
-        let class = root
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
-            .unwrap()
-            .class();
+        let class = a.profiles().get(profile).unwrap().class();
         let mut priority_difference = false;
         let mut gate_difference = false;
         let mut target_difference = false;
@@ -205,6 +201,7 @@ fn snapshots_preserve_each_explicit_pin_and_rebuild_derived_gaps() {
         let restored = restore_lfrs(
             &bytes,
             Arc::clone(&root),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -257,7 +254,7 @@ fn gap_overflow_rejects_only_the_selected_policy_without_publishing_a_world() {
 #[test]
 fn snapshot_policy_wire_is_required_closed_and_never_falls_back() {
     use laneflow_runtime::SnapshotRestoreError;
-    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v9 as wire;
+    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v10 as wire;
     let revision = root(POLICIES);
     let world = install(&revision, pin(&revision, 0), 100).unwrap();
     let original = encode_lfrs(&world.capture_snapshot().unwrap());
@@ -275,6 +272,7 @@ fn snapshot_policy_wire_is_required_closed_and_never_falls_back() {
         restore_lfrs(
             bytes,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

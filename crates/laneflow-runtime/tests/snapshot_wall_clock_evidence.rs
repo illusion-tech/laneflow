@@ -79,6 +79,7 @@ fn restore_clocks(
         let restored = restore_lfrs(
             bytes,
             revision,
+            laneflow_synth_generator::test_profiles::corridor(),
             source,
             target_config,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -147,6 +148,7 @@ fn snapshot_side_wall_clock_baseline() {
     let mut baseline_world = restore_lfrs(
         &bytes,
         Arc::clone(&target_revision),
+        laneflow_synth_generator::test_profiles::corridor(),
         target_source.clone(),
         target_config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -163,6 +165,7 @@ fn snapshot_side_wall_clock_baseline() {
     let mut contended_world = restore_lfrs(
         &bytes,
         target_revision,
+        laneflow_synth_generator::test_profiles::corridor(),
         target_source,
         target_config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

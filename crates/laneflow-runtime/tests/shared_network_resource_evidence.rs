@@ -43,6 +43,7 @@ fn install_fixture(
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
     let origin = *revision.canonical_origin();
     laneflow_runtime::TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -86,14 +87,14 @@ const CORRIDOR_KERNEL_STEPS: u32 = 1_024;
 const CORRIDOR_DELTA_MS: u64 = 4;
 const WARMUP: usize = 1;
 const SAMPLES: usize = 7;
-const CORRIDOR_LFCA_LEN: usize = 435_114;
+const CORRIDOR_LFCA_LEN: usize = 433_870;
 const CORRIDOR_SHA256: [u8; 32] = [
-    0x36, 0x92, 0x88, 0x14, 0x6f, 0xe0, 0xe8, 0x2a, 0x7f, 0x82, 0xf6, 0xb9, 0xfb, 0xca, 0xc3, 0x3d,
-    0x9b, 0x76, 0x92, 0x4a, 0xaa, 0x25, 0x3f, 0x66, 0x50, 0x6c, 0xda, 0x7f, 0x50, 0x78, 0x78, 0x6e,
+    0xcb, 0x9a, 0xac, 0xbb, 0x95, 0x89, 0x2d, 0x45, 0x9e, 0x59, 0xf6, 0x54, 0xb9, 0x4b, 0xf1, 0x51,
+    0xca, 0x78, 0x87, 0xc1, 0x44, 0x2e, 0x41, 0xe6, 0x12, 0xce, 0x29, 0x71, 0x59, 0xa5, 0xe1, 0xe6,
 ];
 const CORRIDOR_NETWORK_REVISION: [u8; 32] = [
-    0x4f, 0xd6, 0x53, 0x06, 0x7a, 0xce, 0x49, 0xd0, 0x25, 0x81, 0x1c, 0x11, 0x08, 0xe5, 0x79, 0x2d,
-    0x78, 0x4f, 0x54, 0x61, 0xee, 0x1e, 0x6b, 0x19, 0xa8, 0xb2, 0xa5, 0x7a, 0x52, 0x83, 0x2b, 0x58,
+    0xf9, 0x3d, 0x1f, 0x46, 0xa1, 0x03, 0x6b, 0xcc, 0x46, 0x65, 0x5e, 0x44, 0x3c, 0x5d, 0x0c, 0x75,
+    0xa7, 0x0c, 0x56, 0x60, 0x48, 0xff, 0xdc, 0x9e, 0x92, 0x5a, 0xe8, 0x3b, 0x7e, 0x8c, 0x47, 0x79,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -360,9 +361,8 @@ fn spawn_full_spatial_pair(world: &mut TrafficWorld) {
         ]))
         .expect("register");
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile 0");
     world
         .spawn_vehicle(
@@ -429,7 +429,12 @@ fn follow_pair<'a>(
 
 fn spawn_corridor_pair(world: &mut TrafficWorld, revision: &SharedNetworkRevision) {
     let catalog: CorridorCatalog = toml::from_str(CORRIDOR_CATALOG).expect("catalog TOML");
-    let bound = bind(&catalog, revision).expect("prepare bind");
+    let bound = bind(
+        &catalog,
+        revision,
+        &laneflow_synth_generator::test_profiles::corridor(),
+    )
+    .expect("prepare bind");
     assert_eq!(bound.network_revision, revision.network_revision());
     let routes = bound.install_routes(world).expect("install catalog routes");
     let profile = *bound

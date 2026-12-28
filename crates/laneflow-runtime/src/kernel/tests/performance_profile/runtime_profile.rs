@@ -176,6 +176,7 @@ impl Fixtures {
                     .unwrap(),
                 );
                 let mut world = TrafficWorld::install(WorldInstallInput {
+                    profiles: laneflow_synth_generator::test_profiles::portable(resources),
                     revision: Arc::clone(resources),
                     config: WorldConfig::try_new(WorldConfigInput {
                         vehicle_capacity: 8,

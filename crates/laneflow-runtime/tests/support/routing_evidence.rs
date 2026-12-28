@@ -140,6 +140,7 @@ pub fn build_fixture() -> RoutingEvidenceFixture {
         .expect("non-empty source key"),
     };
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::empty(),
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 0,
@@ -686,7 +687,8 @@ pub fn build_lf_synth_fixture() -> LfSynthFixture {
         .vehicle_profile_id
         .parse::<VehicleProfileId>()
         .expect("profile id");
-    let profile = identity.ordinal(profile_id).expect("profile ordinal");
+    let profiles = laneflow_synth_generator::test_profiles::read(&bundle.files()["profiles.lfps"]);
+    let profile = profiles.ordinal(profile_id).expect("profile ordinal");
     let policy = laneflow_runtime::PolicyPin {
         policy: state
             .policy_id
@@ -734,6 +736,7 @@ pub fn build_lf_synth_fixture() -> LfSynthFixture {
         .expect("non-empty source key"),
     };
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(&revision),
         config: synth_handoff::configure_world(&state, config).expect("正式横移驾驶配置"),
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

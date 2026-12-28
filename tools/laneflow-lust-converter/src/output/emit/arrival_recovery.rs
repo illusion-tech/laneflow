@@ -1,7 +1,7 @@
 //! 带到达切点的编译，以及建立不了到达站位对应的独立外部车道的恢复程序和验证。
 
 use super::*;
-use crate::convert::routes::compiled::{edge_ordinal, profile_class};
+use crate::convert::routes::compiled::{edge_ordinal, passenger_class};
 use crate::output::{model::RouteWindow, report::RecoveredEdge};
 use laneflow_static_network::vehicle::HandoffTargetsError;
 use std::collections::BTreeSet;
@@ -165,7 +165,7 @@ pub(super) fn revision_windows(
         .vehicle_profiles
         .iter()
         .map(|p| {
-            profile_class(revision, &p.id)
+            passenger_class(revision)
                 .map(|c| (p.id.as_str(), c))
                 .ok_or_else(|| {
                     CheckFault::ArrivalReadbackMismatch

@@ -428,13 +428,7 @@ impl crate::kernel::state::WorldState {
                 let Some(vehicle_state) = self.vehicle_state(vehicle) else {
                     return false;
                 };
-                let Some(profile) = self
-                    .binding
-                    .revision
-                    .traffic()
-                    .relations()
-                    .vehicle_profile(vehicle_state.profile)
-                else {
+                let Some(profile) = self.binding.profiles.get(vehicle_state.profile) else {
                     return false;
                 };
                 if has_front {

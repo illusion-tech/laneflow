@@ -49,18 +49,6 @@ fn portable_fixture_builder(namespace: &str, document: &str) -> SyntheticModuleB
     SyntheticModuleBuilder::new(header, &limits).unwrap()
 }
 
-fn canonical_iidm_profile() -> IidmVehicleProfileInput {
-    IidmVehicleProfileInput {
-        length_meters: 4.5,
-        desired_speed_meters_per_second: 13.75,
-        min_gap_meters: 2.0,
-        time_headway_seconds: 1.4,
-        max_acceleration_meters_per_second_squared: 1.8,
-        comfortable_deceleration_meters_per_second_squared: 2.0,
-        emergency_deceleration_meters_per_second_squared: 4.5,
-    }
-}
-
 fn add_signal_control(builder: &mut SyntheticModuleBuilder) {
     let groups = [
         SignalGroupReference::local("group-entry"),
@@ -329,13 +317,6 @@ fn portable_fixture_full_spatial_module() -> SyntheticModule {
                 source: Some("portable fixture"),
             }),
             priority: -7,
-        })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::test_support::CAR_GEOMETRY,
-            vehicle_profile_key: "standard-car",
-            participant_class: ParticipantClassReference::local("passenger-car"),
-            iidm: canonical_iidm_profile(),
         })
         .unwrap()
         .add_canonical_frame(CanonicalFrameInput {
@@ -1023,11 +1004,11 @@ fn portable_full_spatial_candidate_matches_frozen_exact_bytes() {
     .unwrap()
     .registry_view();
     let entity_tables = artifact.section(2).unwrap();
-    assert_eq!(entity_tables.table_count(), 24);
-    assert!((0..23).all(|ordinal| entity_tables.table(ordinal).unwrap().row_count() > 0));
-    assert_eq!(entity_tables.table(20).unwrap().row_count(), 1);
-    assert_eq!(entity_tables.table(22).unwrap().row_count(), 2);
-    assert_eq!(entity_tables.table(23).unwrap().row_count(), 0);
+    assert_eq!(entity_tables.table_count(), 23);
+    assert!((0..22).all(|ordinal| entity_tables.table(ordinal).unwrap().row_count() > 0));
+    assert_eq!(entity_tables.table(19).unwrap().row_count(), 1);
+    assert_eq!(entity_tables.table(21).unwrap().row_count(), 2);
+    assert_eq!(entity_tables.table(22).unwrap().row_count(), 0);
     let relation_tables = artifact.section(3).unwrap();
     assert_eq!(relation_tables.table_count(), 6);
     assert!(relation_tables.table(0).unwrap().row_count() > 0);
@@ -1343,9 +1324,29 @@ fn runtime_full_spatial_policy_fixture_is_reproducible() {
     .unwrap();
     let bytes = candidate.canonical_artifact().bytes();
     let path = format_derived_fixture_directory("lfca-world-policies").join("full-spatial.lfca");
+    let profiles = crate::profile_set::compile_profile_set(
+        "city/portable-full-spatial",
+        &[VehicleProfileInput {
+            vehicle_profile_key: "standard-car",
+            participant_class: ParticipantClassReference::local("passenger-car"),
+            geometry: crate::test_support::CAR_GEOMETRY,
+            iidm: IidmVehicleProfileInput {
+                length_meters: 4.5,
+                desired_speed_meters_per_second: 13.75,
+                min_gap_meters: 2.0,
+                time_headway_seconds: 1.4,
+                max_acceleration_meters_per_second_squared: 1.8,
+                comfortable_deceleration_meters_per_second_squared: 2.0,
+                emergency_deceleration_meters_per_second_squared: 4.5,
+            },
+        }],
+        laneflow_format::FormatLimits::HARD,
+    )
+    .unwrap();
     if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
+        std::fs::write(path.with_extension("lfps"), profiles.bytes()).unwrap();
         std::fs::write(path.with_extension("lfsm"), candidate.source_map().bytes()).unwrap();
         std::fs::write(
             path.with_extension("lfsd"),
@@ -1353,6 +1354,10 @@ fn runtime_full_spatial_policy_fixture_is_reproducible() {
         )
         .unwrap();
     } else {
+        assert_eq!(
+            profiles.bytes(),
+            std::fs::read(path.with_extension("lfps")).unwrap()
+        );
         laneflow_artifact_inspect::assert_portable_object_matches!(
             bytes,
             &std::fs::read(&path).unwrap(),

@@ -267,24 +267,13 @@ pub(crate) fn validate_in(
     }
     drop((lamps, phase_marks));
     let access = AccessIndex::build(ledger, mir, &mut work)?;
-    // 只收集实际配置使用的类别；线性标记后按 ordinal 顺序输出，避免重复解析同类配置。
+    // 路网不知道世界会选哪些车型。每个已声明类别（包括仅作祖先的类别）都能被直接引用。
     let classes = {
-        let flags_count = mir.participant_classes.len() as u64;
-        work.charge(flags_count.saturating_mul(2) + mir.vehicle_profiles.len() as u64)?;
-        let mut used = scratch_filled(ledger, mir.participant_classes.len(), false)?;
-        let mut count = 0;
-        for profile in &mir.vehicle_profiles {
-            let flag = &mut used[profile.participant_class.index()];
-            if !*flag {
-                *flag = true;
-                count += 1;
-            }
-        }
+        let count = mir.participant_classes.len();
+        work.charge(count as u64)?;
         let mut classes = scratch(ledger, count)?;
-        for (index, used) in used.iter().enumerate() {
-            if *used {
-                classes.push(MirParticipantClassKey::from_raw(index as u32))?;
-            }
+        for index in 0..count {
+            classes.push(MirParticipantClassKey::from_raw(index as u32))?;
         }
         classes
     };

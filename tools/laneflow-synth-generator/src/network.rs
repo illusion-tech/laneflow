@@ -28,22 +28,7 @@ pub(crate) fn compile(identity: &Identity) -> Result<Vec<u8>, Error> {
             extends: None,
         })
         .map_err(|e| compile_error("participant class", e))?;
-    builder
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: crate::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("car"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.9,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.5,
-                max_acceleration_meters_per_second_squared: 1.4,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 6.0,
-            },
-        })
-        .map_err(|e| compile_error("vehicle profile", e))?;
+
     let mut gate_keys = Vec::new();
     let mut geometry = Vec::new();
     for cell in 0..identity.cells() {
@@ -323,4 +308,23 @@ fn geometry_coordinate(millimetres: i64) -> f32 {
     let numerator = millimetres * 128;
     let grid = numerator.div_euclid(125) + i64::from(numerator.rem_euclid(125) >= 63);
     grid as f32 / 1_024.0
+}
+
+pub(crate) fn profiles() -> Result<laneflow_compiler::profile_set::CompiledProfileSet, Error> {
+    let profile = VehicleProfileInput {
+        geometry: crate::PASSENGER_CAR_GEOMETRY,
+        vehicle_profile_key: "car",
+        participant_class: ParticipantClassReference::local("car"),
+        iidm: IidmVehicleProfileInput {
+            length_meters: 4.5,
+            desired_speed_meters_per_second: 13.9,
+            min_gap_meters: 2.0,
+            time_headway_seconds: 1.5,
+            max_acceleration_meters_per_second_squared: 1.4,
+            comfortable_deceleration_meters_per_second_squared: 2.0,
+            emergency_deceleration_meters_per_second_squared: 6.0,
+        },
+    };
+    laneflow_compiler::profile_set::compile_profile_set(NAMESPACE, &[profile], FormatLimits::HARD)
+        .map_err(|e| compile_error("LFPS", e))
 }
