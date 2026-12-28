@@ -44,6 +44,9 @@ fn main() -> Result<AppExit, Box<dyn Error>> {
     Ok(app.run())
 }
 
+/// 规则线没有宽度，可能与路缘或护栏重合。显示时略微靠近镜头，避免被它们盖住。
+const RULE_DEPTH_BIAS: f32 = -0.01;
+
 #[derive(Resource)]
 struct PreparedScene(geometry::DisplayGeometry);
 
@@ -51,23 +54,10 @@ fn spawn_scene(world: &mut World) {
     let PreparedScene(scene) = world.remove_resource().expect("已准备共享截面");
     let mut min = Vec3::splat(f32::INFINITY);
     let mut max = Vec3::splat(f32::NEG_INFINITY);
-    for (points, color, topology) in [
-        (
-            scene.lanes,
-            Color::srgb(0.23, 0.28, 0.32),
-            PrimitiveTopology::TriangleList,
-        ),
-        (
-            scene.facilities,
-            Color::srgb(0.22, 0.52, 0.32),
-            PrimitiveTopology::TriangleList,
-        ),
-        (
-            scene.obstacles,
-            Color::srgb(0.91, 0.60, 0.24),
-            PrimitiveTopology::TriangleList,
-        ),
-        (scene.rules, Color::WHITE, PrimitiveTopology::LineList),
+    for (points, color) in [
+        (scene.lanes, Color::srgb(0.23, 0.28, 0.32)),
+        (scene.facilities, Color::srgb(0.22, 0.52, 0.32)),
+        (scene.obstacles, Color::srgb(0.91, 0.60, 0.24)),
     ] {
         if points.is_empty() {
             continue;
@@ -76,7 +66,11 @@ fn spawn_scene(world: &mut World) {
             min = min.min(p);
             max = max.max(p);
         }
-        let mesh = Mesh::new(topology, RenderAssetUsages::default()).with_inserted_attribute(
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(
             Mesh::ATTRIBUTE_POSITION,
             points.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
         );
@@ -87,15 +81,20 @@ fn spawn_scene(world: &mut World) {
                 base_color: color,
                 unlit: true,
                 cull_mode: None,
-                depth_bias: if topology == PrimitiveTopology::LineList {
-                    1.
-                } else {
-                    0.
-                },
                 ..default()
             });
         world.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
     }
+    let mut rules = GizmoAsset::default();
+    for &[start, end] in scene.rules.as_chunks().0 {
+        rules.line(start, end, Color::WHITE);
+    }
+    let handle = world.resource_mut::<Assets<GizmoAsset>>().add(rules);
+    world.spawn(Gizmo {
+        handle,
+        depth_bias: RULE_DEPTH_BIAS,
+        ..default()
+    });
     let center = (min + max) * 0.5;
     let distance = (max - min).length().max(1.);
     world.spawn((
