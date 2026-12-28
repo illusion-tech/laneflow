@@ -2,7 +2,6 @@
 #[allow(dead_code)]
 mod district;
 #[path = "orbit.rs"]
-#[allow(dead_code)]
 mod orbit;
 #[path = "random.rs"]
 #[allow(dead_code)]

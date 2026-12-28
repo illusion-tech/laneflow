@@ -16,6 +16,8 @@ use super::{
 pub(crate) const ROAD_Y: f32 = 0.03;
 pub(crate) const PAINT_Y: f32 = 0.05;
 pub(crate) const KERB_Y: f32 = 0.16;
+/// 分隔带比人行道高一点：两者相接处不会重叠在同一高度上。
+const ISLAND_Y: f32 = KERB_Y + 0.02;
 pub(crate) const WALK: f32 = 4.2;
 /// 沿车道每隔多远向两侧看一次（米）。
 const STEP: f32 = 2.5;
@@ -99,6 +101,17 @@ enum Side {
     Median,
     /// 与另一条车道重叠：汇入、分流处。
     Shared,
+}
+
+/// 分隔带的一端。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tip {
+    /// 与下一段分隔带相接。
+    Joined,
+    /// 靠近路口：让出转弯的位置，做成圆头。
+    Junction,
+    /// 两条路从这里分开：在两侧的人行道之间收成圆头。
+    Fork,
 }
 
 /// 向一侧看到的最近车道：横向距离、编号、是否同向。
@@ -287,7 +300,17 @@ impl Roads {
                         let near = flank.shifted(from, to, |_| half + MEDIAN_MARGIN);
                         let far = flank.shifted(from, to, |away| away - half - MEDIAN_MARGIN);
                         let (left, right) = if sign > 0.0 { (near, far) } else { (far, near) };
-                        self.median(&left, &right, ends);
+                        let is_edge = |at: usize| {
+                            let seen = flank.seen.get(at);
+                            seen.is_some_and(|seen| classify(*seen, width) == Side::Edge)
+                        };
+                        let forks = [from > 0 && is_edge(from - 1), is_edge(to)];
+                        let tips = [0, 1].map(|end| match (ends[end], forks[end]) {
+                            (true, _) => Tip::Junction,
+                            (_, true) => Tip::Fork,
+                            _ => Tip::Joined,
+                        });
+                        self.median(&left, &right, tips);
                     }
                     _ => {}
                 }
@@ -341,12 +364,12 @@ impl Roads {
         }
     }
 
-    /// 左右两条边线之间的分隔带；靠路口的一端做成圆头。
-    fn median(&mut self, left: &[Vec3], right: &[Vec3], ends: [bool; 2]) {
+    /// 左右两条边线之间的分隔带。
+    fn median(&mut self, left: &[Vec3], right: &[Vec3], tips: [Tip; 2]) {
         // 每次截去末尾再掉头，两次之后次序不变。
         let mut pairs: Vec<[Vec3; 2]> = left.iter().zip(right).map(|(a, b)| [*a, *b]).collect();
-        for is_nose in [ends[1], ends[0]] {
-            if is_nose {
+        for tip in [tips[1], tips[0]] {
+            if tip == Tip::Junction {
                 let half = pairs[pairs.len() - 1];
                 trim(&mut pairs, NOSE_SETBACK + half[0].distance(half[1]) * 0.5);
             }
@@ -373,18 +396,18 @@ impl Roads {
         };
         let last = middle.len() - 1;
         let mut outline = left.clone();
-        if ends[1] {
+        if tips[1] != Tip::Joined {
             outline.extend(nose(last, left[last], line::heading(&middle, last)));
         }
         outline.extend(right.iter().rev());
-        if ends[0] {
+        if tips[0] != Tip::Joined {
             outline.extend(nose(0, right[0], -line::heading(&middle, 0)));
         }
         let outline = line::tidy(outline);
-        self.islands.area(&outline, KERB_Y);
+        self.islands.area(&outline, ISLAND_Y);
         let ring: Vec<Vec3> = outline.iter().chain(&outline[..1]).copied().collect();
         // 轮廓从左侧出发绕行，外侧始终在行进方向的左边。
-        self.islands.wall(&ring, KERB_Y, |index| {
+        self.islands.wall(&ring, ISLAND_Y, |index| {
             -line::right_of(ring[index + 1] - ring[index])
         });
         let wide = (0..=last).map(|index| left[index].distance(right[index]));

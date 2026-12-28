@@ -163,29 +163,34 @@ v0.7 不支持一个 `App` 中的多活动 Session、多活动 canonical frame �
 
 ## 8. 可选调试可视化
 
-#285 阶段二以 `junction_debug` native example 交付了可见诊断（[#285][issue-285]）：
-默认关闭的 F2 调试 overlay 全部用 Bevy mesh 与文本落地，不恢复 Gizmos 公共 API，也不
-为恢复历史 Gizmos API 增加兼容层。现行诊断是 `junction_debug` 的 F2 overlay。
+可见诊断由 `junction_debug` native example 提供（[#285][issue-285]）。它回答一个问题：
+这辆车为什么停在这里。诊断默认关闭，按 F2 打开；全部用 Bevy mesh 与文本画出，不恢复
+Gizmos 公共 API，也不为恢复历史 Gizmos API 增加兼容层。
 
-overlay 内容与纪律（设计 §4，`junction-observation-and-validation.md`）：
+诊断的内容与纪律（设计 §4，`junction-observation-and-validation.md`）：
 
-- 静态 Gate 标记来自 `route_gate` / `ManeuverGateView` + 停止线定位；多次经过同一
-  Gate 的画面去重仅限标记，不合并各自 route/hop 的决策与预约。
-- Waiting 区间用 entry→release Gate 之间的规范路径边子段 ribbon 表示，不新造
-  Waiting polygon authority；Conflict 区域用 `ConflictZoneRegion` 的 `ring_xz`
-  描边 mesh，缺少区域几何时显示带身份的文字标记，不计算几何相交补冲突事实。
-- 选定车辆面板（bevy_ui 文本）每拍在 `LaneFlowFixedSet::Observe` 消费
-  `junction_observation`：机动遍历阶段、最近 Waiting/Conflict 决策 outcome 与
-  NoGrant 归因、当前 `ConflictReservation` 摘要、未来 Gate route/hop 列表；按车
-  聚合时对每拍决策批次建一次索引。bevy 内嵌字体仅覆盖 ASCII，面板文本使用精确
-  英文标识符。
-- 信号状态点用 `committed_signal_groups()`，其拥有式 materialization 的分配与
-  耗时单独计账，不因观测视图零分配就声称整个观测链零分配。
-- 静态绘制缓存以（路网修订、世界世代）为键，换根或换世代后重建；旧世代的动态
-  标记不覆盖当前状态。overlay 全部只读 `LaneFlowSession` 并写独立 ECS 实体；
-  默认调试关闭，开/关与呈现比例在相同命令输入下不改变 Runtime 状态与事件摘要
-  （无窗口 smoke 以 `deterministic_state_digest` + 每拍 transition/决策摘要
-  对拍把关，见 `examples/support/junction_debug_smoke.rs`）。
+- 一次只看一辆车。没有指定时看停在门前、本拍没有得到放行的车，它走了再换下一辆；
+  按 Tab 指定下一辆车后一直看着它，直到它走完全程。镜头跟着这辆车。
+- 路面上画出它前方 90 米的路径，以及路径上的机动门、冲突区和待转区。没有放行时，门后的
+  路径画成虚线，这道门和拒绝它的冲突区用强调色；有其他车辆正占着这个冲突区时，在那辆车
+  上方另加标记。
+- 屏幕上只有一行文字，说明它停着还是在走、本拍没有放行的理由。灯色是同一拍的另一项事实，
+  与停止位置并列写出，不写成停车的原因；没有决定就只写停着。「占有冲突区」只来自当前
+  `ConflictReservation`，不来自最近一次 `Granted`。
+- 完整观测写到日志：机动遍历阶段、待转区成员身份、本拍全部 Waiting / Conflict 决策
+  outcome 与 NoGrant 归因、当前预约，以及前方每道门的 route hop 与灯色。同一道门在路线上
+  出现多次时逐次列出，不合并各自的决策与预约。Bevy 内嵌字体仅覆盖 ASCII，因此屏幕与日志
+  使用英文。
+- 决策逐拍读取：在 `LaneFlowFixedSet::Observe` 消费 `junction_observation`，补拍的每一拍都
+  处理，不只看最后一拍。
+- 几何都来自当前共享路网修订。机动门按停止位置定位；待转区用入口门到放行门之间的规范
+  路径表示，不新造 Waiting polygon authority；冲突区用 `ConflictZoneRegion` 的 `ring_xz`
+  描边，缺少区域几何时另起一行列出编号，不计算几何相交补冲突事实。
+- 标记每帧按最近一拍的诊断重画，不缓存，因此换根或换世代后不会留下旧标记。
+- 诊断只读 `LaneFlowSession`，写入独立的 ECS 实体。开关诊断和改变呈现比例，在相同命令输入下
+  不改变 Runtime 状态与事件摘要。无窗口的 `junction_debug_smoke` 安装示例真正的宿主，
+  以 `deterministic_state_digest` 和每拍 transition / 决策摘要对拍，并逐拍核对屏幕文字、
+  标记与当拍事实一致。
 
 默认 production graph 仍不得包含 Gizmos/render/window；`native-example` 仍是非默认
 opt-in。渲染、文本与模型的耗时不得混作 Runtime 性能。
@@ -212,59 +217,27 @@ cargo test --locked -p laneflow-bevy --test quickstart_smoke
 
 `native-example` 仍是非默认 opt-in，完整 `DefaultPlugins` / window / renderer 留在示例边界。v0.7 `native_reference`、campus JSON 与 `laneflow_data::from_scenario_json_slice` 已删除。现行走廊 native example 使用检入 catalog 0.5 与 LFCA，prepare 绑到已安装共享路网修订并 `register_route`；50–200 回流见 [#475][issue-475]。
 
-#285 阶段二的复杂路口调试示例是 `junction_debug`（同样 `native-example` opt-in）：
-检入 catalog 0.2、LFCA 和 LFPS 的固定四车 spawn 计划（直行、保护左转待转、许可左转、环路
-重复过门），F2 调试 overlay 见 §8；无窗口 smoke 是 `junction_debug_smoke`。
+复杂路口调试示例是 `junction_debug`（同样 `native-example` opt-in）：检入 catalog 0.2、LFCA
+和 LFPS 的固定四车 spawn 计划（直行、保护左转待转、许可左转、环路重复过门），诊断见 §8，
+街景见 [§20][shared-drawing]。前三辆走完全程后停两秒，用同一批实体从头再来；环路上的那辆
+还要绕很久，不等它。
+
+西进口的一条左转路径采用待转区：入区信号允许在主路直行或左转绿灯时进入，出区只在左转
+放行时通过，两处各有自己的灯。默认沿弧线 12 m 储车段按 4.5 m 车长和 2 m 间距推导容量为 2 辆，连接段不增加
+储车容量；Runtime 仍检查实际车长、车间距与物理占用。固定四车计划中只有一辆待转车；另以
+三车排队回归验证两辆整车入区、第三辆区外等候及左转绿灯释放后继续准入。时序与几何编制
+详见生成器 README，Adapter 不自行放行车辆。
+
+定时出图在指定的模拟 Tick 暂停交通后捕获，避免不同 GPU 帧率对应不同交通状态；至少等待
+150 个渲染帧让管线就绪，并核对屏幕文字与同一帧的诊断一致。`--at-tick` 默认为 1_800，
+上限 10_000，在从头再来之前。出图与每帧耗时不属于性能证据。图像转换或保存失败时返回非零
+进程退出码；成功退出才表示截图已保存。`--camera` 可选 `junction`、`car`、`network`，其中
+`car` 跟随被诊断的车并打开诊断；`--overlay` 让诊断启动即开启，此后仍可用 F2 切换。
 
 ```powershell
-cargo check --locked -p laneflow-bevy --example junction_debug --features native-example
+cargo run --locked -p laneflow-bevy --example junction_debug --features native-example
+cargo run --locked -p laneflow-bevy --example junction_debug --features native-example -- --camera car --screenshot junction-car.png
 cargo test --locked -p laneflow-bevy --test junction_debug_smoke
-```
-
-道路表面由 `examples/support/junction_road.rs` 消费同修订车道几何生成：路口为连续
-铺装，四角路缘与人行道相切；外围成对同向车道共用一幅路面，足宽处画分隔虚线，
-直线汇合/分流处连续收窄，环路两侧均铺设人行道。内侧接外部道路的人行道，外侧经
-中央分隔带末端的步行连接面衔接；主路端外侧步道收至 2 m，避免相邻两条步道重叠。
-道路分隔带设圆头，过街区域保留连续铺装。外部道路边界按
-世界横坐标去重，车道导向按同次穿越的进口与出口方向显示；表现不更改规范轨迹。
-
-西进口的一条左转路径采用待转区。两侧白色短虚线从对应进口车道边界沿同修订
-转入路径连续延伸至 release，线宽 0.15 m、实线段与间隔均为 0.5 m；箭头位于
-entry→release 储车区间。连接、储车与驶出由同一条左转圆弧分段，储车段本身
-随左转方向弯曲，不横移后拉直为 S 弯。标线按实际 WaitingZone 路径逐条生成，
-不增加车道用途。
-进口停止线和待转区前端停车线保留；内部 entry 准入门不再画成额外停车横线。
-入区信号允许主路直行/左转绿灯通行，出区只在左转放行时通过。默认沿弧线 12 m 储车段
-按 4.5 m 车长和 2 m 间距推导容量为 2 辆，连接段不增加储车容量；Runtime 仍检查
-实际车长、车间距与物理占用。固定四车计划中仍只有一辆待转车；另以三车排队
-回归验证两辆整车入区、第三辆区外等候及左转绿灯释放后继续准入。
-时序与几何编制详见生成器 README，Adapter 不自行放行车辆。
-
-`examples/support/junction_signals.rs` 为每个进口生成一套路口对侧悬臂灯架，共四套、
-七组实体灯头，灯头朝向对应来车方向，包含立柱、基础、横臂、背板和遮光罩。
-实体灯头由该进口各机动路径的最终放行信号绑定，待转路径取 release；共享相位
-可驱动多个进口的实体灯，禁止取信号组首门作为唯一灯具位置。保护左转使用箭头灯，
-带冲突通行段的许可左转使用圆灯配固定左转方向牌，避免误画为保护放行。
-
-原生出图固定物理分辨率，并在明确的模拟 tick 暂停后捕获，避免不同 GPU 帧率
-对应不同交通状态。预设为 `persp`、`topdown`、`close`、`merge`、`waiting`、`signals`；至少等待 150 个
-渲染帧让管线就绪。`--at-tick` 默认为 6_100，出图与每帧耗时不属于性能证据。
-图像转换或保存失败时返回非零进程退出码；成功退出才表示截图已保存。
-`--overlay`（或环境变量 `JUNCTION_DEBUG_OVERLAY=1`）让 §8 调试 overlay 启动即开启，
-出图包含诊断面板与静态标记；此后仍可用 F2 切换，默认关闭语义不变。
-
-示例入口只做装配，职责按 `examples/support/` 模块划分：`junction_cli`（参数与环境
-变量回退）、`junction_camera`（相机预设、天空与光照）、`junction_capture`（定 tick
-出图）、`junction_road` 与 `junction_surface`（路面铺装与标线）、`junction_signals`
-（灯具与灯态）、`junction_vehicles`（车辆表现与位姿同步）、`junction_overlay`
-（§8 调试 overlay）。
-
-```powershell
-cargo run --locked -p laneflow-bevy --features native-example --example junction_debug -- --screenshot junction-close.png --camera close --at-tick 3500
-cargo run --locked -p laneflow-bevy --features native-example --example junction_debug -- --screenshot junction-overlay.png --camera close --at-tick 3500 --overlay
-cargo run --locked -p laneflow-bevy --features native-example --example junction_debug -- --screenshot junction-merge.png --camera merge --at-tick 0
-cargo run --locked -p laneflow-bevy --features native-example --example junction_debug -- --screenshot junction-waiting.png --camera waiting --at-tick 1600
-cargo test --locked -p laneflow-bevy --features native-example --example junction_debug
 ```
 
 ## 10. 验证与性能 Gate
@@ -329,8 +302,8 @@ Delivery PR 流程、逐子任务验收与完成记录见 git 历史，不再是
 
 本节至 §15 定义 `corridor_traffic` 的宿主契约与验收边界。该示例由
 `examples/support/corridor_scene.rs`、`corridor_host.rs` 与独立 GUI 模块组合；
-全部人口使用一对一 proxy、逐拍回流与整批位姿同步。`corridor_traffic` 已替换旧走廊
-Cargo target、源码、关联 smoke 和入口文档，不保留别名或第二套持续车流示例。
+全部人口使用一对一 proxy、逐拍回流与整批位姿同步。街景、车辆模型、信号灯和镜头使用
+[§20][shared-drawing] 的共用画法，本例只决定镜头跟着哪辆车。
 最小可见入口仍为 `quickstart`；本节不把该最小示例或历史验证算作持续车流证据。
 
 `laneflow-scenario` 已拥有 catalog 0.5、`50..=200` 人口、seed、PRNG、冻结回流计划与
@@ -352,7 +325,7 @@ GUI 和 headless 使用同一个 example-local bootstrap，顺序为：
    句柄交给 prepare 的 `bind`。tick 0 必须满足 `Running = target, Pending = 0`。
 5. 将此世界与绑定同一根 `Arc` 的 `SpatialSession` 组成 `LaneFlowSession`，显式设置
    `max_catch_up_steps = 8`；建立 target 个 proxy，并逐一 `bind_vehicle_entity`。
-6. 完成静态几何/灯具绑定、初始位姿预检及宿主资源安装后，才允许首个 fixed step 和
+6. 完成街景、灯头与停止线的核对、初始位姿预检及宿主资源安装后，才允许首个 fixed step 和
    对外呈现。初始人口错误在启动窗口前返回；ECS/渲染启动错误也不得放行首拍。
 
 任一步失败都结束这次启动，丢弃尚未发布的世界/controller；保留原始错误，不把部分
@@ -377,7 +350,7 @@ World；不能同时持有 Session 可变借用再调用组合事务。不得直
 Adapter outcome 按原语义转换为 `CorridorReplaceAttemptOutcome`：
 
 - `Replaced(record)`：核对 `old` 和本示例必有的 `entity`，以 `VehicleReplaceRecord`
-  的 old/new 轮换 controller logical slot；原 Entity、模型 child 和最后 Transform
+  的 old/new 轮换 controller logical slot；原 Entity 和最后 Transform
   保留，入口位姿由本帧后续 presentation 提交。
 - `Blocked(block)`：入口重叠；原样传递 block，保留 Completed old、映射和 Transform。
 - `Retryable(error)`：当前停车或前后车暂不能接纳；对应现有
@@ -431,6 +404,9 @@ cargo run --locked -p laneflow-bevy --example corridor_traffic --features native
 槽位/路线顺序、权重和初始接纳规则。现有信号程序是 `12 phase / 84,064 ms`、offset
 `[0, 42000] ms`，灯具必须消费 Runtime 提交状态，不能自己按墙钟模拟相位。
 
+另有三类只影响表现的参数：`--camera car|corridor` 选初始镜头，`--look light|dark` 选外观，
+`--screenshot PATH` 与 `--at-tick T` 定时出图（§15.2）。它们不改变人口、命令或时间输入。
+
 ### 14.2 位姿、灯具与相机
 
 宿主在 `PostUpdate`、`TransformSystems::Propagate` 之前最多提取/提交一次完整 batch：
@@ -445,26 +421,25 @@ cargo run --locked -p laneflow-bevy --example corridor_traffic --features native
 
 全部人口必须绑定，不接受第一条 pose 代表全部车辆或静默跳过缺失绑定。车头方向为
 `Transform::forward()` 的 `-Z`，up 来自 canonical pose；proxy 原点是前保险杠，
-车身 child 沿 local `+Z` 向后延伸，长度来自世界绑定的车型。不得从屏幕运动或两帧位置
-差反推朝向，也不得把表现 Transform 写回 Runtime。
+车身由舞台画在它的子实体上，长度来自世界绑定的车型。不得从屏幕运动或两帧位置
+差反推车辆的规范朝向，也不得把表现 Transform 写回 Runtime。等待回流的车辆已经离开道路：
+proxy 保留最后的 Transform，但不显示。
 
-道路 mesh/标线来自同一 Spatial centerline，宽度取场景 authoring 配置的展示参数；
-不从 mesh 推导车道长度或占用。灯具在启动时由 StopLine → ManeuverGate → SignalGroup
-关系冻结绑定；共享 StopLine 只有在所有关联 Gate 指向同组时合并为一盏，缺失或歧义
-使启动失败。每帧只按 `committed_signal_groups()` 更新对应灯具材质，steady path
-不做字符串查找，也不凭路线或车辆状态猜灯色。
+街景来自同一 Spatial centerline，车道宽取场景 authoring 配置的展示参数；不从 mesh 推导
+车道长度或占用。启动时由 StopLine → ManeuverGate → SignalGroup 关系核对灯头：一条停止线
+上的全部 Gate 必须指向同一信号组，并恰好对应一个灯头，缺失、歧义或多余都使启动失败。
+每帧只按 `committed_signal_groups()` 更新灯色，不做字符串查找，也不凭路线或车辆状态猜灯色。
 
-相机初始 focus 和可见范围从 Spatial bounds 派生，保证默认窗口能看到两个路口与
-车辆；支持滚轮缩放、左键水平平移和右键绕 focus 旋转。未锁定指针的拖拽使用本窗口
-逻辑像素增量，忽略其他窗口的输入。角度、距离限位保持有限值，按输入增量更新，
-不能因帧率改变控制速度。模型、灯具、相机和 UI 全部只属于
-example；不添加动态人口滑块、FPS/CPU 性能面板或新的 Adapter 调试 API。
+默认镜头跟着一辆有标记的车；它走完全程、从入口重新出发后，镜头飞过去继续跟着同一实体。
+按 `2` 俯瞰整条走廊，按 `1` 回到这辆车，拖动平移后不再跟随。镜头的操作、限位和缓动由共用
+舞台统一处理。不添加动态人口滑块、FPS/CPU 性能面板或新的 Adapter 调试 API。
 
 ### 14.3 HUD 与同帧摘要
 
 在 outer-frame Drive 完成、最后一次 Observe 成功后建立一个只读帧摘要，HUD 和
 headless 验证消费同一个摘要构造函数。零步进帧仍建立报告，人口计数沿用上次成功
-消费结果。画面内使用 ASCII 标签（内嵌字体边界），窗口标题保持稳定：
+消费结果。屏幕上只有第一行的三个数字，其余字段约每 10 秒写一行日志，定时出图时必写。
+画面内使用 ASCII 标签（内嵌字体边界），窗口标题保持稳定：
 
 | 字段                           | 唯一来源与显示口径                                                                                                    |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
@@ -494,21 +469,21 @@ headless 验证消费同一个摘要构造函数。零步进帧仍建立报告�
 提交 Tick 且 backlog 排空的边界进行；原始 Entity 数值不要求跨 App 相同，要比较
 各 App 内 logical slot → Entity 的身份连续性。
 
-| ID               | 输入/操作                                                                                                          | 可判定的通过条件                                                                                                                                |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| C01 启动         | `50/100/200`，seed `0`、固定非零值及 `u64::MAX`；同参重建                                                          | tick 0 人口准确、pending 0、无重叠，世界路线/句柄合法，target 个不同 proxy 全部绑定；同参初始计划及 PRNG 状态相同                               |
-| C02 拒绝启动     | `49/201`、缺值/重复/未知参数、seed 溢出；错误 catalog/策略/profile、不足槽位及接纳失败                             | 无首拍、非零退出；非法参数不创建窗口；回滚不完整保留原错误并丢弃未发布实例，不以残余世界重试                                                    |
-| C03 固定调度     | 零 delta、亚毫秒余量、每帧 `1/4/8` 拍及超出 `8` 拍输入                                                             | 零拍不调用人口链；每个成功 Tick 恰好一次 Lifecycle/Observe；超限保留 backlog，后续零 delta 帧可排空；report 数值与实际提交一致                  |
-| C04 完成与回流   | 默认 fixture 实际完成路线，观察 completion、pending 和下一边界 replacement                                         | completion 不在同一 Observe 内替换；成功后 old stale/new live，同一 logical slot 始终复用原 proxy/model；无 despawn + spawn                     |
-| C05 可重试       | 构造入口 overlap 与三类 Retryable；同边界另有可成功计划，再解除约束                                                | old/mapping/Transform、冻结输入和 PRNG 不变；每计划每边界一次、其他计划继续；恢复后相同计划成功且人口不减少                                     |
-| C06 失败边界     | Lifecycle host/policy 与 Observe 错误时仍有 catch-up 预算；另测 Drive 前的 `MissingTimeResource`                   | 首个错误可诊断且非零退出；Lifecycle/缺失 Time 错误无本拍提交，Observe 错误只保留已提交拍；剩余拍不提交、已有 backlog 不丢；前序成功替换不回滚   |
-| C07 错误结果     | 测试替身返回不匹配 old、已跟踪 new 或错误 Entity；跨世界/策略上下文误接                                            | 前置不匹配不调用 callback；提交后不一致立即停止、不重试旧句柄；跳拍或重复 consume 明确失败                                                      |
-| C08 分帧回放     | `100` 车 / seed 0、相同输入；真实 App 使用 `1/4/8` 拍、含零帧/余量/超限的分块，至少 `12,000` Tick                  | 每拍比较 logical 句柄/车辆状态、pending FIFO 与输入、PRNG、已消费 Tick、信号和 replacement 顺序；最终 Tick/time/backlog 一致且确有回流          |
-| C09 有界持续运行 | `50` 和 `200` 车各运行，目标至少 `50` 次成功 replacement、上限 `50,000` Tick                                       | 每个成功 Observe 后 running + pending = target；pending 不超 target；controller 预留容器容量、车辆 proxy/model 数不增长；达不到成功次数明确失败 |
-| C10 完整位姿     | 全人口、直行/左转/右转、Completed 等待；注入 stale Entity/token、非有限值或坏父子关系                              | 每个有效记录的平移/朝向/up 正确；前保险杠原点正确；Completed 保留旧值；错误时整批零写入，不只验证首车                                           |
-| C11 信号         | 默认两个控制器运行至少 `5,254` 个 `16 ms` Tick，覆盖完整 `84,064 ms` 周期、回绕前后状态及各相位边界；缺失/歧义绑定 | 每盏灯与同 Tick committed group 一致，共享停止线不重复/误合并；错误绑定启动失败，外部墙钟与相机不影响信号                                       |
-| C12 HUD          | 零拍、正常帧、超限、存在 pending、回流后帧                                                                         | UI 文本由同帧摘要格式化；数值与 controller/report 完全一致，Duration 仅在显示时舍入；错误帧不输出成功摘要                                       |
-| C13 GUI          | Windows 默认 `100 / seed 0` 出图；平移/旋转/缩放，观察回流                                                         | 两路口、道路、完整车身、灯色和 HUD 可辨；朝向/前保险杠正确，Entity 连续；同帧截图与摘要核对，人工结论注明环境与限制                             |
+| ID               | 输入/操作                                                                                                          | 可判定的通过条件                                                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| C01 启动         | `50/100/200`，seed `0`、固定非零值及 `u64::MAX`；同参重建                                                          | tick 0 人口准确、pending 0、无重叠，世界路线/句柄合法，target 个不同 proxy 全部绑定；同参初始计划及 PRNG 状态相同                             |
+| C02 拒绝启动     | `49/201`、缺值/重复/未知参数、seed 溢出；错误 catalog/策略/profile、不足槽位及接纳失败                             | 无首拍、非零退出；非法参数不创建窗口；回滚不完整保留原错误并丢弃未发布实例，不以残余世界重试                                                  |
+| C03 固定调度     | 零 delta、亚毫秒余量、每帧 `1/4/8` 拍及超出 `8` 拍输入                                                             | 零拍不调用人口链；每个成功 Tick 恰好一次 Lifecycle/Observe；超限保留 backlog，后续零 delta 帧可排空；report 数值与实际提交一致                |
+| C04 完成与回流   | 默认 fixture 实际完成路线，观察 completion、pending 和下一边界 replacement                                         | completion 不在同一 Observe 内替换；成功后 old stale/new live，同一 logical slot 始终复用原 proxy；无 despawn + spawn                         |
+| C05 可重试       | 构造入口 overlap 与三类 Retryable；同边界另有可成功计划，再解除约束                                                | old/mapping/Transform、冻结输入和 PRNG 不变；每计划每边界一次、其他计划继续；恢复后相同计划成功且人口不减少                                   |
+| C06 失败边界     | Lifecycle host/policy 与 Observe 错误时仍有 catch-up 预算；另测 Drive 前的 `MissingTimeResource`                   | 首个错误可诊断且非零退出；Lifecycle/缺失 Time 错误无本拍提交，Observe 错误只保留已提交拍；剩余拍不提交、已有 backlog 不丢；前序成功替换不回滚 |
+| C07 错误结果     | 测试替身返回不匹配 old、已跟踪 new 或错误 Entity；跨世界/策略上下文误接                                            | 前置不匹配不调用 callback；提交后不一致立即停止、不重试旧句柄；跳拍或重复 consume 明确失败                                                    |
+| C08 分帧回放     | `100` 车 / seed 0、相同输入；真实 App 使用 `1/4/8` 拍、含零帧/余量/超限的分块，至少 `12,000` Tick                  | 每拍比较 logical 句柄/车辆状态、pending FIFO 与输入、PRNG、已消费 Tick、信号和 replacement 顺序；最终 Tick/time/backlog 一致且确有回流        |
+| C09 有界持续运行 | `50` 和 `200` 车各运行，目标至少 `50` 次成功 replacement、上限 `50,000` Tick                                       | 每个成功 Observe 后 running + pending = target；pending 不超 target；controller 预留容器容量、车辆 proxy 数不增长；达不到成功次数明确失败     |
+| C10 完整位姿     | 全人口、直行/左转/右转、Completed 等待；注入 stale Entity/token、非有限值或坏父子关系                              | 每个有效记录的平移/朝向/up 正确；前保险杠原点正确；Completed 保留旧值；错误时整批零写入，不只验证首车                                         |
+| C11 信号         | 默认两个控制器运行至少 `5,254` 个 `16 ms` Tick，覆盖完整 `84,064 ms` 周期、回绕前后状态及各相位边界；缺失/歧义绑定 | 灯头与停止线一一对应，信号组与同 Tick committed group 一致；错误绑定启动失败，外部墙钟与相机不影响信号                                        |
+| C12 HUD          | 零拍、正常帧、超限、存在 pending、回流后帧                                                                         | 屏幕文字与日志由同帧摘要格式化；数值与 controller/report 完全一致，Duration 仅在显示时舍入；错误帧不输出成功摘要                              |
+| C13 GUI          | Windows 默认 `100 / seed 0` 出图，两种外观各一次；平移/旋转/缩放，观察回流                                         | 两路口、道路、完整车身、灯色和 HUD 可辨；朝向/前保险杠正确，Entity 连续；同帧截图与摘要核对，人工结论注明环境与限制                           |
 
 C06 的 Adapter 故障使用现有公开 schedule 触发：先正常初始化 headless App，并以
 超限帧建立非零 backlog；随后移除默认 `Time` resource，直接运行一次真实
@@ -533,8 +508,8 @@ C09 是有界性验收，不是吞吐、堆峰值或长期稳定性认证。
 
 ### 15.2 复现与证据
 
-共享宿主验收同时接入无 GPU 的 `corridor_traffic_smoke` 与 native example 测试；
-后者还验证真实 `Text`、灯具材质和相机输入系统。两者不创建窗口或 renderer：
+共享宿主验收同时接入无 GPU 的 `corridor_traffic_smoke` 与 native example 测试，
+两者不创建窗口或 renderer。镜头和车身的几何由 `street_drawing` 检验（§20）：
 
 ```powershell
 cargo test --locked -p laneflow-bevy --test corridor_traffic_smoke --jobs 2 -- --test-threads=2
@@ -543,14 +518,13 @@ cargo test --locked -p laneflow-bevy --example corridor_traffic --features nativ
 
 C13 的自动出图使用 example-local `corridor_replay.rs`：先输入 120 个零 delta 帧，
 再循环微秒输入 `[0, 500, 15500, 128000, 128000, 160000, 0]`，在目标 Tick 截断总时间，
-排空 backlog 后以零步进帧捕获。GUI 的 HUD 更新排在 UI layout 前；截图请求同时
-核对实际 `Text` 和灯具状态，并写出同名 TOML 摘要。以下环境变量仅供验收出图，
-不增加运行时人口参数；输出目录须已存在，默认目标为 `12000` Tick，上限 `50000`：
+排空 backlog 后以零步进帧捕获。截图前核对屏幕上的 `Text` 与同帧摘要一致，并写出同名
+TOML 摘要。输出目录须已存在，默认目标为 `12000` Tick，上限 `50000`；独立测试用
+环境变量 `CORRIDOR_TRAFFIC_CAPTURE_TICK` 指定同一 Tick：
 
 ```powershell
-$env:CORRIDOR_TRAFFIC_CAPTURE = 'C:\evidence\corridor.png'
+cargo run --locked -p laneflow-bevy --example corridor_traffic --features native-example -- --screenshot C:\evidence\corridor.png --at-tick 12000
 $env:CORRIDOR_TRAFFIC_CAPTURE_TICK = '12000'
-cargo run --locked -p laneflow-bevy --example corridor_traffic --features native-example -- --vehicles 100 --seed 0
 $env:CORRIDOR_TRAFFIC_REFERENCE = 'C:\evidence\headless.toml'
 cargo test --locked -p laneflow-bevy --test corridor_traffic_smoke c13_independent_headless_capture_reference -- --test-threads=2
 ```
@@ -998,8 +972,8 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 ## 20. 示例共用的画法
 
 各示例的街景由同一套代码画出，位于 `crates/laneflow-bevy/examples/support/`。它是示例代码，
-不是 Adapter 公开 API；真实项目用自己的资产表现道路。目前 `culling_extraction` 使用它，
-其余示例逐个改用后删除各自的画法。
+不是 Adapter 公开 API；真实项目用自己的资产表现道路。目前 `culling_extraction`、
+`junction_debug` 和 `corridor_traffic` 使用它，其余示例逐个改用后删除各自的画法。
 
 - `street/` 只做几何计算，输入是共享路网修订和车道宽，不认识任何具体场景。路面、路缘、
   人行道、分隔带、标线、停止线、转向箭头、等待区和信号灯位置都由车道中心线、机动路径、
@@ -1015,9 +989,13 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 - `stage/` 把街景交给 Bevy：深浅两种外观、镜头、日光、信号灯、车辆模型和屏幕文字。
   灯色每帧读取 `committed_signal_groups()`。车辆实体的 Transform 仍由宿主按批提交，舞台只在
   它的子实体上推算车身朝向：LaneFlow 给出前保险杠的位置与车道方向，车身绕后轴转。
+- 跟车时镜头在车后上方、顺着路看，随车转弯缓慢转过去，路边的楼因此不会长时间挡住这辆车；
+  拖动平移后不再跟随。
 - 车辆模型与官网首页共用 `site/src/assets/vehicles.bin`。楼和树是陪衬，位置由固定种子算出，
-  不来自路网，也不影响交通；画面里有颜色的只有车辆和信号灯。
-- 屏幕上最多三个数字和一行按键提示，诊断写到日志里。
+  不来自路网，也不影响交通；画面里有颜色的只有车辆、信号灯和诊断标记。
+- 屏幕上最多三个数字或一句话，加一行按键提示；诊断写到日志里。
+- 各示例的外观与定时出图参数一致：`--look light|dark`、`--screenshot PATH`、`--at-tick T`。
+  定时出图先核对屏幕文字，再存图；缺参数、重复或未知参数在创建窗口之前失败。
 
 `street_drawing` 用连通城区、复杂路口和信号走廊三张路网检验同一套画法：
 

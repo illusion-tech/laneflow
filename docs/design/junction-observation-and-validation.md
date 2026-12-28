@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-junction-observation-and-validation"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-29"
 summary = "定义复杂路口只读观测、参考场景与有限验证。"
 scope = "道路机动车复杂路口的 Runtime 只读定位、Bevy 观测与参考场景、 有限正确性回归和一万／十万有界运行"
 applicability = "#applicability"
@@ -152,21 +152,22 @@ mesh／文本能力，不为了恢复历史 Gizmos API 增加兼容层。
 - 多次经过同一 Gate 的车辆显示各自 route/hop。重复标记的合并仅属画面去重，不能
   合并其决策和预约。
 - Spatial 配对、canonical frame、placement token 和车辆 Transform 继续遵守
-  `adapter-api.md`。静态绘制缓存换根后重建；旧世代的动态标记不得覆盖当前状态。
+  `adapter-api.md`。有静态绘制缓存时换根后重建；旧世代的动态标记不得覆盖当前状态。
 - 默认调试关闭。打开／关闭和改变呈现比例，在相同命令输入下必须保持 Runtime
   状态与事件摘要相同；渲染、文本、模型的耗时不能混作 Runtime 性能。
 
 ### 4.1 当前状态与交付证据
 
-阶段二已交付（`junction_debug` native example + `junction_debug_smoke` 无窗口
-smoke，均基于检入 catalog 0.2、LFCA、LFPS 与固定四车 spawn 计划）：同修订几何生成的连续
-道路、相切路缘、同向双车道回流与车辆 box 表现；四车从环路末段的固定槽位出发。
-F2 默认关闭的调试 overlay（静态 Gate 标记、Waiting 区间 ribbon、Conflict
-区域 ring 描边／无区域文字标记、选定车辆面板、信号状态点）、静态缓存按
-（修订、世代）重建。硬不变量由 smoke 对拍：overlay 开/关两跑同输入的
-`deterministic_state_digest` 与每拍 transition／决策摘要一致；同测覆盖车辆
-Transform 推进与足够拍数后的非空决策批次。面板与标注的可见文本受 bevy 内嵌
-ASCII 字体限制使用精确英文标识符；实现与纪律见
+阶段二已交付：`junction_debug` native example 与 `junction_debug_smoke` 无窗口 smoke，均基于
+检入 catalog 0.2、LFCA、LFPS 与固定四车 spawn 计划，四车从环路末段的固定槽位出发。道路、标线、
+信号灯和车辆由示例共用的画法从同一修订推出。诊断默认关闭，F2 打开后标出一辆车前方的
+路径、机动门、冲突区和待转区，屏幕上写一行原因，完整观测写到日志；标记每帧按最近一拍
+重画，不做静态缓存。
+
+硬不变量由 smoke 对拍：诊断开/关两跑同输入的 `deterministic_state_digest` 与每拍
+transition／决策摘要一致。同测逐拍核对屏幕文字与标记只转述当拍事实，并覆盖车辆
+Transform 推进、足够拍数后的非空决策批次，以及固定计划中每一种停车情形。可见文本受
+Bevy 内嵌 ASCII 字体限制使用英文；实现与纪律见
 [Bevy Reference Adapter §8][bevy-adapter]。
 
 ## 5. 有限正确性矩阵

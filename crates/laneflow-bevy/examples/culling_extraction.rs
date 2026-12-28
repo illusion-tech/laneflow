@@ -13,8 +13,12 @@ mod culling_scene;
 mod culling_view;
 #[path = "support/district.rs"]
 mod district;
+#[path = "support/options.rs"]
+mod options;
 #[path = "support/orbit.rs"]
 mod orbit;
+#[path = "support/pose.rs"]
+mod pose;
 #[path = "support/random.rs"]
 mod random;
 #[path = "support/scene_loader.rs"]
@@ -29,7 +33,7 @@ mod vehicle_body;
 #[path = "support/vehicle_models.rs"]
 mod vehicle_models;
 
-use bevy::{prelude::*, window::WindowResolution};
+use bevy::prelude::*;
 use std::error::Error;
 
 fn main() -> Result<AppExit, Box<dyn Error>> {
@@ -43,28 +47,10 @@ fn main() -> Result<AppExit, Box<dyn Error>> {
     let district = district::network(config.size)?;
     let street = street::Street::read(&district.revision, district::LANE_WIDTH)?;
     let scene = culling_scene::build(&district, culling_scene::SceneConfig::default())?;
-    let mut resolution = WindowResolution::new(1_600, 1_000);
-    if config.capture.is_some() {
-        // 出图的尺寸不随显示器的缩放变化。
-        resolution.set_scale_factor_override(Some(1.0));
-    }
-    let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "LaneFlow | culling_extraction".into(),
-            resolution,
-            ..default()
-        }),
-        ..default()
-    }));
-    let look = if config.is_dark {
-        stage::look::Look::Dark
-    } else {
-        stage::look::Look::Light
-    };
+    let mut app = stage::window("culling_extraction", &config.options);
     culling_host::install(&mut app, scene, culling_view::ViewVolume::ALL)?;
-    culling_gui::install(&mut app, street, config.camera, look);
-    if let Some(capture) = config.capture {
+    culling_gui::install(&mut app, street, config.camera)?;
+    if let Some(capture) = config.options.capture {
         culling_capture::install(&mut app, capture);
     }
     Ok(app.run())

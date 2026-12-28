@@ -13,10 +13,10 @@ use super::{
 };
 
 /// 底板的厚度与圆角半径（米）。
-const SLAB: f32 = 22.0;
+const SLAB: f32 = 7.0;
 const SLAB_CORNER: f32 = 40.0;
 
-pub(super) fn mesh(surface: Surface) -> Mesh {
+pub(crate) fn mesh(surface: Surface) -> Mesh {
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),

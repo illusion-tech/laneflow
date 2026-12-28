@@ -8,9 +8,12 @@ mod culling_scene;
 mod culling_view;
 #[path = "district.rs"]
 mod district;
+#[path = "options.rs"]
+mod options;
 #[path = "orbit.rs"]
-#[allow(dead_code)]
 mod orbit;
+#[path = "pose.rs"]
+mod pose;
 #[path = "random.rs"]
 mod random;
 #[path = "scene_loader.rs"]

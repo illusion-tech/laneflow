@@ -36,13 +36,13 @@ import '../../styles/guide.css';
     <h2 id="window">先看它跑起来</h2>
     <Commands language="zh" label="运行带窗口示例的命令" text={windowed} />
     <p>
-      第一次要编译 Bevy，得等几分钟，大约占 4 GB 磁盘。窗口打开后，就是首页上的那段路，画得朴素一些，有 100 辆车。滚轮缩放，按住左键平移，按住右键旋转。想改车辆数，就在命令末尾加上
+      第一次要编译 Bevy，得等几分钟，大约占 4 GB 磁盘。窗口打开后，就是首页上的那段路，有 100 辆车，镜头跟着其中一辆。按 2 看整条路，按 1 回到这辆车，按 N 切换深浅外观。滚轮缩放，按住左键平移，按住右键旋转。想改车辆数，就在命令末尾加上
       <code class="keep">-- --vehicles 200</code>，可以填 50 到 200。
     </p>
     <p>另外还有五个示例，把命令里的 <code>corridor_traffic</code> 换成下面的名字就能运行：</p>
     <dl>
       <dt><a href={source('junctionDebug')}><code>junction_debug</code></a></dt>
-      <dd>四辆车通过一个复杂路口。按 F2 显示信号、路权和冲突。</dd>
+      <dd>四辆车通过一个复杂路口。按 F2 跟着一辆停下来的车，看它在等什么：红灯，还是正要通过的另一辆车。按 Tab 换一辆。</dd>
       <dt><a href={source('cullingExtraction')}><code>culling_extraction</code></a></dt>
       <dd>
         一片城区，20 个路口，约 500 辆车。所有车都在行驶，但只画出视野里的那些。按 F 固定这块范围，再按 2 拉远，就能看到周围的路是空的，交通并没有停下。

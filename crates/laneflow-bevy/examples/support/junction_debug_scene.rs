@@ -23,6 +23,9 @@ pub const JUNCTION_CATALOG: &str =
 /// `fixed_delta_ms` 一致。
 const FIXED_DELTA_MS: u64 = 16;
 
+/// 车道宽（米），与场景合同的 `lane_width_meters` 一致。
+pub const LANE_WIDTH: f32 = 3.5;
+
 const MAX_CATCH_UP_STEPS: NonZeroU32 = NonZeroU32::new(8).expect("non-zero");
 
 /// 四车 spawn 计划的角色：直行车、进待转区的保护左转车、先 NoGrant 后找间隙的
@@ -36,7 +39,7 @@ pub enum VehicleRole {
 }
 
 impl VehicleRole {
-    /// 面板展示的 ASCII 角色标签（bevy 内嵌字体仅覆盖 ASCII）。
+    /// 日志里的角色标签。
     pub const fn tag(self) -> &'static str {
         match self {
             Self::Through => "through",
@@ -97,6 +100,8 @@ pub struct SpawnedVehicle {
 pub struct JunctionDebugScene {
     pub session: LaneFlowSession,
     pub spawned: Box<[SpawnedVehicle]>,
+    /// 车长（米）；四辆车同一车型。
+    pub vehicle_length: f32,
 }
 
 /// 从检入制品装配 Session 并执行固定 spawn 计划。
@@ -124,6 +129,8 @@ pub fn build() -> Result<JunctionDebugScene, Box<dyn Error>> {
         .profiles
         .get(VEHICLE_PROFILE_KEY)
         .ok_or("missing standard-car profile")?;
+    let vehicle_length =
+        profiles.get(profile).ok_or("配置集中缺少车型")?.length_mm() as f32 / 1_000.0;
     let routes = bound
         .install_routes(&mut world)
         .map_err(|error| error.to_string())?;
@@ -157,6 +164,7 @@ pub fn build() -> Result<JunctionDebugScene, Box<dyn Error>> {
     Ok(JunctionDebugScene {
         session,
         spawned: spawned.into_boxed_slice(),
+        vehicle_length,
     })
 }
 

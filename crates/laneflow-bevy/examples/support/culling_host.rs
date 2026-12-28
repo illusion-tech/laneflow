@@ -14,17 +14,17 @@ use bevy_ecs::{
     schedule::{IntoScheduleConfigs, SystemSet},
     world::{Mut, World},
 };
-use bevy_math::Vec3;
 use bevy_transform::{TransformSystems, components::Transform};
 use laneflow_bevy::{
     LaneFlowCommittedPoseBatch, LaneFlowConsumptionContext, LaneFlowPlugin, LaneFlowSession,
 };
 use laneflow_runtime::{PoseSource, VehicleHandle};
-use laneflow_spatial::{CanonicalPoseF32, FramePlacementToken};
+use laneflow_spatial::FramePlacementToken;
 
 use super::{
     culling_scene::Scene,
     culling_view::{LaneChunks, ViewVolume},
+    pose::transform_from_pose,
 };
 
 const AUDIT_INTERVAL_FRAMES: u64 = 60;
@@ -215,7 +215,7 @@ pub(super) fn install(app: &mut App, scene: Scene, view: ViewVolume) -> Result<(
     Ok(())
 }
 
-pub(super) fn fail(world: &mut World, error: impl Debug) {
+fn fail(world: &mut World, error: impl Debug) {
     let tick = world.resource::<LaneFlowSession>().world().tick_index();
     let mut health = world.resource_mut::<Health>();
     if health.failure.is_none() {
@@ -232,38 +232,6 @@ fn collect_adapter_error(world: &mut World) {
     if let Some(error) = error {
         fail(world, error);
     }
-}
-
-pub(super) fn transform_from_pose(pose: CanonicalPoseF32) -> Result<Transform, &'static str> {
-    let p = pose.position();
-    let t = pose.tangent();
-    let u = pose.up();
-    transform_from_axes(
-        Vec3::new(p.x(), p.y(), p.z()),
-        Vec3::new(t.x(), t.y(), t.z()),
-        Vec3::new(u.x(), u.y(), u.z()),
-    )
-}
-
-pub(super) fn transform_from_axes(
-    position: Vec3,
-    tangent: Vec3,
-    up: Vec3,
-) -> Result<Transform, &'static str> {
-    if !position.is_finite()
-        || !tangent.is_finite()
-        || !up.is_finite()
-        || tangent.length_squared() <= f32::EPSILON
-        || up.length_squared() <= f32::EPSILON
-        || tangent.cross(up).length_squared() <= f32::EPSILON
-    {
-        return Err("位姿 position/tangent/up 非有限或退化");
-    }
-    let transform = Transform::from_translation(position).looking_to(tangent, up);
-    if !transform.rotation.is_finite() {
-        return Err("转换后旋转非有限");
-    }
-    Ok(transform)
 }
 
 fn present(world: &mut World) {

@@ -1,13 +1,21 @@
-//! `junction_debug` 示例的无窗口 smoke（#285 阶段二 §4 硬不变量）。
-//!
-//! headless App + ManualDuration；overlay 开/关两跑同输入，对拍
-//! `deterministic_state_digest` 与每拍观测摘要（transition 事件 kind 序列 +
-//! 决策批次计数）。测试 target 不能依赖 optional bevy facade，因此以最小镜像
-//! 系统复现 overlay 的 Session 访问面：只读 `junction_observation` /
-//! `committed_signal_groups` / 封闭 pose 提取 + 写独立 ECS 实体。
+//! `junction_debug` 的无窗口测试（#285 阶段二 §4 硬不变量）：安装示例真正的宿主、
+//! 诊断和标记几何，不另写一套镜像。
 
+#[path = "junction_cli.rs"]
+mod junction_cli;
 #[path = "junction_debug_scene.rs"]
+#[allow(dead_code)]
 mod junction_debug_scene;
+#[path = "junction_diagnosis.rs"]
+mod junction_diagnosis;
+#[path = "junction_host.rs"]
+mod junction_host;
+#[path = "junction_marks.rs"]
+mod junction_marks;
+#[path = "options.rs"]
+mod options;
+#[path = "pose.rs"]
+mod pose;
 #[path = "random.rs"]
 #[allow(dead_code)]
 mod random;
@@ -18,49 +26,23 @@ use std::{collections::BTreeSet, time::Duration};
 
 use bevy_app::App;
 use bevy_ecs::{
-    component::Component,
-    entity::Entity,
-    query::With,
     resource::Resource,
     schedule::IntoScheduleConfigs,
-    system::{Commands, Local, Query, Res, ResMut},
+    system::{Res, ResMut},
 };
 use bevy_time::{TimePlugin, TimeUpdateStrategy};
 use bevy_transform::{TransformPlugin, components::Transform};
-use laneflow_bevy::{
-    LaneFlowCommittedPoseBatch, LaneFlowFixed, LaneFlowFixedSet, LaneFlowPlugin, LaneFlowSession,
+use junction_debug_scene::VehicleRole;
+use junction_diagnosis::Claim;
+use junction_host::{Fleet, OnRoad, Overlay, observe};
+use junction_marks::Marks;
+use laneflow_bevy::{LaneFlowFixed, LaneFlowFixedSet, LaneFlowPlugin, LaneFlowSession};
+use laneflow_runtime::{
+    ConflictDecisionOutcome, VehicleHandle, VehicleStatus, WorldPolicySelection,
+    deterministic_state_digest,
 };
-use laneflow_runtime::{VehicleHandle, WorldPolicySelection, deterministic_state_digest};
-use laneflow_spatial::FramePlacementToken;
-
-/// 跨帧复用的提取缓冲（adapter-api §6 稳定容量合同）。
-#[derive(Resource, Default)]
-struct PoseBuffer(LaneFlowCommittedPoseBatch);
-
-#[derive(Resource)]
-struct SpawnedPlan(Box<[junction_debug_scene::SpawnedVehicle]>);
-
-#[derive(Resource)]
-struct ProxyMap(std::collections::HashMap<VehicleHandle, Entity>);
-
-/// overlay 开/关开关；两跑唯一差异输入。
-#[derive(Resource)]
-struct OverlaySwitch(bool);
-
-#[derive(Component)]
-struct OverlayMarker;
-
-/// 镜像 overlay 面板的数据源（每拍决策聚合 + 信号状态）。
-#[derive(Resource, Default)]
-struct MirrorPanel {
-    content: String,
-    decision_ticks: u64,
-}
 
 /// 每拍观测摘要：两跑对拍的 transition/决策证据。
-#[derive(Resource, Default)]
-struct TickObservations(Vec<TickObservation>);
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct TickObservation {
     tick: u64,
@@ -72,165 +54,109 @@ struct TickObservation {
     transitions: Vec<String>,
 }
 
-fn setup_proxies(
-    mut commands: Commands,
-    plan: Res<SpawnedPlan>,
-    mut session: ResMut<LaneFlowSession>,
-) {
-    let mut map = std::collections::HashMap::with_capacity(plan.0.len());
-    for spawned in plan.0.iter() {
-        let entity = commands.spawn(Transform::IDENTITY).id();
-        session
-            .bind_vehicle_entity(spawned.vehicle, entity)
-            .expect("bind spawned vehicle");
-        map.insert(spawned.vehicle, entity);
-    }
-    commands.insert_resource(ProxyMap(map));
+#[derive(Resource, Default)]
+struct Record {
+    observations: Vec<TickObservation>,
+    /// 有诊断的拍数，以及出现过的原因。
+    diagnosed: u64,
+    headlines: BTreeSet<String>,
+    /// 指出了谁占着冲突区的拍数。
+    holders: u64,
 }
 
-fn sync_proxies(
-    mut session: ResMut<LaneFlowSession>,
-    mut poses: ResMut<PoseBuffer>,
-    proxies: Res<ProxyMap>,
-    mut transforms: Query<&mut Transform>,
-) {
-    session
-        .extract_committed_pose_batch(FramePlacementToken::new(1), &mut poses.0)
-        .expect("extract");
-    for (vehicle, entity) in proxies.0.iter() {
-        let Some(index) = poses.0.vehicles().iter().position(|v| v == vehicle) else {
-            continue;
-        };
-        let Some(record) = poses.0.batch().records().get(index) else {
-            continue;
-        };
-        if let Ok(mut transform) = transforms.get_mut(*entity) {
-            let position = record.pose().position();
-            *transform = Transform::from_xyz(position.x(), position.y(), position.z());
-        }
-    }
-}
-
-/// 两跑都运行的每拍观测收集（测试 oracle，只读 Session）。
-fn collect_tick_observations(
-    session: Res<LaneFlowSession>,
-    mut observed: ResMut<TickObservations>,
-) {
-    let view = session.junction_observation();
-    let waiting_rows: Vec<(String, String)> = view
-        .latest_waiting_decisions()
-        .iter()
-        .map(|decision| {
-            (
-                format!("{:?}", decision.vehicle()),
-                format!("{:?}", decision.outcome()),
-            )
-        })
-        .collect();
-    let conflict_rows: Vec<(String, String)> = view
-        .latest_conflict_decisions()
-        .iter()
-        .map(|decision| {
-            (
-                format!("{:?}", decision.vehicle()),
-                format!("{:?}", decision.outcome()),
-            )
-        })
-        .collect();
-    let transitions: Vec<String> = view
-        .latest_transition_events()
-        .iter()
-        .map(|event| format!("{:?}", event.kind()))
-        .collect();
-    observed.0.push(TickObservation {
-        tick: view.context().tick_index(),
-        waiting_decisions: waiting_rows.len(),
-        conflict_decisions: conflict_rows.len(),
-        waiting_rows,
-        conflict_rows,
-        transitions,
-    });
-}
-
-/// overlay 打开的镜像：每拍消费 junction_observation 写面板资源。
-fn mirror_overlay_observe(
-    switch: Res<OverlaySwitch>,
-    session: Res<LaneFlowSession>,
-    plan: Res<SpawnedPlan>,
-    mut panel: ResMut<MirrorPanel>,
-) {
-    if !switch.0 {
-        panel.content.clear();
-        return;
-    }
-    let view = session.junction_observation();
-    // 按车聚合：每拍对整个决策批次建一次索引（观测合同 §3）。
-    let mut by_vehicle: std::collections::HashMap<VehicleHandle, usize> =
-        std::collections::HashMap::new();
-    for decision in view.latest_waiting_decisions() {
-        *by_vehicle.entry(decision.vehicle()).or_default() += 1;
-    }
-    for decision in view.latest_conflict_decisions() {
-        *by_vehicle.entry(decision.vehicle()).or_default() += 1;
-    }
-    if !by_vehicle.is_empty() {
-        panel.decision_ticks += 1;
-    }
-    let selected = session.world().live_vehicles().first().copied();
-    let role = selected.and_then(|vehicle| {
-        plan.0
-            .iter()
-            .find(|spawned| spawned.vehicle == vehicle)
-            .map(|spawned| spawned.role.tag())
-    });
-    panel.content = format!(
-        "tick={} selected={selected:?} role={} signals={}",
-        view.context().tick_index(),
-        role.unwrap_or("none"),
-        session.world().committed_signal_groups().as_slice().len()
+fn app(overlay: bool, delta_ms: u64) -> App {
+    let mut app = App::new();
+    app.add_plugins((TimePlugin, TransformPlugin));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        delta_ms,
+    )));
+    let scene = junction_debug_scene::build().expect("native example initialization");
+    junction_host::install(&mut app, scene, overlay).expect("junction host");
+    app.init_resource::<Record>().add_systems(
+        LaneFlowFixed,
+        record.in_set(LaneFlowFixedSet::Observe).after(observe),
     );
+    app
 }
 
-/// overlay 打开的镜像：静态标记实体按世代维护（写独立 ECS 实体）。
-fn mirror_overlay_static(
-    switch: Res<OverlaySwitch>,
-    session: Res<LaneFlowSession>,
-    mut commands: Commands,
-    mut cache: Local<Option<u64>>,
-    markers: Query<Entity, With<OverlayMarker>>,
-) {
-    let generation = session.world().world_generation().get();
-    if !switch.0 {
-        if cache.is_some() {
-            for entity in &markers {
-                commands.entity(entity).despawn();
-            }
-            *cache = None;
-        }
+/// 逐拍收集观测，并核对诊断只转述本拍事实。
+fn record(session: Res<LaneFlowSession>, overlay: Res<Overlay>, mut record: ResMut<Record>) {
+    let view = session.junction_observation();
+    let rows = |vehicle: VehicleHandle, outcome: String| (format!("{vehicle:?}"), outcome);
+    let waiting = view.latest_waiting_decisions().iter();
+    let conflict = view.latest_conflict_decisions().iter();
+    let transitions = view.latest_transition_events().iter();
+    record.observations.push(TickObservation {
+        tick: view.context().tick_index(),
+        waiting_decisions: waiting.len(),
+        conflict_decisions: conflict.len(),
+        waiting_rows: waiting
+            .map(|one| rows(one.vehicle(), format!("{:?}", one.outcome())))
+            .collect(),
+        conflict_rows: conflict
+            .map(|one| rows(one.vehicle(), format!("{:?}", one.outcome())))
+            .collect(),
+        transitions: transitions
+            .map(|event| format!("{:?}", event.kind()))
+            .collect(),
+    });
+    let Some(diagnosis) = &overlay.diagnosis else {
         return;
+    };
+    record.diagnosed += 1;
+    record.headlines.insert(diagnosis.headline.clone());
+    assert!(diagnosis.headline.is_ascii());
+
+    let world = session.world();
+    let state = world.vehicle(diagnosis.vehicle).expect("diagnosed vehicle");
+    assert_eq!(state.status(), VehicleStatus::Active);
+    let motion = ["Driving", "Stopped"][usize::from(state.speed_mm_s() == 0)];
+    assert!(diagnosis.headline.starts_with(motion));
+    let own = view.latest_conflict_decisions().iter();
+    let own: Vec<_> = own
+        .filter(|one| one.vehicle() == diagnosis.vehicle)
+        .collect();
+    // 被拒才说没有放行；没有求值时才报灯色；没有决定就只说停着或在走。
+    let is_refused = own
+        .iter()
+        .any(|one| matches!(one.outcome(), ConflictDecisionOutcome::NoGrant(_)));
+    assert_eq!(diagnosis.headline.contains("not cleared"), is_refused);
+    if diagnosis.headline.contains("signal") {
+        let mut held = own.iter();
+        assert!(held.any(|one| one.outcome() == ConflictDecisionOutcome::NotEvaluated));
     }
-    if *cache == Some(generation) {
-        return;
+    // 「持有」只来自当前预约，不来自本拍的 `Granted`。
+    let is_reserved = world.conflict_reservation(diagnosis.vehicle).is_some();
+    let mut claims = diagnosis.zones.iter().map(|(_, claim)| *claim);
+    assert_eq!(claims.any(|claim| claim == Claim::Reserved), is_reserved);
+    assert!(is_reserved || !diagnosis.headline.contains("holds"));
+
+    // 占着冲突区的另一辆车确实持有预约。
+    if let Some(holder) = diagnosis.holder {
+        assert!(is_refused && holder != diagnosis.vehicle);
+        assert!(world.conflict_reservation(holder).is_some());
+        record.holders += 1;
     }
-    for entity in &markers {
-        commands.entity(entity).despawn();
-    }
-    *cache = Some(generation);
-    let zone_count = session.junction_observation().waiting_zones().count();
-    for _ in 0..zone_count {
-        commands.spawn((Transform::IDENTITY, OverlayMarker));
-    }
+
+    // 标记只在有放行问题时出现强调色，并且都贴着路面。
+    let revision = world.revision();
+    let marks = Marks::draw(&revision, diagnosis, junction_debug_scene::LANE_WIDTH)
+        .expect("the junction network has geometry");
+    let is_holding = diagnosis.gates.iter().any(|gate| gate.is_holding);
+    assert_eq!(!marks.accent.positions.is_empty(), is_holding);
+    assert!(!marks.ink.positions.is_empty());
+    let points = marks.ink.positions.iter().chain(&marks.accent.positions);
+    assert!(points.into_iter().all(|at| (0.0..0.2).contains(&at.y)));
 }
 
 struct RunOutcome {
     digest: String,
     observations: Vec<TickObservation>,
-    decision_ticks: u64,
-    panel_content: String,
-    first_transform: [f32; 3],
-    last_transform: [f32; 3],
-    steps: u32,
-    marker_count: usize,
+    diagnosed: u64,
+    headlines: BTreeSet<String>,
+    holders: u64,
+    first_transform: Transform,
+    last_transform: Transform,
     /// 许可左转 spawn 车的句柄文本（观测行按此限定车辆身份）。
     permissive_handle: String,
 }
@@ -240,80 +166,40 @@ struct RunOutcome {
 const FRAME_DELTA_MS: u64 = 128;
 const FRAMES: usize = 700;
 
-fn proxy_translation(app: &App, proxy: Entity) -> [f32; 3] {
-    let transform = app.world().get::<Transform>(proxy).expect("transform");
-    [
-        transform.translation.x,
-        transform.translation.y,
-        transform.translation.z,
-    ]
-}
-
 fn run(overlay: bool) -> RunOutcome {
-    let scene = junction_debug_scene::build().expect("native example initialization");
-    let permissive_handle = scene
-        .spawned
-        .iter()
-        .find(|spawned| spawned.role == junction_debug_scene::VehicleRole::PermissiveLeft)
+    let mut app = app(overlay, FRAME_DELTA_MS);
+    app.update();
+    let fleet = app.world().resource::<Fleet>();
+    let entity = fleet.entities[0];
+    let mut vehicles = fleet.vehicles.iter();
+    let permissive_handle = vehicles
+        .find(|spawned| spawned.role == VehicleRole::PermissiveLeft)
         .map(|spawned| format!("{:?}", spawned.vehicle))
         .expect("permissive-left in spawn plan");
-    let mut app = App::new();
-    app.add_plugins((TimePlugin, TransformPlugin, LaneFlowPlugin));
-    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-        FRAME_DELTA_MS,
-    )));
-    app.insert_resource(SpawnedPlan(scene.spawned));
-    app.insert_resource(OverlaySwitch(overlay));
-    app.insert_resource(scene.session);
-    app.init_resource::<PoseBuffer>();
-    app.init_resource::<TickObservations>();
-    app.init_resource::<MirrorPanel>();
-    app.add_systems(bevy_app::Startup, setup_proxies);
-    app.add_systems(bevy_app::Update, (sync_proxies, mirror_overlay_static));
-    app.add_systems(
-        LaneFlowFixed,
-        (
-            collect_tick_observations.in_set(LaneFlowFixedSet::Observe),
-            mirror_overlay_observe.in_set(LaneFlowFixedSet::Observe),
-        ),
-    );
-
-    app.update();
-    let proxy = {
-        let map = app.world().resource::<ProxyMap>();
-        *map.0.values().next().expect("one proxy")
-    };
-    let first_transform = proxy_translation(&app, proxy);
+    let transform = |app: &App| *app.world().get::<Transform>(entity).expect("transform");
+    let first_transform = transform(&app);
     for _ in 0..FRAMES {
         app.update();
     }
-    let last_transform = proxy_translation(&app, proxy);
-    let digest = {
-        let session = app.world().resource::<LaneFlowSession>();
-        let snapshot = session.world().capture_snapshot().expect("snapshot");
-        format!(
-            "{:x}",
-            deterministic_state_digest(&snapshot).expect("digest")
-        )
-    };
-    let steps = app
-        .world()
-        .resource::<LaneFlowSession>()
-        .frame_report()
-        .steps_run();
-    let marker_count = {
-        let mut query = app.world_mut().query::<&OverlayMarker>();
-        query.iter(app.world()).count()
-    };
+    let last_transform = transform(&app);
+    let session = app.world().resource::<LaneFlowSession>();
+    let snapshot = session.world().capture_snapshot().expect("snapshot");
+    let digest = format!(
+        "{:x}",
+        deterministic_state_digest(&snapshot).expect("digest")
+    );
+    let record = app
+        .world_mut()
+        .remove_resource::<Record>()
+        .expect("recorded ticks");
     RunOutcome {
         digest,
-        observations: app.world().resource::<TickObservations>().0.clone(),
-        decision_ticks: app.world().resource::<MirrorPanel>().decision_ticks,
-        panel_content: app.world().resource::<MirrorPanel>().content.clone(),
+        observations: record.observations,
+        diagnosed: record.diagnosed,
+        headlines: record.headlines,
+        holders: record.holders,
         first_transform,
         last_transform,
-        steps,
-        marker_count,
         permissive_handle,
     }
 }
@@ -344,15 +230,6 @@ fn overlay_toggle_preserves_runtime_digest_and_event_summary() {
     let with_overlay = run(true);
     let without_overlay = run(false);
     assert!(
-        with_overlay.steps > 0 && without_overlay.steps > 0,
-        "LaneFlowFixed schedule must step TrafficWorld"
-    );
-    assert_eq!(
-        with_overlay.observations.len(),
-        without_overlay.observations.len(),
-        "两跑步进拍数必须一致"
-    );
-    assert!(
         with_overlay.observations.len() > 1_000,
         "积累拍数不足：{}",
         with_overlay.observations.len()
@@ -366,22 +243,15 @@ fn overlay_toggle_preserves_runtime_digest_and_event_summary() {
         with_overlay.observations, without_overlay.observations,
         "overlay 开/关两跑每拍 transition/决策摘要必须一致"
     );
-    // overlay 镜像真正运行并写入了独立实体与面板。
-    assert!(with_overlay.marker_count > 0, "overlay 静态标记实体缺失");
-    assert!(
-        !with_overlay.panel_content.is_empty(),
-        "overlay 面板数据源必须非空"
+    // 打开时每拍都有诊断，关闭时一拍也没有。
+    assert_eq!(
+        with_overlay.diagnosed,
+        with_overlay.observations.len() as u64
     );
-    // 车辆 Transform 随推进移动。
+    assert_eq!(without_overlay.diagnosed, 0);
     assert_ne!(
         with_overlay.first_transform, with_overlay.last_transform,
-        "proxy Transform must change after runtime steps"
-    );
-    // 足够拍数后决策批次非空（面板数据源）。
-    assert!(
-        with_overlay.decision_ticks > 0,
-        "决策批次在 {} 拍内必须至少一拍非空",
-        with_overlay.observations.len()
+        "车辆 Transform 必须随推进移动"
     );
     let transitions: usize = with_overlay
         .observations
@@ -389,6 +259,127 @@ fn overlay_toggle_preserves_runtime_digest_and_event_summary() {
         .map(|observation| observation.transitions.len())
         .sum();
     assert!(transitions > 0, "transition 事件摘要必须至少一条");
+}
+
+#[test]
+fn the_diagnosis_shows_each_kind_of_stop_in_the_fixed_plan() {
+    let RunOutcome {
+        headlines, holders, ..
+    } = run(true);
+    assert!(holders > 0, "被占用时必须指出另一辆车");
+    for expected in [
+        "Driving",
+        "Driving, holds the conflict zone",
+        "Stopped, not cleared: another vehicle has the conflict zone",
+        "Stopped in the waiting area, signal red",
+        "Stopped at the stop line, signal red",
+    ] {
+        assert!(headlines.contains(expected), "{expected}: {headlines:#?}");
+    }
+}
+
+#[test]
+fn a_chosen_car_stays_chosen_until_it_leaves_the_road() {
+    let mut app = app(true, FRAME_DELTA_MS);
+    app.update();
+    app.update();
+    let mut seen = BTreeSet::new();
+    for _ in 0..4 {
+        let selected = app
+            .world_mut()
+            .resource_scope(|world, mut overlay: bevy_ecs::world::Mut<Overlay>| {
+                overlay.selection.next(world.resource::<LaneFlowSession>());
+                overlay.selection.vehicle()
+            })
+            .expect("four cars on the road");
+        seen.insert(format!("{selected:?}"));
+    }
+    assert_eq!(seen.len(), 4, "Tab 依次看过每一辆车");
+    let chosen = app.world().resource::<Overlay>().selection.vehicle();
+    let is_active = |app: &App| {
+        let session = app.world().resource::<LaneFlowSession>();
+        let state = chosen.and_then(|vehicle| session.world().vehicle(vehicle));
+        state.is_some_and(|state| state.status() == VehicleStatus::Active)
+    };
+    for _ in 0..2_000 {
+        app.update();
+        if !is_active(&app) {
+            assert_ne!(
+                app.world().resource::<Overlay>().selection.vehicle(),
+                chosen
+            );
+            return;
+        }
+        assert_eq!(
+            app.world().resource::<Overlay>().selection.vehicle(),
+            chosen
+        );
+    }
+    panic!("选中的车必须在观察窗内走完");
+}
+
+#[test]
+fn the_plan_starts_over_with_the_same_entities_after_every_car_has_left() {
+    let mut app = app(true, FRAME_DELTA_MS);
+    app.update();
+    let tick = |app: &App| {
+        app.world()
+            .resource::<LaneFlowSession>()
+            .world()
+            .tick_index()
+    };
+    let entities = app.world().resource::<Fleet>().entities.clone();
+    let mut last = 0;
+    for _ in 0..1_500 {
+        app.update();
+        if tick(&app) < last {
+            break;
+        }
+        last = tick(&app);
+    }
+    assert!(tick(&app) < last, "走完后必须从头再来：{last}");
+    assert!(
+        last > junction_cli::LAST_CAPTURE_TICK,
+        "出图范围内不能重来：{last}"
+    );
+    let on_road = |app: &App| {
+        let entities = app.world().resource::<Fleet>().entities.iter();
+        let states = entities.map(|&entity| app.world().get::<OnRoad>(entity).unwrap().0);
+        states.filter(|on_road| *on_road).count()
+    };
+    assert_eq!(on_road(&app), 1);
+    app.update();
+    assert_eq!(on_road(&app), 4);
+    let fleet = app.world().resource::<Fleet>();
+    assert_eq!(fleet.entities, entities);
+    assert_eq!(fleet.vehicle_length, 4.5);
+    let session = app.world().resource::<LaneFlowSession>();
+    for (spawned, &entity) in fleet.vehicles.iter().zip(&entities) {
+        assert_eq!(session.vehicle_entity(spawned.vehicle), Some(entity));
+    }
+}
+
+#[test]
+fn the_command_line_rejects_what_it_does_not_know() {
+    use junction_cli::{CameraPreset, Cli, HELP, RunConfig};
+    let parse = |args: &[&str]| junction_cli::parse(args.iter().map(ToString::to_string));
+    assert_eq!(parse(&[]).unwrap(), Cli::Run(RunConfig::default()));
+    assert_eq!(parse(&["--help"]).unwrap(), Cli::Help);
+    assert!(HELP.is_ascii());
+    let Cli::Run(car) = parse(&["--camera", "car", "--screenshot", "a.png"]).unwrap() else {
+        panic!("car must run");
+    };
+    assert!(car.camera == CameraPreset::Car && car.has_overlay);
+    assert_eq!(car.options.capture.unwrap().tick, 1_800);
+    for bad in [
+        &["--camera", "top"][..],
+        &["--overlay", "--overlay"],
+        &["--screenshot", "a.png", "--at-tick", "10001"],
+        &["--at-tick", "10"],
+        &["--unknown"],
+    ] {
+        assert!(parse(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]

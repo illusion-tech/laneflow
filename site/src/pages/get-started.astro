@@ -39,14 +39,18 @@ import '../styles/guide.css';
     <Commands language="en" label="Commands to run the windowed example" text={windowed} />
     <p>
       The first build compiles Bevy, which takes a few minutes and about 4 GB of disk space. Then a
-      window opens on the road from the homepage, drawn more plainly, with 100 cars. Scroll to zoom, drag with the left button to pan, and with the right
-      button to orbit. For more or fewer cars, from 50 to 200, add <code class="keep">-- --vehicles 200</code> to the
-      command.
+      window opens on the road from the homepage, with 100 cars, and the camera follows one of them.
+      Press 2 for the whole road, 1 to go back to that car, and N to switch between light and dark.
+      Scroll to zoom, drag with the left button to pan, and with the right button to orbit. For more or
+      fewer cars, from 50 to 200, add <code class="keep">-- --vehicles 200</code> to the command.
     </p>
     <p>There are five more. Swap <code>corridor_traffic</code> for any of these names:</p>
     <dl>
       <dt><a href={source('junctionDebug')}><code>junction_debug</code></a></dt>
-      <dd>Four cars at a complex junction. Press F2 to see signals, right of way and conflicts.</dd>
+      <dd>
+        Four cars at a complex junction. Press F2 to follow one that has stopped and see what it is
+        waiting for: a red light, or another car going first. Press Tab for the next car.
+      </dd>
       <dt><a href={source('cullingExtraction')}><code>culling_extraction</code></a></dt>
       <dd>
         A city district with 20 junctions and about 500 cars. They all keep driving, but only the cars in

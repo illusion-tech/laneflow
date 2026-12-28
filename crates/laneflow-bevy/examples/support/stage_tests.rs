@@ -101,3 +101,72 @@ fn the_camera_stays_in_range_and_settles_on_its_target() {
     orbit.glide(1.0);
     assert!(orbit.shown.transform().is_finite());
 }
+
+#[test]
+fn the_camera_follows_a_car_from_behind_until_it_is_moved_away() {
+    let (low, high) = (Vec2::ZERO, Vec2::new(1_000.0, 800.0));
+    let start = Shot::over(low, high);
+    let mut orbit = Orbit::new(start, low, high);
+    let gap = |orbit: &Orbit, at: Vec3| orbit.shown.focus.distance(Vec3::new(at.x, 0.0, at.z));
+    // 镜头朝向与车头方向在水平面内的夹角。
+    let aside = |orbit: &Orbit, ahead: Vec3| {
+        let sight = *orbit.shown.transform().forward();
+        Vec3::new(sight.x, 0.0, sight.z).angle_between(ahead)
+    };
+    let fly = |orbit: &mut Orbit, at: Vec3, ahead: Vec3, frames: usize| {
+        for _ in 0..frames {
+            orbit.track(at, ahead);
+            orbit.glide(1.0 / 60.0);
+        }
+    };
+    // 没有跟随时，车走车的。
+    fly(&mut orbit, Vec3::X, Vec3::X, 60);
+    assert_eq!(orbit.shown, start);
+
+    // 每秒 15 米，绕半径 30 米的圈开三圈：飞到之后一直贴着车，从车后斜着看。
+    let (radius, centre) = (30.0, Vec3::new(300.0, 0.5, 300.0));
+    let car = |frame: usize| {
+        let angle = frame as f32 * 0.25 / radius;
+        let out = Vec3::new(libm::cosf(angle), 0.0, libm::sinf(angle));
+        (centre + out * radius, Vec3::new(-out.z, 0.0, out.x))
+    };
+    let (at, ahead) = car(0);
+    orbit.follow(at, ahead);
+    for frame in 1..=2_300 {
+        let (at, ahead) = car(frame);
+        orbit.track(at, ahead);
+        if frame == 1_500 {
+            // 缩放不打断跟随。
+            orbit.drag(Vec2::ZERO, Vec2::ZERO, 2.0);
+        }
+        orbit.glide(1.0 / 60.0);
+        if frame > 300 {
+            assert!(gap(&orbit, at) < 1.5);
+            assert!(aside(&orbit, ahead) < 1.0, "{}", aside(&orbit, ahead));
+        }
+    }
+
+    // 车从入口重新出发：镜头飞过去，不是一帧跳到；停下后看着车头前方。
+    let entry = Vec3::new(900.0, 0.5, 100.0);
+    fly(&mut orbit, entry, Vec3::Z, 1);
+    assert!(gap(&orbit, entry) > 400.0);
+    fly(&mut orbit, entry, Vec3::Z, 480);
+    assert!(gap(&orbit, entry) < 0.5 && aside(&orbit, Vec3::Z) < 0.35);
+
+    // 右键旋转改变观看的角度，并保持下去。
+    orbit.drag(Vec2::ZERO, Vec2::new(0.25, 0.0), 0.0);
+    fly(&mut orbit, entry, Vec3::Z, 480);
+    assert!((0.65..1.35).contains(&aside(&orbit, Vec3::Z)));
+
+    // 飞往别处时从近的一边转过去，不倒转跟车时绕过的圈。
+    orbit.fly_to(start);
+    let swing = (orbit.shown.yaw - start.yaw).abs();
+    assert!(swing <= std::f32::consts::PI, "{swing}");
+
+    // 平移之后不再跟着。
+    orbit.follow(entry, Vec3::Z);
+    fly(&mut orbit, entry, Vec3::Z, 480);
+    orbit.drag(Vec2::new(0.2, 0.0), Vec2::ZERO, 0.0);
+    fly(&mut orbit, centre, Vec3::X, 300);
+    assert!(gap(&orbit, centre) > 400.0);
+}

@@ -1,4 +1,7 @@
 //! 绕焦点转动的镜头：拖动平移，右键旋转，滚轮缩放，移动时带缓动。
+// 各示例用其中一部分。
+#![allow(dead_code)]
+
 use bevy_ecs::component::Component;
 use bevy_math::{Vec2, Vec3};
 use bevy_transform::components::Transform;
@@ -11,6 +14,12 @@ const CLOSEST: f32 = 40.0;
 /// 手动操作时镜头跟得紧，飞往另一处时慢慢加速、慢慢停下。
 const HAND: f32 = 16.0;
 const FLIGHT: f32 = 2.6;
+/// 一帧移动超过这么远（米）算跳跃，不算行驶。
+const JUMP: f32 = 20.0;
+/// 跟车时从车后斜着看：沿路没有楼挡着，偏一点看得出楼的高矮（弧度）。
+const LEAN: f32 = 0.3;
+/// 车转弯时，镜头跟着转过去的快慢。
+const SWING: f32 = 1.4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shot {
@@ -42,6 +51,15 @@ impl Shot {
         }
     }
 
+    /// 跟着一辆车时的远近与俯角。方向由车的朝向决定。
+    pub fn behind(at: Vec3) -> Self {
+        Self {
+            distance: 120.0,
+            elevation: 0.82,
+            ..Self::near(at)
+        }
+    }
+
     pub fn transform(&self) -> Transform {
         let planar = self.distance * libm::cosf(self.elevation);
         let away = Vec3::new(
@@ -70,6 +88,11 @@ pub(crate) struct Orbit {
     pub shown: Shot,
     aim: Shot,
     rate: f32,
+    is_following: bool,
+    /// 被跟随的车正后方的方位角。
+    back: f32,
+    /// 镜头偏离正后方多少；右键旋转改的是它。
+    lean: f32,
     low: Vec2,
     high: Vec2,
 }
@@ -80,14 +103,50 @@ impl Orbit {
             shown: shot,
             aim: shot,
             rate: HAND,
+            is_following: false,
+            back: 0.0,
+            lean: LEAN,
             low,
             high,
         }
     }
 
     pub fn fly_to(&mut self, shot: Shot) {
+        // 跟车转过几圈之后，也从近的一边转回去。
+        self.shown.yaw = shot.yaw + turn(shot.yaw, self.shown.yaw);
         self.aim = shot;
         self.rate = FLIGHT;
+        self.is_following = false;
+    }
+
+    /// 飞到一辆朝 `ahead` 行驶的车后面，之后随 `track` 跟着它走，直到拖动平移或飞往别处。
+    pub fn follow(&mut self, at: Vec3, ahead: Vec3) {
+        self.back = behind(ahead);
+        self.lean = LEAN;
+        let shot = Shot::behind(at);
+        self.fly_to(Shot {
+            yaw: self.back + self.lean,
+            ..shot
+        });
+        self.is_following = true;
+    }
+
+    /// 不飞过去，直接到位。
+    pub fn arrive(&mut self) {
+        self.shown = self.aim;
+    }
+
+    /// 被跟随的车现在在 `at`，朝 `ahead`。它一下子到了远处时，镜头飞过去。
+    pub fn track(&mut self, at: Vec3, ahead: Vec3) {
+        if !self.is_following {
+            return;
+        }
+        let at = Vec3::new(at.x, 0.0, at.z);
+        if at.distance(self.aim.focus) > JUMP {
+            self.rate = FLIGHT;
+        }
+        self.aim.focus = at;
+        self.back = behind(ahead);
     }
 
     /// `pan`、`rotate` 是帧内累计的鼠标位移，以窗口高度为 1；不能再乘帧时间。
@@ -97,12 +156,17 @@ impl Orbit {
             return;
         }
         self.rate = HAND;
+        self.is_following &= pan == Vec2::ZERO;
         let aim = &mut self.aim;
         aim.yaw -= rotate.x * 4.0;
+        self.lean -= rotate.x * 4.0;
         aim.elevation = (aim.elevation + rotate.y * 4.0).clamp(0.18, 1.5);
         let farthest = self.low.distance(self.high) * 1.6;
         aim.distance =
             (aim.distance * libm::expf(-scroll_lines * 0.12)).clamp(CLOSEST, farthest.max(CLOSEST));
+        if pan == Vec2::ZERO {
+            return;
+        }
         // 拖动时焦点处的地面跟着鼠标走。
         let span = 2.0 * libm::tanf(FOV * 0.5) * aim.distance;
         let (sin, cos) = (libm::sinf(aim.yaw), libm::cosf(aim.yaw));
@@ -116,9 +180,24 @@ impl Orbit {
     }
 
     pub fn glide(&mut self, seconds: f32) {
+        if self.is_following {
+            let left = turn(self.aim.yaw, self.back + self.lean);
+            self.aim.yaw += left * (1.0 - libm::expf(-SWING * seconds.max(0.0)));
+        }
         let share = 1.0 - libm::expf(-self.rate * seconds.max(0.0));
         self.shown = self.shown.towards(&self.aim, share);
         // 飞行途中逐渐加快跟随，尾段不拖沓。
         self.rate = (self.rate * libm::expf(seconds * 1.2)).min(HAND);
     }
+}
+
+/// 朝 `ahead` 行驶的车，正后方的方位角。
+fn behind(ahead: Vec3) -> f32 {
+    libm::atan2f(-ahead.x, -ahead.z)
+}
+
+/// 从方位角 `from` 转到 `to` 的较短一边。
+fn turn(from: f32, to: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (to - from + PI).rem_euclid(TAU) - PI
 }

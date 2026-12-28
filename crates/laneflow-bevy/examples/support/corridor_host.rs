@@ -22,10 +22,10 @@ use laneflow_runtime::{ReplaceError, VehicleHandle, VehicleReplaceRecord, Vehicl
 use laneflow_scenario::signalized_corridor::{
     CorridorPopulationController, CorridorPopulationCounts, CorridorReplaceAttemptOutcome,
 };
-use laneflow_spatial::{CanonicalPoseF32, FramePlacementToken};
+use laneflow_spatial::FramePlacementToken;
 use laneflow_static_contract::{SignalAspect, SignalGroupOrdinal};
 
-use super::corridor_scene::Scene;
+use super::{corridor_scene::Scene, pose::transform_from_pose};
 
 #[derive(Resource)]
 pub(super) struct Population(pub CorridorPopulationController);
@@ -42,9 +42,6 @@ pub(super) struct BoundaryTrace {
 pub(super) struct VehicleProxy;
 
 #[derive(Component)]
-pub(super) struct VehicleModel;
-
-#[derive(Component)]
 pub(super) struct Placement(pub FramePlacementToken);
 
 #[derive(Resource)]
@@ -52,7 +49,6 @@ pub(super) struct Proxies {
     pub root: Entity,
     pub token: FramePlacementToken,
     pub entities: Vec<Entity>,
-    pub models: Vec<Entity>,
     pub vehicle_length: f32,
     pub seed: u64,
 }
@@ -100,9 +96,20 @@ pub(super) struct FrameSummary {
 }
 
 impl FrameSummary {
+    /// 屏幕上的三个数字。
     pub fn hud(&self) -> String {
         format!(
-            "LaneFlow | corridor traffic\nvehicles {}   running {}   pending {}\nsteps {}   backlog_ms {:.3}\ncatch_up_limit {}   reached {}\ntick {}   seed {}\nWheel: zoom | LMB: pan | RMB: orbit",
+            "{} vehicles    {} on the road    {} waiting to re-enter",
+            self.counts.target, self.counts.running, self.counts.pending
+        )
+    }
+
+    /// 写到日志里的诊断。
+    pub fn log(&self) -> String {
+        format!(
+            "tick={} seed={} vehicles={} running={} pending={} steps={} backlog_ms={:.3} catch_up_limit={} reached={}",
+            self.tick,
+            self.seed,
             self.counts.target,
             self.counts.running,
             self.counts.pending,
@@ -110,8 +117,6 @@ impl FrameSummary {
             self.backlog.as_secs_f64() * 1_000.0,
             self.catch_up_limit,
             self.limited,
-            self.tick,
-            self.seed,
         )
     }
 }
@@ -135,7 +140,6 @@ pub(super) fn install(app: &mut App, scene: Scene) -> Result<(), String> {
     let Scene {
         mut session,
         controller,
-        geometry,
         config,
         vehicle_length,
     } = scene;
@@ -147,36 +151,24 @@ pub(super) fn install(app: &mut App, scene: Scene) -> Result<(), String> {
         .spawn((Transform::IDENTITY, Placement(token)))
         .id();
     let mut entities = Vec::with_capacity(config.target_vehicle_count());
-    let mut models = Vec::with_capacity(config.target_vehicle_count());
     for slot in 0..config.target_vehicle_count() {
         let vehicle = controller.logical_vehicle(slot).ok_or("人口槽位缺失")?;
         let entity = app
             .world_mut()
             .spawn((VehicleProxy, Transform::IDENTITY, ChildOf(root)))
             .id();
-        let model = app
-            .world_mut()
-            .spawn((
-                VehicleModel,
-                Transform::from_xyz(0.0, 0.65, vehicle_length * 0.5),
-                ChildOf(entity),
-            ))
-            .id();
         session
             .bind_vehicle_entity(vehicle, entity)
             .map_err(|error| format!("{error:?}"))?;
         entities.push(entity);
-        models.push(model);
     }
     app.add_plugins(LaneFlowPlugin)
         .insert_resource(session)
         .insert_resource(Population(controller))
-        .insert_resource(geometry)
         .insert_resource(Proxies {
             root,
             token,
             entities,
-            models,
             vehicle_length,
             seed: config.seed(),
         })
@@ -367,38 +359,6 @@ pub(super) fn collect_adapter_error(world: &mut World) {
     }
 }
 
-pub(super) fn pose_transform(pose: CanonicalPoseF32) -> Result<Transform, &'static str> {
-    let p = pose.position();
-    let t = pose.tangent();
-    let u = pose.up();
-    transform_from_axes(
-        Vec3::new(p.x(), p.y(), p.z()),
-        Vec3::new(t.x(), t.y(), t.z()),
-        Vec3::new(u.x(), u.y(), u.z()),
-    )
-}
-
-pub(super) fn transform_from_axes(
-    position: Vec3,
-    tangent: Vec3,
-    up: Vec3,
-) -> Result<Transform, &'static str> {
-    if !position.is_finite()
-        || !tangent.is_finite()
-        || !up.is_finite()
-        || tangent.length_squared() <= f32::EPSILON
-        || up.length_squared() <= f32::EPSILON
-        || tangent.cross(up).length_squared() <= f32::EPSILON
-    {
-        return Err("位姿 position/tangent/up 非有限或退化");
-    }
-    let transform = Transform::from_translation(position).looking_to(tangent, up);
-    if !transform.rotation.is_finite() {
-        return Err("转换后旋转非有限");
-    }
-    Ok(transform)
-}
-
 pub(super) fn sync_proxies(world: &mut World) {
     if world.resource::<Health>().failure.is_some()
         || world.resource::<LaneFlowSession>().last_error().is_some()
@@ -420,9 +380,7 @@ pub(super) fn sync_proxies(world: &mut World) {
                 {
                     return Err("root/placement token 失效".into());
                 }
-                for (slot, (&entity, &model)) in
-                    proxies.entities.iter().zip(&proxies.models).enumerate()
-                {
+                for (slot, &entity) in proxies.entities.iter().enumerate() {
                     let vehicle = world
                         .resource::<Population>()
                         .0
@@ -430,31 +388,22 @@ pub(super) fn sync_proxies(world: &mut World) {
                         .ok_or("logical slot 缺失")?;
                     if session.vehicle_entity(vehicle) != Some(entity)
                         || world.get::<VehicleProxy>(entity).is_none()
-                        || world.get::<Transform>(entity).is_none()
                         || world
                             .get::<ChildOf>(entity)
                             .is_none_or(|parent| parent.parent() != proxies.root)
-                        || world.get::<VehicleModel>(model).is_none()
-                        || world
-                            .get::<ChildOf>(model)
-                            .is_none_or(|parent| parent.parent() != entity)
                     {
                         return Err(format!(
-                            "proxy/model 绑定或父子关系失效：slot={slot}, vehicle={vehicle:?}"
+                            "proxy 绑定或父子关系失效：slot={slot}, vehicle={vehicle:?}"
                         ));
                     }
-                    for target in [entity, model] {
-                        let transform = world
-                            .get::<Transform>(target)
-                            .ok_or("模型 Transform 缺失")?;
-                        if !transform.translation.is_finite()
-                            || !transform.rotation.is_finite()
-                            || transform.scale != Vec3::ONE
-                        {
-                            return Err(format!(
-                                "proxy/model Transform 非有限或不是单位缩放：{target:?}"
-                            ));
-                        }
+                    let transform = world
+                        .get::<Transform>(entity)
+                        .ok_or("proxy Transform 缺失")?;
+                    if !transform.translation.is_finite()
+                        || !transform.rotation.is_finite()
+                        || transform.scale != Vec3::ONE
+                    {
+                        return Err(format!("proxy Transform 非有限或不是单位缩放：{entity:?}"));
                     }
                 }
                 let Presentation { poses, staged } = &mut *presentation;
@@ -469,7 +418,7 @@ pub(super) fn sync_proxies(world: &mut World) {
                 }
                 for (&vehicle, record) in poses.vehicles().iter().zip(poses.batch().records()) {
                     let entity = session.vehicle_entity(vehicle).ok_or("位姿缺少绑定")?;
-                    let transform = pose_transform(record.pose())?;
+                    let transform = transform_from_pose(record.pose())?;
                     staged.push((entity, transform));
                 }
                 // exclusive system 内先验完全部目标，再提交；Completed 无 pose 时保留原变换。
