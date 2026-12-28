@@ -1,18 +1,16 @@
-//! GUI 与 headless 共用的两阶段人口启动和静态表现数据；不拥有交通规则。
-use std::{error::Error, num::NonZeroU32, sync::Arc};
+//! GUI 与 headless 共用的两阶段人口启动，以及走廊的街景；不拥有交通规则。
+use std::{collections::BTreeSet, error::Error, num::NonZeroU32, sync::Arc};
 
-use bevy_ecs::resource::Resource;
-use bevy_math::Vec3;
 use laneflow_bevy::LaneFlowSession;
 use laneflow_runtime::WorldConfig;
 use laneflow_scenario::signalized_corridor::{
     BoundCorridorCatalog, CorridorCatalog, CorridorPopulationConfig, CorridorPopulationController,
     CorridorPopulationPrepare, PASSENGER_CAR_PROFILE_KEY, bind,
 };
-use laneflow_static_contract::{
-    LaneEdgeOrdinal, SignalGroupOrdinal, StopLineOrdinal, VehicleProfileOrdinal,
-};
+use laneflow_static_contract::{LaneEdgeOrdinal, SignalGroupOrdinal, VehicleProfileOrdinal};
 use laneflow_static_network::SharedNetworkRevision;
+
+use super::street::Street;
 
 #[path = "scene_loader.rs"]
 mod scene_loader;
@@ -28,26 +26,8 @@ const AUTHORING: &str = include_str!("../../../../examples/config/v0.10-signaliz
 pub(super) struct Scene {
     pub session: LaneFlowSession,
     pub controller: CorridorPopulationController,
-    pub geometry: Geometry,
     pub config: CorridorPopulationConfig,
     pub vehicle_length: f32,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct LampBinding {
-    pub stop: StopLineOrdinal,
-    pub group: SignalGroupOrdinal,
-    pub position: Vec3,
-    pub tangent: Vec3,
-}
-
-#[derive(Resource, Clone, Debug)]
-pub(super) struct Geometry {
-    pub lanes: Vec<Vec<Vec3>>,
-    pub lamps: Vec<LampBinding>,
-    pub min: Vec3,
-    pub max: Vec3,
-    pub lane_width: f32,
 }
 
 pub(super) fn build(config: CorridorPopulationConfig) -> Result<Scene, Box<dyn Error>> {
@@ -108,12 +88,10 @@ fn build_bound(
     // 任一失败直接丢弃未发布实例；包括 admission 回滚不完整，不拿残余世界重试。
     let (vehicles, routes) = prepared.spawn_initial_vehicles(&mut runtime)?;
     let controller = prepared.bind(&mut runtime, &vehicles, &routes)?;
-    let geometry = geometry(&revision)?;
     let session = scene_loader::paired_session(runtime, MAX_CATCH_UP)?;
     Ok(Scene {
         session,
         controller,
-        geometry,
         config,
         vehicle_length,
     })
@@ -130,7 +108,28 @@ pub(super) fn common_group(
     Ok(first)
 }
 
-fn geometry(revision: &SharedNetworkRevision) -> Result<Geometry, Box<dyn Error>> {
+/// 每条停止线所在的车道与它的信号组。
+pub(super) fn stop_signals(
+    revision: &SharedNetworkRevision,
+) -> Result<BTreeSet<(usize, u32)>, Box<dyn Error>> {
+    let relations = revision.traffic().relations();
+    let mut signals = BTreeSet::new();
+    for edge in (0..revision.traffic().lane_edge_count()).map(LaneEdgeOrdinal::from_raw) {
+        let Some(stop) = relations.stop_line_for_edge(edge) else {
+            continue;
+        };
+        let gates = relations.stop_line(stop).ok_or("缺失停止线")?.gates();
+        let group = common_group(gates.iter().map(|&gate| relations.gate_signal_group(gate)))?;
+        if relations.signal_group(group).is_none() {
+            return Err("缺失信号组".into());
+        }
+        signals.insert((edge.index(), group.raw()));
+    }
+    Ok(signals)
+}
+
+/// 整条走廊的街景。每条停止线必须恰好对应一个灯头，否则启动失败。
+pub(super) fn street(revision: &SharedNetworkRevision) -> Result<Street, Box<dyn Error>> {
     let authoring: toml::Value = toml::from_str(AUTHORING)?;
     let lane_width = authoring["geometry"]["lane_width_meters"]
         .as_float()
@@ -138,69 +137,16 @@ fn geometry(revision: &SharedNetworkRevision) -> Result<Geometry, Box<dyn Error>
     if !lane_width.is_finite() || lane_width <= 0.0 {
         return Err("无效展示车道宽度".into());
     }
-    let pose = revision
-        .spatial()
-        .and_then(|spatial| spatial.lane_pose())
-        .ok_or("缺少 Spatial centerline")?;
-    let relations = revision.traffic().relations();
-    let mut lanes = Vec::new();
-    let mut lamps = Vec::new();
-    let mut min = Vec3::splat(f32::INFINITY);
-    let mut max = Vec3::splat(f32::NEG_INFINITY);
-    for index in 0..pose.lane_edge_count() {
-        let edge = LaneEdgeOrdinal::from_raw(index);
-        let points: Vec<_> = pose
-            .lane_geometry(edge)
-            .ok_or("缺少车道几何")?
-            .points()
-            .iter()
-            .map(|point| Vec3::new(point.x, point.y, point.z))
-            .collect();
-        if points.len() < 2
-            || points.iter().any(|point| !point.is_finite())
-            || points
-                .windows(2)
-                .any(|pair| pair[0].distance_squared(pair[1]) <= f32::EPSILON)
-        {
-            return Err("无效车道 centerline".into());
-        }
-        for &point in &points {
-            min = min.min(point);
-            max = max.max(point);
-        }
-        if let Some(stop) = relations.stop_line_for_edge(edge) {
-            let view = relations.stop_line(stop).ok_or("缺失停止线")?;
-            let group = common_group(view.gates().iter().map(|gate| {
-                relations
-                    .maneuver_gate(*gate)
-                    .and_then(|gate| gate.signal_group())
-            }))?;
-            if relations.signal_group(group).is_none() {
-                return Err("缺失信号组".into());
-            }
-            if lamps.iter().any(|lamp: &LampBinding| lamp.stop == stop) {
-                return Err("重复停止线".into());
-            }
-            let position = *points.last().ok_or("缺少停止线位置")?;
-            lamps.push(LampBinding {
-                stop,
-                group,
-                position,
-                tangent: (position - points[points.len() - 2]).normalize(),
-            });
-        }
-        lanes.push(points);
+    let street = Street::read(revision, lane_width)?;
+    let heads = &street.signals.heads;
+    let shown: BTreeSet<_> = heads
+        .iter()
+        .flat_map(|head| head.stops.iter().map(|&lane| (lane, head.group)))
+        .collect();
+    if shown.len() != heads.len() || shown.is_empty() || shown != stop_signals(revision)? {
+        return Err("灯头与停止线的信号组不是一一对应".into());
     }
-    if lanes.is_empty() || lamps.is_empty() {
-        return Err("场景缺少道路或灯具".into());
-    }
-    Ok(Geometry {
-        lanes,
-        lamps,
-        min,
-        max,
-        lane_width,
-    })
+    Ok(street)
 }
 
 #[cfg(test)]

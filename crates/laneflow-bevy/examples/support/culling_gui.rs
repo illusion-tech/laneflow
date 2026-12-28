@@ -12,7 +12,7 @@ use super::{
         cars::Garage,
         look::{Look, Palette, Tint},
     },
-    street::{Street, plan::Mouth},
+    street::Street,
 };
 
 const HINTS: &str = "F freeze view    1 junction    2 district    N light or dark    drag to pan, right-drag to turn, scroll to zoom";
@@ -27,28 +27,10 @@ struct Shots {
     preset: CameraPreset,
 }
 
-/// 离城区中央最近、有信号灯的十字路口。
-fn central_junction(street: &Street) -> Vec3 {
-    let middle = (street.low + street.high) * 0.5;
-    let away = |at: Vec3| Vec2::new(at.x, at.z).distance(middle);
-    let junctions = street.plan.junctions.iter();
-    let is_crossroads = |one: &&super::street::plan::Junction| {
-        one.arms.len() == 4
-            && one
-                .arms
-                .iter()
-                .any(|arm| arm.entries().any(Mouth::is_signalled))
-    };
-    junctions
-        .filter(is_crossroads)
-        .map(|one| one.centre)
-        .min_by(|a, b| away(*a).total_cmp(&away(*b)))
-        .unwrap_or(Vec3::new(middle.x, 0.0, middle.y))
-}
-
-pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset, look: Look) {
+pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset) -> Result<(), String> {
+    let junction = street.main_junction().ok_or("城区没有信号路口")?;
     let shots = Shots {
-        junction: Shot::near(central_junction(&street)),
+        junction: Shot::near(junction.centre),
         district: Shot::over(street.low, street.high),
         preset,
     };
@@ -57,7 +39,7 @@ pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset, look:
         CameraPreset::District | CameraPreset::Frozen => shots.district,
     };
     let orbit = Orbit::new(shot, street.low, street.high);
-    stage::install(app, street, orbit, look, HINTS);
+    stage::install(app, street, orbit, HINTS);
     app.insert_resource(shots)
         .init_resource::<Held>()
         .add_systems(Startup, setup.after(stage::Built))
@@ -66,11 +48,10 @@ pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset, look:
         .configure_sets(PostUpdate, stage::Steered.after(Present))
         .add_systems(
             PostUpdate,
-            (update_hud, log)
-                .after(Present)
-                .before(bevy::ui::UiSystems::Prepare),
+            (update_hud.in_set(stage::Captioned), log).after(Present),
         );
     install_visibility(app);
+    Ok(())
 }
 
 /// 必须先于可见性传播，否则这一帧的显示与隐藏要到下一帧才进入渲染。
@@ -182,7 +163,7 @@ fn apply_visibility(culling: Res<Culling>, mut vehicles: Query<(&VehicleSlot, &m
     }
 }
 
-pub(super) fn update_hud(summary: Res<Summary>, mut text: Query<&mut Text, With<Caption>>) {
+fn update_hud(summary: Res<Summary>, mut text: Query<&mut Text, With<Caption>>) {
     let Some(summary) = &summary.current else {
         return;
     };

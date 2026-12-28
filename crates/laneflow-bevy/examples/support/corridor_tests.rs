@@ -8,7 +8,7 @@ use bevy_ecs::{
     schedule::IntoScheduleConfigs,
     world::{Mut, World},
 };
-use bevy_math::{Vec2, Vec3};
+use bevy_math::Vec3;
 use bevy_time::{Time, TimePlugin, TimeUpdateStrategy, Virtual};
 use bevy_transform::{TransformPlugin, components::Transform};
 use laneflow_bevy::{
@@ -22,8 +22,7 @@ use laneflow_scenario::signalized_corridor::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    corridor_camera::Orbit, corridor_cli, corridor_host as host, corridor_replay as replay,
-    corridor_scene as scene,
+    corridor_cli, corridor_host as host, corridor_replay as replay, corridor_scene as scene, pose,
 };
 
 fn app(target: usize, seed: u64) -> App {
@@ -98,6 +97,7 @@ fn c01_nine_startups_bind_all_vehicles_deterministically_without_overlap() {
             );
             assert_eq!(states(world), states(second.world()));
             let proxies = world.resource::<host::Proxies>();
+            assert_eq!(proxies.vehicle_length, 4.5);
             assert_eq!(proxies.entities.len(), target);
             assert_eq!(
                 proxies.entities.iter().collect::<HashSet<_>>().len(),
@@ -107,8 +107,6 @@ fn c01_nine_startups_bind_all_vehicles_deterministically_without_overlap() {
                 let vehicle = controller.logical_vehicle(slot).unwrap();
                 assert_eq!(session.vehicle_entity(vehicle), Some(entity));
                 assert!(session.world().vehicle(vehicle).is_some());
-                let model = world.get::<Transform>(proxies.models[slot]).unwrap();
-                assert_eq!(model.translation.z, proxies.vehicle_length * 0.5);
             }
             let states = states(world);
             for (index, a) in states.iter().enumerate() {
@@ -139,7 +137,7 @@ fn c02_cli_and_malformed_catalog_fail_before_an_app_exists() {
     let parse = |args: &[&str]| corridor_cli::parse(args.iter().map(|arg| (*arg).to_owned()));
     assert_eq!(
         parse(&[]).unwrap(),
-        corridor_cli::Cli::Run(CorridorPopulationConfig::default())
+        corridor_cli::Cli::Run(corridor_cli::RunConfig::default())
     );
     assert_eq!(parse(&["--help"]).unwrap(), corridor_cli::Cli::Help);
     assert!(corridor_cli::HELP.contains("50..=200"));
@@ -157,6 +155,8 @@ fn c02_cli_and_malformed_catalog_fail_before_an_app_exists() {
         vec!["--seed", "+1"],
         vec!["--vehicles", "1.0"],
         vec!["--help", "--help"],
+        vec!["--camera", "top"],
+        vec!["--at-tick", "10"],
     ] {
         assert!(parse(&args).is_err(), "invalid CLI: {args:?}");
     }
@@ -349,39 +349,8 @@ fn c10_bad_entity_token_parent_and_nonfinite_transform_commit_no_partial_batch()
             tick
         );
     }
-    assert!(host::transform_from_axes(Vec3::ZERO, Vec3::splat(f32::NAN), Vec3::Y).is_err());
-    assert!(host::transform_from_axes(Vec3::ZERO, Vec3::Y, Vec3::Y).is_err());
-}
-
-#[test]
-fn c13_camera_uses_input_displacement_and_keeps_finite_limits() {
-    let app = app(50, 0);
-    let geometry = app.world().resource::<scene::Geometry>();
-    let mut one = Orbit::new(geometry.min, geometry.max);
-    let mut split = one.clone();
-    one.apply(Vec2::new(24.0, -18.0), Vec2::ZERO, 0.0);
-    for _ in 0..4 {
-        split.apply(Vec2::new(6.0, -4.5), Vec2::ZERO, 0.0);
-    }
-    assert!(one.focus.distance(split.focus) < 0.000_01);
-    one.apply(Vec2::ZERO, Vec2::new(80.0, 40.0), 0.0);
-    for _ in 0..4 {
-        split.apply(Vec2::ZERO, Vec2::new(20.0, 10.0), 0.0);
-    }
-    assert!((one.yaw - split.yaw).abs() < 0.000_01);
-    one.apply(Vec2::ZERO, Vec2::ZERO, 4.0);
-    for _ in 0..4 {
-        split.apply(Vec2::ZERO, Vec2::ZERO, 1.0);
-    }
-    assert!((one.distance - split.distance).abs() < 0.001);
-    one.apply(Vec2::splat(1.0e20), Vec2::splat(1.0e20), -1.0e20);
-    assert!(one.transform().translation.is_finite());
-    assert!(one.transform().rotation.is_finite());
-    assert_eq!(geometry.lane_width, 3.5);
-    assert!(!geometry.lanes.is_empty());
-    for lamp in &geometry.lamps {
-        assert!(lamp.position.is_finite() && lamp.tangent.is_finite());
-    }
+    assert!(pose::transform_from_axes(Vec3::ZERO, Vec3::splat(f32::NAN), Vec3::Y).is_err());
+    assert!(pose::transform_from_axes(Vec3::ZERO, Vec3::Y, Vec3::Y).is_err());
 }
 
 #[derive(Resource)]
@@ -390,7 +359,6 @@ struct Audit {
     pending: Vec<VehicleHandle>,
     capacities: CorridorPopulationCapacities,
     initial_entities: Vec<bevy_ecs::entity::Entity>,
-    initial_models: Vec<bevy_ecs::entity::Entity>,
     entity_count: u32,
     tick_hashes: Option<Vec<[u8; 32]>>,
     replacements: usize,
@@ -408,7 +376,6 @@ fn add_audit(app: &mut App, record_trace: bool) {
         pending: Vec::new(),
         capacities: population.capacities(),
         initial_entities: proxies.entities.clone(),
-        initial_models: proxies.models.clone(),
         entity_count: world.entities().len(),
         tick_hashes: record_trace.then(Vec::new),
         replacements: 0,
@@ -435,7 +402,6 @@ fn audit_tick(world: &mut World) {
         assert_eq!(runtime.live_vehicles().len(), counts.target);
         assert_eq!(population.last_consumed_tick(), runtime.tick_index());
         assert_eq!(proxies.entities, audit.initial_entities);
-        assert_eq!(proxies.models, audit.initial_models);
         assert_eq!(world.entities().len(), audit.entity_count);
         let pending = population.pending_vehicles();
         let logical: Vec<_> = (0..counts.target)
@@ -445,13 +411,6 @@ fn audit_tick(world: &mut World) {
             assert_eq!(
                 session.vehicle_entity(new),
                 Some(audit.initial_entities[slot])
-            );
-            assert_eq!(
-                world
-                    .get::<ChildOf>(audit.initial_models[slot])
-                    .unwrap()
-                    .parent(),
-                audit.initial_entities[slot]
             );
             let old = audit.handles[slot];
             if old != new {
@@ -1290,16 +1249,10 @@ fn c07_fatal_motion_error_cannot_be_laundered_into_retryable() {
 fn c11_every_lamp_follows_committed_groups_across_full_cycle_and_wrap() {
     use laneflow_static_contract::{SignalControllerOrdinal, SignalGroupOrdinal};
     let mut app = app(50, 0);
-    let geometry = app.world().resource::<scene::Geometry>().clone();
-    assert_eq!(
-        geometry
-            .lamps
-            .iter()
-            .map(|lamp| lamp.stop)
-            .collect::<HashSet<_>>()
-            .len(),
-        geometry.lamps.len()
-    );
+    // 灯头与停止线一一对应；灯色由舞台按信号组读取，这里核对同一份提交状态。
+    let revision = app.world().resource::<LaneFlowSession>().world().revision();
+    let heads = scene::street(&revision).unwrap().signals.heads;
+    assert_eq!(heads.len(), scene::stop_signals(&revision).unwrap().len());
     assert!(scene::common_group([]).is_err());
     assert!(scene::common_group([None]).is_err());
     assert!(scene::common_group([Some(SignalGroupOrdinal::from_raw(0)), None]).is_err());
@@ -1362,13 +1315,8 @@ fn c11_every_lamp_follows_committed_groups_across_full_cycle_and_wrap() {
                 }
             }
         }
-        for lamp in &geometry.lamps {
-            assert!(
-                summary
-                    .signals
-                    .iter()
-                    .any(|(group, _)| *group == lamp.group)
-            );
+        for head in &heads {
+            assert_eq!(summary.signals[head.group as usize].0.raw(), head.group);
         }
         if tick == 5_254 {
             assert_eq!(summary.signals, initial);
@@ -1392,12 +1340,15 @@ fn assert_hud_matches_sources(app: &App) {
     assert_eq!(summary.limited, report.catch_up_limit_reached());
     let hud = summary.hud();
     assert!(hud.is_ascii());
-    assert!(hud.contains(&format!(
-        "vehicles {}   running {}   pending {}",
-        counts.target, counts.running, counts.pending
-    )));
-    assert!(hud.contains(&format!(
-        "steps {}   backlog_ms {:.3}",
+    assert_eq!(
+        hud,
+        format!(
+            "{} vehicles    {} on the road    {} waiting to re-enter",
+            counts.target, counts.running, counts.pending
+        )
+    );
+    assert!(summary.log().contains(&format!(
+        "steps={} backlog_ms={:.3}",
         report.steps_run(),
         report.backlog().as_secs_f64() * 1_000.0
     )));
@@ -1416,7 +1367,7 @@ fn c12_zero_regular_limited_pending_and_recycled_frames_share_one_summary() {
         .as_ref()
         .unwrap();
     assert_eq!(summary.backlog.as_nanos(), 123_456);
-    assert!(summary.hud().contains("backlog_ms 0.123"));
+    assert!(summary.log().contains("backlog_ms=0.123"));
     frame(&mut app, Duration::from_millis(16));
     assert_hud_matches_sources(&app);
     frame(&mut app, Duration::from_millis(160));
@@ -1450,7 +1401,7 @@ fn c13_independent_headless_capture_reference_uses_the_shared_delta_script() {
     let target = std::env::var("CORRIDOR_TRAFFIC_CAPTURE_TICK")
         .ok()
         .map(|value| value.parse::<u64>().unwrap())
-        .unwrap_or(replay::DEFAULT_CAPTURE_TICK);
+        .unwrap_or(corridor_cli::DEFAULT_CAPTURE_TICK);
     let mut app = App::new();
     app.add_plugins((TimePlugin, TransformPlugin));
     host::install(
@@ -1458,7 +1409,7 @@ fn c13_independent_headless_capture_reference_uses_the_shared_delta_script() {
         scene::build(CorridorPopulationConfig::default()).unwrap(),
     )
     .unwrap();
-    replay::install(&mut app, replay::ReplayClock::new(target).unwrap());
+    replay::install(&mut app, replay::ReplayClock::new(target));
     for _ in 0..50_000 {
         app.update();
         assert!(app.world().resource::<host::Health>().failure.is_none());

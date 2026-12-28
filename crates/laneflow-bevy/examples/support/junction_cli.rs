@@ -1,167 +1,76 @@
-//! `junction_debug` 命令行与环境变量回退。
-use std::path::PathBuf;
+use super::options::{Options, Reader, choice};
 
-/// 相机预设：`persp` 低机位透视（常规画面）；`topdown` 正交垂直向下看全路口
-/// （车道几何核查用）；`close` 看路口转角；`merge` 看外围双车道的汇合/分流。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) const HELP: &str = "LaneFlow junction_debug
+  --camera PRESET    junction | car | network (default: junction)
+  --overlay          start with the diagnosis on (F2)
+  --look LOOK        light | dark (default: light)
+  --screenshot PATH  save a .png at --at-tick and exit
+  --at-tick T        capture tick, requires --screenshot (default: 1800)
+  --help
+Mouse: wheel zoom; left drag pan; right drag orbit
+F2: why the car stops; Tab: next car; 1: junction; 2: network; N: light or dark";
+
+/// 此时一辆车在待转区里等左转灯，另一辆刚通过。
+const DEFAULT_CAPTURE_TICK: u64 = 1_800;
+/// 稍晚一些车辆走完，窗口程序从头再来。
+pub(super) const LAST_CAPTURE_TICK: u64 = 10_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum CameraPreset {
-    Persp,
-    Topdown,
-    Close,
-    Merge,
-    Waiting,
-    Signals,
+    /// 整个路口。
+    #[default]
+    Junction,
+    /// 跟着诊断的那辆车，同时打开诊断。
+    Car,
+    /// 整张路网。
+    Network,
 }
 
-impl CameraPreset {
-    /// 未识别的名称回退到 `persp`。
-    fn from_name(name: &str) -> Self {
-        match name {
-            "topdown" => Self::Topdown,
-            "close" => Self::Close,
-            "merge" => Self::Merge,
-            "waiting" => Self::Waiting,
-            "signals" => Self::Signals,
-            _ => Self::Persp,
-        }
-    }
-
-    fn tag(self) -> &'static str {
-        match self {
-            Self::Persp => "persp",
-            Self::Topdown => "topdown",
-            Self::Close => "close",
-            Self::Merge => "merge",
-            Self::Waiting => "waiting",
-            Self::Signals => "signals",
-        }
-    }
-}
-
-#[derive(Debug, Eq, PartialEq)]
-pub(super) struct CliArgs {
-    pub screenshot: Option<PathBuf>,
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct RunConfig {
     pub camera: CameraPreset,
-    pub tick: u64,
-    /// 启动即开启 F2 调试 overlay；截图模式据此出含诊断面板的图。
-    pub overlay: bool,
+    pub has_overlay: bool,
+    pub options: Options,
 }
 
-impl CliArgs {
-    pub(super) fn parse() -> Self {
-        Self::parse_from(std::env::args().skip(1), |key| std::env::var(key).ok())
-    }
-
-    /// `--screenshot <路径> [--camera <preset>] [--at-tick <tick>] [--overlay]`；
-    /// 目录写 `<目录>/junction_debug_<preset>.png`。env 回退：
-    /// `JUNCTION_DEBUG_SCREENSHOT` / `JUNCTION_DEBUG_CAMERA` /
-    /// `JUNCTION_DEBUG_OVERLAY`（`1`、`true` 或 `on` 开启）。
-    fn parse_from(
-        args: impl IntoIterator<Item = String>,
-        env: impl Fn(&str) -> Option<String>,
-    ) -> Self {
-        let mut screenshot = None;
-        let mut camera = None;
-        let mut tick = 6_100;
-        let mut overlay = false;
-        let mut tokens = args.into_iter();
-        while let Some(token) = tokens.next() {
-            match token.as_str() {
-                "--at-tick" => {
-                    tick = tokens
-                        .next()
-                        .and_then(|value| value.parse().ok())
-                        .expect("--at-tick requires a nonnegative integer");
-                }
-                "--screenshot" => screenshot = tokens.next().map(PathBuf::from),
-                "--camera" => {
-                    camera = Some(CameraPreset::from_name(
-                        tokens.next().as_deref().unwrap_or_default(),
-                    ));
-                }
-                "--overlay" => overlay = true,
-                _ => {}
-            }
-        }
-        if screenshot.is_none() {
-            screenshot = env("JUNCTION_DEBUG_SCREENSHOT").map(PathBuf::from);
-        }
-        let camera = camera
-            .or_else(|| env("JUNCTION_DEBUG_CAMERA").map(|name| CameraPreset::from_name(&name)))
-            .unwrap_or(CameraPreset::Persp);
-        overlay = overlay
-            || env("JUNCTION_DEBUG_OVERLAY")
-                .is_some_and(|value| matches!(value.as_str(), "1" | "true" | "on"));
-        let screenshot = screenshot.map(|path| {
-            let is_dir =
-                path.is_dir() || path.to_string_lossy().ends_with(std::path::MAIN_SEPARATOR);
-            if is_dir {
-                path.join(format!("junction_debug_{}.png", camera.tag()))
-            } else {
-                path
-            }
-        });
-        Self {
-            screenshot,
-            camera,
-            tick,
-            overlay,
-        }
-    }
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Cli {
+    Help,
+    Run(RunConfig),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse(args: &[&str], env: &[(&str, &str)]) -> CliArgs {
-        CliArgs::parse_from(args.iter().map(|arg| (*arg).to_owned()), |key| {
-            env.iter()
-                .find(|(name, _)| *name == key)
-                .map(|(_, value)| (*value).to_owned())
-        })
-    }
-
-    #[test]
-    fn overlay_defaults_off_and_opens_by_flag_or_environment() {
-        assert!(!parse(&[], &[]).overlay);
-        assert!(parse(&["--overlay"], &[]).overlay);
-        assert!(parse(&[], &[("JUNCTION_DEBUG_OVERLAY", "1")]).overlay);
-        assert!(!parse(&[], &[("JUNCTION_DEBUG_OVERLAY", "0")]).overlay);
-    }
-
-    #[test]
-    fn flags_take_precedence_over_environment() {
-        let args = parse(
-            &[
-                "--screenshot",
-                "shot.png",
-                "--camera",
-                "signals",
-                "--at-tick",
-                "1600",
-            ],
-            &[
-                ("JUNCTION_DEBUG_SCREENSHOT", "env.png"),
-                ("JUNCTION_DEBUG_CAMERA", "close"),
-            ],
-        );
-        assert_eq!(
-            args,
-            CliArgs {
-                screenshot: Some(PathBuf::from("shot.png")),
-                camera: CameraPreset::Signals,
-                tick: 1_600,
-                overlay: false,
+pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
+    let mut args = args.into_iter();
+    let (mut help, mut has_overlay) = (false, false);
+    let mut camera = None;
+    let mut options = Reader::default();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" if !help => help = true,
+            "--overlay" if !has_overlay => has_overlay = true,
+            "--camera" if camera.is_none() => {
+                let presets = [
+                    ("junction", CameraPreset::Junction),
+                    ("car", CameraPreset::Car),
+                    ("network", CameraPreset::Network),
+                ];
+                camera = Some(choice(&arg, args.next(), &presets)?);
             }
-        );
-        assert_eq!(
-            parse(&[], &[("JUNCTION_DEBUG_CAMERA", "close")]).camera,
-            CameraPreset::Close
-        );
-        assert_eq!(
-            parse(&["--camera", "bogus"], &[]).camera,
-            CameraPreset::Persp
-        );
+            _ => options.read(&arg, &mut args)?,
+        }
     }
+    let options = options.finish(DEFAULT_CAPTURE_TICK)?;
+    let is_late = |capture: &super::options::CaptureRequest| capture.tick > LAST_CAPTURE_TICK;
+    if options.capture.as_ref().is_some_and(is_late) {
+        return Err(format!("--at-tick 上限为 {LAST_CAPTURE_TICK}"));
+    }
+    if help {
+        return Ok(Cli::Help);
+    }
+    let camera = camera.unwrap_or_default();
+    Ok(Cli::Run(RunConfig {
+        camera,
+        has_overlay: has_overlay || camera == CameraPreset::Car,
+        options,
+    }))
 }

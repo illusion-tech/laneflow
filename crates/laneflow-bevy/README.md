@@ -61,10 +61,14 @@ fn install(app: &mut App, world: TrafficWorld, spatial: Option<SpatialSession>) 
 | -------------------- | ---------------------------- | ----------------------------------------------------------------------------------- |
 | `quickstart`         | 最小接入、车辆绑定与位姿同步 | 两辆车，有限路线，完成后不回流                                                      |
 | `corridor_traffic`   | 持续车流与宿主生命周期       | 默认 `100` 车，支持 `50..=200`，完成后在同一 Entity 回流                            |
-| `junction_debug`     | 复杂路口领域观测与可视诊断   | 四车确定性场景，F2 开关只读 overlay（mesh/文本）                                    |
+| `junction_debug`     | 复杂路口领域观测与可视诊断   | 四车确定性场景，走完后从头再来；F2 看一辆车为什么停下，诊断只读                     |
 | `culling_extraction` | 按视野选择提取与隐藏         | 启动时生成连通城区，默认约 500 车，`--size large` 约 3,900 车，车辆跑完路线后不回流 |
 | `parking_lifecycle`  | 预留、停入、离场与隐藏表现   | 环路上 6 辆车按固定脚本运行，含过早停入、离场失败和真正移除                         |
 | `revision_cutover`   | 运行中切换路网修订           | 按 `C` 在两个修订间切换，环路车保持身份，含未清场回切被拒、清场和重试               |
+
+`corridor_traffic`、`junction_debug` 和 `culling_extraction` 用同一套代码画街景，按 `N` 切换深浅外观，滚轮缩放、
+左键平移、右键绕焦点旋转；加 `--screenshot 文件.png` 在指定 Tick 存图后退出，见
+[Bevy 设计 §20][bevy-shared-drawing]。
 
 `quickstart` 与 `quickstart_smoke` 共用 `examples/support/quickstart_scene.rs`，显式绑定
 `runtime-fixture-policy / fixture-policy`，再创建车辆和配对 Spatial session。
@@ -75,12 +79,13 @@ fn install(app: &mut App, world: TrafficWorld, spatial: Option<SpatialSession>) 
 
 `corridor_traffic` 默认 `100` 车、seed `0`，支持 `--vehicles 50..=200` 与十进制 `u64` 的
 `--seed`。全部车辆与独立 proxy 绑定，完成后按每拍 Lifecycle → Step → Observe 在同一 Entity
-回流。灯具读取运行时已提交信号组，HUD 读取同帧人口与 accumulator 摘要。鼠标滚轮缩放、左键平移、右键绕焦点旋转。
+回流。灯色读取运行时已提交信号组，屏幕数字读取同帧人口摘要，步进与积压写在日志里。镜头跟着一辆有标记的车，按 `2` 看整条走廊，按 `1` 回到这辆车。
 
-`junction_debug` 使用检入 catalog 0.2、LFCA 和 LFPS 的四车确定性场景。默认关闭的 F2 overlay 只读
-`LaneFlowSession`，并写入独立 ECS 实体，不触碰运行时状态。开关 overlay 时的运行时摘要一致性由无窗口 smoke 对拍。
+`junction_debug` 使用检入 catalog 0.2、LFCA 和 LFPS 的四车确定性场景。按 F2 标出一辆车前方的路径、机动门、
+冲突区和待转区，并写出它没有放行的理由；按 Tab 换一辆车。诊断只读 `LaneFlowSession`，写入独立 ECS 实体，
+开关诊断时的运行时摘要一致性由无窗口 smoke 对拍。
 
-`culling_extraction` 在提取前用运行时来源和车道分块判断视野，只提取并写入选中车辆，缺席车辆隐藏但保留绑定；每 60 帧与全量提取逐值对照。按 `F` 冻结选择视域，再按 `2` 俯瞰城区，可以看到范围外的车辆没有显示。按 `N` 切换深浅外观。日志里的耗时只供观察，不是性能证据。
+`culling_extraction` 在提取前用运行时来源和车道分块判断视野，只提取并写入选中车辆，缺席车辆隐藏但保留绑定；每 60 帧与全量提取逐值对照。按 `F` 冻结选择视域，再按 `2` 俯瞰城区，可以看到范围外的车辆没有显示。日志里的耗时只供观察，不是性能证据。
 
 `parking_lifecycle` 的可见性由车辆状态、停车绑定和位姿来源决定。虚拟停车的车辆隐藏但保留映射，只有 `despawn_vehicle` 成功才销毁 Entity。HUD 显示每个角色的阶段和最近一次被拒绝的命令。
 
@@ -120,6 +125,7 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 [source-integration]: ../../docs/guides/source-integration.md
 [bevy-adapter]: ../../docs/design/bevy-reference-adapter.md
 [issue-473]: https://github.com/illusion-tech/laneflow/issues/473
+[bevy-shared-drawing]: ../../docs/design/bevy-reference-adapter.md#20-示例共用的画法
 [bevy-adapter-acceptance]: ../../docs/design/bevy-reference-adapter.md#15-corridor_traffic-验收矩阵
 [capabilities-bevy]: ../../docs/reference/capabilities.md#bevy-接入
 [laneflow-runtime-readme]: ../laneflow-runtime/README.md

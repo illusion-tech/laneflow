@@ -11,7 +11,6 @@ use super::{
     corridor_scene::{CATALOG, LFCA, TICK_MS},
 };
 
-pub(super) const DEFAULT_CAPTURE_TICK: u64 = 12_000;
 const WARMUP_FRAMES: u64 = 120;
 pub(super) const DELTAS_US: [u64; 7] = [0, 500, 15_500, 128_000, 128_000, 160_000, 0];
 
@@ -23,15 +22,12 @@ pub(super) struct ReplayClock {
 }
 
 impl ReplayClock {
-    pub fn new(target_tick: u64) -> Result<Self, String> {
-        if target_tick > 50_000 {
-            return Err("验收截图上限为 50,000 Tick".into());
-        }
-        Ok(Self {
+    pub fn new(target_tick: u64) -> Self {
+        Self {
             frame: 0,
             target_tick,
             submitted: Duration::ZERO,
-        })
+        }
     }
 
     pub fn ready(&self, summary: &FrameSummary) -> bool {

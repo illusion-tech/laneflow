@@ -24,7 +24,9 @@ use super::{
     culling_scene::{self as scene, SceneConfig},
     culling_view::{Eye, Held, LaneChunks, ViewVolume},
     district::{self, District, Size},
+    options::Options,
     orbit::Shot,
+    pose,
 };
 
 const DELTA: Duration = Duration::from_millis(16);
@@ -144,20 +146,19 @@ fn e01_cli_accepts_bounds_and_rejects_invalid_arguments() {
     };
     assert_eq!(default.size, Size::Small);
     assert_eq!(default.camera, CameraPreset::Junction);
-    assert!(!default.is_dark);
-    assert_eq!(default.capture, None);
+    assert_eq!(default.options, Options::default());
     let Cli::Run(large) = parse(&["--size", "large", "--look", "dark"]).unwrap() else {
         panic!("large must run");
     };
     assert_eq!(large.size, Size::Large);
-    assert!(large.is_dark);
+    assert!(large.options.is_dark);
     assert_eq!(parse(&["--help"]).unwrap(), Cli::Help);
     assert!(!culling_cli::HELP.is_empty());
     let Cli::Run(capture) = parse(&["--screenshot", "a.png", "--camera", "frozen"]).unwrap() else {
         panic!("capture must run");
     };
     assert_eq!(capture.camera, CameraPreset::Frozen);
-    let request = capture.capture.unwrap();
+    let request = capture.options.capture.unwrap();
     assert_eq!(request.path.to_str(), Some("a.png"));
     assert_eq!(request.tick, 1_500);
     for bad in [
@@ -168,6 +169,7 @@ fn e01_cli_accepts_bounds_and_rejects_invalid_arguments() {
         &["--look", "blue"],
         &["--screenshot", "a.jpg"],
         &["--at-tick", "10"],
+        &["--screenshot", "a.png", "--at-tick", "+10"],
         &["--screenshot", "a.png", "--at-tick", "50001"],
         &["--unknown"],
     ] {
@@ -314,7 +316,7 @@ fn e04_leaving_and_returning_keeps_identity_and_shows_the_latest_pose() {
         let transform = app.world().get::<Transform>(entity).unwrap();
         assert_eq!(
             *transform,
-            host::transform_from_pose(record.pose()).unwrap()
+            pose::transform_from_pose(record.pose()).unwrap()
         );
         moved += usize::from(*transform != hidden[index]);
     }
@@ -518,9 +520,9 @@ fn e07_non_finite_axes_are_rejected_before_any_write() {
         (Vec3::ZERO, Vec3::ZERO, Vec3::Y),
         (Vec3::ZERO, Vec3::Y, Vec3::Y),
     ] {
-        assert!(host::transform_from_axes(position, tangent, up).is_err());
+        assert!(pose::transform_from_axes(position, tangent, up).is_err());
     }
-    assert!(host::transform_from_axes(Vec3::ZERO, Vec3::X, Vec3::Y).is_ok());
+    assert!(pose::transform_from_axes(Vec3::ZERO, Vec3::X, Vec3::Y).is_ok());
 }
 
 #[test]

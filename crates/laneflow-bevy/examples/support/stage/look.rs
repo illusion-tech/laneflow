@@ -67,7 +67,7 @@ impl Tint {
         match self {
             Self::Page => look.pick(0xfbfbfc, 0x08090b),
             Self::Plot => look.pick(0xe4e6e8, 0x3f434b),
-            Self::Section => look.pick(0xc3c7cd, 0x1b1e23),
+            Self::Section => look.pick(0xd3d6db, 0x1b1e23),
             Self::Road => look.pick(0xa3a7ae, 0x23262b),
             Self::Walk => look.pick(0xf4f5f6, 0x7d828b),
             Self::Island => look.pick(0xdfe5e1, 0x59675f),

@@ -48,4 +48,16 @@ impl Street {
             high,
         })
     }
+
+    /// 离路网中央最近、有信号灯的十字路口。
+    pub fn main_junction(&self) -> Option<&plan::Junction> {
+        let middle = (self.low + self.high) * 0.5;
+        let away = |one: &plan::Junction| Vec2::new(one.centre.x, one.centre.z).distance(middle);
+        let is_signalled = |arm: &plan::Arm| arm.entries().any(plan::Mouth::is_signalled);
+        self.plan
+            .junctions
+            .iter()
+            .filter(|one| one.arms.len() == 4 && one.arms.iter().any(is_signalled))
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
+    }
 }
