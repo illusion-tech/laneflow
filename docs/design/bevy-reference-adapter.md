@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-bevy-reference-adapter"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-30"
+revised_date = "2026-12-28"
 summary = "定义 Bevy 参考适配器的接入与生命周期。"
 scope = "Bevy 0.20 Reference Adapter、headless 集成验证、可选调试可视化与最小 native example"
 applicability = "#applicability"
@@ -210,10 +210,10 @@ cargo check --locked -p laneflow-bevy --example quickstart --features native-exa
 cargo test --locked -p laneflow-bevy --test quickstart_smoke
 ```
 
-`native-example` 仍是非默认 opt-in，完整 `DefaultPlugins` / window / renderer 留在示例边界。v0.7 `native_reference`、campus JSON 与 `laneflow_data::from_scenario_json_slice` 已删除。现行走廊 native example 使用检入 catalog 0.4 与 LFCA，prepare 绑到已安装共享路网修订并 `register_route`；50–200 回流见 [#475][issue-475]。
+`native-example` 仍是非默认 opt-in，完整 `DefaultPlugins` / window / renderer 留在示例边界。v0.7 `native_reference`、campus JSON 与 `laneflow_data::from_scenario_json_slice` 已删除。现行走廊 native example 使用检入 catalog 0.5 与 LFCA，prepare 绑到已安装共享路网修订并 `register_route`；50–200 回流见 [#475][issue-475]。
 
 #285 阶段二的复杂路口调试示例是 `junction_debug`（同样 `native-example` opt-in）：
-检入 catalog 0.1 + LFCA 的固定四车 spawn 计划（直行、保护左转待转、许可左转、环路
+检入 catalog 0.2、LFCA 和 LFPS 的固定四车 spawn 计划（直行、保护左转待转、许可左转、环路
 重复过门），F2 调试 overlay 见 §8；无窗口 smoke 是 `junction_debug_smoke`。
 
 ```powershell
@@ -333,7 +333,7 @@ Delivery PR 流程、逐子任务验收与完成记录见 git 历史，不再是
 Cargo target、源码、关联 smoke 和入口文档，不保留别名或第二套持续车流示例。
 最小可见入口仍为 `quickstart`；本节不把该最小示例或历史验证算作持续车流证据。
 
-`laneflow-scenario` 已拥有 catalog 0.4、`50..=200` 人口、seed、PRNG、冻结回流计划与
+`laneflow-scenario` 已拥有 catalog 0.5、`50..=200` 人口、seed、PRNG、冻结回流计划与
 FIFO retry；其规范仍在[人口设计][corridor-population]。Runtime 拥有
 车辆身份和替换事务；Adapter 拥有 Session、固定调度及 Vehicle/Entity 映射。新增宿主
 代码只在 `laneflow-bevy` example/support 边界组合这些能力，不能进入 production
@@ -343,11 +343,11 @@ FIFO retry；其规范仍在[人口设计][corridor-population]。Runtime 拥有
 
 GUI 和 headless 使用同一个 example-local bootstrap，顺序为：
 
-1. 解析 §14.1 参数；从检入 LFCA 经现行受检 loader 构建共享路网修订，解析 catalog 0.4。
-2. `bind` catalog 到该修订，解析车辆 profile；以 config、bound catalog、共享路网修订
-   和 profile 调用 `CorridorPopulationPrepare::prepare`。此时尚未注册世界局部路线。
-3. 使用 bound catalog 的显式 `policy_selection` 安装唯一 `TrafficWorld`；容量必须
-   容纳目标人口与全部 catalog 路线，fixed quantum 为 `16 ms`。
+1. 解析 §14.1 参数。从 LFCA 构建共享路网修订，从 LFPS 独立读取受检参与者配置集，解析 catalog 0.5。
+2. 将目录绑定到修订和配置集。`bind` 先核对 `profile_set_id`，再解析车型。
+   以配置、已绑定目录、共享修订、受检配置集和车型序号调用 `CorridorPopulationPrepare::prepare`。
+3. 使用同一修订、配置集与目录的显式 `policy_selection` 安装唯一 `TrafficWorld`。容量必须
+   容纳目标人口与全部目录路线，固定步长为 `16 ms`。
 4. `spawn_initial_vehicles` 在同一世界注册路线并生成初始人口，再把返回的车辆和路线
    句柄交给 prepare 的 `bind`。tick 0 必须满足 `Running = target, Pending = 0`。
 5. 将此世界与绑定同一根 `Arc` 的 `SpatialSession` 组成 `LaneFlowSession`，显式设置
@@ -357,18 +357,18 @@ GUI 和 headless 使用同一个 example-local bootstrap，顺序为：
 
 任一步失败都结束这次启动，丢弃尚未发布的世界/controller；保留原始错误，不把部分
 回滚失败当作空世界重试。controller、世界、Session 与 proxy 集合具有同一宿主生命
-周期；可复制的修订/策略值不是世界实例令牌，不能拿另一世界的同值上下文代替。
+周期；可复制的修订、策略和配置集标识不是世界实例令牌，不能拿另一世界的同值上下文代替。
 本示例不执行存档恢复、换根或运行时调整人口。
 
 ### 13.3 每拍回流顺序与结果转换
 
 `LaneFlowPlugin` 是唯一步进驱动。宿主在每一次 `LaneFlowFixed` 中依次执行：
 
-| 阶段        | 宿主动作                                                                                                                                            | 成功后的边界                                                                       |
-| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `Lifecycle` | 从当前 Session 取修订/策略，调用 controller 的 `apply_pending`；回调调用自由函数 `laneflow_bevy::replace_completed_vehicle(&mut World, old, input)` | 每个进入本边界时已 pending 的计划最多尝试一次                                      |
-| `Step`      | 由 Adapter 推进一个 `16 ms` Tick                                                                                                                    | 只有提交成功才扣除 accumulator、记录 `StepResult`                                  |
-| `Observe`   | 恰好一次 `consume_world(session.world())`                                                                                                           | 消费该拍已提交世界，按稳定 live 顺序冻结新完成车辆的回流计划，留给下一 `Lifecycle` |
+| 阶段        | 宿主动作                                                                                                                                                         | 成功后的边界                                                                       |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `Lifecycle` | 从当前 Session 取修订、策略和配置集标识，调用 controller 的 `apply_pending`；回调调用自由函数 `laneflow_bevy::replace_completed_vehicle(&mut World, old, input)` | 每个进入本边界时已 pending 的计划最多尝试一次                                      |
+| `Step`      | 由 Adapter 推进一个 `16 ms` Tick                                                                                                                                 | 只有提交成功才扣除 accumulator、记录 `StepResult`                                  |
+| `Observe`   | 恰好一次 `consume_world(session.world())`                                                                                                                        | 消费该拍已提交世界，按稳定 live 顺序冻结新完成车辆的回流计划，留给下一 `Lifecycle` |
 
 `Lifecycle` 使用 exclusive system，在取出人口 Resource 的作用域内访问同一个 Bevy
 World；不能同时持有 Session 可变借用再调用组合事务。不得直接经 `world_mut()`
@@ -427,7 +427,7 @@ old。失败快照标记失败阶段，不作为满足人口不变量的成功 H
 cargo run --locked -p laneflow-bevy --example corridor_traffic --features native-example -- --vehicles 100 --seed 0
 ```
 
-沿用 checked-in LFCA、catalog 0.4 与 authoring config 0.2；不重生成场景或改变 PRNG、
+使用检入的 LFCA、LFPS、catalog 0.5 与 authoring config 0.2；不重生成场景或改变 PRNG、
 槽位/路线顺序、权重和初始接纳规则。现有信号程序是 `12 phase / 84,064 ms`、offset
 `[0, 42000] ms`，灯具必须消费 Runtime 提交状态，不能自己按墙钟模拟相位。
 
@@ -445,7 +445,7 @@ cargo run --locked -p laneflow-bevy --example corridor_traffic --features native
 
 全部人口必须绑定，不接受第一条 pose 代表全部车辆或静默跳过缺失绑定。车头方向为
 `Transform::forward()` 的 `-Z`，up 来自 canonical pose；proxy 原点是前保险杠，
-车身 child 沿 local `+Z` 向后延伸，长度来自车辆 profile。不得从屏幕运动或两帧位置
+车身 child 沿 local `+Z` 向后延伸，长度来自世界绑定的车型。不得从屏幕运动或两帧位置
 差反推朝向，也不得把表现 Transform 写回 Runtime。
 
 道路 mesh/标线来自同一 Spatial centerline，宽度取场景 authoring 配置的展示参数；
@@ -524,8 +524,8 @@ Adapter 的 `step_world` 是私有实现且总是传入世界配置的 delta；R
 `StepFailed` 穿过 Adapter 到宿主的注入验收，须另立测试接口设计，不能用缺失 Time
 或伪造错误枚举替代该路径的证据。
 
-C07 的故障注入留在 example 测试边界，不增加生产 API。当前可复制修订/策略不能
-识别同修订、同策略的另一世界，故此项须同时验证宿主一对一资源装配，不能宣称已有
+C07 的故障注入留在 example 测试边界，不增加生产 API。修订、策略和配置集标识不能
+区分这三项都相同的两个世界，故此项须同时验证宿主一对一资源装配，不能宣称已有
 不透明世界令牌自动拦截。C08 比较完整序列和末端，缺失、截短、失败或无实际回流
 均不得以共同前缀相同判为通过。已有 scenario 的短 soak、PRNG golden 和 10,000 次
 replacement ignored 测试继续作为底层证据，不冒充新增 Bevy 调度或 GUI 证据；
@@ -557,6 +557,7 @@ cargo test --locked -p laneflow-bevy --test corridor_traffic_smoke c13_independe
 
 默认 `100 / seed 0` 下，GUI 生成的 `corridor.toml` 应与独立测试的 `headless.toml`
 逐字节相同；两者含 LFCA/catalog SHA-256、frame/Tick、原始 Duration、信号与 HUD 文本。
+catalog 中的 `profile_set_id` 同时钉定参与者配置集。
 相机手工操作另行验证，截图不替代逐拍身份或事务断言。
 
 验收记录必须列出实际 commit、工具链/平台、LFCA/catalog 标识、参数、frame-delta
@@ -582,8 +583,9 @@ Session 组合 `TrafficWorld` 与可选 `SpatialSession`，配对不变量（同
 - `LaneFlowSession::extract_committed_pose_batch`：v1 同步封闭路径——同一调用内
   采集 committed pose sources → 配对校验（每批固定 O(1)）→ 按当前配对 Spatial
   提取，产出原地重填调用方持有的 `LaneFlowCommittedPoseBatch`（稳定容量复用；
-  失败时输出原样保持）。批次携带消费上下文 `(world_id, WorldGeneration)` 与
-  对齐的车辆句柄；任何成功切换使先前上下文过期，宿主持有结果跨区间时用
+  失败时输出原样保持）。批次携带 `LaneFlowConsumptionContext` 和对齐的车辆句柄。
+  上下文记录世界身份、世界世代、路网修订、策略选择与配置集标识。未提取过的空批次没有有效绑定。
+  任何成功切换使先前上下文过期，宿主持有结果跨区间时用
   `consumption_context_is_current` 复核，过期整批拒绝。稳态完整提取路径零新增分配；Runtime
   来源按值返回的历史成本（#545 登记）已由 #712 的借用迭代器消除。
 - `LaneFlowCutoverRecord`（`#[must_use]`）：换出的旧 `SpatialSession`（在途借用

@@ -6,16 +6,14 @@ use crate::{
     AuthoringLaneInput, CanonicalFrameInput, CanonicalPoint3F32Input, CompilationOutput,
     CompilationUnitBuilder, CompileLimitDimension, CompileProfile, Compiler,
     CorridorElementReference, DiagnosticBundle, DiagnosticCode, DiagnosticPayload,
-    DivergingBranchFailure, IidmVehicleProfileInput, JunctionInput, JunctionReference,
-    LaneEdgeGeometryInput, LaneEdgeInput, LaneEdgeReference, ManeuverPathInput, MovementInput,
-    MovementReference, ParticipantClassInput, ParticipantClassReference, RigidTwoAxleGeometryInput,
-    RoadCorridorInput, RoadSectionInput, RoadSectionReference, RoadVehicleGeometryInput,
-    SourceModuleHeader, SourceModuleHeaderInput, SyntheticModule, SyntheticModuleBuilder,
-    VehicleProfileInput, derive_canonical_stable_id_v1,
+    DivergingBranchFailure, JunctionInput, JunctionReference, LaneEdgeGeometryInput, LaneEdgeInput,
+    LaneEdgeReference, ManeuverPathInput, MovementInput, MovementReference, ParticipantClassInput,
+    RoadCorridorInput, RoadSectionInput, RoadSectionReference, SourceModuleHeader,
+    SourceModuleHeaderInput, SyntheticModule, SyntheticModuleBuilder,
+    derive_canonical_stable_id_v1,
 };
 
 use super::distance::COMPARED_SEGMENTS;
-use crate::test_support::CAR_GEOMETRY;
 
 const NAMESPACE: &str = "city/diverging";
 /// 本组用例的判定间距（米）。
@@ -37,7 +35,6 @@ pub(crate) struct Network {
     /// 机动路径，含入口与出口。
     maneuvers: Vec<Vec<&'static str>>,
     pub(crate) geometry: bool,
-    pub(crate) widths: Vec<f64>,
     default_width_mm: u32,
     roads: Vec<(&'static str, u32)>,
     profile: CompileProfile,
@@ -50,7 +47,6 @@ impl Network {
             sections: Vec::new(),
             maneuvers: Vec::new(),
             geometry: true,
-            widths: vec![WIDTH],
             default_width_mm: 2000,
             roads: Vec::new(),
             profile: CompileProfile::single_network_10k_stable_entities(),
@@ -116,22 +112,6 @@ impl Network {
             participant_class_key: "road",
             extends: None,
         })?;
-        for (index, width) in self.widths.iter().enumerate() {
-            module.add_vehicle_profile(VehicleProfileInput {
-                geometry: car_of_width(*width),
-                vehicle_profile_key: &format!("car-{index}"),
-                participant_class: ParticipantClassReference::local("road"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 4.5,
-                    desired_speed_meters_per_second: 13.75,
-                    min_gap_meters: 2.0,
-                    time_headway_seconds: 1.4,
-                    max_acceleration_meters_per_second_squared: 1.8,
-                    comfortable_deceleration_meters_per_second_squared: 2.0,
-                    emergency_deceleration_meters_per_second_squared: 4.5,
-                },
-            })?;
-        }
         for edge in &self.edges {
             let successors: Vec<_> = edge
                 .successors
@@ -310,13 +290,6 @@ impl Network {
     }
 }
 
-fn car_of_width(width_m: f64) -> RoadVehicleGeometryInput {
-    let RoadVehicleGeometryInput::RigidTwoAxle(car) = CAR_GEOMETRY else {
-        unreachable!("测试车型是刚性双轴车")
-    };
-    RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput { width_m, ..car })
-}
-
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     shared: &'static str,
@@ -388,11 +361,13 @@ fn separated_branches_clear_where_centerlines_reach_the_widest_vehicle() {
 }
 
 #[test]
-fn widest_profile_does_not_change_the_road_separation() {
+fn both_directions_follow_the_road_design_width() {
     let mut network = oblique();
-    network.widths = vec![1.8, 3.0, 2.2];
-    for row in network.rows() {
-        assert_mm(row.clearance_mm, WIDTH / 0.6);
+    for width in [1800, 2200, 3000] {
+        network.default_width_mm = width;
+        for row in network.rows() {
+            assert_mm(row.clearance_mm, f64::from(width) / 1000.0 / 0.6);
+        }
     }
 }
 
@@ -413,13 +388,11 @@ fn directions_differ_when_one_branch_bends_later() {
 }
 
 #[test]
-fn geometry_is_required_and_vehicle_profiles_are_optional() {
+fn geometry_alone_defines_the_road_separation() {
     let mut network = oblique();
     network.geometry = false;
     assert!(network.rows().is_empty());
-    let mut network = oblique();
-    network.widths.clear();
-    assert_eq!(network.rows(), oblique().rows());
+    assert_eq!(oblique().rows().len(), 2);
 }
 
 #[test]
@@ -1042,7 +1015,6 @@ pub(crate) fn outer_curve_with_fork(width: f64, joint: Option<f64>) -> Network {
         .edge("beside", &[[12.0, 2.0], [30.0, 2.0], [52.0, 17.0]], &[])
         .edge("away", &[[12.0, 2.0], [52.0, 32.0]], &[]);
     network.default_width_mm = (width * 1000.0).round() as u32;
-    network.widths = vec![width];
     network
 }
 
@@ -1131,7 +1103,6 @@ fn comparison_work_follows_the_number_of_segments() {
             }
         }
         network.default_width_mm = 2550;
-        network.widths = vec![2.55];
         COMPARED_SEGMENTS.set(0);
         let rows = network.rows();
         assert_eq!(rows.len(), 2);

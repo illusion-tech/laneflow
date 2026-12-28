@@ -3,9 +3,9 @@ schema_version = 1
 id = "design-portable-canonical-artifact"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义可移植规范制品、分块和容量合同。"
-scope = "LFCA、LFSM、LFSD、LFCP 的规范格式、规范排序、跨对象绑定、 失败关闭与格式安全天花板"
+scope = "LFCA、LFSM、LFSD、LFCP、LFPS 的规范格式、规范排序、跨对象绑定、失败关闭与格式安全天花板"
 applicability = "#applicability"
 related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-compiler-post-emission-check-and-minimal-publication-closure", "design-network-compiler", "design-parking-system", "design-participant-profile-set", "design-shared-static-network"]
 +++
@@ -15,9 +15,9 @@ related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "adr-0036
 <a id="applicability"></a>
 ## 适用边界与依据
 
-[#1904][issue-1904] 和 [ADR 0036][adr-0036] 分两步交付。LFCA 12 保存道路尺寸、冲突通行段的所保范围与来源。
-分流判定间距由两支可达车道边的车宽上限决定。本版保留 `VehicleProfile` 实体及其到参与者类别的关系。
-后续交付参与者配置集 `LFPS` 时再移出车型，见[参与者配置集与设计车辆][participant-profile-set] §3、§4 和 §8。
+按 [#1904][issue-1904] 和 [ADR 0036][adr-0036]，LFCA 13 保存道路设计车辆约束、冲突通行段的所保范围与来源。
+分流判定间距由两支可达车道边的车宽上限决定。车辆配置、车辆几何和车型到参与者类别的引用由 LFPS 1 独立保存。
+更换配置集不改变道路修订，也不产生 LFSD 变化。安装世界时须提供受检配置集，见[参与者配置集与设计车辆][participant-profile-set] §4、§5 和 §9。
 
 [借道转弯设计][borrowed-lane-turns] §8 的字段已登记，当前只接受普通路径和缺席的转向条件。
 
@@ -35,38 +35,40 @@ related = ["adr-0010", "adr-0024", "adr-0025", "adr-0028", "adr-0029", "adr-0036
 
 ## 1. 规范结论
 
-LFCA 12 的策略表和机动方向按
+LFCA 13 的策略表和机动方向按
 [`traffic-runtime-right-of-way-policy.md`][right-of-way] §4.1 登记。
 该实施合同 §4.3、§4.4、§8 还约束策略的差异语义、来源映射与运行时的整体升级；单个格式
 登记不代表策略编制、共享静态路网或冲突裁决已经交付，完整组合必须按该合同原子发布。
 
-LFCA 12 第九节使用毫米字段，同单位进入 LFSM 12 的物理站位键和 LFSD 10 的成员值。旧版须从来源重新编制。字段、误差舍入和切点冲突条件见[共享里程 §2.8][shared-station]。
+LFCA 13 第九节使用毫米字段，同单位进入 LFSM 13 的物理站位键和 LFSD 11 的成员值。旧版须从来源重新编制。字段、误差舍入和切点冲突条件见[共享里程 §2.8][shared-station]。
 
-对象集合只有四种。LFCA、LFSM 与 LFSD 使用同一套分块节格式；LFCP 继续使用
+LFCA、LFSM、LFSD 与 LFPS 使用同一套分块节格式。LFCP 继续使用
 非分块 singleton 节：
 
 | 对象           | magic  | 对象版本 | 节数 | 逻辑表种类 | 作用                                               |
 | -------------- | ------ | -------: | ---: | ---------: | -------------------------------------------------- |
-| 可移植规范制品 | `LFCA` |       12 |    9 |         52 | 目标无关的规范静态路网语义与编译 provenance        |
-| 来源映射       | `LFSM` |       12 |    5 |          8 | LFCA 实体、owner-local occurrence 与来源位置的映射 |
-| 语义差异       | `LFSD` |       10 |    8 |          8 | 两个受绑定 LFCA 修订之间的可重算语义差异           |
+| 可移植规范制品 | `LFCA` |       13 |    9 |         51 | 目标无关的规范静态路网语义与编译 provenance        |
+| 来源映射       | `LFSM` |       13 |    5 |          8 | LFCA 实体、owner-local occurrence 与来源位置的映射 |
+| 语义差异       | `LFSD` |       11 |    8 |          8 | 两个受绑定 LFCA 修订之间的可重算语义差异           |
 | 规范发布描述符 | `LFCP` |        2 |    3 |          3 | LFCA/LFSM exact bytes 与发布 provenance 的最小闭合 |
+| 参与者配置集   | `LFPS` |        1 |    2 |          2 | 与路网修订独立的车辆配置及其身份                   |
 
 格式轴固定为：
 
 ```text
-canonicalFormatVersion                = 12
+canonicalFormatVersion                = 13
 identityEncodingVersion               = 1
 identityRegistryRevision              = 4
 networkRevisionDerivationVersion      = 2
 constraintContractVersion             = 6
 staticExecutionContractVersion        = 7
-sourceMapFormatVersion                = 12
-semanticDiffFormatVersion             = 10
+sourceMapFormatVersion                = 13
+semanticDiffFormatVersion             = 11
 canonicalPublicationDescriptorVersion = 2
+participantProfileSetFormatVersion     = 1
 ```
 
-四类对象采用 LaneFlow 自有的封闭节目录格式，而不是 Serde/bincode、Rust 内存归档、
+五类对象采用 LaneFlow 自有的封闭节目录格式，而不是 Serde/bincode、Rust 内存归档、
 Protocol Buffers 或来源侧 FlatBuffers。这里需要的是跨语言可人工重建的 exact bytes、
 封闭的 unknown-field 策略、稳定的规范排序和不依赖某个 Rust 库版本的摘要输入；来源侧
 FlatBuffers 只承担未发布的 Road Editing 编制输入，不是长期规范制品编码。
@@ -155,7 +157,7 @@ FieldV1 :=
   valueBytes[valueByteLength]
 ```
 
-LFCA 12、LFSM 12 与 LFSD 10 的每个 section 使用 `sectionFormatVersion = 2`，section
+LFCA 13、LFSM 13、LFSD 11 与 LFPS 1 的每个 section 使用 `sectionFormatVersion = 2`，section
 exact bytes 为一个 `ChunkedSectionPreambleV1`、紧随其后的 chunk directory 和所有
 `TableV1` chunk。LFCP 2 继续使用 `sectionFormatVersion = 1`，每节直接保存一张
 singleton `TableV1`，不增加空洞或兼容分支。
@@ -331,48 +333,48 @@ An ObjectPreambleV1 is formatted as follows:
 
 完整 offset/constraint 登记如下；offset 均相对当前结构起点：
 
-| 结构                         | offset |   宽度 | 字段                       | 约束                                   |
-| ---------------------------- | -----: | -----: | -------------------------- | -------------------------------------- |
-| `ObjectPreambleV1`           | `0x00` |      4 | `magic`                    | 对象专用 ASCII magic                   |
-|                              | `0x04` |      2 | `formatVersion`            | LFCA=11，LFSM=11，LFSD=9，LFCP=2       |
-|                              | `0x06` |      2 | `headerByteLength`         | `32`                                   |
-|                              | `0x08` |      4 | `flags`                    | `0`                                    |
-|                              | `0x0c` |      4 | `sectionCount`             | 对象登记节数                           |
-|                              | `0x10` |      8 | `sectionDirectoryOffset`   | `32`                                   |
-|                              | `0x18` |      8 | `objectByteLength`         | 外部受限 reader 观察到的 exact bytes   |
-| `SectionDirectoryEntryV1`    | `0x00` |      2 | `sectionKind`              | 对象专用封闭枚举，严格递增             |
-|                              | `0x02` |      2 | `sectionFormatVersion`     | LFCA/LFSM/LFSD=`2`；LFCP=`1`           |
-|                              | `0x04` |      4 | `flags`                    | `0`                                    |
-|                              | `0x08` |      8 | `byteOffset`               | 第一节紧随目录，后续节紧随前节         |
-|                              | `0x10` |      8 | `byteLength`               | checked、不得越界                      |
-| `ChunkedSectionPreambleV1`   | `0x00` |      4 | `chunkCount`               | section 内全部物理 chunk 数            |
-|                              | `0x04` |      2 | `directoryEntryByteLength` | `72`                                   |
-|                              | `0x06` |      2 | `flags`                    | `0`                                    |
-|                              | `0x08` |      8 | `directoryByteLength`      | `16 + chunkCount * 72`                 |
-| `TableChunkDirectoryEntryV1` | `0x00` |      2 | `tableKind`                | 所属 section 的封闭逻辑表登记          |
-|                              | `0x02` |      2 | `tableSchemaVersion`       | 与目标 `TableV1` 相等                  |
-|                              | `0x04` |      4 | `chunkIndex`               | 同 table kind 从 0 连续                |
-|                              | `0x08` |      4 | `firstLogicalRow`          | 同 table kind 的累计此前行数           |
-|                              | `0x0c` |      4 | `rowCount`                 | 与目标 `TableV1` 相等                  |
-|                              | `0x10` |      4 | `flags`                    | `0`                                    |
-|                              | `0x14` |      4 | `reserved`                 | `0`                                    |
-|                              | `0x18` |      8 | `byteOffset`               | section-relative，连续无空洞           |
-|                              | `0x20` |      8 | `byteLength`               | 完整 `TableV1` exact bytes             |
-|                              | `0x28` |     32 | `chunkDigest`              | 目标 `TableV1` exact SHA-256           |
-| `TableV1`                    | `0x00` |      2 | `tableKind`                | 所属 section 的封闭登记                |
-|                              | `0x02` |      2 | `tableSchemaVersion`       | `1`                                    |
-|                              | `0x04` |      4 | `rowCount`                 | 完整 `RowV1` 数量                      |
-|                              | `0x08` |      8 | `rowsByteLength`           | 所有完整 `RowV1` 字节长度之和          |
-|                              | `0x10` | `RSBL` | `rows`                     | 连续无填充；总长 `16 + RSBL`           |
-| `RowV1`                      | `0x00` |      8 | `rowByteLength`            | `16 + sum(FieldV1 exact bytes)`        |
-|                              | `0x08` |      4 | `fieldCount`               | 完整 `FieldV1` 数量                    |
-|                              | `0x0c` |      4 | `reserved`                 | `0`                                    |
-|                              | `0x10` |   可变 | `fields`                   | tag 严格递增；总长等于 `rowByteLength` |
-| `FieldV1`                    | `0x00` |      2 | `fieldTag`                 | 所属 row registry 的封闭登记，严格递增 |
-|                              | `0x02` |      1 | `fieldType`                | 必须匹配登记类型                       |
-|                              | `0x03` |      1 | `flags`                    | `0`                                    |
-|                              | `0x04` |      8 | `valueByteLength`          | 必须匹配固定宽度或变长值约束           |
-|                              | `0x0c` |  `VBL` | `value`                    | 连续无填充；总长 `12 + VBL`            |
+| 结构                         | offset |   宽度 | 字段                       | 约束                                      |
+| ---------------------------- | -----: | -----: | -------------------------- | ----------------------------------------- |
+| `ObjectPreambleV1`           | `0x00` |      4 | `magic`                    | 对象专用 ASCII magic                      |
+|                              | `0x04` |      2 | `formatVersion`            | LFCA=13，LFSM=13，LFSD=11，LFCP=2，LFPS=1 |
+|                              | `0x06` |      2 | `headerByteLength`         | `32`                                      |
+|                              | `0x08` |      4 | `flags`                    | `0`                                       |
+|                              | `0x0c` |      4 | `sectionCount`             | 对象登记节数                              |
+|                              | `0x10` |      8 | `sectionDirectoryOffset`   | `32`                                      |
+|                              | `0x18` |      8 | `objectByteLength`         | 外部受限 reader 观察到的 exact bytes      |
+| `SectionDirectoryEntryV1`    | `0x00` |      2 | `sectionKind`              | 对象专用封闭枚举，严格递增                |
+|                              | `0x02` |      2 | `sectionFormatVersion`     | LFCA/LFSM/LFSD/LFPS=`2`，LFCP=`1`         |
+|                              | `0x04` |      4 | `flags`                    | `0`                                       |
+|                              | `0x08` |      8 | `byteOffset`               | 第一节紧随目录，后续节紧随前节            |
+|                              | `0x10` |      8 | `byteLength`               | checked、不得越界                         |
+| `ChunkedSectionPreambleV1`   | `0x00` |      4 | `chunkCount`               | section 内全部物理 chunk 数               |
+|                              | `0x04` |      2 | `directoryEntryByteLength` | `72`                                      |
+|                              | `0x06` |      2 | `flags`                    | `0`                                       |
+|                              | `0x08` |      8 | `directoryByteLength`      | `16 + chunkCount * 72`                    |
+| `TableChunkDirectoryEntryV1` | `0x00` |      2 | `tableKind`                | 所属 section 的封闭逻辑表登记             |
+|                              | `0x02` |      2 | `tableSchemaVersion`       | 与目标 `TableV1` 相等                     |
+|                              | `0x04` |      4 | `chunkIndex`               | 同 table kind 从 0 连续                   |
+|                              | `0x08` |      4 | `firstLogicalRow`          | 同 table kind 的累计此前行数              |
+|                              | `0x0c` |      4 | `rowCount`                 | 与目标 `TableV1` 相等                     |
+|                              | `0x10` |      4 | `flags`                    | `0`                                       |
+|                              | `0x14` |      4 | `reserved`                 | `0`                                       |
+|                              | `0x18` |      8 | `byteOffset`               | section-relative，连续无空洞              |
+|                              | `0x20` |      8 | `byteLength`               | 完整 `TableV1` exact bytes                |
+|                              | `0x28` |     32 | `chunkDigest`              | 目标 `TableV1` exact SHA-256              |
+| `TableV1`                    | `0x00` |      2 | `tableKind`                | 所属 section 的封闭登记                   |
+|                              | `0x02` |      2 | `tableSchemaVersion`       | `1`                                       |
+|                              | `0x04` |      4 | `rowCount`                 | 完整 `RowV1` 数量                         |
+|                              | `0x08` |      8 | `rowsByteLength`           | 所有完整 `RowV1` 字节长度之和             |
+|                              | `0x10` | `RSBL` | `rows`                     | 连续无填充；总长 `16 + RSBL`              |
+| `RowV1`                      | `0x00` |      8 | `rowByteLength`            | `16 + sum(FieldV1 exact bytes)`           |
+|                              | `0x08` |      4 | `fieldCount`               | 完整 `FieldV1` 数量                       |
+|                              | `0x0c` |      4 | `reserved`                 | `0`                                       |
+|                              | `0x10` |   可变 | `fields`                   | tag 严格递增；总长等于 `rowByteLength`    |
+| `FieldV1`                    | `0x00` |      2 | `fieldTag`                 | 所属 row registry 的封闭登记，严格递增    |
+|                              | `0x02` |      1 | `fieldType`                | 必须匹配登记类型                          |
+|                              | `0x03` |      1 | `flags`                    | `0`                                       |
+|                              | `0x04` |      8 | `valueByteLength`          | 必须匹配固定宽度或变长值约束              |
+|                              | `0x0c` |  `VBL` | `value`                    | 连续无填充；总长 `12 + VBL`               |
 
 对象目录紧随前导。第一节偏移精确等于 `32 + sectionCount * 24`；节按 kind 严格递增、
 无重复、无间隙覆盖到 `objectByteLength`。chunk entry、逻辑行和字段分别按上述
@@ -386,7 +388,7 @@ chunk 表达，不伪造空 `TableV1`。
 `count:u32 || item:u32[count]`；`RecordVector` 为 `count:u32 || RowV1[count]`，只允许
 登记表明确声明的一层内嵌行。
 
-## 3. LFCA 12
+## 3. LFCA 13
 
 ### 3.1 节登记
 
@@ -394,7 +396,7 @@ chunk 表达，不伪造空 `TableV1`。
 | ----------- | ---------------------------- | ---------------- | ------------------------------------------------------ |
 | `0x0001`    | `ContractVersions`           | 是               | 格式、identity、修订派生、constraint 与 execution 版本 |
 | `0x0002`    | `CanonicalIdentityTable`     | 是               | 完整 identity 原像、`StableId128` 与 typed ordinal     |
-| `0x0003`    | `CanonicalEntityTables`      | 是               | 24 种可构造静态实体；kind `1..=24` 连续                |
+| `0x0003`    | `CanonicalEntityTables`      | 是               | 23 种道路实体，跳过种类 20                             |
 | `0x0004`    | `CanonicalRelationTables`    | 是               | 不能由实体字段直接表达的规范关系                       |
 | `0x0005`    | `CanonicalSpatialTables`     | 是               | 空间存在、规范折线与派生采样                           |
 | `0x0006`    | `StaticExecutionConstraints` | 是               | worker-count-neutral 的静态执行约束                    |
@@ -404,7 +406,7 @@ chunk 表达，不伪造空 `TableV1`。
 
 九节必须全部存在。headless 用 `SpatialPresence.spatialPresent = 0` 表达，不删除空间节。
 
-LFCA 12 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32 + 9 * 24`）：
+LFCA 13 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`32 + 9 * 24`）：
 
 ```text
     +---------------------------------------------------------------+
@@ -453,7 +455,7 @@ LFCA 12 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`3
 第九节登记十三张逻辑表。基本映射使用表 1 至 7，完整横断面在表 8 至 11 保存路幅、路面区间、跨越规则和实体。各表按实际非空块写入，开放范围、误差上限与字段登记见[共享里程与横向几何 §2.7、§3.3][shared-station]。
 
 表 12、13 分别登记相邻车道间隔与具名车轮支撑。
-配套的 LFSM 12 按来源字段追溯，LFSD 10 按稳定物理车道对比较两端。完整字段与切换验收见[相邻车道间隔][lane-gap-support]。
+配套的 LFSM 13 按来源字段追溯，LFSD 11 按稳定物理车道对比较两端。完整字段与切换验收见[相邻车道间隔][lane-gap-support]。
 
 [lane-gap-support]: cross-section-stationing-and-lateral-geometry.md#lane-gap-support
 
@@ -462,7 +464,7 @@ LFCA 12 的对象组合图如下；第一节 wire offset 固定为 `0x00f8`（`3
 `ContractVersions(0x0001)` 只有一张 `ContractVersions(0x0001)` singleton：
 
 ```text
-1:canonicalFormatVersion:u16:R                 (=12)
+1:canonicalFormatVersion:u16:R                 (=13)
 2:identityEncodingVersion:u16:R                (=1)
 3:identityRegistryRevision:u16:R               (=4)
 4:networkRevisionDerivationVersion:u16:R       (=2)
@@ -502,7 +504,7 @@ StableId128 := first-16-bytes(
 )
 ```
 
-实体 kind 登记：
+共用的实体 kind 登记如下。种类 20 仅用于 §6.1 的 LFPS，LFCA 身份表只能包含 1 至 19、21 至 24。
 
 ```text
  1 RoadCorridor       2 RoadSection        3 AuthoringLane
@@ -573,36 +575,35 @@ LFCA 不接受 `ParkingArea` wire 名称或 alias；设施语义变化会产生�
 
 ### 3.4 实体表登记
 
-`CanonicalEntityTables(0x0003)` 精确包含下列 24 个连续逻辑表种类。
+`CanonicalEntityTables(0x0003)` 精确登记下列 23 种逻辑表。表号沿用实体种类编码，`0x0014` 未登记。
 每行共同以
 `1:typedOrdinal:u32:R, 2:stableId:StableId128:R` 开始：
 
-| tableKind | 表名                | tag 3 起的字段                                                                                                                                                                                                                                                                                                                                 |
-| --------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `0x0001`  | RoadCorridor        | `3:referenceSection:u32:R, 4:elements:RecordVector:R`                                                                                                                                                                                                                                                                                          |
-| `0x0002`  | RoadSection         | `3:roadCorridor:u32:R, 4:kindId:Utf8:R, 5:lanes:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                            |
-| `0x0003`  | AuthoringLane       | `3:roadSection:u32:R, 4:edgeChain:OrdinalVectorU32:R, 5:laneGroup:u32:O`                                                                                                                                                                                                                                                                       |
-| `0x0004`  | LaneEdge            | `3:lengthMillimetres:u32:R, 4:speedLimitMillimetresPerSecond:u32:R, 5:successors:OrdinalVectorU32:R, 6..9:设计车辆四项上限:u32:R`                                                                                                                                                                                                              |
-| `0x0005`  | Junction            | `3:movements:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                                               |
-| `0x0006`  | Movement            | `3:junction:u32:R, 4:directedEntryApproachKey:Utf8:R, 5:directedExitApproachKey:Utf8:R, 6:maneuverPaths:OrdinalVectorU32:R, 7:turnDirection:u8:O`                                                                                                                                                                                              |
-| `0x0007`  | ManeuverPath        | `3:movement:u32:R, 4:edges:OrdinalVectorU32:R, 5:maneuverGates:OrdinalVectorU32:R, 6:waitingZones:OrdinalVectorU32:R, 7..10:设计车辆四项上限:u32:R, 11:borrowed:u8:R, 12..15:转向条件:O`                                                                                                                                                       |
-| `0x0008`  | ManeuverGate        | `3:maneuverPath:u32:R, 4:transitionIndex:u32:R, 5:stopLine:u32:R, 6:signalControlKind:u8:R, 7:signalGroup:u32:O`                                                                                                                                                                                                                               |
-| `0x0009`  | WaitingZone         | `3:maneuverPath:u32:R, 4:entryGate:u32:R, 5:releaseGate:u32:R, 6:maxOccupancy:u32:R`                                                                                                                                                                                                                                                           |
-| `0x000a`  | StopLine            | `3:laneEdge:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                         |
-| `0x000b`  | SignalGroup         | `3:controller:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                       |
-| `0x000c`  | SignalController    | `3:offsetMs:u64:R, 4:cycleDurationMs:u64:R, 5:signalGroups:OrdinalVectorU32:R, 6:phases:OrdinalVectorU32:R`                                                                                                                                                                                                                                    |
-| `0x000d`  | SignalPhase         | `3:controller:u32:R, 4:durationMs:u64:R, 5:states:RecordVector:R`                                                                                                                                                                                                                                                                              |
-| `0x000e`  | ParkingFacility     | `3:parkingSpaces:OrdinalVectorU32:R, 4:virtualCapacity:u32:R, 5:virtualEntries:RecordVector:R, 6:virtualExits:RecordVector:R`                                                                                                                                                                                                                  |
-| `0x000f`  | ParkingSpace        | `3:parkingFacility:u32:O, 4:entryLaneEdge:u32:R, 5:entryProgressMillimetres:u32:R, 6:exitLaneEdge:u32:R, 7:exitProgressMillimetres:u32:R, 8:lateralOffsetMillimetres:i32:R, 9:headingOffsetRadians:f32:R, 10:lengthMillimetres:u32:R, 11:widthMillimetres:u32:R`                                                                               |
-| `0x0010`  | LaneGroup           | `3:roadSection:u32:R, 4:members:OrdinalVectorU32:R`                                                                                                                                                                                                                                                                                            |
-| `0x0011`  | FacilityBand        | `3:roadCorridor:u32:R, 4:kindId:Utf8:R`                                                                                                                                                                                                                                                                                                        |
-| `0x0012`  | ParticipantClass    | `3:parent:u32:O, 4:depth:u32:R, 5:subtreeEnter:u32:R, 6:subtreeExit:u32:R`                                                                                                                                                                                                                                                                     |
-| `0x0013`  | AccessRule          | `3:targetKind:u8:R, 4:targetOrdinal:u32:R, 5:effect:u8:R, 6:participantClasses:OrdinalVectorU32:R, 7:regulation:RecordVector:O, 8:priority:i32:R`                                                                                                                                                                                              |
-| `0x0014`  | VehicleProfile      | `3:participantClass:u32:R, 4:lengthMillimetres:u32:R, 5:desiredSpeedMillimetresPerSecond:u32:R, 6:minGapMillimetres:u32:R, 7:timeHeadwaySeconds:f32:R, 8:maxAccelerationMetersPerSecondSquared:f32:R, 9:comfortableDecelerationMetersPerSecondSquared:f32:R, 10:emergencyDecelerationMetersPerSecondSquared:f32:R, 11:geometry:RecordVector:R` |
-| `0x0015`  | ConflictZone        | `3:junction:u32:R`                                                                                                                                                                                                                                                                                                                             |
-| `0x0016`  | CanonicalFrame      | 无额外字段                                                                                                                                                                                                                                                                                                                                     |
-| `0x0017`  | ParticipantStream   | `3:junction:u32:R, 4:maneuverPath:u32:R, 5:passages:RecordVector:R`                                                                                                                                                                                                                                                                            |
-| `0x0018`  | RightOfWayPolicySet | `3:jurisdiction:Utf8:R, 4:regulationVersion:Utf8:R, 5:regulationSource:Utf8:O`                                                                                                                                                                                                                                                                 |
+| tableKind | 表名                | tag 3 起的字段                                                                                                                                                                                                                                                   |
+| --------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x0001`  | RoadCorridor        | `3:referenceSection:u32:R, 4:elements:RecordVector:R`                                                                                                                                                                                                            |
+| `0x0002`  | RoadSection         | `3:roadCorridor:u32:R, 4:kindId:Utf8:R, 5:lanes:OrdinalVectorU32:R`                                                                                                                                                                                              |
+| `0x0003`  | AuthoringLane       | `3:roadSection:u32:R, 4:edgeChain:OrdinalVectorU32:R, 5:laneGroup:u32:O`                                                                                                                                                                                         |
+| `0x0004`  | LaneEdge            | `3:lengthMillimetres:u32:R, 4:speedLimitMillimetresPerSecond:u32:R, 5:successors:OrdinalVectorU32:R, 6..9:设计车辆四项上限:u32:R`                                                                                                                                |
+| `0x0005`  | Junction            | `3:movements:OrdinalVectorU32:R`                                                                                                                                                                                                                                 |
+| `0x0006`  | Movement            | `3:junction:u32:R, 4:directedEntryApproachKey:Utf8:R, 5:directedExitApproachKey:Utf8:R, 6:maneuverPaths:OrdinalVectorU32:R, 7:turnDirection:u8:O`                                                                                                                |
+| `0x0007`  | ManeuverPath        | `3:movement:u32:R, 4:edges:OrdinalVectorU32:R, 5:maneuverGates:OrdinalVectorU32:R, 6:waitingZones:OrdinalVectorU32:R, 7..10:设计车辆四项上限:u32:R, 11:borrowed:u8:R, 12..15:转向条件:O`                                                                         |
+| `0x0008`  | ManeuverGate        | `3:maneuverPath:u32:R, 4:transitionIndex:u32:R, 5:stopLine:u32:R, 6:signalControlKind:u8:R, 7:signalGroup:u32:O`                                                                                                                                                 |
+| `0x0009`  | WaitingZone         | `3:maneuverPath:u32:R, 4:entryGate:u32:R, 5:releaseGate:u32:R, 6:maxOccupancy:u32:R`                                                                                                                                                                             |
+| `0x000a`  | StopLine            | `3:laneEdge:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                           |
+| `0x000b`  | SignalGroup         | `3:controller:u32:R, 4:maneuverGates:OrdinalVectorU32:R`                                                                                                                                                                                                         |
+| `0x000c`  | SignalController    | `3:offsetMs:u64:R, 4:cycleDurationMs:u64:R, 5:signalGroups:OrdinalVectorU32:R, 6:phases:OrdinalVectorU32:R`                                                                                                                                                      |
+| `0x000d`  | SignalPhase         | `3:controller:u32:R, 4:durationMs:u64:R, 5:states:RecordVector:R`                                                                                                                                                                                                |
+| `0x000e`  | ParkingFacility     | `3:parkingSpaces:OrdinalVectorU32:R, 4:virtualCapacity:u32:R, 5:virtualEntries:RecordVector:R, 6:virtualExits:RecordVector:R`                                                                                                                                    |
+| `0x000f`  | ParkingSpace        | `3:parkingFacility:u32:O, 4:entryLaneEdge:u32:R, 5:entryProgressMillimetres:u32:R, 6:exitLaneEdge:u32:R, 7:exitProgressMillimetres:u32:R, 8:lateralOffsetMillimetres:i32:R, 9:headingOffsetRadians:f32:R, 10:lengthMillimetres:u32:R, 11:widthMillimetres:u32:R` |
+| `0x0010`  | LaneGroup           | `3:roadSection:u32:R, 4:members:OrdinalVectorU32:R`                                                                                                                                                                                                              |
+| `0x0011`  | FacilityBand        | `3:roadCorridor:u32:R, 4:kindId:Utf8:R`                                                                                                                                                                                                                          |
+| `0x0012`  | ParticipantClass    | `3:parent:u32:O, 4:depth:u32:R, 5:subtreeEnter:u32:R, 6:subtreeExit:u32:R`                                                                                                                                                                                       |
+| `0x0013`  | AccessRule          | `3:targetKind:u8:R, 4:targetOrdinal:u32:R, 5:effect:u8:R, 6:participantClasses:OrdinalVectorU32:R, 7:regulation:RecordVector:O, 8:priority:i32:R`                                                                                                                |
+| `0x0015`  | ConflictZone        | `3:junction:u32:R`                                                                                                                                                                                                                                               |
+| `0x0016`  | CanonicalFrame      | 无额外字段                                                                                                                                                                                                                                                       |
+| `0x0017`  | ParticipantStream   | `3:junction:u32:R, 4:maneuverPath:u32:R, 5:passages:RecordVector:R`                                                                                                                                                                                              |
+| `0x0018`  | RightOfWayPolicySet | `3:jurisdiction:Utf8:R, 4:regulationVersion:Utf8:R, 5:regulationSource:Utf8:O`                                                                                                                                                                                   |
 
 `Movement.turnDirection` 为 `0=Straight, 1=Left, 2=Right, 3=UTurn`；缺失表示来源未声明，不能推断为直行。
 `RightOfWayPolicySet` 的法规字段复用 AccessRule 法规字符串值域；规则启用时机由宿主显式选择，实体不含历法或生效日期。
@@ -677,7 +678,7 @@ Gate 时才允许 `EdgeBoundary`。官方来源准入必须规范化为这一表
 等价 variant 失败关闭；不得让 Gate ordinal 决定路径顺序。admission Gate 必须从规范化
 entry 位置唯一派生，不进入 LFCA passage row。
 
-上表连同 §3.4 的车型几何、`CanonicalIdentity.identityFields` 及 §3.7 的策略 evidenceKeys 已穷举 LFCA 12 的全部 `RecordVector` 行布局；
+上表连同 `CanonicalIdentity.identityFields` 及 §3.7 的策略 evidenceKeys 已穷举 LFCA 13 的全部 `RecordVector` 行布局；
 这些内嵌行均不得再含 `RecordVector`。任何未登记的内嵌字段、额外 tag 或第二层嵌套失败关闭。
 
 #### 3.4.1 身份、ordinal 与所有权闭合
@@ -759,7 +760,7 @@ Identity 原像中重复表达的所有权或边界语义必须与实体行严�
 前缀。`RoadSection.kindId` 只允许 `motorLane`、`nonMotorLane` 或 `x-lane-` 加非空后缀；
 `FacilityBand.kindId` 只允许 `sidewalk`、`median`、`plantingStrip`、`facilityStrip`、
 `shoulder` 或 `x-` 加非空后缀，但 `x-lane-` 仍属于 RoadSection。两者都先通过非空 ASCII
-token 语法。整数毫米、停车、VehicleProfile 与信号计时的逐字段闭包以
+token 语法。整数毫米、停车与信号计时的逐字段闭包以
 [`traffic-runtime-integer-geometry.md`][traffic-runtime-integer-geometry] 和
 [`numeric-representation.md`][numeric-representation] 的现行表为准，LFCA reader
 必须执行同一闭包；这些引用不是只约束编译输入。特别地：边长 `100..=10000000 mm`、
@@ -798,11 +799,10 @@ source 各含 1..=128 个 Unicode scalar，全对象 regulation 的 `(jurisdicti
 #### 道路机动车型几何的制品格式
 
 [道路机动车型合同][vehicle-profile-geometry]要求所有道路机动车型具备完整几何，
-包括只用于普通跟驰的车型。首版记录表示刚性双轴、前轮转向且前后轮距相同的构型。以下条款规定 LFCA 12 的编制与读回。
+包括只用于普通跟驰的车型。首版记录表示刚性双轴、前轮转向且前后轮距相同的构型。以下条款规定 LFPS 1 的编制与读回。
 
-在 `VehicleProfile` 增加必需的 tag 11，类型为 `RecordVector`，恰含一行。沿用表内
-已有的车长和车型身份。将九个新值放入一行内嵌记录后，外层共 11 个字段，满足
-§7 的单行 17 个字段及单层嵌套上限。内嵌字段均必需，按下表顺序编码。
+LFPS 第二节的车型记录含 12 个字段。必需的 tag 11 为 `RecordVector`，恰含一行，配合外层 tag 4 的车长验证。
+内嵌字段均必需，按下表顺序编码。
 
 | tag | 规范值                     | 类型与单位     |
 | --- | -------------------------- | -------------- |
@@ -816,7 +816,7 @@ source 各含 1..=128 个 Unicode scalar，全对象 regulation 的 `(jurisdicti
 | 8   | 最大前轮绝对转角           | `f32` 弧度     |
 | 9   | 最大绝对转向角速率         | `f32` 弧度每秒 |
 
-两个前端均须能区分缺项和显式零值。长度类输入按现行毫米规则取最近整数，中点取偶，
+配置集编制输入须能区分缺项和显式零值。长度类输入按现行毫米规则取最近整数，中点取偶，
 先检查可表示范围，再按车型合同检查几何关系。轮距和车宽各以全宽编码，从已读回的
 毫米值计算半宽，保留奇数毫米对应的半毫米。转角与角速率沿用 §2.1 的浮点规范，
 独立读方复核量值及跨字段边界。校验前悬时，先用受检减法从车长扣除后悬，再核对余量
@@ -829,36 +829,16 @@ binary32。源零发布为正零，极小正值可降至正零，超出 binary32
 独立读方拒绝负零、负数与非有限值，将转角无损提升为 binary64 后复核同一上界。
 两个来源值量化为相同位模式时，该车型的规范几何相同。
 
-两种编制输入按下列方式发布该记录。
+LFPS 的编制入口以米、弧度和弧度每秒接收九项几何参数。首版只接受刚性双轴前轮转向，
+显式零后悬可以通过，缺少后悬或几何整组则拒绝。规范化和发射后的独立读回共同执行上述检查。
+LFRE 和合成路网来源中均无此记录，LFSM 不提供车型属性路径，LFSD 不生成车型变更。
 
-- **道路编辑。** LFRE 11 的 `VehicleProfile` 字段 4 `geometry` 引用
-  `RoadVehicleGeometry` 表。该引用允许在 FlatBuffers 的结构校验阶段缺省，
-  随后的编制准入要求每个车型显式提供整组。九个字段的 field id 为 0 至 8，与上表 tag 1 至 9
-  逐项对应。来源均为 `double = null`，前七项以米计，后两项以弧度及弧度每秒计。
-  字段 9 是 `configuration:ubyte = null`，编制时必填。编码 `1` 为刚性双轴前轮转向，
-  `2` 为半挂，`3` 为全挂，`4` 为铰接公交。编制准入先读构型，缺省定位到构型字段；
-  零、未知值及尚未支持的构型须带车型身份报告。仅对支持的构型逐项核对九个数值，
-  显式零后悬可以通过，省略后悬拒绝。
-  LFSM 12 为该表登记 table code 52，车型的属性路径由 `33.4` 进入 `52.0..9`。
-  缺整组定位到车型的字段 4，缺单项定位到对应叶字段；结构损坏沿用 wire 诊断。
-- **合成前端。** 在车型来源记录原有的七个 IIDM 量之后，追加同一构型编码的一字节，再按上表顺序写七个规范毫米值
-  及两个规范 binary32 值，以小端序编码，共 37 字节。编码和来源长度预检使用同一
-  顺序与宽度，诊断沿用该声明的来源跨度。
+更改任一规范参数会改变该车型的内容摘要和配置集标识。只要编制命名空间与车型键不变，
+车型稳定标识保持不变。恢复时按稳定标识解析每款在用车型并核对内容摘要。横移候选和预约
+仍按运行时快照合同核对，跨语言 LFRE 样例只验证道路来源。
 
-发布组合为 LFRE 11、道路编辑前端 11、合成前端 8、LFCA 12、LFSM 12、LFSD 10、LFCP 2。
-静态身份继续使用既有车型键。第三节实体表进入修订派生 v2 的规范载荷，因此仅更改一个
-规范几何值也会改变修订。LFSD 在两份 LFCA 12 的同一身份车型间比较完整 tag 11；
-只改几何时恰有一条 `Entity Modify`，前后均为对应的 `RecordVector` 值。每个值
-含 4 字节计数、16 字节行头、九个 12 字节字段头与 36 字节标量，共 164 字节，
-外层 `FieldV1` 头另计。LFCP 2 按现有描述符核对关联制品版本、长度和摘要。
-世界快照按绑定修订与车型稳定身份恢复几何，活动横移的候选与预约由世界快照合同规定。
-
-读写对照须覆盖只参与跟驰的车型、明确提供合法零后悬、缺少单个字段、内嵌零行或
-多行、前悬推导为负、奇数毫米的轮距，以及只改变一个规范参数时的身份、修订和差异。
-轮距等于车宽可以通过；量化后轮距比车宽大一毫米时，编制与独立读回均须拒绝。
-既有 C++ 与 C# 写入器各自编制完整车型，由 Rust 生产读方独立核对九个值；
-构型缺省、未知、半挂、全挂、铰接公交，以及两个浮点上限相邻位模式的交界须分别验证。
-旧版和混合发布组合须拒绝。既有来源须补齐明确的车型参数后重新编译。
+读写对照覆盖普通跟驰车型、显式零后悬、缺项、内嵌零行或多行、负前悬和奇数毫米的轮距。
+轮距等于车宽可以通过，量化后轮距比车宽大一毫米时，编制与独立读回均须拒绝。
 外部场景转换缺少尺寸时须定位缺项。
 
 ### 3.5 停车设施闭合
@@ -1030,7 +1010,7 @@ reader 选择其中一份作为正本。
   随机 nonce 不得进入；
 - `sourceCollectionDigestVersion=1`，digest 必须按 §4.1 的 exact framing 从同次 LFSM
   来源模块重算，调用方不能覆盖；
-- LFCA 12 的 `emitterVersion=2`；这表示分块 emitter 合同，不是 compiler build 号；
+- LFCA 13 的 `emitterVersion=2`；这表示分块 emitter 合同，不是 compiler build 号；
 - `geometryAccuracyProfile = 0 None / 1 Fine2Cm / 2 Balanced5Cm / 3 Compact10Cm`，并与
   `geometryDirectionProfile` 保持零/非零 presence 一致；
 - `compileOptionsDigest = SHA-256("laneflow.portable-compile-options.v1\0" ||
@@ -1189,7 +1169,7 @@ NetworkRevisionIdV2 := SHA-256(
 重算并逐字节比较。完整 LFCA exact bytes 另做 SHA-256 得到
 `canonicalArtifactDigest`，摘要和 exact `u64` length 由外部对象绑定。
 
-## 4. LFSM 12
+## 4. LFSM 13
 
 本节登记当前生产版本。#1524 的横断面字段路径、来源角色及配对条件见[横断面来源登记][cross-section-sources]。
 
@@ -1199,7 +1179,7 @@ NetworkRevisionIdV2 := SHA-256(
 贡献来源投影。格式层提供 `ValidatedSourceMapInput::policy_sources()` 和独立
 `check_portable_policy_sources`；两个正式前端的非空策略生产由 W2 接续。
 
-`magic = "LFSM"`，`sourceMapFormatVersion = 10`。LFSM 12 精确包含：
+`magic = "LFSM"`，`sourceMapFormatVersion = 13`。LFSM 13 精确包含：
 
 | sectionKind | 名称                     | tables                                             |
 | ----------- | ------------------------ | -------------------------------------------------- |
@@ -1246,7 +1226,7 @@ NetworkRevisionIdV2 := SHA-256(
 ```text
 1:networkRevisionDerivationVersion:u16:R (=2)
 2:networkRevision:Sha256:R
-3:canonicalArtifactFormatVersion:u16:R (=12)
+3:canonicalArtifactFormatVersion:u16:R (=13)
 4:canonicalArtifactDigest:Sha256:R
 5:canonicalArtifactByteLength:u64:R
 6:compilerBuildId:Utf8:R
@@ -1345,11 +1325,11 @@ Address owner=ParticipantStream 与 OrderedProduct occurrence；15 要求 Module
 规范化的 CanonicalSet occurrence。未知代码、错误 owner/occurrence 或把这些代码按数值强转
 为 `sourceRelationRole` 都失败关闭。
 
-`propertySteps.containerCode` 同样是 LFSM 12 的封闭登记，不读取 Rust enum 判别值。table
-container code 与可用 field id 为：
+`propertySteps.containerCode` 同样是 LFSM 13 的封闭登记，不读取 Rust enum 判别值。table
+container code 32、33、52 已移除。其余代码与可用 field id 为：
 
 ```text
- 0 RoadEditingSource[0..29]       1 ModuleHeader[0..6]
+ 0 RoadEditingSource[0..28]       1 ModuleHeader[0..6]
  2 Provenance[0..5]               3 LineSegment[0]
  4 CubicBezierSegment[0..2]       5 CurveSegment[0..4]
  6 CurveProgram[0..2]             7 RoadAlignment[0..3]
@@ -1365,7 +1345,6 @@ container code 与可用 field id 为：
 26 ParkingSpace[0..5]            27 LaneGroup[0..2]
 28 FacilityBand[0..4]            29 ParticipantClass[0..2]
 30 AccessRegulation[0..2]        31 AccessRule[0..7]
-32 IidmVehicleProfile[0..6]      33 VehicleProfile[0..4]
 34 ConflictZoneRegion[0..5]      35 CanonicalFrame[0..1]
 36 ConflictZone[0..2]            37 PathAnchor[0..4]
 38 ConflictPassage[0..3]         39 ParticipantStream[0..4]
@@ -1375,7 +1354,7 @@ container code 与可用 field id 为：
 46 ClothoidSegment[0..3]         47 BoundaryExtent[0..8]
 48 BoundaryMember[0..1]          49 CrossingRule[0..1]
 50 Guardrail[0..6]               51 Curb[0..2]
-52 RoadVehicleGeometry[0..9]     53 LaneGap[0..3]
+53 LaneGap[0..3]
 54 GapSupport[0..2]              55 PassageProof[0..2]
 ```
 
@@ -1411,8 +1390,8 @@ struct container code 为 `0 Digest256[0] / 1 OptionalU64[0] / 2 Vec3F64[0..2] /
   `RoadCorridor.7->CorridorElement`、`SignalPhase.2->SignalPhaseState`、
   `ParkingFacility.{3,4}/ParkingSpace.{2,3}->ParkingLaneAnchor`、
   `ParkingSpace.4->ParkingSpaceGeometry`、`AccessRule.5->AccessRegulation`、
-  `VehicleProfile.2->IidmVehicleProfile`、`VehicleProfile.4->RoadVehicleGeometry`、`ParticipantStream.3->ConflictPassage`、
-  `ConflictPassage.{1,2}->PathAnchor`、`RoadEditingSource.28->ConflictZoneRegion`；
+  `ParticipantStream.3->ConflictPassage`、
+  `ConflictPassage.{1,2}->PathAnchor`、`RoadEditingSource.27->ConflictZoneRegion`；
   以及 `RightOfWayPolicySet.1->AccessRegulation`、`RightOfWayPolicySet.{2,3,4,5}`
   分别到 `PolicyEvidence/PolicyGapProfile/PolicyStreamRule/PolicyGateRule`；
 - union：`CurveSegment.1 -> CurveSegmentGeometry(1) -> LineSegment.0 -> Vec3F64 member`，
@@ -1423,15 +1402,15 @@ struct container code 为 `0 Digest256[0] / 1 OptionalU64[0] / 2 Vec3F64[0..2] /
 Declaration root 是其 entity kind 同名 table，RoadAlignment root 是 RoadAlignment，
 OwnerLocal root 由 relation kind/owner 决定。因每一步单独合法而接受不可达组合仍是格式错误。
 
-LFRE 的有序链项和内部切点分别采用关系 20 与 21，地址所有者均为编制车道。出现序号按行驶顺序从零起，属性路径分别止于 `AuthoringLane.1` 与 `AuthoringLane.7`。走廊开放声明定位到 `RoadCorridor.9`。LFCP 2 来源映射绑定精确核对 LFSM 12、长度及整件摘要。
+LFRE 的有序链项和内部切点分别采用关系 20 与 21，地址所有者均为编制车道。出现序号按行驶顺序从零起，属性路径分别止于 `AuthoringLane.1` 与 `AuthoringLane.7`。走廊开放声明定位到 `RoadCorridor.9`。LFCP 2 来源映射绑定精确核对 LFSM 13、长度及整件摘要。
 
-#### LFSM 12 的横断面来源登记
+#### LFSM 13 的横断面来源登记
 <a id="cross-section-sources"></a>
 
 #1524 的输入形状及字段号见[道路编辑来源 §6.2][cross-section-authoring]。生产切换
-采用 LFRE 11、Road Editing 前端 11、几何语义 6、LFCA 12、LFSM 12、LFSD 10、LFCP 2。
-LFCA 的修订派生版本为 2。Synthetic 前端为 6。LFSM 第 1 至 5 节沿用其表结构。
-LFCP 的来源映射绑定须同时核对版本 10、整件字节长度和摘要。
+采用 LFRE 12、Road Editing 前端 12、几何语义 6、LFCA 13、LFSM 13、LFSD 11、LFCP 2。
+LFCA 的修订派生版本为 2。Synthetic 前端为 9。LFSM 第 1 至 5 节沿用其表结构。
+LFCP 的来源映射绑定须同时核对版本 13、整件字节长度和摘要。
 读方拒绝旧 LFRE、旧 LFSM，也须检出以同长度或同修订的另一份 LFSM 替换原件。
 来源声明重排或只改画布选择可以改变来源摘要。LFCA 的语义修订由其规范投影决定。
 
@@ -1473,7 +1452,7 @@ LFCA 第九节表 6 至 11 行恰好对应一条同角色来源行。表 6、8 �
 
 按 §4.2 的位置语义排序、去重，受检读方从 LFCA 行和已解析的来源双向核对所属
 对象、主要位置及贡献集合。错用同名区间、错侧或不同 union 的合法路径均拒绝。
-角色 37 至 42 单独按站位表计数，`CanonicalRelationCount` 的参与集合仍为角色 1 至 32。差异通道为
+角色 37 至 42 单独按站位表计数，`CanonicalRelationCount` 的参与集合为角色 1 至 26、28 至 32。差异通道为
 LFSD 第八节对应成员 6 至 11。同侧移动保留成员键。改名或换侧时，区间及其载荷各自
 删除旧键、添加新键。单改护栏高度只修改成员 11。移动到先前没有的锚点时还须比较
 实际改变的锚点、分段及路面区间。[成员值与容量登记][shared-station]
@@ -1502,10 +1481,10 @@ LFRE 预检中，一个命名区间的区间表和两个成员表共计三次表
 - 每条 `SpatialGeometrySourceRange` 仍指向原来源段的 `CurveSegment.geometry`。
   前端给出的求值区间、折线细分数和误差界不分配稳定实体身份。参数诊断定位到叶字段；
   新字段本身不要求在 LFSM 的位置池中生成无人引用的行。
-- 目标配对为 LFCA 5、LFSM 5、LFSD 4、LFCP 2。LFSM 的 Road Editing 模块登记
+- #1516 当时配对的是 LFCA 5、LFSM 5、LFSD 4、LFCP 2。该版 LFSM 的 Road Editing 模块登记
   `frontendVersion=5`，Synthetic 仍为 5，二者由来源语言区分。LFCA 继续保存规范
   折线与已有来源链，LFSD 继续比较规范语义。LFCP 的来源映射绑定须精确指定版本 5、
-  新 LFSM 的长度与摘要，发布及检查端同步更新既有绑定和配对样例。新版读取器拒绝
+  新 LFSM 的长度与摘要，发布及检查端同步更新既有绑定和配对样例。当时的读取器拒绝
   LFSM 4；把 LFSM 5 与绑定旧来源映射的 LFCP 混配时，即使只修改版本字段，也应在
   长度或摘要核对处失败。
   来源参数变化会改变来源摘要；是否改变路网修订标识仍由产出的规范语义决定。
@@ -1519,9 +1498,9 @@ RoadEditing 变体的 optional 字段还受以下闭合矩阵约束：
 | `Declaration(2)`   | tag 10 `moduleNamespace`、tag 11 `entityKind`、tag 15 `localKey`                              | owner-local tag 16..19 禁止；tag 12..14 按实体 owner 深度连续出现；tag 20/21 可选                                                                                            |
 | `OwnerLocal(3)`    | tag 16 `ownerKind`、17 `roadEditingRelationKind`、18 `occurrenceKind`、19 `occurrenceOrdinal` | `ownerKind=0(ModuleHeader)` 禁止 tag 10..15；`ownerKind=1(Address)` 要求 tag 10/15，tag 11 仅 Declaration owner 存在；tag 12..14 按 owner 深度连续；tag 20 必需，tag 21 可选 |
 
-`propertySteps` 必须有 `1..=4` 行并构成 Road Editing v6 登记的一条完整可达路径，不能只因
+`propertySteps` 必须有 `1..=4` 行并构成 Road Editing v12 登记的一条完整可达路径，不能只因
 各 step 单独合法就拼接。`sourceLanguage` 只允许 `1=SyntheticDsl` 与
-`2=RoadEditingSource`；LFSM 12 分别要求 `frontendVersion=8`（Synthetic）和 `frontendVersion=11`（道路编辑）。
+`2=RoadEditingSource`；LFSM 13 分别要求 `frontendVersion=9`（Synthetic）和 `frontendVersion=12`（道路编辑）。
 前者只允许 Text 且 `SourceDocument.displaySource` 必须缺失，后者只允许 RoadEditing 且
 display source 可选。optional `canvasSelection` 缺失与存在但为空是不同语义值，writer
 不得互换。
@@ -1569,7 +1548,7 @@ generator build、parameters-and-inputs digest、optional random seed、provenan
 
 | section/table                                          | 字段                                                                                                                                                                                                         | 规范行键                                                                       |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `StableEntitySources/StableEntitySource(0x0001)`       | `1:entityKind:u16:R, 2:stableId:StableId128:R, 3:typedOrdinal:u32:R, 4:primaryLocation:u32:R, 5:contributingLocations:OrdinalVectorU32:R, 6:designVehicleLocations:OrdinalVectorU32:O` | `(entityKind, stableId, typedOrdinal)` |
+| `StableEntitySources/StableEntitySource(0x0001)`       | `1:entityKind:u16:R, 2:stableId:StableId128:R, 3:typedOrdinal:u32:R, 4:primaryLocation:u32:R, 5:contributingLocations:OrdinalVectorU32:R, 6:designVehicleLocations:OrdinalVectorU32:O`                       | `(entityKind, stableId, typedOrdinal)`                                         |
 | `OwnerLocalSources/OwnerLocalSource(0x0001)`           | `1:ownerEntityKind:u16:R, 2:ownerStableId:StableId128:R, 3:sourceRelationRole:u8:R, 4:localIndex:u32:R, 5:primaryLocation:u32:R, 6:contributingLocations:OrdinalVectorU32:R`                                 | `(ownerEntityKind, ownerStableId, sourceRelationRole, localIndex)`             |
 | `OwnerLocalSources/SpatialGeometrySourceRange(0x0002)` | `1:ownerEntityKind:u16:R, 2:ownerStableId:StableId128:R, 3:sourceRelationRole:u8:R, 4:localIndex:u32:R, 5:pointStart:u32:R, 6:pointEndExclusive:u32:R, 7:sourceSegmentOrdinal:u32:R, 8:sourceLocation:u32:R` | `(ownerEntityKind, ownerStableId, sourceRelationRole, localIndex, pointStart)` |
 | `DerivedRelationSources/DerivedRelationSource(0x0001)` | `1:ownerEntityKind:u16:R, 2:ownerStableId:StableId128:R, 3:sourceRelationRole:u8:R, 4:localIndex:u32:R, 5:derivationPassVersion:u16:R, 6:constraintVersion:u16:R, 7:sourceLocations:OrdinalVectorU32:R`      | `(ownerEntityKind, ownerStableId, sourceRelationRole, localIndex)`             |
@@ -1612,7 +1591,7 @@ RoadCorridor=2 RoadSection=3 AuthoringLane=4 LaneEdge=5 Junction=6
 Movement=8 ManeuverPath=7 ManeuverGate=15 WaitingZone=16 StopLine=17
 SignalGroup=18 SignalController=19 SignalPhase=21 ParkingFacility=22
 ParkingSpace=24 LaneGroup=25 FacilityBand=26 ParticipantClass=27
-AccessRule=28 VehicleProfile=29 CanonicalFrame=31 ConflictZone=23
+AccessRule=28 CanonicalFrame=31 ConflictZone=23
 ParticipantStream=30 RightOfWayPolicySet=35
 ```
 
@@ -1679,7 +1658,6 @@ subject occurrence rank 保留重复基数；`domain` 的位置属于语义顺�
 | `24 ParticipantClassExtends`            | ParticipantClass    | ParticipantClass              | 可选 `ParticipantClass.parent`              | scalar              | Relation                 | 计入         |
 | `25 AccessRuleTarget`                   | AccessRule          | targetKind 指定的四种实体之一 | `AccessRule.(targetKind,targetOrdinal)`     | scalar              | Relation                 | 计入         |
 | `26 AccessRuleParticipantClass`         | AccessRule          | ParticipantClass              | `AccessRule.participantClasses`             | vector / set        | Relation                 | 计入         |
-| `27 VehicleProfileParticipantClass`     | VehicleProfile      | ParticipantClass              | `VehicleProfile.participantClass`           | scalar              | Relation                 | 计入         |
 | `28 CanonicalFrameLaneEdgeGeometry`     | CanonicalFrame      | LaneEdge                      | `LaneEdgeGeometry` owner rows               | filtered row / set  | Geometry only            | 计入         |
 | `29 CanonicalFrameFacilityBandGeometry` | CanonicalFrame      | FacilityBand                  | `FacilityBandGeometry` owner rows           | filtered row / set  | Geometry only            | 计入         |
 | `30 ParticipantStreamManeuverPath`      | ParticipantStream   | ManeuverPath                  | `ParticipantStream.maneuverPath`            | scalar              | Relation                 | 计入         |
@@ -1694,7 +1672,7 @@ subject occurrence rank 保留重复基数；`domain` 的位置属于语义顺�
 
 “规范关系容量”列是 `CanonicalRelationCount`（[ADR 0035][adr-0035] 第 4 节）参与集合的唯一
 登记，与“LFSD 投影”列分别冻结，二者共享角色身份但不能互相推导。本版参与集合为 role
-1–32，role 33–36 的 subject 是没有独立实体身份的路权策略局部成员，不计入，作为独立
+1–26、28–32。role 27 已随车型关系移除。role 33–36 的 subject 是没有独立实体身份的路权策略局部成员，不计入，作为独立
 类别的规范统计进入资源计划。计数规则：
 
 - 每个参与角色按其“绑定 LFCA 唯一投影”与 localIndex 规则确定的出现位置各计 1：由所有者
@@ -1749,7 +1727,6 @@ RoadEditing primary-source projection 不是“任一合法 property path”。�
 |   24 | ParticipantClass owner 的 `extends` property                                                             |
 |   25 | AccessRule owner 的 `target_reference` property                                                          |
 |   26 | AccessRule owner 的 `participant_classes[canonical localIndex]` OwnerLocal                               |
-|   27 | VehicleProfile owner 的 `participant_class` property                                                     |
 |   28 | LaneEdge subject Declaration；可选 point ranges 另投影其曲线 segment OwnerLocal                          |
 |   29 | FacilityBand subject Declaration；可选 point ranges 另投影其曲线 segment OwnerLocal                      |
 
@@ -1798,18 +1775,18 @@ digest/length、provenance、来源模块和文档描述符，再从 LFCA 与受
 共用发射账本。本检查不提升为既有全部来源语义或
 正式前端的策略生产证明；W2 仍须提供同次真实来源输入。
 
-LFSM 接受前必须先用 tag 3/4/5 绑定 LFCA 12 exact bytes，再暴露任一来源行。
+LFSM 接受前必须先用 tag 3/4/5 绑定 LFCA 13 exact bytes，再暴露任一来源行。
 `sourceMapDigest` 是完整 LFSM exact bytes 的 SHA-256；`sourceMapByteLength` 是同一字节序列的
 精确 `u64` 长度，二者不嵌回 LFSM。
 
-## 5. LFSD 10
+## 5. LFSD 11
 
-LFSD 10 的第七节登记策略局部成员变更，完整行字段、成员值编码、排序、
+LFSD 11 的第七节登记策略局部成员变更，完整行字段、成员值编码、排序、
 Genesis/Artifact 操作与双端闭合见
 [`traffic-runtime-right-of-way-policy.md` §4.3][right-of-way-lfsd]。
 前六节延续下述合同。第八节按[共享里程设计 §2.12][shared-station]登记站位变化的操作、稳定键和两侧值。
 
-`magic = "LFSD"`，`semanticDiffFormatVersion = 8`。八节和各自唯一的表为：
+`magic = "LFSD"`，`semanticDiffFormatVersion = 11`。八节和各自唯一的表为：
 
 | sectionKind | 名称                          | tableKind `0x0001`                       |
 | ----------- | ----------------------------- | ---------------------------------------- |
@@ -1899,7 +1876,7 @@ checker 借用载荷，不复制完整 before/after。候选发射结束前必�
 ```
 
 `baseBindingKind` 固定为 `0=Genesis, 1=Artifact`。Genesis 的 tag 10 和 11 均为零，tag 2 至 5 精确为
-`0, zero[32], zero[32], 0`；Artifact 两侧的下限与各自 LFCA 一致，后轴到车头下限大于零，后悬下限可以为零。下限的改变属于路网修订。target 永远是具体 LFCA 12。Artifact diff
+`0, zero[32], zero[32], 0`；Artifact 两侧的下限与各自 LFCA 一致，后轴到车头下限大于零，后悬下限可以为零。下限的改变属于路网修订。target 永远是具体 LFCA 13。Artifact diff
 要求两端 LFCA 的 identity/constraint/execution 合同轴一致，并在变化分类前验证所有共有
 `StableId128` 的 `entityKind` 和完整 identity 原像逐字节相同；合同轴不一致返回
 `UnsupportedSemanticContractTransition`，共有 StableId 的 kind/原像不一致返回
@@ -1946,7 +1923,7 @@ checker 借用载荷，不复制完整 before/after。候选发射结束前必�
 | StaticRule `Modify`  | `subjectStableId, fieldTag`                                               | payload 必须与 base/target 字段存在性精确一致，见下文                      |
 
 Relation 行的 `entityKind` 是 owner kind，其余表是 subject kind。Relation 只允许 role
-`1..18, 20..27, 30..31`；role 19 只投影 StaticRule，role 28/29/32 只投影 Geometry。
+`1..18, 20..26, 30..31`；role 19 只投影 StaticRule，role 28/29/32 只投影 Geometry。
 
 `Entity Modify` 与 `StaticRule Modify` 的 before/after payload 不能任选“至少一侧”。checker
 必须先从绑定的 base/target LFCA 确认该 `fieldTag` 的实际存在性，再按下表要求唯一编码；`R/F`
@@ -1989,14 +1966,13 @@ payload 缺侧、放错侧、两侧相同、或为两端都缺失的字段生成
 | FacilityBand        | `4`             | —             | —                   | `3`                |
 | ParticipantClass    | `4`             | `3`           | —                   | `5,6`              |
 | AccessRule          | —               | `3,4,6`       | `5,7,8`             | —                  |
-| VehicleProfile      | `4..11`         | `3`           | —                   | —                  |
 | CanonicalFrame      | —               | —             | —                   | —                  |
 | ConflictZone        | —               | —             | —                   | `3`                |
 | ParticipantStream   | `5`             | `4,5`         | —                   | `3`                |
 | RightOfWayPolicySet | —               | —             | `3..5`              | —                  |
 
 策略局部成员不在上表伪装为实体字段或 Relation tuple；其完整差异使用路权实施合同
-§4.3 的 LFSD 10 `PolicyLocalChange`，未完成两端闭合的策略差异不得发布。
+§4.3 的 LFSD 11 `PolicyLocalChange`，未完成两端闭合的策略差异不得发布。
 
 字段级 before/after `Bytes` 只保存 `SemanticFieldValueV1`，不包含 12-byte `FieldV1`
 header；Entity Add/Remove 保存所在一侧完整 LFCA entity `RowV1`。所有 before/after payload
@@ -2127,7 +2103,7 @@ role 10 Move。`ParticipantClass.subtreeEnter/subtreeExit` 从 parent forest 与
 
 Genesis 对目标每个实体、合法 relation tuple 和 geometry 分别产生 Add，禁止
 Remove/Modify/Move/Reconnect，StaticRule 为空，并恰有一条空间 Initialize。Artifact diff
-由两份受绑定 LFCA 独立重算。旧 LFCA 到 LFCA 12 是不支持的语义合同转换，不生成跨格式 LFSD。
+由两份受绑定 LFCA 独立重算。旧 LFCA 到 LFCA 13 是不支持的语义合同转换，不生成跨格式 LFSD。
 `semanticDiffDigest` 是完整 LFSD exact bytes 的 SHA-256，`semanticDiffByteLength` 是同一
 字节序列的精确 `u64` 长度；两者不嵌回 LFSD。内容寻址 key 唯一为
 `"sha256/" || hexLower(semanticDiffDigest)`，调用方不能覆盖。该绑定供候选、宿主资产绑定与
@@ -2170,14 +2146,14 @@ Remove/Modify/Move/Reconnect，StaticRule 为空，并恰有一条空间 Initial
 
 ```text
 CanonicalArtifactBinding(0x0001):
-  1:canonicalArtifactFormatVersion:u16:R (=12)
+  1:canonicalArtifactFormatVersion:u16:R (=13)
   2:networkRevisionDerivationVersion:u16:R (=2)
   3:networkRevision:Sha256:R
   4:canonicalArtifactDigest:Sha256:R
   5:canonicalArtifactByteLength:u64:R
 
 SourceMapBinding(0x0001):
-  1:sourceMapFormatVersion:u16:R (=10)
+  1:sourceMapFormatVersion:u16:R (=13)
   2:sourceMapDigest:Sha256:R
   3:sourceMapByteLength:u64:R
   4:compilerBuildId:Utf8:R
@@ -2203,6 +2179,58 @@ LaneFlow 顺序固定为：关闭 LFCA/LFSM/LFSD 候选 → 对最终 bytes 做�
 wire 或 compiler/format 核心合同。加载方仍须按受认证 LFCP/宿主描述符重新验证收到的 bytes。
 职责边界见
 [`compiler-post-emission-check-and-minimal-publication-closure.md` §9][post-emission-host-boundary]。
+
+### 6.1 独立的参与者配置集 LFPS 1
+
+LFPS 独立于 LFCP。它有两个分块节，首节绝对偏移 `0x0050`。每节只登记逻辑表 1。
+所有字段必填，整数与 IEEE 754 浮点位模式均按小端序存放。节与表的顺序、行编码和分块
+规则沿用 §2。版本与摘要的职责见[参与者配置集与设计车辆][participant-profile-set] §4。
+
+- 节 1 的头表恰好一行。标签 1、2 分别是 `U16` 身份编码版本 1 和身份登记修订 4。
+  标签 3 是 `Sha256` 配置集标识。未知版本、修订或标识与重算值不符时拒绝。
+- 节 2 的车辆配置表允许零行。按车型稳定标识的原始字节严格升序排列，不写车型序号。
+  空表没有物理块。逐行重算车型身份，跨块重复和逆序同样拒绝。
+
+| 行内标签    | 类型           | 内容                                                             |
+| ----------- | -------------- | ---------------------------------------------------------------- |
+| 1           | `Utf8`         | 编制命名空间，按 Identity v1 的 ASCII 键检查                     |
+| 2           | `StableId128`  | 按种类 20、身份标签 1 与 29 从行内标签 1、12 派生的车型稳定标识  |
+| 3           | `StableId128`  | 参与者类别稳定标识，类别是否存在由世界对照路网修订核对           |
+| 4、5、6     | `U32`          | 车长、期望速度、最小车距，分别以毫米、毫米每秒、毫米表示         |
+| 7、8、9、10 | `F32`          | 车头时距（秒）、最大加速度、舒适和紧急减速度幅值（米每二次方秒） |
+| 11          | `RecordVector` | 恰好一行刚性双轴几何，车长与几何联合校验                         |
+| 12          | `Utf8`         | 车型键，按 Identity v1 的 ASCII 键检查                           |
+
+几何行按标签 1 至 9 依次为轴距、轮距、参考高、后悬、车宽、车底高、车顶高、最大前轮
+转角、最大转向角速率。前七项以毫米表示，其中三项高度用 `I32`，其余用 `U32`。
+最后两项分别为弧度、弧度每秒的 `F32`。车体和跟驰参数遵守本文件道路机动车型的值域。
+
+令 `R[i]` 为车辆配置表中一行的完整 RowV1 字节，含行头、字段头和嵌套行，不含表头、
+块目录或序号。下列域前缀的 `\0` 均为单个零字节。配置集标识只覆盖一次版本与逻辑行数。
+重分组时连续输入相同的行字节，不能分块求摘要再拼接。读取仍要求家族规定的规范块边界。
+
+```text
+对象摘要      = SHA-256(LFPS 全部字节)
+配置集标识    = SHA-256("laneflow.participant-profile-set.v1\0"
+                       || u16(1) || u16(1) || u16(4) || u32(行数) || R[0] || … || R[n-1])
+车型内容摘要  = BLAKE3-256("laneflow.vehicle-profile-content.v1\0" || R[i])
+```
+
+**固定向量。** 空表为 288 字节，配置集标识为
+`31c53cccb05685ec3284b1fce40f9dad2d3d0f6d8b95f15744272dece8f518d9`，
+对象摘要为 `90623dcc5bf6cc22e7e3e3c06906fa6832e49a323d03dcb55c68a3a91c06fc84`。
+
+单车向量取编制命名空间 `fleet`、车型键 `car`，类别命名空间 `roads`、类别键 `motor`。
+车型与类别标识分别为 `5330c3bee6261b22169f0ce1a5f03a0d` 和 `76805b1a36adbf97b89d46d89f1aca0e`。
+标签 4 至 10 的规范值依次为 `4500, 20000, 2000, 1.5, 2, 3, 6`，几何行依次为
+`2600, 1500, 300, 900, 1800, -200, 1200, 0.5, 1`。规范行长 392 字节，含 16 字节的 RowV1 行头。
+
+| 核对项       | 期望值                                                             |
+| ------------ | ------------------------------------------------------------------ |
+| 对象长度     | 768 字节                                                           |
+| 对象摘要     | `42f326d491987ed1599d6f8461ec7047455ee02b123193d483722df48e64a9e7` |
+| 配置集标识   | `88d17c01dbf173b13df9483710b586061b0bc06317cd06960362d55a0b6431e7` |
+| 车型内容摘要 | `0f4d489a47477c5593e66f2d4be815421beeb8eaf3f83328b22ce02b85841187` |
 
 ## 7. 格式安全天花板
 
@@ -2288,8 +2316,8 @@ reader/builder、修改私有 limits 或使用 unlimited 测试入口均不构�
 
 公共格式实现必须原子满足：
 
-1. 当前 Road Editing wire v9、Road Editing frontend 9、Synthetic frontend 6、Identity registry
-   revision 4、LFCA 12、LFSM 12、LFSD 10 与 LFCP 2；
+1. 当前 Road Editing wire v12、Road Editing frontend 12、Synthetic frontend 9、Identity registry
+   revision 4、LFCA 13、LFSM 13、LFSD 11、LFCP 2 与独立的 LFPS 1；
 2. schema clean regeneration，删除 `ParkingArea` reader/writer/public symbol，加入冲突
    静态声明，不保留 alias、双读、双写或迁移 façade；
 3. `laneflow-static-contract` 机器登记表、chunk directory 与本文逐项一致；
@@ -2305,24 +2333,25 @@ reader/builder、修改私有 limits 或使用 unlimited 测试入口均不构�
 固定向量不得在测试运行时用 production emitter 自己生成 expected。目标实现至少冻结并
 检入输入、完整 expected bytes、SHA-256、exact length、object key 与 revision/binding：
 
-| 向量族                          | 必须证明                                                                                               |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `min-headless`                  | 最小合法 LFCA 12 的九节、空逻辑表表达、首 chunk/section offset 与 revision framing                     |
-| `lfca-full-spatial`             | 既有 23 种实体与空策略表、既有 relation role、停车/冲突静态、规范 f32、三类 geometry 与 LFSM/LFSD 配对 |
-| `lfsm-mixed-location`           | Synthetic Text 与 Road Editing Declaration/OwnerLocal/property/canvas、文档与来源集合摘要的完整绑定    |
-| `provenance-*`                  | 语义相同而来源/build provenance 不同时 revision 相同、artifact digest 不同                             |
-| `claim-mismatch`                | 只篡改 declared revision 时对象结构可读但 bundle binding 稳定失败                                      |
-| `reorder-equivalent`            | declaration、集合与 hash iteration 扰动后 exact bytes 完全相同                                         |
-| `signed-zero`                   | 编译边界把 `-0.0` 规范为 `+0.0`，负零 wire 失败                                                        |
-| `lfsd-change-set` / `lfsd-noop` | add/remove/modify/reconnect/move、空间配置及空差异的完整两端绑定                                       |
-| `lfcp-min-bindings`             | LFCP 2 的三节、`0x0068` 首节 offset、object keys 与无 receipt/LFSD binding                             |
-| `path-anchor-boundary`          | Gate/EdgeBoundary/Interior 统一位置键、边界唯一 variant、entry/exit/order 与 admission Gate 派生       |
-| `lfsm-role9-filtered-row`       | path occurrence 顺序/重复变化不改 filtered-row localIndex，primary 仍定位到选中来源 occurrence         |
-| `parking-anchor-multiset`       | 同一 LaneEdge 多 anchor 删除/新增一个时保留基数，progress-only 变化只走完整字段 payload                |
-| `closed-value-rejection`        | regulation tag 缺失或恰一行成功，零/多行与非法 `x-lane-*` / `x-*` ASCII token 稳定失败                 |
-| `lfsd-field-presence`           | required/optional 字段的四种 base/target 存在性只接受唯一 before/after payload 形状                    |
+| 向量族                                  | 必须证明                                                                                                   |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `min-headless`                          | 最小合法 LFCA 13 的九节、空逻辑表表达、首 chunk/section offset 与 revision framing                         |
+| `lfca-full-spatial`                     | 既有 22 种道路实体与空策略表、既有 relation role、停车/冲突静态、规范 f32、三类 geometry 与 LFSM/LFSD 配对 |
+| `lfca-world-policies/full-spatial.lfps` | 独立的车型稳定标识、类别引用、规范几何与跟驰参数，按 §6.1 检查配置集标识及逐行摘要                         |
+| `lfsm-mixed-location`                   | Synthetic Text 与 Road Editing Declaration/OwnerLocal/property/canvas、文档与来源集合摘要的完整绑定        |
+| `provenance-*`                          | 语义相同而来源/build provenance 不同时 revision 相同、artifact digest 不同                                 |
+| `claim-mismatch`                        | 只篡改 declared revision 时对象结构可读但 bundle binding 稳定失败                                          |
+| `reorder-equivalent`                    | declaration、集合与 hash iteration 扰动后 exact bytes 完全相同                                             |
+| `signed-zero`                           | 编译边界把 `-0.0` 规范为 `+0.0`，负零 wire 失败                                                            |
+| `lfsd-change-set` / `lfsd-noop`         | add/remove/modify/reconnect/move、空间配置及空差异的完整两端绑定                                           |
+| `lfcp-min-bindings`                     | LFCP 2 的三节、`0x0068` 首节 offset、object keys 与无 receipt/LFSD binding                                 |
+| `path-anchor-boundary`                  | Gate/EdgeBoundary/Interior 统一位置键、边界唯一 variant、entry/exit/order 与 admission Gate 派生           |
+| `lfsm-role9-filtered-row`               | path occurrence 顺序/重复变化不改 filtered-row localIndex，primary 仍定位到选中来源 occurrence             |
+| `parking-anchor-multiset`               | 同一 LaneEdge 多 anchor 删除/新增一个时保留基数，progress-only 变化只走完整字段 payload                    |
+| `closed-value-rejection`                | regulation tag 缺失或恰一行成功，零/多行与非法 `x-lane-*` / `x-*` ASCII token 稳定失败                     |
+| `lfsd-field-presence`                   | required/optional 字段的四种 base/target 存在性只接受唯一 before/after payload 形状                        |
 
-这些向量必须原子保持 LFCA/LFSM/LFSD/LFCP `12/12/10/2`；不得把旧版本 bytes 当作当前成功向量，
+道路向量保持 LFCA/LFSM/LFSD/LFCP `13/13/11/2`，配置集使用 LFPS 1。不得把旧版本字节当作当前成功向量，
 也不得为保留旧 fixture 增加双读分支。
 
 确定性矩阵至少覆盖 Windows x86-64 与 Ubuntu x86-64、single-thread 与 compiler 支持的全部

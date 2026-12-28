@@ -30,7 +30,7 @@ pub(super) fn entity_stable_id(
         EntityKind::FacilityBand => stable_id_bytes(lir.facility_bands[index].stable_id),
         EntityKind::ParticipantClass => stable_id_bytes(lir.participant_classes[index].stable_id),
         EntityKind::AccessRule => stable_id_bytes(lir.access_rules[index].stable_id),
-        EntityKind::VehicleProfile => stable_id_bytes(lir.vehicle_profiles[index].stable_id),
+        EntityKind::VehicleProfile => unreachable!("LFPS entity"),
         EntityKind::ConflictZone => stable_id_bytes(lir.conflict_zones[index].stable_id),
         EntityKind::ParticipantStream => stable_id_bytes(lir.participant_streams[index].stable_id),
         EntityKind::CanonicalFrame => stable_id_bytes(lir.canonical_frames[index].stable_id),
@@ -485,17 +485,5 @@ fn for_each_canonical_relation(
                 class.raw(),
             );
         }
-    }
-    for profile in &lir.vehicle_profiles {
-        push_relation_tuple(
-            relations,
-            lir,
-            EntityKind::VehicleProfile,
-            profile.ordinal.raw(),
-            27,
-            0,
-            EntityKind::ParticipantClass,
-            profile.participant_class.raw(),
-        );
     }
 }

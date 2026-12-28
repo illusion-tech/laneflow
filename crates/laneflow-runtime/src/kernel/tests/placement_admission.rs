@@ -44,19 +44,13 @@ pub(crate) fn revision(
     namespace: &str,
     configure: impl FnOnce(&mut SyntheticModuleBuilder),
 ) -> Arc<SharedNetworkRevision> {
-    shared_revision(&candidate(
-        namespace,
-        PortableDiffBase::Genesis,
-        profile(),
-        configure,
-    ))
+    shared_revision(&candidate(namespace, PortableDiffBase::Genesis, configure))
 }
 
 /// 相对 `base` 的发布候选；跨修订切换用它取得语义差异。
 pub(crate) fn candidate(
     namespace: &str,
     base: PortableDiffBase<'_>,
-    profile: IidmVehicleProfileInput,
     configure: impl FnOnce(&mut SyntheticModuleBuilder),
 ) -> PortablePublicationCandidate {
     let limits = CompileProfile::single_network_10k_stable_entities();
@@ -80,14 +74,7 @@ pub(crate) fn candidate(
             participant_class_key: "road-user",
             extends: None,
         })
-        .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: profile,
-        })
-        .expect("profile");
+        .expect("class");
     configure(&mut module);
     let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_synthetic_module(module.finish().expect("module"))
@@ -134,8 +121,63 @@ pub(crate) fn install_with(
     delta_ms: u64,
     vehicle_capacity: u32,
 ) -> TrafficWorld {
+    install_with_profiles(revision, delta_ms, vehicle_capacity, profile(), &[])
+}
+fn install_extra(
+    extra: &[VehicleProfileInput<'_>],
+    revision: Arc<SharedNetworkRevision>,
+) -> TrafficWorld {
+    install_with_profiles(revision, 100, 8, profile(), extra)
+}
+fn placement_profiles(
+    revision: &SharedNetworkRevision,
+    iidm: IidmVehicleProfileInput,
+    extra: &[VehicleProfileInput<'_>],
+) -> laneflow_synth_generator::test_profiles::Profiles {
+    let ns = [
+        "runtime/placement-plain",
+        "runtime/placement-recycle",
+        "runtime/placement-incremental",
+        "runtime/placement-wide",
+        "city/vehicle-design",
+        "city/vehicle-tail",
+        "city/vehicle-turn",
+        "runtime-fixture-policy",
+        "runtime/held-ring",
+        "runtime/handoff-entrants",
+    ]
+    .into_iter()
+    .find(|ns| laneflow_synth_generator::test_profiles::has(revision, ns, "road-user"))
+    .expect("placement class");
+    let mut rows = vec![VehicleProfileInput {
+        iidm,
+        ..laneflow_synth_generator::test_profiles::car("car", "road-user")
+    }];
+    rows.extend_from_slice(extra);
+    let mut keys = rows
+        .iter()
+        .map(|r| r.vehicle_profile_key)
+        .collect::<Vec<_>>();
+    keys.sort_by_key(|key| {
+        laneflow_compiler::derive_canonical_stable_id_v1(EntityKind::VehicleProfile, ns, key)
+            .unwrap()
+    });
+    for (row, key) in rows.iter_mut().zip(keys) {
+        row.vehicle_profile_key = key;
+    }
+    laneflow_synth_generator::test_profiles::compile(ns, &rows)
+}
+pub(crate) fn install_with_profiles(
+    revision: Arc<SharedNetworkRevision>,
+    delta_ms: u64,
+    vehicle_capacity: u32,
+    iidm: IidmVehicleProfileInput,
+    extra: &[VehicleProfileInput<'_>],
+) -> TrafficWorld {
+    let profiles = placement_profiles(&revision, iidm, extra);
     let origin = *revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity,
@@ -785,8 +827,10 @@ fn replace_uses_the_same_follower_admission() {
 }
 
 fn install_sized(revision: Arc<SharedNetworkRevision>, vehicles: u32, routes: u32) -> TrafficWorld {
+    let profiles = placement_profiles(&revision, profile(), &[]);
     let origin = *revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: vehicles,
@@ -880,24 +924,23 @@ fn accepted_same_speed_gap_survives_one_tick_without_a_hard_stop() {
 #[test]
 fn leader_emergency_does_not_donate_solver_room() {
     let revision = revision("runtime/placement-plain", |module| {
-        module
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-                vehicle_profile_key: "soft",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    emergency_deceleration_meters_per_second_squared: 2.5,
-                    ..profile()
-                },
-            })
-            .expect("soft profile");
         add_edge(module, "road", 200.0, 25.0, None);
     });
-    let mut world = install(Arc::clone(&revision));
+    let mut world = install_extra(
+        &[VehicleProfileInput {
+            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+            vehicle_profile_key: "soft",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                emergency_deceleration_meters_per_second_squared: 2.5,
+                ..profile()
+            },
+        }],
+        Arc::clone(&revision),
+    );
     let soft = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(1))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(1))
         .expect("soft profile ordinal");
     assert!((soft.emergency_decel() - 2.5).abs() < 0.01);
     let route = register_edges(&mut world, &[0]);
@@ -913,7 +956,18 @@ fn leader_emergency_does_not_donate_solver_room() {
         "前车几乎停不住，也不能因此给后车腾出求解器并不传播的空间"
     );
 
-    let mut ahead = install(revision);
+    let mut ahead = install_extra(
+        &[VehicleProfileInput {
+            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+            vehicle_profile_key: "soft",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                emergency_deceleration_meters_per_second_squared: 2.5,
+                ..profile()
+            },
+        }],
+        revision,
+    );
     let route = register_edges(&mut ahead, &[0]);
     let follower = spawn(&mut ahead, route, 0, 10_000, 10_000).expect("后车");
     assert_eq!(
@@ -936,20 +990,20 @@ fn leader_emergency_does_not_donate_solver_room() {
 #[test]
 fn follower_emergency_uses_its_own_brakes() {
     let revision = revision("runtime/placement-plain", |module| {
-        module
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-                vehicle_profile_key: "firm",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    emergency_deceleration_meters_per_second_squared: 12.0,
-                    ..profile()
-                },
-            })
-            .expect("firm profile");
         add_edge(module, "road", 200.0, 25.0, None);
     });
-    let mut firm_world = install(Arc::clone(&revision));
+    let mut firm_world = install_extra(
+        &[VehicleProfileInput {
+            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+            vehicle_profile_key: "firm",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                emergency_deceleration_meters_per_second_squared: 12.0,
+                ..profile()
+            },
+        }],
+        Arc::clone(&revision),
+    );
     let route = register_edges(&mut firm_world, &[0]);
     spawn(&mut firm_world, route, 0, 16_545, 1_000).expect("前车");
     firm_world
@@ -959,7 +1013,18 @@ fn follower_emergency_uses_its_own_brakes() {
         )
         .expect("更强的紧急制动放得进这 45 mm 空隙");
 
-    let mut soft_world = install(revision);
+    let mut soft_world = install_extra(
+        &[VehicleProfileInput {
+            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+            vehicle_profile_key: "firm",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                emergency_deceleration_meters_per_second_squared: 12.0,
+                ..profile()
+            },
+        }],
+        revision,
+    );
     let route = register_edges(&mut soft_world, &[0]);
     let leader = spawn(&mut soft_world, route, 0, 16_545, 1_000).expect("前车");
     assert_eq!(
@@ -987,33 +1052,33 @@ fn follower_on_previous_edge_uses_its_own_gap() {
 #[test]
 fn repeated_edge_keeps_the_farther_rear_window() {
     let revision = revision("runtime/placement-plain", |module| {
-        module
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                    laneflow_compiler::RigidTwoAxleGeometryInput {
-                        wheelbase_m: 0.06,
-                        track_width_m: 0.04,
-                        reference_height_m: 0.02,
-                        rear_overhang_m: 0.015,
-                        width_m: 0.05,
-                        bottom_height_m: -0.01,
-                        top_height_m: 0.027,
-                        max_steering_angle_rad: 0.6,
-                        max_steering_rate_rad_s: 0.7,
-                    },
-                ),
-                vehicle_profile_key: "short",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 0.3,
-                    ..profile()
-                },
-            })
-            .expect("short profile");
         add_edge(module, "a", 2.5, 15.0, Some("b"));
         add_edge(module, "b", 2.5, 15.0, Some("a"));
     });
-    let mut world = install(Arc::clone(&revision));
+    let mut world = install_extra(
+        &[VehicleProfileInput {
+            geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                laneflow_compiler::RigidTwoAxleGeometryInput {
+                    wheelbase_m: 0.06,
+                    track_width_m: 0.04,
+                    reference_height_m: 0.02,
+                    rear_overhang_m: 0.015,
+                    width_m: 0.05,
+                    bottom_height_m: -0.01,
+                    top_height_m: 0.027,
+                    max_steering_angle_rad: 0.6,
+                    max_steering_rate_rad_s: 0.7,
+                },
+            ),
+            vehicle_profile_key: "short",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                length_meters: 0.3,
+                ..profile()
+            },
+        }],
+        Arc::clone(&revision),
+    );
     let route = register_named(&mut world, "runtime/placement-plain", &["a", "b", "a"]);
     let follower = world
         .spawn_vehicle(
@@ -1031,33 +1096,33 @@ fn repeated_edge_keeps_the_farther_rear_window() {
 #[test]
 fn cyclic_revisit_still_sees_the_follower_on_the_earlier_pass() {
     let revision = revision("runtime/placement-plain", |module| {
-        module
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                    laneflow_compiler::RigidTwoAxleGeometryInput {
-                        wheelbase_m: 0.06,
-                        track_width_m: 0.04,
-                        reference_height_m: 0.02,
-                        rear_overhang_m: 0.015,
-                        width_m: 0.05,
-                        bottom_height_m: -0.01,
-                        top_height_m: 0.027,
-                        max_steering_angle_rad: 0.6,
-                        max_steering_rate_rad_s: 0.7,
-                    },
-                ),
-                vehicle_profile_key: "short",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 0.3,
-                    ..profile()
-                },
-            })
-            .expect("short profile");
         add_edge(module, "a", 12.0, 15.0, Some("b"));
         add_edge(module, "b", 2.0, 15.0, Some("a"));
     });
-    let mut world = install(Arc::clone(&revision));
+    let mut world = install_extra(
+        &[VehicleProfileInput {
+            geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                laneflow_compiler::RigidTwoAxleGeometryInput {
+                    wheelbase_m: 0.06,
+                    track_width_m: 0.04,
+                    reference_height_m: 0.02,
+                    rear_overhang_m: 0.015,
+                    width_m: 0.05,
+                    bottom_height_m: -0.01,
+                    top_height_m: 0.027,
+                    max_steering_angle_rad: 0.6,
+                    max_steering_rate_rad_s: 0.7,
+                },
+            ),
+            vehicle_profile_key: "short",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                length_meters: 0.3,
+                ..profile()
+            },
+        }],
+        Arc::clone(&revision),
+    );
     let route = register_named(&mut world, "runtime/placement-plain", &["a", "b", "a"]);
     let follower = spawn(&mut world, route, 0, 11_500, 10_000).expect("第一圈靠近边末的后车");
     assert_eq!(
@@ -1075,18 +1140,7 @@ fn cyclic_revisit_still_sees_the_follower_on_the_earlier_pass() {
 #[test]
 fn follower_behind_a_spanning_rear_is_not_hidden_by_the_front_edge() {
     let revision = revision("runtime/placement-plain", |module| {
-        module
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-                vehicle_profile_key: "long",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 30.0,
-                    ..profile()
-                },
-            })
-            .expect("long profile");
-        let long = laneflow_compiler::road_editing::VehicleProfileInput::road_design(
+        let long = laneflow_compiler::road_editing::vehicle_road_design(
             30.0,
             laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
         )
@@ -1107,7 +1161,18 @@ fn follower_behind_a_spanning_rear_is_not_hidden_by_the_front_edge() {
                 .unwrap();
         }
     });
-    let mut world = install(revision);
+    let mut world = install_extra(
+        &[VehicleProfileInput {
+            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
+            vehicle_profile_key: "long",
+            participant_class: ParticipantClassReference::local("road-user"),
+            iidm: IidmVehicleProfileInput {
+                length_meters: 30.0,
+                ..profile()
+            },
+        }],
+        revision,
+    );
     let route = register_named(&mut world, "runtime/placement-plain", &["entry", "exit"]);
     let follower = spawn(&mut world, route, 0, 69_000, 10_000).expect("后杠后的近车");
     assert_eq!(

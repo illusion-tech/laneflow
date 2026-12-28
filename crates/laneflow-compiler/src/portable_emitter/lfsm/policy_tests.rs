@@ -291,7 +291,7 @@ fn empty_policy_fast_path_rejects_each_orphan_member_table() {
             fixture.artifact.bytes(),
             PortableObjectKind::CanonicalArtifact,
         );
-        assert!(artifact.sections[2].tables[23].rows.is_empty());
+        assert!(artifact.sections[2].tables[22].rows.is_empty());
         artifact.sections[3].tables[table].rows =
             [members.sections[3].tables[table].rows[0].clone()].into();
         let revision = network_revision(&bytes(&artifact), FormatLimits::HARD).unwrap();
@@ -385,7 +385,7 @@ fn fixture(road: bool, canvas: Option<&str>, evidence_count: usize) -> Fixture {
             panic!()
         };
         *value(&mut fields[0], 2) = OwnedValue::Bytes(namespace.as_bytes().into());
-        *value(&mut artifact.sections[2].tables[23].rows[i], 2) = OwnedValue::StableId128(id);
+        *value(&mut artifact.sections[2].tables[22].rows[i], 2) = OwnedValue::StableId128(id);
     }
     let evidence = artifact.sections[3].tables[1].rows[0].clone();
     artifact.sections[3].tables[1].rows = (0..evidence_count)

@@ -46,9 +46,21 @@ fn levels(
             if edges.edges() != route {
                 return None;
             }
-            let [rule] = policy.gate_classes(ordinal) else {
-                panic!("one rule per gate");
-            };
+            let rules = policy.gate_classes(ordinal);
+            assert_eq!(
+                rules.len(),
+                traffic.entity_counts().count(EntityKind::ParticipantClass) as usize
+            );
+            let rule = rules.first().unwrap();
+            for &other in &rules[1..] {
+                assert_eq!(other.interpretation(), rule.interpretation());
+                for phase in 0..phases.len() {
+                    assert_eq!(
+                        policy.gate_interpretation_at(other, phase),
+                        policy.gate_interpretation_at(*rule, phase)
+                    );
+                }
+            }
             let greens = if gate.signal_group().is_some() {
                 (0..phases.len())
                     .filter(|&phase| matches!(phases[phase].1.as_bytes()[index], b'G' | b'g'))

@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-core-id-handles"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-09"
+revised_date = "2026-12-28"
 summary = "定义稳定标识、修订内序号和代际句柄。"
 scope = "稳定标识、共享路网修订内的有类型序号、每世界代际句柄、车辆与路线生命周期，以及热路径的标识边界"
 related = ["adr-0003", "adr-0005", "adr-0010", "adr-0016", "adr-0017", "adr-0020", "adr-0029", "architecture", "design-network-compiler", "design-parking-system", "design-road-junction-model", "design-shared-static-network", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "reference-glossary"]
@@ -40,17 +40,20 @@ related = ["adr-0003", "adr-0005", "adr-0010", "adr-0016", "adr-0017", "adr-0020
 
 ## 2. 标识分层
 
-| 层级           | 形式                                                                | 有效范围               | 分配者                |
-| -------------- | ------------------------------------------------------------------- | ---------------------- | --------------------- |
-| 稳定标识       | `StableId128`，由规范标识元组派生                                   | 跨修订；不证明语义兼容 | 编译器                |
-| 修订内序号     | 有类型 `u32` 序号（如 `LaneEdgeOrdinal`、`VehicleProfileOrdinal`）  | 单个共享路网修订       | 编译器 / 共享静态路网 |
-| 所有者局部键   | 有类型 `(ownerOrdinal, role, localIndex)`                           | 所属序列的当前快照     | 编译器                |
-| 每世界代际句柄 | `VehicleHandle`、`RouteHandle`（`{ index, generation }`，字段私有） | 单个 `TrafficWorld`    | `TrafficWorld`        |
+| 层级           | 形式                                                                 | 有效范围               | 分配者                |
+| -------------- | -------------------------------------------------------------------- | ---------------------- | --------------------- |
+| 稳定标识       | `StableId128`，由规范标识元组派生                                    | 跨修订；不证明语义兼容 | 编译器                |
+| 修订内序号     | 有类型 `u32` 序号（如 `LaneEdgeOrdinal`、`ParticipantClassOrdinal`） | 单个共享路网修订       | 编译器 / 共享静态路网 |
+| 配置集内序号   | `VehicleProfileOrdinal`                                              | 单个受检参与者配置集   | 受检配置集            |
+| 所有者局部键   | 有类型 `(ownerOrdinal, role, localIndex)`                            | 所属序列的当前快照     | 编译器                |
+| 每世界代际句柄 | `VehicleHandle`、`RouteHandle`（`{ index, generation }`，字段私有）  | 单个 `TrafficWorld`    | `TrafficWorld`        |
 
 规则：
 
 - 所有共享静态路网表行使用修订内序号；只有稳定声明实体与可寻址派生实体另有
   `StableId128`。
+- 车型稳定标识由编制命名空间和车型键派生。`VehicleProfileOrdinal` 只在给定配置集内有意义。
+  增删闲置车型也可能改变其余序号。恢复先按稳定标识重新解析并核对车辆配置内容摘要。
 - 静态与共享标识合同位于 `laneflow-static-contract`，不由 Runtime 拥有。
 - 所有共享修订都必须保留冷的共享标识索引（`SharedIdentityIndex`），为快照恢复、
   动态路线重建和修订切换提供 `StableId128` 与序号之间的双向翻译。它不进入稳态
@@ -138,7 +141,7 @@ replace_completed_vehicle(
 ```
 
 命令只接受 live、未绑定 Parking 的 `Completed` 车辆，并创建 `Active` 替换车。
-`VehicleSpawnInput` 携带 profile、`RouteHandle`、`route_edge_index`、edge progress 与
+`VehicleSpawnInput` 携带世界所绑定配置集中的车型序号、`RouteHandle`、`route_edge_index`、edge progress 与
 initial speed，因此调用方可在 typed `Blocked` 后复用同一输入。Runtime 没有外部字符串
 标识，不把 `Preserve | ReplaceWith` 搬进生产入口。
 

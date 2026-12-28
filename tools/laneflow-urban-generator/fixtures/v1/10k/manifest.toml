@@ -1,4 +1,4 @@
-manifest_version = 1
+manifest_version = 2
 generator = "laneflow-urban-generator-v2"
 scale = "10k"
 cells = 100
@@ -8,13 +8,13 @@ nominal_individuals = 10000
 fixed_step_ms = 16
 compile_limits = "LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES"
 format_limits = "FormatLimits::HARD"
-network_revision = "a42460e59dc1b4587256baf2acce66fb46b6e29a966abac689720b02e00cbaa5"
+network_revision = "e37bc6f645972396fc293f9c8f6ef1fda549e1d4a6a93cb5f3b897d21784b624"
 source_import_edges = ["workload/lf-cn-urban/v2 -> workload/lf-cn-urban/common/v2"]
-lir_logical_records = 426532
-compiler_output_logical_bytes = 11302774
-compiler_controlled_peak_bytes = 172721528
-shared_headless_retained_bytes = 4301008
-shared_spatial_retained_bytes = 10353776
+lir_logical_records = 426529
+compiler_output_logical_bytes = 11302431
+compiler_controlled_peak_bytes = 172712384
+shared_headless_retained_bytes = 4300600
+shared_spatial_retained_bytes = 10353368
 resolved_policy_gate_rows = 2640
 resolved_policy_stream_rows = 2580
 hir_mir_counts = "unmeasured: private IR; accepted under the unchanged compiler profile"
@@ -40,32 +40,36 @@ max_retained_bytes = 2147483648
 max_scratch_bytes = 2147483648
 
 [files."common.lfre"]
-bytes = 1344
-sha256 = "4b6a76f7cac360cd92072730e3bd441125de9c25c385f192b2695c55cbabdd35"
+bytes = 640
+sha256 = "1fdb7c9ea2f742379722c2b1f65eccd893a751de9001b96e04cc49842fc45d01"
 
 [files."config.toml"]
 bytes = 1970
 sha256 = "e1ac2e880fe6335e6322741ee4bbcf4e2cb52e0067e2fa0bd873de0a6e022566"
 
 [files."genesis.lfsd"]
-bytes = 50849002
-sha256 = "36782d3fd3dd1118457a87b17e4fb8478346bfddc03eefe19a5a2e9f5e6a09b8"
+bytes = 50847277
+sha256 = "b535b27909b1de01035c58a3b17240e26734c0da1cca250d8a149acf5f0de71d"
 
 [files."network.lfca"]
-bytes = 47532059
-sha256 = "39dc7defe6bc3772e1189b0f50600bef9bc9d5aa4f0a78ff377305355c47b1a7"
+bytes = 47530254
+sha256 = "76d8c052da292494e1bebe286d56e09b410fab97393c0cc04a229ef6817f355a"
+
+[files."profiles.lfps"]
+bytes = 1631
+sha256 = "24ea2dd5f8958107d87484c771f37fd30b01138911701b858a4eada3c97cba20"
 
 [files."routes.toml"]
-bytes = 1914691
-sha256 = "fb10517e0a98857c70a72bd29a9294addc19fed183284a1ecf39d440d507e58b"
+bytes = 1914775
+sha256 = "ac64976d0ba63373b8aac77aa41f4af55978a8865a2f73ecd4f374c7efc22982"
 
 [files."source-map.lfsm"]
-bytes = 62794053
-sha256 = "ea8d0fa56a7b75e6ace18ace188808194b2a9c778f2be19b517f1f211d3f3a74"
+bytes = 62792185
+sha256 = "6bd23d9a4bbc1810484c385967b8ad637c3c279c7ebf748cf870d5b10c79df7d"
 
 [files."topology.lfre"]
 bytes = 8938568
-sha256 = "825271b2c4366234fbc2c6996ae4bb97f37497d82e4a9139853067be6e00937f"
+sha256 = "0ead72c5aa172828a048fda0e5671696cc4ed51d8895f5e000aec7bbb2fe7143"
 
 [source_declarations]
 canonical-frame = 1
@@ -89,7 +93,6 @@ signal-controller = 70
 signal-group = 280
 signal-phase = 840
 stop-line = 1000
-vehicle-profile = 3
 waiting-zone = 20
 
 [source_references]
@@ -114,7 +117,6 @@ signal-controller = 1120
 signal-group = 0
 signal-phase = 4200
 stop-line = 1000
-vehicle-profile = 3
 waiting-zone = 60
 
 [lir_counts]
@@ -140,7 +142,6 @@ signal_controllers = 70
 signal_groups = 280
 signal_phases = 840
 stop_lines = 1000
-vehicle_profiles = 3
 waiting_zones = 20
 
 [[lfca_tables]]
@@ -156,13 +157,13 @@ max_chunk_bytes = 148
 [[lfca_tables]]
 section = "CanonicalIdentityTable"
 table = "CanonicalIdentity"
-rows = 32546
+rows = 32543
 chunks = 1
-max_chunk_rows = 32546
-max_chunk_bytes = 8743673
+max_chunk_rows = 32543
+max_chunk_bytes = 8743048
 
 [lfca_tables.nested_rows]
-identityFields = 100992
+identityFields = 100986
 
 [[lfca_tables]]
 section = "CanonicalEntityTables"
@@ -358,17 +359,6 @@ max_chunk_bytes = 0
 
 [lfca_tables.nested_rows]
 regulation = 0
-
-[[lfca_tables]]
-section = "CanonicalEntityTables"
-table = "VehicleProfile"
-rows = 3
-chunks = 1
-max_chunk_rows = 3
-max_chunk_bytes = 1108
-
-[lfca_tables.nested_rows]
-geometry = 3
 
 [[lfca_tables]]
 section = "CanonicalEntityTables"
@@ -711,28 +701,28 @@ max_chunk_bytes = 297
 [[lfsm_tables]]
 section = "SourceModules"
 table = "SourceLocation"
-rows = 163144
+rows = 163138
 chunks = 3
 max_chunk_rows = 65536
-max_chunk_bytes = 16776959
+max_chunk_bytes = 16777131
 
 [lfsm_tables.nested_rows]
-propertySteps = 185706
+propertySteps = 185703
 
 [[lfsm_tables]]
 section = "StableEntitySources"
 table = "StableEntitySource"
-rows = 32546
+rows = 32543
 chunks = 1
-max_chunk_rows = 32546
-max_chunk_bytes = 3688144
+max_chunk_rows = 32543
+max_chunk_bytes = 3687826
 
 [lfsm_tables.nested_rows]
 
 [[lfsm_tables]]
 section = "OwnerLocalSources"
 table = "OwnerLocalSource"
-rows = 94865
+rows = 94862
 chunks = 2
 max_chunk_rows = 65536
 max_chunk_bytes = 7863120
@@ -782,7 +772,7 @@ signal-controller = 70
 signal-group = 280
 signal-phase = 840
 stop-line = 1000
-vehicle-profile = 3
+vehicle-profile = 0
 waiting-zone = 20
 
 [route_categories]

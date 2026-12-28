@@ -42,7 +42,7 @@ fn a_target_follower_can_require_a_stop_proof_before_it_can_reach_the_sweep_this
         )
         .unwrap();
     let trial = RouteHandoffTrial {
-        profile: revision.identity().stable_id(profile).unwrap(),
+        profile: crate::profile_id("car"),
         station_window_mm: [0, 50_000],
         rear_stations_mm: [10_000, 40_000],
         speed_m_s: 10.,

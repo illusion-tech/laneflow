@@ -60,6 +60,21 @@ impl SnapshotRestoreLimits {
 /// 快照恢复失败。任一错误都不会返回半个 `TrafficWorld`。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum SnapshotRestoreError {
+    /// 在用表缺项、多项、重复或未按标识升序。
+    #[error("在用车型表与快照实际引用不一致")]
+    InvalidUsedProfiles,
+    /// 无法为核对状态实际引用分配临时空间。
+    #[error("在用车型核对分配失败")]
+    ProfileAllocationFailed,
+    /// 恢复所用配置集缺少在用车型。
+    #[error("配置集缺少在用车型 {0:?}")]
+    MissingUsedProfile(laneflow_static_contract::VehicleProfileId),
+    /// 车型存在但内容已变。
+    #[error("在用车型 {0:?} 的参数已改变")]
+    ChangedUsedProfile(laneflow_static_contract::VehicleProfileId),
+    /// 只要整份配置集不同就不能精确回放。
+    #[error("回放配置集与快照不一致")]
+    ReplayProfileSetMismatch,
     /// 完整交通恢复后，目标执行计划准备失败。
     #[error("执行计划准备失败: {0}")]
     ExecutionPlan(crate::ExecutionPlanError),
@@ -244,7 +259,7 @@ pub enum SnapshotRestoreError {
         /// 原始枚举值。
         actual: u8,
     },
-    /// 车辆 profile 稳定标识在目标修订中未知或 kind 不匹配。
+    /// 车辆 profile 稳定标识在目标配置集中未知或 kind 不匹配。
     #[error("车辆 {snapshot_vehicle_id} 的 profile 稳定标识未知")]
     UnknownVehicleProfile {
         /// 车辆 ID。
@@ -389,6 +404,7 @@ pub enum SnapshotRestoreError {
 
 /// 原子恢复成功结果：新 world 与快照局部 ID 到新句柄的映射。
 pub struct RestoredSnapshot {
+    pub(super) captured_profile_set_id: laneflow_static_contract::ParticipantProfileSetId,
     pub(super) world: TrafficWorld,
     pub(super) routes: Vec<(u64, RouteHandle)>,
     pub(super) vehicles: Vec<(u64, VehicleHandle)>,
@@ -406,6 +422,25 @@ impl std::fmt::Debug for RestoredSnapshot {
 }
 
 impl RestoredSnapshot {
+    /// 原快照绑定的配置集，可能不同于冷恢复后的世界。
+    #[must_use]
+    pub const fn captured_profile_set_id(
+        &self,
+    ) -> laneflow_static_contract::ParticipantProfileSetId {
+        self.captured_profile_set_id
+    }
+
+    /// 交给整段精确回放前核对完整配置集，覆盖尚未出现或命令失败的车型。
+    ///
+    /// # Errors
+    /// 整份配置集不同则拒绝回放。
+    pub fn check_replay_profiles(&self) -> Result<(), SnapshotRestoreError> {
+        if self.world.profile_set_id() != self.captured_profile_set_id {
+            return Err(SnapshotRestoreError::ReplayProfileSetMismatch);
+        }
+        Ok(())
+    }
+
     /// 借用完整恢复后的 world。
     #[must_use]
     pub const fn world(&self) -> &TrafficWorld {
@@ -480,10 +515,19 @@ impl RestoredSnapshot {
 pub fn restore_lfrs(
     bytes: &[u8],
     revision: Arc<SharedNetworkRevision>,
+    profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     source: CommittedNetworkSource,
     target_config: WorldConfig,
     execution: crate::ExecutionConfig,
     limits: SnapshotRestoreLimits,
 ) -> Result<RestoredSnapshot, SnapshotRestoreError> {
-    super::format_admission::restore_lfrs(bytes, revision, source, target_config, execution, limits)
+    super::format_admission::restore_lfrs(
+        bytes,
+        revision,
+        profiles,
+        source,
+        target_config,
+        execution,
+        limits,
+    )
 }

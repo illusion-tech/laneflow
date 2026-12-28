@@ -27,7 +27,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err(USAGE.into());
         }
         compare_artifacts(&a, &b)?;
-        println!("All eight canonical files are byte-identical (measurements excluded).");
+        println!("All nine canonical files are byte-identical (measurements excluded).");
         return Ok(());
     }
     let mut scale = None;

@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 
 use laneflow_static_contract::{
-    MAX_ACCEL_METERS_PER_SECOND_SQUARED, MAX_TIME_HEADWAY_SECONDS,
-    MIN_ACCEL_METERS_PER_SECOND_SQUARED, heading_f32_from_si, heading_f32_in_legal_closure,
-    millimetres_from_si, millimetres_i32_from_si,
+    heading_f32_from_si, heading_f32_in_legal_closure, millimetres_from_si, millimetres_i32_from_si,
 };
 
 use crate::declaration::{FacilityKindCategory, facility_kind_category};
@@ -287,45 +285,6 @@ pub(super) fn heading_violation(value: f64) -> Option<RoadEditingInputViolation>
         None if !value.is_finite() => finite_violation(value),
         Some(_) | None => Some(RoadEditingInputViolation::InvalidCombination),
     }
-}
-
-/// 校验时间车头时距量化为 `f32` 后为正且不超过契约上限；返回相应违规项或 `None`。
-pub(super) fn time_headway_violation(value: f64) -> Option<RoadEditingInputViolation> {
-    finite_violation(value).or_else(|| {
-        let quantized = value as f32;
-        if !quantized.is_finite() || quantized <= 0.0 {
-            Some(RoadEditingInputViolation::NotGreaterThanZero {
-                value_bits: value.to_bits(),
-            })
-        } else if quantized > MAX_TIME_HEADWAY_SECONDS {
-            Some(RoadEditingInputViolation::OutsideInclusiveRange {
-                value_bits: value.to_bits(),
-                minimum_bits: 0.0_f64.to_bits(),
-                maximum_bits: f64::from(MAX_TIME_HEADWAY_SECONDS).to_bits(),
-            })
-        } else {
-            None
-        }
-    })
-}
-
-/// 校验加速度值量化为 `f32` 后落在契约闭区间内；返回相应违规项或 `None`。
-pub(super) fn accel_violation(value: f64) -> Option<RoadEditingInputViolation> {
-    finite_violation(value).or_else(|| {
-        let quantized = value as f32;
-        if !quantized.is_finite()
-            || quantized < MIN_ACCEL_METERS_PER_SECOND_SQUARED
-            || quantized > MAX_ACCEL_METERS_PER_SECOND_SQUARED
-        {
-            Some(RoadEditingInputViolation::OutsideInclusiveRange {
-                value_bits: value.to_bits(),
-                minimum_bits: f64::from(MIN_ACCEL_METERS_PER_SECOND_SQUARED).to_bits(),
-                maximum_bits: f64::from(MAX_ACCEL_METERS_PER_SECOND_SQUARED).to_bits(),
-            })
-        } else {
-            None
-        }
-    })
 }
 
 /// 校验 `f64` 有限并把负零归一化为正零；违规时返回输入诊断。

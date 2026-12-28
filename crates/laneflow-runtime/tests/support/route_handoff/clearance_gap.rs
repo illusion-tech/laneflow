@@ -186,12 +186,7 @@ fn a_grant_after_the_change_waits_until_the_gap_is_free() {
 
 /// 各车型相同的减速度：常规制动与紧急制动（m/s²）。
 fn decels(scene: &Scene) -> [f64; 2] {
-    let revision = scene.world.revision();
-    let car = revision
-        .traffic()
-        .relations()
-        .vehicle_profile(scene.subject.profile())
-        .unwrap();
+    let car = scene.world.profiles().get(scene.subject.profile()).unwrap();
     [car.comfort_decel(), car.emergency_decel()].map(f64::from)
 }
 

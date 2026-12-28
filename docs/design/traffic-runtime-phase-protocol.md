@@ -3,6 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-phase-protocol"
 kind = "design"
 status = "active"
+revised_date = "2026-12-28"
 summary = "定义串行阶段协议、状态分区与借用边界。"
 scope = "laneflow-runtime 的道路机动车固定步进、内部状态所有权与后续等价重构"
 applicability = "#applicability"
@@ -86,7 +87,7 @@ TrafficWorld
 | `CommittedWorldState` | 路线和车辆登记、资源裁决权、时钟游标、成功提交后可查询的发布结果   | 只有 P7；生命周期命令在两次 step 之间按原有原子边界写入         |
 | `DerivedIndexes`      | 对同一已提交基线的 occupancy、队列定位、owner 查询和活动顺序等缓存 | 构建或失效可以写，但不能修改交通正本或提前暴露候选状态          |
 | `TickWorkspace`       | 预览、候选、claim、裁决、转移、下一状态、待发布结果及复用存储      | P1～P6 准备；P7 消费/交换；失败丢弃本次逻辑结果并保留可复用容量 |
-| `AdministrativeState` | 有界迁移日志及其配对世代等控制数据                                 | 本拍只通过受限日志视图参与 P7；不授予 phase 任意管理操作能力    |
+| `AdministrativeState` | 安装记录、有界迁移日志及其配对轮次                                 | 本拍只通过受限日志视图参与 P7，不授予 phase 任意管理操作能力    |
 
 “已提交”不等于“必须持久化”。发布批次属于已提交可观察结果，但既有快照不保存这些
 批次；槽位世代和空闲表属于当前实例的登记状态，也不因此加入快照。反之，迁移日志
@@ -128,7 +129,7 @@ TrafficWorld
 | `conflict_candidates`, `conflict_schedule`, `conflict_candidate_cells`, `conflict_candidate_downstream`                 | Workspace                                | 候选、顺序和候选资源输入                                                                                                                                                                                                           |
 | `conflict_cell_work`, `conflict_downstream_work`, `conflict_grants`, `conflict_motion_by_vehicle`                       | Workspace                                | 组合 reducer 工作集、grant 与 motion 定位                                                                                                                                                                                          |
 | `conflict_next_eligibility`, `conflict_passage_transitions`, `conflict_changed_owners`, `conflict_staged_decisions`     | Workspace                                | 拍后资格、实际资源转移、日志 owner 变化集与决策暂存                                                                                                                                                                                |
-| `migration_journal`, `migration_epoch`                                                                                  | Admin                                    | 日志内容随成功提交推进；epoch 只在开启日志时变化，不是 tick 序号                                                                                                                                                                   |
+| `installation`, `migration_journal`, `migration_epoch`                                                                  | Admin                                    | 安装记录保留固定步长、配置集标识和受检配置集引用，冷恢复创建新实例。日志内容随成功提交推进，开启轮次只在开启日志时变化                                                                                                             |
 
 原任务描述中的 `waiting_staged_events` 对应的现行统一字段是
 `staged_transition_events`；不恢复独立 Waiting 事件缓冲或兼容别名。

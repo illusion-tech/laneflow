@@ -271,10 +271,13 @@ pub(crate) struct ManifestFileDigest {
     pub sha256: String,
 }
 
+pub(crate) const ROUTES_FORMAT_VERSION: &str = "0.4";
+
 /// Demand-side routes + population table, serialized as `routes.toml`.
 #[derive(Debug, Serialize)]
 pub(crate) struct RoutesToml {
     pub format_version: &'static str,
+    pub profile_set_id: String,
     pub selection: PopulationSelection,
     pub routes: Vec<Route>,
     pub records: Vec<PopulationTableRecord>,

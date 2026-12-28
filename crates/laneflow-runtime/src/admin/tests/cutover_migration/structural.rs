@@ -284,14 +284,6 @@ fn rebinding_maps_retained_and_reports_removed_references() {
         let space = ParkingSpaceOrdinal::from_raw(raw);
         assert_eq!(oracle_rebinding.parking_space(space), Some(space));
     }
-    let profile_count = oracle_world
-        .traffic()
-        .entity_counts()
-        .count(EntityKind::VehicleProfile);
-    for raw in 0..profile_count {
-        let profile = VehicleProfileOrdinal::from_raw(raw);
-        assert_eq!(oracle_rebinding.vehicle_profile(profile), Some(profile));
-    }
 }
 
 #[test]
@@ -588,16 +580,23 @@ fn migrate_fails_closed_on_newly_denied_suffix_access() {
 
 #[test]
 fn migrate_fails_closed_on_profile_length_drift() {
-    // profile 漂移对：target 仅改 standard-car 车长（4.5 m → 6.0 m）。
-    // 直移保留存量车长会与 save/restore 的派生态分歧（length 不入
-    // 摘要、静默漂移），按不可映射整体失败关闭。
-    let mut world = installed_world(PROFILE_BASE, "fixture://drift-base");
+    // 路网不能改写车型。在来源注入损坏的派生车长，迁移必须检出。
+    let mut world = installed_world(BASE, "fixture://migration-base");
     let (entry, exit) = entry_exit(&world);
     let route = world
         .register_route(RouteRegisterInput::new(vec![entry, exit]))
         .expect("route");
     let vehicle = spawn_on(&mut world, route, 10_000, 5_000);
-    let target_revision = revision(PROFILE_TARGET);
+    world
+        .state
+        .committed
+        .vehicles
+        .slot_mut(vehicle.index() as usize)
+        .state
+        .as_mut()
+        .unwrap()
+        .length_mm += 1;
+    let target_revision = revision(TARGET);
     let rebinding = CrossRevisionRebinding::build(
         world.state.binding.revision.identity(),
         target_revision.identity(),

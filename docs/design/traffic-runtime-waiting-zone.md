@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-waiting-zone"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-28"
 summary = "定义等待区准入、存储、队列与持久化。"
 scope = "laneflow-runtime / TrafficWorld 的 WaitingZone 准入、物理存储、 成员关系、队列、固定步进、只读观察、快照与路网修订切换"
 applicability = "#applicability"
@@ -53,7 +53,7 @@ WaitingZone 是 Gate 有界资源、行为 authority 属于交通运行时、Ada
 - `ParkingBinding`、停驻/离场生命周期已经生产化；Waiting membership 必须与它正交；
 - `ConflictPassageOccurrence`、`route_conflict_occurrence_capacity`、路线 conflict Gate
   ranges 与正式 Conflict 组合 authority 已经生产化；
-- LFRS 9、runtime state 7、deterministic digest 10、同修订/跨修订切换和在线迁移日志
+- LFRS 10、runtime state 8、deterministic digest 11、同修订/跨修订切换和在线迁移日志
   共同保存 Waiting 逻辑状态；
 - fixed step、车辆状态与生命周期共同消费 Waiting、Conflict 与 downstream 组合资源。
 
@@ -649,13 +649,13 @@ Waiting 拒绝区间的快照整体失败，不通过恢复时清除 reservation
 
 当前唯一生产版本轴为：
 
-- `formatVersion=6`；
-- `runtime_state_version=5`；
-- deterministic state digest version=7。
+- `formatVersion=10`；
+- `runtime_state_version=8`；
+- deterministic state digest version=11。
 
 实现只保留当前 writer/reader；旧版本快照明确失败关闭，不提供转换器、迁移 shim、
-feature flag、双读或双写。摘要 version 7 同时纳入显式世界策略选择、Waiting semantic
-state、zone counter 与 queue order，不纳入派生 links、步长派生间隙或 latest output batch。
+feature flag、双读或双写。摘要纳入在用车型表、显式世界策略选择、等待状态、区域计数与队列顺序，
+不纳入配置集标识、车型序号、派生链接、步长派生间隙或最新输出批次。
 公共持久化版本与字段以 `traffic-runtime-snapshot.md` 为准；策略选择的保存、恢复和
 修订切换连续性见 `traffic-runtime-right-of-way-policy.md`。组合 reservation、冲突滞后
 历史、passage locator 与生产 tick journal 已由 #284 交付。

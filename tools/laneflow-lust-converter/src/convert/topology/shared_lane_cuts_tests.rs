@@ -7,7 +7,7 @@ use crate::{
     catalog::registration_input,
     convert::{
         arrival::{arrival_key, cut_key, station_mm},
-        routes::compiled::{checked_revision_with_spatial, edge_ordinal, profile_class},
+        routes::compiled::{checked_revision_with_spatial, edge_ordinal, passenger_class},
     },
     output::model::{PopulationTableRecord, Route},
     sumo::parse_sumo_network_xml,
@@ -71,8 +71,8 @@ fn verify_arrival(
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].arrival.position_mm, arrival);
     let catalog: Vec<Route> = routes["routes"].clone().try_into().unwrap();
-    let class = profile_class(&revision, "sumo:passenger1").unwrap();
-    registration_input(&revision, &catalog[0], [class]).unwrap();
+    let class = passenger_class(&revision).unwrap();
+    registration_input(&revision, &catalog[0], [(class, None)]).unwrap();
     revision
 }
 

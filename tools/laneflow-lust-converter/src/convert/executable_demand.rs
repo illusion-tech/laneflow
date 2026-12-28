@@ -55,11 +55,13 @@ fn convert_with_options(
 
 pub(super) fn install_world(
     revision: &Arc<SharedNetworkRevision>,
+    profiles: std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     policy_selection: WorldPolicySelection,
     fixed_delta_time_ms: u64,
 ) -> TrafficWorld {
     crate::audit::world::install(
         revision,
+        profiles,
         policy_selection,
         WorldConfigInput {
             vehicle_capacity: 2,
@@ -98,14 +100,19 @@ fn source_demand_registers_and_drives_at_two_positions() {
     );
     assert_eq!(row["handoffs"][0]["source_index"].as_integer(), Some(2));
     let revision = checked_revision(&artifacts.topology.network_lfca).unwrap();
-    let routes = read_route_catalog(&revision, &manifest, catalog).unwrap();
+    let routes = read_route_catalog(
+        &revision,
+        &artifacts.topology.profiles_lfps,
+        &manifest,
+        catalog,
+    )
+    .unwrap();
     let input = &routes["sumo:route-0"];
     let stations = input.handoffs()[0].stations_mm;
     let profile_id =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, LUST_NAMESPACE, "passenger1")
             .unwrap();
-    let profile = revision
-        .identity()
+    let profile = crate::output::emit::test_profiles(&artifacts.topology.profiles_lfps)
         .ordinal(VehicleProfileId::from_untyped(profile_id))
         .unwrap();
     for (trigger, span, step_ms) in [
@@ -119,7 +126,12 @@ fn source_demand_registers_and_drives_at_two_positions() {
     ] {
         let corner_case = (trigger, span, step_ms) == (15_000, 30_000, 16);
         let tick = TickInput::new(step_ms);
-        let mut world = install_world(&revision, WorldPolicySelection::NotRequired, step_ms);
+        let mut world = install_world(
+            &revision,
+            crate::output::emit::test_profiles(&artifacts.topology.profiles_lfps),
+            WorldPolicySelection::NotRequired,
+            step_ms,
+        );
         let mut replay: Option<TrafficWorld> = None;
         let route = world.register_route(input.clone()).unwrap();
         let vehicle = world
@@ -230,6 +242,7 @@ fn restore_at_corner_contact(
     let restored = restore_lfrs(
         &encode_lfrs(&snapshot),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         ExecutionConfig::new(NonZeroU32::new(2).unwrap()),
@@ -320,6 +333,52 @@ fn origin_lane_and_shared_catalog_follow_complete_demand() {
 }
 
 #[test]
+fn catalog_checks_each_vehicle_body_on_a_shared_route() {
+    // 同一个类别、车长和到达点。只有第二款车型超出道路所声明的车宽。
+    let first = DUE
+        .replace("A B C", "B C")
+        .replace("passenger1", "passenger2a");
+    let second = first
+        .replace("commuter", "same-16")
+        .replace("passenger2a", "passenger2b");
+    let due = first.replace("</routes>", second.strip_prefix("<routes>").unwrap());
+    let mut data = convert(NET, &due).unwrap();
+    assert_eq!((data.route_count, data.population_record_count), (1, 2));
+    let revision = checked_revision(&data.topology.network_lfca).unwrap();
+    let (before, after) = VTYPES.split_once("passenger2b").unwrap();
+    let after = after.replacen(
+        r#"geometry.width_m" value="1.9""#,
+        r#"geometry.width_m" value="2.1""#,
+        1,
+    );
+    let wider = VehicleProfiles::explicit_xml(&format!("{before}passenger2b{after}")).unwrap();
+    data.topology.profiles_lfps = crate::output::emit::compile_profiles(wider.rows()).unwrap();
+
+    // 重新绑定目录和清单，使读取不能只依靠字节摘要发现错配。
+    let profiles = crate::output::emit::test_profiles(&data.topology.profiles_lfps);
+    let mut doc: toml::Table = toml::from_slice(data.routes_toml.as_deref().unwrap()).unwrap();
+    doc["profile_set_id"] = format!("{:x}", profiles.id().as_digest()).into();
+    data.routes_toml = Some(toml::to_string(&doc).unwrap().into_bytes());
+    let manifest = build_manifest_toml(&data, false).unwrap();
+    let error = read_route_catalog(
+        &revision,
+        &data.topology.profiles_lfps,
+        &manifest,
+        data.routes_toml.as_deref().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.check_fault(),
+        Some((CheckFault::RouteCatalogInvalid, vec!["sumo:route-0"])),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("invalid occurrence 0"),
+        "{error}"
+    );
+}
+
+#[test]
 fn other_arrivals_shift_the_through_routes_window_to_its_final_occurrence() {
     let mut due = DUE.to_owned();
     for (id, roads) in [("1", "A"), ("veh_000001", "B")] {
@@ -342,6 +401,7 @@ fn other_arrivals_shift_the_through_routes_window_to_its_final_occurrence() {
         .unwrap();
     let routes = read_route_catalog(
         &revision,
+        &data.topology.profiles_lfps,
         &build_manifest_toml(&data, false).unwrap(),
         bytes,
     )
@@ -373,7 +433,12 @@ fn other_arrivals_shift_the_through_routes_window_to_its_final_occurrence() {
             relations.lane_edge_authoring_lane(edge(tail))
         );
     }
-    let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
+    let mut world = install_world(
+        &revision,
+        crate::output::emit::test_profiles(&data.topology.profiles_lfps),
+        WorldPolicySelection::NotRequired,
+        STEP,
+    );
     world.register_route(input.clone()).unwrap();
 }
 
@@ -403,6 +468,7 @@ fn destination_candidates_use_their_own_lengths_and_require_a_proven_mapping() {
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
     let routes = read_route_catalog(
         &revision,
+        &data.topology.profiles_lfps,
         &build_manifest_toml(&data, false).unwrap(),
         bytes,
     )
@@ -474,7 +540,8 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
     let manifest = build_manifest_toml(&data, false).unwrap();
     let routes = data.routes_toml.as_ref().unwrap();
-    let good = read_route_catalog(&revision, &manifest, routes).unwrap();
+    let good =
+        read_route_catalog(&revision, &data.topology.profiles_lfps, &manifest, routes).unwrap();
     let positions: Vec<_> = good["sumo:route-0"]
         .handoffs()
         .iter()
@@ -485,6 +552,7 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
     assert!(
         read_route_catalog(
             &checked_revision(&single.topology.network_lfca).unwrap(),
+            &data.topology.profiles_lfps,
             &manifest,
             routes
         )
@@ -493,16 +561,25 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
     let original: toml::Table = toml::from_slice(routes).unwrap();
     let mutated = |doc: &toml::Table| {
         let bytes = toml::to_string(doc).unwrap().into_bytes();
-        assert!(read_route_catalog(&revision, &manifest, &bytes).is_err());
+        assert!(
+            read_route_catalog(&revision, &data.topology.profiles_lfps, &manifest, &bytes).is_err()
+        );
         let mut paired: toml::Table = toml::from_slice(&manifest).unwrap();
         paired["files"]["routes.toml"]["bytes"] = toml::Value::Integer(bytes.len() as i64);
         paired["files"]["routes.toml"]["sha256"] = toml::Value::String(sha256_digest(&bytes));
         read_route_catalog(
             &revision,
+            &data.topology.profiles_lfps,
             toml::to_string(&paired).unwrap().as_bytes(),
             &bytes,
         )
     };
+    let mut shifted = original.clone();
+    shifted["profile_set_id"] = toml::Value::String("0".repeat(64));
+    assert_eq!(
+        mutated(&shifted).unwrap_err().check_fault(),
+        Some((CheckFault::RouteCatalogInvalid, vec![]))
+    );
     let range = |a, b| toml::Value::Array(vec![toml::Value::Integer(a), toml::Value::Integer(b)]);
     let mut doc = original.clone();
     doc["routes"][0]["handoffs"][0]["stations_mm"] = range(45_000, 50_000);
@@ -573,6 +650,7 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
     paired["files"]["routes.toml"]["sha256"] = sha256_digest(bytes.as_bytes()).into();
     let inputs = read_route_catalog(
         &revision,
+        &data.topology.profiles_lfps,
         toml::to_string(&paired).unwrap().as_bytes(),
         bytes.as_bytes(),
     )
@@ -582,8 +660,17 @@ fn catalog_checks_artifact_pair_identity_and_serial_station_order() {
         inputs["sumo:route-1"].handoffs()[0].stations_mm
     );
     let mut doc = original;
-    for version in ["0.1", "0.2"] {
+    for version in ["0.1", "0.2", "0.3"] {
         doc["format_version"] = version.into();
         assert!(mutated(&doc).is_err(), "accepted version {version}");
     }
+}
+
+fn historical_profiles() -> std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet> {
+    crate::output::emit::test_profiles(
+        &crate::output::emit::compile_profiles(
+            VehicleProfiles::explicit_xml(VTYPES).unwrap().rows(),
+        )
+        .unwrap(),
+    )
 }

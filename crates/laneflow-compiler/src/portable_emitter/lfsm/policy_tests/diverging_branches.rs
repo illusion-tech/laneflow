@@ -150,13 +150,11 @@ fn format_requires_strictly_increasing_rows() {
 }
 
 #[test]
-fn format_requires_geometry_but_accepts_an_empty_vehicle_table() {
+fn format_requires_geometry_and_rebuilds_both_directions_without_profiles() {
     let row = rows(&mut compiled(&oblique()))[0].clone();
     let mut flat = oblique();
     flat.geometry = false;
-    let mut vacant = oblique();
-    vacant.widths.clear();
-    let mut object = compiled(&vacant);
+    let mut object = compiled(&oblique());
     assert_eq!(rows(&mut object).len(), 2);
     build(&object, SpatialBuildOption::RetainAvailable).unwrap();
     {

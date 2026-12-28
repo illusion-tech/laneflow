@@ -22,6 +22,9 @@ const MAX_CATCH_UP_STEPS: NonZeroU32 = NonZeroU32::new(8).expect("non-zero");
 /// 安装 fixture 修订、注册沿机动路径的路线并生成两辆车的世界。
 pub fn world() -> Result<TrafficWorld, Box<dyn Error>> {
     let revision = scene_loader::shared_revision(FULL_SPATIAL)?;
+    let profiles = scene_loader::shared_profiles(include_bytes!(
+        "../../../laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfps"
+    ))?;
     // 宿主选择 fixture 明确声明的策略身份，不按修订内策略顺序或缺省值选取。
     let policy = RightOfWayPolicySetId::from_untyped(
         laneflow_compiler::derive_canonical_stable_id_v1(
@@ -33,6 +36,7 @@ pub fn world() -> Result<TrafficWorld, Box<dyn Error>> {
     );
     let mut world = scene_loader::install_world(
         &revision,
+        profiles.clone(),
         "scenario://quickstart",
         WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -57,10 +61,8 @@ pub fn world() -> Result<TrafficWorld, Box<dyn Error>> {
         edge_for_length(&world, 8_000),
         edge_for_length(&world, 12_000),
     ]))?;
-    let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+    let profile = profiles
+        .get(VehicleProfileOrdinal::from_raw(0))
         .ok_or("missing profile")?;
     world.spawn_vehicle(
         VehicleSpawnInput::new(

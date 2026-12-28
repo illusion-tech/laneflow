@@ -60,14 +60,20 @@ fn fixture_topology_with_signals_and_profiles_round_trips() {
     assert_eq!(counts.stop_lines, 1);
     assert_eq!(counts.vehicle_profiles, 6);
     assert!(counts.parking_registry_empty);
-    // LFCA 是 FlatBuffers 二进制；声明键以字符串表形式内嵌，可按字节检索。
+    // 道路声明键在 LFCA 中，车型仅保留在 LFPS 中。
     let lfca = &artifacts.network_lfca;
     assert!(lfca.windows(4).any(|w| w == b"LFCA"), "missing LFCA magic");
     assert!(contains_bytes(lfca, b"west_0"));
     assert!(contains_bytes(lfca, b"group-0"));
     assert!(contains_bytes(lfca, b"stop:west"));
-    assert!(contains_bytes(lfca, b"passenger1"));
-    assert!(contains_bytes(lfca, b"passenger5"));
+    assert!(!contains_bytes(lfca, b"passenger1"));
+    assert!(!contains_bytes(lfca, b"passenger5"));
+    assert_eq!(
+        crate::output::emit::test_profiles(&artifacts.profiles_lfps)
+            .profiles()
+            .len(),
+        6
+    );
     assert!(contains_bytes(lfca, LUST_FRAME_ID.as_bytes()));
     assert!(!contains_bytes(lfca, b"bus"));
 }

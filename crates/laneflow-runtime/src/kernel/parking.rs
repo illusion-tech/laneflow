@@ -1549,10 +1549,8 @@ impl crate::kernel::state::WorldState {
             }
             let profile = self
                 .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(follower.profile)
+                .profiles
+                .get(follower.profile)
                 .ok_or(ParkingError::InvariantViolation)?;
             // 停车 §5.5 / Following §10.2：follower 对作为静止前车的 candidate 跟车可行。
             let room_um = super::tick::follower_safe_room_um(
@@ -1653,10 +1651,8 @@ impl crate::kernel::state::WorldState {
             exit_progress_mm,
             0,
             self.binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
+                .profiles
+                .get(state.profile)
                 .ok_or(ParkingError::InvariantViolation)?,
         ) {
             Ok(()) => {}
@@ -1909,10 +1905,8 @@ impl crate::kernel::state::WorldState {
             state.progress_mm,
             state.carry_um,
             self.binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
+                .profiles
+                .get(state.profile)
                 .ok_or(ParkingError::InvariantViolation)?,
             crate::kernel::tables::ConflictCapabilityOptions {
                 authorized_hop: conflict.map(|held| held.admission_gate_hop()),
@@ -2083,10 +2077,8 @@ impl crate::kernel::state::WorldState {
         }
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(input.profile())
+            .profiles
+            .get(input.profile())
             .ok_or(ParkingError::UnknownProfile)?;
         let route_edges = self
             .route_edges(input.route())
@@ -2717,6 +2709,7 @@ mod tests {
         let revision = compiled_parking_revision(shape);
         let origin = *revision.canonical_origin();
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config: crate::WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 4,
@@ -3018,6 +3011,7 @@ mod tests {
                     let restored = crate::restore_lfrs(
                         &bytes,
                         world.revision(),
+                        world.profiles().profile_set().clone(),
                         world.committed_source().clone(),
                         world.config(),
                         world.execution_config(),
@@ -3236,6 +3230,7 @@ mod tests {
         let revision = compiled_parking_revision(ParkingRevisionShape::WrongKind);
         let origin = *revision.canonical_origin();
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config: crate::WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity,

@@ -157,7 +157,6 @@ impl<'limits> RoadEditingSourceWriter<'limits> {
         let mut facility_bands = Vec::new();
         let mut participant_classes = Vec::new();
         let mut access_rules = Vec::new();
-        let mut vehicle_profiles = Vec::new();
         let mut canonical_frames = Vec::new();
         let mut conflict_zones = Vec::new();
         let mut participant_streams = Vec::new();
@@ -228,9 +227,6 @@ impl<'limits> RoadEditingSourceWriter<'limits> {
                 RoadEditingDeclaration::AccessRule(value) => {
                     access_rules.push(encode_access_rule(&mut fbb, value, current_namespace));
                 }
-                RoadEditingDeclaration::VehicleProfile(value) => {
-                    vehicle_profiles.push(encode_vehicle_profile(&mut fbb, value));
-                }
                 RoadEditingDeclaration::CanonicalFrame(value) => {
                     canonical_frames.push(encode_canonical_frame(&mut fbb, value));
                 }
@@ -263,7 +259,6 @@ impl<'limits> RoadEditingSourceWriter<'limits> {
         let facility_bands = fbb.create_vector(&facility_bands);
         let participant_classes = fbb.create_vector(&participant_classes);
         let access_rules = fbb.create_vector(&access_rules);
-        let vehicle_profiles = fbb.create_vector(&vehicle_profiles);
         let canonical_frames = fbb.create_vector(&canonical_frames);
         let conflict_zones = fbb.create_vector(&conflict_zones);
         let participant_streams = fbb.create_vector(&participant_streams);
@@ -301,7 +296,6 @@ impl<'limits> RoadEditingSourceWriter<'limits> {
                 facility_bands: Some(facility_bands),
                 participant_classes: Some(participant_classes),
                 access_rules: Some(access_rules),
-                vehicle_profiles: Some(vehicle_profiles),
                 canonical_frames: Some(canonical_frames),
                 conflict_zones: Some(conflict_zones),
                 participant_streams: Some(participant_streams),
@@ -1214,57 +1208,6 @@ fn encode_access_rule<'fbb>(
     )
 }
 
-fn encode_vehicle_profile<'fbb>(
-    fbb: &mut runtime::FlatBufferBuilder<'fbb>,
-    value: &VehicleProfileInput,
-) -> runtime::WIPOffset<wire::VehicleProfile<'fbb>> {
-    let key = fbb.create_string(value.vehicle_profile_key());
-    let participant = create_reference(fbb, value.participant_class());
-    let iidm = value.iidm();
-    let iidm = wire::IidmVehicleProfile::create(
-        fbb,
-        &wire::IidmVehicleProfileArgs {
-            length_meters: iidm.length_meters(),
-            desired_speed_meters_per_second: iidm.desired_speed_meters_per_second(),
-            min_gap_meters: iidm.min_gap_meters(),
-            time_headway_seconds: iidm.time_headway_seconds(),
-            max_acceleration_meters_per_second_squared: iidm
-                .max_acceleration_meters_per_second_squared(),
-            comfortable_deceleration_meters_per_second_squared: iidm
-                .comfortable_deceleration_meters_per_second_squared(),
-            emergency_deceleration_meters_per_second_squared: iidm
-                .emergency_deceleration_meters_per_second_squared(),
-        },
-    );
-    let g = value.geometry();
-    let geometry = wire::RoadVehicleGeometry::create(
-        fbb,
-        &wire::RoadVehicleGeometryArgs {
-            wheelbase_m: Some(g.wheelbase_m),
-            track_width_m: Some(g.track_width_m),
-            reference_height_m: Some(g.reference_height_m),
-            rear_overhang_m: Some(g.rear_overhang_m),
-            width_m: Some(g.width_m),
-            bottom_height_m: Some(g.bottom_height_m),
-            top_height_m: Some(g.top_height_m),
-            max_steering_angle_rad: Some(g.max_steering_angle_rad),
-            max_steering_rate_rad_s: Some(g.max_steering_rate_rad_s),
-            configuration: Some(crate::RoadVehicleConfiguration::RigidTwoAxle as u8),
-        },
-    );
-    let canvas = create_canvas(fbb, value.canvas_selection());
-    wire::VehicleProfile::create(
-        fbb,
-        &wire::VehicleProfileArgs {
-            vehicle_profile_key: Some(key),
-            participant_class: Some(participant),
-            iidm: Some(iidm),
-            canvas_selection: canvas,
-            geometry: Some(geometry),
-        },
-    )
-}
-
 fn encode_canonical_frame<'fbb>(
     fbb: &mut runtime::FlatBufferBuilder<'fbb>,
     value: &CanonicalFrameInput,
@@ -1700,16 +1643,6 @@ pub(super) mod tests {
                 .expect("access rule")
                 .with_regulation(RegulationIdentity::try_new("test", "v1").expect("regulation")),
             ),
-            RoadEditingDeclaration::VehicleProfile(
-                VehicleProfileInput::try_new(
-                    "vehicle",
-                    participant,
-                    IidmVehicleProfileInput::try_new(4.5, 13.0, 2.0, 1.5, 1.5, 2.0, 4.0)
-                        .expect("iidm"),
-                    crate::test_support::CAR_GEOMETRY,
-                )
-                .expect("vehicle"),
-            ),
         ];
         for declaration in declarations {
             builder
@@ -1811,7 +1744,6 @@ pub(super) mod tests {
         assert_eq!(root.facility_bands().len(), 1);
         assert_eq!(root.participant_classes().len(), 1);
         assert_eq!(root.access_rules().len(), 1);
-        assert_eq!(root.vehicle_profiles().len(), 1);
         assert_eq!(root.canonical_frames().len(), 1);
     }
 

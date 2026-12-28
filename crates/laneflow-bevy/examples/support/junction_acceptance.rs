@@ -411,6 +411,7 @@ fn held_resources_survive_snapshot_restore_and_replay_exactly() {
         let identities = SnapshotIdentities::captured(world, &snapshot);
         let bytes = encode_lfrs(&snapshot);
         let root = world.revision();
+        let profiles = world.profiles().profile_set().clone();
         let source = world.committed_source().clone();
         let config = world.config();
         let initial_digest = digest(world);
@@ -427,6 +428,7 @@ fn held_resources_survive_snapshot_restore_and_replay_exactly() {
         let restored = restore_lfrs(
             &bytes,
             root,
+            profiles,
             source,
             config,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

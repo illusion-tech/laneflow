@@ -316,17 +316,7 @@ fn walk_owner_relations(
                     mismatch,
                 )?;
             }
-            EntityKind::VehicleProfile => push_artifact_relation(
-                relations,
-                index,
-                *owner_kind,
-                *owner_stable_id,
-                27,
-                0,
-                EntityKind::ParticipantClass,
-                checked_u32_with(owner.row, 3, mismatch)?,
-                mismatch,
-            )?,
+            EntityKind::VehicleProfile => return Err(mismatch),
             EntityKind::ParkingFacility => {
                 for (field_tag, role) in [(5, 13), (6, 14)] {
                     let anchors = checked_record_vector_with(owner.row, field_tag, mismatch)?;

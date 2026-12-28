@@ -596,6 +596,7 @@ fn dispatch_matches_after_fresh_restore_first_tick() {
         let mut restored = crate::restore_lfrs(
             &bytes,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             exec_config(workers),

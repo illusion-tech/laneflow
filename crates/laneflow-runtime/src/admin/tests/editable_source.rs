@@ -125,6 +125,9 @@ fn install(
     source: CommittedNetworkSource,
 ) -> Result<TrafficWorld, InstallError> {
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::conflict(
+            "city/runtime-live-conflict-cutover",
+        ),
         revision: Arc::clone(revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 4,
@@ -154,6 +157,7 @@ fn restore(
     restore_lfrs(
         bytes,
         Arc::clone(revision),
+        laneflow_synth_generator::test_profiles::conflict("city/runtime-live-conflict-cutover"),
         source,
         WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 4,

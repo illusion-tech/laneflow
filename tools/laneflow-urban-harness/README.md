@@ -27,6 +27,7 @@ storage 拒绝，也要求终点脉冲实际 Completed 且无残留占用；时�
 ## 运行
 
 先用 `laneflow-urban-generator` 从 `examples/config/cn-urban.toml` 生成对应规模制品，
+按版本 3 的路线目录分别核对 LFCA 路网修订和 LFPS 配置集标识，
 详见 [生成器][laneflow-urban-generator-readme]。以下命令从仓库根执行：
 
 ```text
@@ -410,7 +411,7 @@ JSON 缓冲以字节表示，其他 Vec 为元素数，哈希表为可容纳条�
 - `commands.jsonl` 保存实际请求、尝试次数、成功或拒绝、阻塞者稳定身份。
 - `events.jsonl` 保存完整交通转移、生命周期和停车 arrival；每 tick 的 decision-batch
   摘要覆盖公共 Waiting/Conflict 决定的全部顺序、身份、锚点和结果，包括 NotEvaluated。
-  typed ordinal 由同一份受检 LFCA 绑定，摘要不包含随机句柄或 Debug 文本。
+  路网序号由受检 LFCA 绑定，车型序号由受检 LFPS 绑定，摘要不包含随机句柄或 Debug 文本。
   生命周期以 `phase=command/step` 区分命令边界和 step 提交。成功 park/leave/replace
   在命令提交时记录 before/after 状态及前后稳定身份；拒绝和 reserve 不产生生命周期
   变化事件。成功原子替换各累计一次出生和移除；拒绝及延期不增加这两项。
@@ -541,6 +542,7 @@ target/release/laneflow-urban-harness transitions <artifacts> <variant-directory
 
 增容变体按 base 的 ParkingFacility StableId128 字节序选择第一个 virtual-only 且容量
 在 `(0,u32::MAX)` 内的设施，重用来源生成器，仅将其容量加 1，重新编译并生成 LFSD。
+变体复制并核对基座 `profiles.lfps`，配置集保持不变。
 基线来源必须可逐字节重建，变体目录保存所选身份、两端容量、修订和所有输入摘要。
 基线 #542 制品不被改写。
 

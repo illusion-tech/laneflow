@@ -312,7 +312,6 @@ fn canonical_identity_table(t: &TreeBuilder, lir: &crate::lir::LirUnit) -> Table
         append!(EntityKind::FacilityBand, lir.facility_bands);
         append!(EntityKind::ParticipantClass, lir.participant_classes);
         append!(EntityKind::AccessRule, lir.access_rules);
-        append!(EntityKind::VehicleProfile, lir.vehicle_profiles);
         append!(EntityKind::ConflictZone, lir.conflict_zones);
         append!(EntityKind::CanonicalFrame, lir.canonical_frames);
         append!(EntityKind::ParticipantStream, lir.participant_streams);
@@ -725,12 +724,6 @@ fn canonical_entity_tables(
         }),
     );
     t.table(
-        20,
-        lir.vehicle_profiles
-            .iter()
-            .map(|record| vehicle_profile_row(t, record)),
-    );
-    t.table(
         21,
         lir.conflict_zones.iter().map(|record| {
             t.row([
@@ -864,48 +857,6 @@ fn parking_space_row(
         Some(field(11, Value::U32(record.geometry.width_mm))),
     ]);
     Ok(())
-}
-
-fn vehicle_profile_row(
-    t: &TreeBuilder,
-    record: &crate::lir::LirVehicleProfile,
-) -> super::tree::RowRef {
-    let g = record.geometry;
-    t.row([
-        field(1, Value::U32(record.ordinal.raw())),
-        field(2, Value::StableId128(stable_id_bytes(record.stable_id))),
-        field(3, Value::U32(record.participant_class.raw())),
-        field(4, Value::U32(record.length_mm)),
-        field(5, Value::U32(record.desired_speed_mm_s)),
-        field(6, Value::U32(record.min_gap_mm)),
-        field(7, Value::F32(record.time_headway_seconds)),
-        field(
-            8,
-            Value::F32(record.max_acceleration_meters_per_second_squared),
-        ),
-        field(
-            9,
-            Value::F32(record.comfortable_deceleration_meters_per_second_squared),
-        ),
-        field(
-            10,
-            Value::F32(record.emergency_deceleration_meters_per_second_squared),
-        ),
-        field(
-            11,
-            t.records([t.record([
-                field(1, Value::U32(g.wheelbase_mm)),
-                field(2, Value::U32(g.track_width_mm)),
-                field(3, Value::I32(g.reference_height_mm)),
-                field(4, Value::U32(g.rear_overhang_mm)),
-                field(5, Value::U32(g.width_mm)),
-                field(6, Value::I32(g.bottom_height_mm)),
-                field(7, Value::I32(g.top_height_mm)),
-                field(8, Value::F32(g.max_steering_angle_rad)),
-                field(9, Value::F32(g.max_steering_rate_rad_s)),
-            ])]),
-        ),
-    ])
 }
 
 fn canonical_relation_tables(t: &TreeBuilder, lir: &crate::lir::LirUnit) -> [TableRef; 6] {

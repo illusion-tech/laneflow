@@ -210,6 +210,7 @@ mod tests {
             "tools/laneflow-web-demo/src/corridor.rs",
             "crates/laneflow-runtime/src/lib.rs",
             "examples/data/v0.2-signalized-corridor.lfca",
+            "examples/data/v0.2-signalized-corridor.lfps",
             "xtask/src/main.rs",
             "xtask/src/toolchain_pinning.rs",
             "xtask/src/web_demo.rs",

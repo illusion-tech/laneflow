@@ -8,10 +8,9 @@ use super::runtime_types::{
     WorldPolicySelection,
 };
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
-    ParticipantClassInput, ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance,
-    SourceModuleHeader, SourceModuleHeaderInput, SyntheticModuleBuilder, VehicleProfileInput,
-    emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, LaneEdgeInput, ParticipantClassInput,
+    PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
+    SyntheticModuleBuilder, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle, preflight_object_values};
 use laneflow_static_contract::{
@@ -54,22 +53,7 @@ pub fn revisions() -> Revisions {
                 participant_class_key: "road-user",
                 extends: None,
             })
-            .expect("class")
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-                vehicle_profile_key: "car",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 4.5,
-                    desired_speed_meters_per_second: 13.75,
-                    min_gap_meters: 2.0,
-                    time_headway_seconds: 1.4,
-                    max_acceleration_meters_per_second_squared: 1.8,
-                    comfortable_deceleration_meters_per_second_squared: 2.0,
-                    emergency_deceleration_meters_per_second_squared: 4.5,
-                },
-            })
-            .expect("profile");
+            .expect("class");
         for edge in 0..256 {
             module
                 .add_lane_edge(LaneEdgeInput {
@@ -161,6 +145,7 @@ pub fn source(root: &SharedNetworkRevision) -> CommittedNetworkSource {
 
 pub fn world(roots: &Revisions, count: u32, edges: u32, routes: u32) -> TrafficWorld {
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("runtime/cutover-scale"),
         revision: Arc::clone(&roots.base),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: count,

@@ -328,11 +328,7 @@ fn rebinds_the_exact_repeated_occurrence_across_an_unrelated_road_edit() {
         expected_edges
     );
     let trial = RouteHandoffTrial {
-        profile: base
-            .revision()
-            .identity()
-            .stable_id(conflict_profile(&base.revision(), "car"))
-            .unwrap(),
+        profile: crate::profile_id("car"),
         station_window_mm: [0, 50_000],
         rear_stations_mm: [10_000, 40_000],
         speed_m_s: 1.,

@@ -444,6 +444,7 @@ impl<'a> Harness<'a> {
             restore_lfrs(
                 &world,
                 artifacts.revision.clone(),
+                artifacts.profiles.clone(),
                 artifacts.committed_source()?,
                 artifacts.world_config()?,
                 execution,
@@ -451,6 +452,7 @@ impl<'a> Harness<'a> {
             ),
         )?;
         drop(world);
+        checked("replay profile set", restored.check_replay_profiles())?;
         artifacts.check_policy(restored.world())?;
         let (targets, target_keys, profiles) = catalog_bindings(artifacts)?;
         let mut catalog_routes: Vec<_> = artifacts.catalog.routes.iter().collect();

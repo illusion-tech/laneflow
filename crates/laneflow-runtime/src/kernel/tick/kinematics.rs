@@ -5,8 +5,8 @@ use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
 use crate::kernel::units::{floor_mm, floor_um, round_mm, round_um};
 use crate::kernel::vehicle_store::MotionPosition;
 use laneflow_motion_kernel::{LimitHold, LimitState, limit_window_m, max_next_speed_for_stop};
-use laneflow_static_contract::{EntityKind, LaneEdgeOrdinal, VehicleProfileOrdinal};
-use laneflow_static_network::{BoundedDistance, SharedNetworkRevision, VehicleProfileView};
+use laneflow_static_contract::LaneEdgeOrdinal;
+use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
 pub(super) fn si_meters(mm: u32) -> f32 {
     mm as f32 / 1_000.0
@@ -590,7 +590,7 @@ fn starts_from_rest(
 ///
 /// 停稳余量只由跟车公式决定，不看查询窗；行程余数取最不利的值。静止后无论间隙多大都起不了步的
 /// 车型取 `u32::MAX`，任何空间都不够它叠放。
-fn stack_gap_of(profile: VehicleProfileView, delta_s: f32) -> u32 {
+pub(crate) fn stack_gap_of(profile: VehicleProfileView, delta_s: f32) -> u32 {
     let min_gap_mm = profile.min_gap_mm();
     let rests = |margin_mm: u32| {
         let gap_mm = i64::from(min_gap_mm) + i64::from(margin_mm);
@@ -615,29 +615,6 @@ fn stack_gap_of(profile: VehicleProfileView, delta_s: f32) -> u32 {
         }
     }
     min_gap_mm.saturating_add(margin_mm)
-}
-
-/// 车型 `profile` 的叠放间距；修订中没有这种车型时为空。
-pub(crate) fn stack_gap_mm(
-    revision: &SharedNetworkRevision,
-    profile: VehicleProfileOrdinal,
-    config: crate::WorldConfig,
-) -> Option<u32> {
-    let profile = revision.traffic().relations().vehicle_profile(profile)?;
-    let delta_s = config.fixed_delta_time_ms() as f32 / 1_000.0;
-    Some(stack_gap_of(profile, delta_s))
-}
-
-/// 按车型序号依次给出叠放间距。
-pub(crate) fn stack_gaps_mm(
-    revision: &SharedNetworkRevision,
-    config: crate::WorldConfig,
-) -> impl Iterator<Item = u32> + '_ {
-    let counts = revision.traffic().entity_counts();
-    (0..counts.count(EntityKind::VehicleProfile)).map(move |raw| {
-        stack_gap_mm(revision, VehicleProfileOrdinal::from_raw(raw), config)
-            .expect("vehicle profile ordinal in range")
-    })
 }
 
 /// vehicle-following §10.2 跟车可行：按已提交速度与档位的精确值比较停车界。

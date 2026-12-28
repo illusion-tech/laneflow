@@ -629,6 +629,9 @@ fn eta_preparation_count_does_not_grow_with_passages() {
             .unwrap(),
         );
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::conflict(
+                "city/runtime-live-conflict-cutover",
+            ),
             revision,
             config: crate::WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 1,

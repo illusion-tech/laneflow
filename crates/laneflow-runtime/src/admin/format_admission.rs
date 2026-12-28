@@ -10,7 +10,7 @@ use crate::kernel::state::WorldState;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v9 as wire;
+use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v10 as wire;
 use laneflow_runtime_snapshot_wire::runtime::VerifierOptions;
 use laneflow_static_contract::{
     ConflictZoneId, LaneEdgeId, ManeuverGateId, ManeuverPathId, ParkingFacilityId, ParkingSpaceId,
@@ -48,7 +48,7 @@ const MIN_SIZE_PREFIXED_LFRS_BYTES: usize = 12;
 const MAX_SCHEMA_TABLE_DEPTH: usize = 6;
 const APPARENT_SIZE_MULTIPLIER: usize = 16;
 const MICROMETRES_PER_MILLIMETRE: u16 = 1_000;
-const ROOT_FIELDS: usize = vtable_field_count(wire::RuntimeSnapshot::VT_SOURCE_EDITABLE);
+const ROOT_FIELDS: usize = vtable_field_count(wire::RuntimeSnapshot::VT_USED_PROFILES);
 const WORLD_CONFIG_FIELDS: usize = vtable_field_count(wire::WorldConfigBinding::VT_HANDOFF_POLICY);
 const PUBLISHED_SOURCE_FIELDS: usize =
     vtable_field_count(wire::PublishedSourceBinding::VT_NETWORK_REVISION);
@@ -618,9 +618,19 @@ pub(super) fn encode_lfrs(snapshot: &CapturedSnapshot) -> Vec<u8> {
             policy: policy.as_ref(),
         },
     );
+    let profile_set_id = wire::Digest256::new(snapshot.profile_set_id.as_digest().as_bytes());
+    let used_profiles =
+        fbb.create_vector_from_iter(snapshot.used_profiles.iter().map(|(id, digest)| {
+            wire::UsedVehicleProfile::new(
+                &wire::StableId128::new(id.as_untyped().as_bytes()),
+                &wire::Digest256::new(digest.as_bytes()),
+            )
+        }));
     let root = wire::RuntimeSnapshot::create(
         &mut fbb,
         &wire::RuntimeSnapshotArgs {
+            profile_set_id: Some(&profile_set_id),
+            used_profiles: Some(used_profiles),
             format_version: SNAPSHOT_FORMAT_VERSION,
             runtime_state_version: RUNTIME_STATE_VERSION,
             world_id: snapshot.world_id.get(),
@@ -656,6 +666,46 @@ const fn encode_vehicle_status(status: VehicleStatus) -> wire::VehicleStatusKind
     }
 }
 
+fn check_used_profiles(
+    root: wire::RuntimeSnapshot<'_>,
+    profiles: &laneflow_static_network::CheckedParticipantProfileSet,
+) -> Result<(), SnapshotRestoreError> {
+    let rows = root.used_profiles();
+    if rows.len() > root.vehicles().len() {
+        return Err(SnapshotRestoreError::InvalidUsedProfiles);
+    }
+    // 车辆数已按宿主限额核对。先核引用全集，不能以表里自报的行作为恢复范围。
+    let mut refs = Vec::new();
+    refs.try_reserve_exact(root.vehicles().len())
+        .map_err(|_| SnapshotRestoreError::ProfileAllocationFailed)?;
+    for vehicle in root.vehicles() {
+        refs.push(
+            vehicle
+                .profile()
+                .ok_or(SnapshotRestoreError::MissingField {
+                    field: "vehicles.profile",
+                })?
+                .0,
+        );
+    }
+    refs.sort_unstable();
+    refs.dedup();
+    if !refs.into_iter().eq(rows.iter().map(|row| row.id().0)) {
+        return Err(SnapshotRestoreError::InvalidUsedProfiles);
+    }
+    for row in rows {
+        let id = VehicleProfileId::from_untyped(StableId128::from_bytes(row.id().0));
+        let profile = profiles
+            .ordinal(id)
+            .and_then(|ordinal| profiles.get(ordinal))
+            .ok_or(SnapshotRestoreError::MissingUsedProfile(id))?;
+        if profile.content_digest().as_bytes() != &row.content().0 {
+            return Err(SnapshotRestoreError::ChangedUsedProfile(id));
+        }
+    }
+    Ok(())
+}
+
 /// verifier-first 读取 `LFRS`，核对目标修订/来源/配置并原子构造一个新 world。
 ///
 /// fresh restore 从 [`crate::WorldGeneration::INITIAL`] 建立新观测 stream；调用方不得让
@@ -664,6 +714,7 @@ const fn encode_vehicle_status(status: VehicleStatus) -> wire::VehicleStatusKind
 pub(super) fn restore_lfrs(
     bytes: &[u8],
     revision: Arc<SharedNetworkRevision>,
+    profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     source: CommittedNetworkSource,
     target_config: WorldConfig,
     execution: crate::ExecutionConfig,
@@ -677,12 +728,23 @@ pub(super) fn restore_lfrs(
     let staging_config = target_config.for_route_restore();
     let mut world = WorldState::prepare_traffic_state(
         revision,
+        profiles,
         staging_config,
         source,
         crate::WorldId::new(root.world_id()),
         decode_world_policy(root.world_policy())?,
     )
     .map_err(SnapshotRestoreError::Install)?;
+    let captured_profile_set_id = laneflow_static_contract::ParticipantProfileSetId::from_digest(
+        laneflow_static_contract::Sha256Digest::from_bytes(
+            root.profile_set_id()
+                .ok_or(SnapshotRestoreError::MissingField {
+                    field: "profile_set_id",
+                })?
+                .0,
+        ),
+    );
+    check_used_profiles(root, world.binding.profiles.profile_set())?;
     let root_revision = root
         .network_revision()
         .expect("binding validation requires network_revision");
@@ -839,6 +901,7 @@ pub(super) fn restore_lfrs(
             }
         })?;
     Ok(RestoredSnapshot {
+        captured_profile_set_id,
         world: crate::TrafficWorld {
             state: world,
             execution,
@@ -2502,7 +2565,10 @@ fn restore_vehicle(
         field: "vehicles.class",
     })?;
     let identity = world.binding.revision.identity();
-    let profile = identity
+    let profile = world
+        .binding
+        .profiles
+        .profile_set()
         .ordinal(VehicleProfileId::from_untyped(StableId128::from_bytes(
             profile.0,
         )))
@@ -2518,10 +2584,8 @@ fn restore_vehicle(
         })?;
     let profile_view = world
         .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
+        .profiles
+        .get(profile)
         .expect("identity ordinal resolves profile row");
     if profile_view.class() != class {
         return Err(SnapshotRestoreError::ProfileClassMismatch {

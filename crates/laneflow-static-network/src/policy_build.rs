@@ -547,3 +547,75 @@ mod reference_order_tests {
         }
     }
 }
+
+// 只在维护者批准的独占窗口内手动执行。路网和其他共享组件的读取与构建不计入策略表耗时。
+#[cfg(test)]
+mod measurement {
+    use crate::{
+        SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+        build_shared_network_revision,
+    };
+    use laneflow_format::{FormatLimits, check_canonical_network_input};
+    use std::{hint::black_box, time::Instant};
+
+    #[test]
+    #[ignore = "manual release policy build comparison in a quiet measurement window"]
+    fn policy_table_wall_clock() {
+        for (name, bytes) in [
+            (
+                "corridor",
+                include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfca").as_slice(),
+            ),
+            (
+                "junction",
+                include_bytes!("../../../examples/data/v0.1-complex-junction.lfca").as_slice(),
+            ),
+        ] {
+            let input = || check_canonical_network_input(bytes, FormatLimits::HARD).unwrap();
+            let options = || {
+                SharedNetworkBuildOptions::new(
+                    SpatialBuildOption::Omit,
+                    SharedNetworkBuildLimits::new(256 << 20, 64 << 20),
+                )
+            };
+            let revision = build_shared_network_revision(input(), options()).unwrap();
+            let source = input();
+            let view = source.value_checked_view();
+            let run = || {
+                super::build(
+                    view,
+                    revision.traffic(),
+                    revision.conflict(),
+                    revision.identity(),
+                    0,
+                    options(),
+                )
+                .unwrap()
+            };
+            let data = run();
+            let size = data.retained_logical_bytes();
+            assert_eq!(size, revision.policy().retained_logical_bytes());
+            let mut samples = [0_u128; 501];
+            for _ in 0..32 {
+                black_box(run());
+            }
+            for sample in &mut samples {
+                let start = Instant::now();
+                let next = black_box(run());
+                *sample = start.elapsed().as_nanos();
+                assert_eq!(next.retained_logical_bytes(), size);
+            }
+            samples.sort_unstable();
+            println!(
+                "policy-table scene={name} gates={} streams={} targets={} retained_bytes={size} count={} p50_ns={} p95_ns={} sum_ns={}",
+                data.gates.len(),
+                data.streams.len(),
+                data.targets.len(),
+                samples.len(),
+                samples[250],
+                samples[475],
+                samples.iter().sum::<u128>()
+            );
+        }
+    }
+}

@@ -39,7 +39,7 @@ fn install(app: &mut App, world: TrafficWorld, spatial: Option<SpatialSession>) 
 ## 主要约束与限制
 
 - `LaneFlowFixed` 按 session 的累积时间运行零次或多次 `TrafficWorld::step`。`LaneFlowFixedSet::{Lifecycle, Step, Observe}` 是每个固定步里的公共阶段。
-- `extract_committed_pose_batch` 在同一次调用里采集来源、核对根配对并提取。失败时输出保持原样。成功切换会使先前批次的消费上下文过期。
+- `extract_committed_pose_batch` 在同一次调用里采集来源、核对根配对并提取。失败时输出保持原样。批次消费时核对世界身份、世代、路网修订、策略和配置集标识。成功切换会使先前批次的消费上下文过期。
 - `extract_selected_committed_pose_batch` 只提取调用方选中的句柄。`Completed` 和虚拟停泊被省略。重复、失效或过期上下文会整批拒绝。
 - `replace_completed_vehicle` 在生命周期边界原子替换，已绑定车辆复用同一个 Entity。暂时不能接纳时不写 `last_error`，映射和变换保持不变。
 - 停车命令经 `LaneFlowWorldMut` 转发到运行时。虚拟停泊没有位姿，但映射仍然活着。只有 `despawn_vehicle` 成功才移除映射。
@@ -52,9 +52,9 @@ fn install(app: &mut App, world: TrafficWorld, spatial: Option<SpatialSession>) 
 
 六个示例的输入来源并不相同：
 
-- `quickstart` 消费检入的编译器测试夹具 LFCA（带策略的最小空间制品），自己注册路线，不经 catalog。
-- `corridor_traffic` 与 `junction_debug` 消费检入 LFCA 和各自 catalog。
-- `parking_lifecycle` 与 `revision_cutover` 在进程内编译路网，不是读取检入 LFCA。
+- `quickstart` 消费检入的编译器测试夹具 LFCA（带策略的最小空间制品）与配套 LFPS，自己注册路线，不经 catalog。
+- `corridor_traffic` 与 `junction_debug` 消费检入的 LFCA、LFPS 和各自的 catalog。
+- `parking_lifecycle` 与 `revision_cutover` 在进程内分别编制路网与参与者配置集。
 - `culling_extraction` 在启动时生成路口网格。
 
 | 示例                 | 作用                         | 行为边界                                                                         |
@@ -77,7 +77,7 @@ fn install(app: &mut App, world: TrafficWorld, spatial: Option<SpatialSession>) 
 `--seed`。全部车辆与独立 proxy 绑定，完成后按每拍 Lifecycle → Step → Observe 在同一 Entity
 回流。灯具读取运行时已提交信号组，HUD 读取同帧人口与 accumulator 摘要。鼠标滚轮缩放、左键平移、右键绕焦点旋转。
 
-`junction_debug` 使用检入 catalog 0.1 与 LFCA 的四车确定性场景。默认关闭的 F2 overlay 只读
+`junction_debug` 使用检入 catalog 0.2、LFCA 和 LFPS 的四车确定性场景。默认关闭的 F2 overlay 只读
 `LaneFlowSession`，并写入独立 ECS 实体，不触碰运行时状态。开关 overlay 时的运行时摘要一致性由无窗口 smoke 对拍。
 
 `culling_extraction` 在提取前用运行时来源和车道分块判断视野，只提取并写入选中车辆，缺席车辆隐藏但保留绑定；每 60 帧与全量提取逐值对照。按 `F` 冻结选择视域后缩小，可以看到被隐藏的车辆。HUD 的耗时只供观察，不是性能证据。

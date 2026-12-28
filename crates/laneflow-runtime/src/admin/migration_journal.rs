@@ -1843,6 +1843,7 @@ mod tests {
         .expect("shared network revision");
         let origin = *revision.canonical_origin();
         TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 8,
@@ -2171,9 +2172,8 @@ mod tests {
         let mut world = world();
         let route = preview_route(&mut world);
         let profile = world
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles()
+            .get(VehicleProfileOrdinal::from_raw(0))
             .expect("profile");
         // 前车按 tick.rs 先例保持安全间距，后车在日志开启期间生成。
         let first = world

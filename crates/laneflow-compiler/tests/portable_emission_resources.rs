@@ -11,17 +11,16 @@ use laneflow_compiler::road_editing as editing;
 use laneflow_compiler::{
     AccessEffect, AccessRuleInput, AccessRuleTargetInput, AuthoringLaneInput, CanonicalFrameInput,
     CanonicalPoint3F32Input, CompilationUnit, CompilationUnitBuilder, CompileProfile, Compiler,
-    CorridorElementReference, GeometryAccuracyProfile, GeometryDirectionProfile,
-    IidmVehicleProfileInput, JunctionInput, JunctionReference, LaneEdgeGeometryInput,
-    LaneEdgeInput, LaneEdgeReference, ManeuverGateInput, ManeuverPathInput, ManeuverPathReference,
-    MovementInput, MovementReference, ParkingFacilityInput, ParkingFacilityReference,
-    ParkingLaneAnchorInput, ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput,
-    ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance, RoadCorridorInput,
-    RoadSectionInput, RoadSectionReference, SignalAspect, SignalControlInput,
-    SignalControllerInput, SignalGroupInput, SignalGroupReference, SignalGroupStateInput,
-    SignalPhaseInput, SourceModuleHeader, SourceModuleHeaderInput, StopLineInput,
-    StopLineReference, SyntheticModuleBuilder, VehicleProfileInput, check_portable_candidate,
-    emit_portable_candidate_to_staging,
+    CorridorElementReference, GeometryAccuracyProfile, GeometryDirectionProfile, JunctionInput,
+    JunctionReference, LaneEdgeGeometryInput, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput,
+    ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
+    ParkingFacilityInput, ParkingFacilityReference, ParkingLaneAnchorInput,
+    ParkingSpaceGeometryInput, ParkingSpaceInput, ParticipantClassInput, ParticipantClassReference,
+    PortableDiffBase, PortableEmissionProvenance, RoadCorridorInput, RoadSectionInput,
+    RoadSectionReference, SignalAspect, SignalControlInput, SignalControllerInput,
+    SignalGroupInput, SignalGroupReference, SignalGroupStateInput, SignalPhaseInput,
+    SourceModuleHeader, SourceModuleHeaderInput, StopLineInput, StopLineReference,
+    SyntheticModuleBuilder, check_portable_candidate, emit_portable_candidate_to_staging,
 };
 use laneflow_format::{
     CheckedCanonicalNetworkInput, FormatLimits, ImmutableObjectSource, RegistryCheckedFieldValue,
@@ -39,7 +38,7 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 const RESOURCE_TIERS: [u32; 3] = [10_000, 100_000, 1_000_000];
 const SYNTHETIC_TILE_ENTITIES: u32 = 22;
-const SHARED_ACCESS_ENTITIES: u32 = 3;
+const SHARED_ACCESS_ENTITIES: u32 = 2;
 const SHARED_BUILD_LIMITS: SharedNetworkBuildLimits =
     SharedNetworkBuildLimits::new(2 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
 const MAX_RETURNED_FILE_BACKED_CANDIDATE_HEAP_BYTES: u64 = 64 * 1024;
@@ -630,40 +629,12 @@ fn build_mixed_network(shape: WorkloadShape, permuted: bool) -> CompilationUnit 
             .unwrap();
     }
     let shared_class = "shared-car";
-    let shared_profile = "shared-vehicle";
     let shared_access = "shared-access";
     let first_entry = key("t", 0, "entry");
     module
         .add_participant_class(ParticipantClassInput {
             participant_class_key: shared_class,
             extends: None,
-        })
-        .unwrap()
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                laneflow_compiler::RigidTwoAxleGeometryInput {
-                    wheelbase_m: 2.6,
-                    track_width_m: 1.6,
-                    reference_height_m: 0.35,
-                    rear_overhang_m: 0.75,
-                    width_m: 1.9,
-                    bottom_height_m: -0.15,
-                    top_height_m: 1.15,
-                    max_steering_angle_rad: 0.6,
-                    max_steering_rate_rad_s: 0.7,
-                },
-            ),
-            vehicle_profile_key: shared_profile,
-            participant_class: ParticipantClassReference::local(shared_class),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.0,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.5,
-                max_acceleration_meters_per_second_squared: 1.5,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.0,
-            },
         })
         .unwrap()
         .add_access_rule(AccessRuleInput {

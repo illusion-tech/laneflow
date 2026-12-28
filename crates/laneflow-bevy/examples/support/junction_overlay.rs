@@ -13,8 +13,8 @@ use laneflow_static_contract::{
 use super::{
     junction_surface::{MARKING_Y, point_to_vec3, ribbon_mesh},
     junction_vehicles::{
-        PoseBuffer, SpawnedPlan, VehicleMetrics, center_on_road, profile_length,
-        sync_vehicle_transforms,
+        PoseBuffer, SpawnedPlan, VehicleMetrics, center_on_road, sync_vehicle_transforms,
+        vehicle_profile,
     },
 };
 
@@ -329,7 +329,7 @@ fn maintain_static_overlay(
     }
 
     // 选定车辆高亮框（动态定位，见 `apply_overlay_visuals`）。
-    let length = profile_length(&world.revision()) as f32 / 1_000.0;
+    let length = vehicle_profile(world).length_mm() as f32 / 1_000.0;
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new(2.4, 0.12, length + 1.2))),
         MeshMaterial3d(highlight_material),

@@ -36,7 +36,7 @@ fn demand(trips: &[(&str, &str)]) -> String {
 
 #[test]
 fn an_arrival_beside_a_corner_preserves_the_controlled_lane_and_the_upstream_handoff() {
-    use crate::convert::routes::compiled::profile_class;
+    use crate::convert::routes::compiled::passenger_class;
 
     // C_0 在中点有 2° 的折点。23,937 mm 的到达点远离折点；15,655 mm 的到达点落在倒圆圆弧的
     // 折点旁，发射时设为折点。两种情形都没有恢复记录，受控车道和上游换道窗口相同。
@@ -60,6 +60,7 @@ fn an_arrival_beside_a_corner_preserves_the_controlled_lane_and_the_upstream_han
         let revision = checked_revision(&data.topology.network_lfca).unwrap();
         let routes = read_route_catalog(
             &revision,
+            &data.topology.profiles_lfps,
             &build_manifest_toml(&data, false).unwrap(),
             data.routes_toml.as_ref().unwrap(),
         )
@@ -84,7 +85,7 @@ fn an_arrival_beside_a_corner_preserves_the_controlled_lane_and_the_upstream_han
                 .values()
                 .any(|r| r.edges().windows(3).any(|w| w == [cut, tail, crossing]))
         );
-        let class = profile_class(&revision, "sumo:passenger1").unwrap();
+        let class = passenger_class(&revision).unwrap();
         let denied = edge_ordinal(&revision, "sumo:pedestrian_0").unwrap();
         assert!(matches!(
             revision.handoff_targets(denied, Some(class)),
@@ -139,6 +140,7 @@ fn originally_failed_external_lane_preserves_a_stop_and_a_required_handoff() {
     assert!(relations.stop_line_for_edge(tail).is_some());
     let routes = read_route_catalog(
         &revision,
+        &data.topology.profiles_lfps,
         &build_manifest_toml(&data, false).unwrap(),
         data.routes_toml.as_ref().unwrap(),
     )
@@ -175,6 +177,7 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
     let emitted = checked_revision(&data.topology.network_lfca).unwrap();
     let direct = read_route_catalog(
         &emitted,
+        &data.topology.profiles_lfps,
         &build_manifest_toml(&data, false).unwrap(),
         data.routes_toml.as_ref().unwrap(),
     )
@@ -186,7 +189,8 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
         .expect("checked LFCA with all terminal edges");
     let manifest = build_manifest_toml(&data, false).unwrap();
     let bytes = data.routes_toml.as_ref().unwrap();
-    let routes = read_route_catalog(&revision, &manifest, bytes).unwrap();
+    let routes =
+        read_route_catalog(&revision, &data.topology.profiles_lfps, &manifest, bytes).unwrap();
     let table: toml::Table = toml::from_slice(bytes).unwrap();
     let route_for = |vehicle: &str| {
         let row = table["records"]
@@ -220,8 +224,7 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
     let stable =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, LUST_NAMESPACE, "passenger1")
             .expect("passenger profile key");
-    let profile = revision
-        .identity()
+    let profile = crate::output::emit::test_profiles(&data.topology.profiles_lfps)
         .ordinal(VehicleProfileId::from_untyped(stable))
         .expect("passenger profile");
     // 最后一例在原车道 16 m 处摆放 5 m 车身，前杠在第 2 段，车尾仍在第 1 段。
@@ -234,6 +237,7 @@ fn interior_destinations_and_through_traffic_share_the_controlled_lane() {
     ] {
         let mut world = install_world(
             &revision,
+            crate::output::emit::test_profiles(&data.topology.profiles_lfps),
             WorldPolicySelection::Pinned(PolicyPin { policy }),
             STEP_MS,
         );
@@ -391,6 +395,7 @@ fn a_repeated_road_traverses_its_cut_before_returning_to_finish() {
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
     let inputs = read_route_catalog(
         &revision,
+        &data.topology.profiles_lfps,
         &build_manifest_toml(&data, false).unwrap(),
         data.routes_toml.as_ref().unwrap(),
     )
@@ -402,7 +407,12 @@ fn a_repeated_road_traverses_its_cut_before_returning_to_finish() {
     assert_eq!(Some(edges[1]), edge_ordinal(&revision, "sumo:ring_0"));
     assert_eq!(Some(edges[2]), edge_ordinal(&revision, "sumo:back_0"));
     assert_ne!(edges[0], edges[1]);
-    install_world(&revision, WorldPolicySelection::NotRequired, 16)
-        .register_route(input.clone())
-        .unwrap();
+    install_world(
+        &revision,
+        crate::output::emit::test_profiles(&data.topology.profiles_lfps),
+        WorldPolicySelection::NotRequired,
+        16,
+    )
+    .register_route(input.clone())
+    .unwrap();
 }

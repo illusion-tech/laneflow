@@ -56,6 +56,7 @@ pub fn source_for(key: &str) -> CommittedNetworkSource {
 /// 安装走廊世界：注册目录路线并按槽位生成跟车两车。
 pub fn install_corridor_world(revision: &Arc<SharedNetworkRevision>) -> TrafficWorld {
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::corridor(),
         revision: Arc::clone(revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -72,7 +73,12 @@ pub fn install_corridor_world(revision: &Arc<SharedNetworkRevision>) -> TrafficW
     })
     .expect("install");
     let catalog: CorridorCatalog = toml::from_str(CORRIDOR_CATALOG).expect("catalog TOML");
-    let bound = bind(&catalog, revision).expect("prepare bind");
+    let bound = bind(
+        &catalog,
+        revision,
+        &laneflow_synth_generator::test_profiles::corridor(),
+    )
+    .expect("prepare bind");
     assert_eq!(bound.network_revision, revision.network_revision());
     let routes = bound
         .install_routes(&mut world)

@@ -379,7 +379,6 @@ pub(super) fn assert_matches_lowered(
             | TypedAstDeclaration::ManeuverGate(_)
             | TypedAstDeclaration::SignalGroup(_)
             | TypedAstDeclaration::ParticipantClass(_)
-            | TypedAstDeclaration::VehicleProfile(_)
             | TypedAstDeclaration::WaitingZone(_)
             | TypedAstDeclaration::ConflictZone(_) => 0,
         });

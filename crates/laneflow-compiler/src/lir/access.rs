@@ -3,7 +3,6 @@
 use laneflow_static_contract::{
     AccessEffect, AccessRuleId, AccessRuleOrdinal, LaneEdgeOrdinal, LaneGroupOrdinal,
     ManeuverPathOrdinal, ParticipantClassId, ParticipantClassOrdinal, RoadSectionOrdinal,
-    VehicleProfileId, VehicleProfileOrdinal,
 };
 
 use crate::arena::TableRange;
@@ -20,22 +19,6 @@ pub(crate) struct LirParticipantClass {
     pub(crate) depth: u32,
     pub(crate) subtree_enter: u32,
     pub(crate) subtree_exit: u32,
-}
-
-/// 车辆配置的 Canonical LIR 记录：冻结车辆运动与安全参数，并指向所属参与者类别。
-pub(crate) struct LirVehicleProfile {
-    pub(crate) geometry: laneflow_static_contract::RoadVehicleGeometry,
-    pub(crate) ordinal: VehicleProfileOrdinal,
-    pub(crate) stable_id: VehicleProfileId,
-    pub(crate) identity_fields: TableRange<LirIdentityField>,
-    pub(crate) participant_class: ParticipantClassOrdinal,
-    pub(crate) length_mm: u32,
-    pub(crate) desired_speed_mm_s: u32,
-    pub(crate) min_gap_mm: u32,
-    pub(crate) time_headway_seconds: f32,
-    pub(crate) max_acceleration_meters_per_second_squared: f32,
-    pub(crate) comfortable_deceleration_meters_per_second_squared: f32,
-    pub(crate) emergency_deceleration_meters_per_second_squared: f32,
 }
 
 /// 准入规则作用目标的闭合联合：车道边、车道组、道路区段或机动路径。
@@ -70,7 +53,6 @@ use laneflow_static_contract::FieldTag;
 /// 参与者类别与车辆配置两张表的领域冻结产物。
 pub(super) struct AccessClassParts {
     pub participant_classes: BoundedVec<LirParticipantClass>,
-    pub vehicle_profiles: BoundedVec<LirVehicleProfile>,
 }
 
 /// 准入规则表及其参与者类别引用辅表的领域冻结产物。
@@ -117,50 +99,8 @@ pub(super) fn freeze_classes(
     }
     close_class_intervals_in_lir_order(env, &mut participant_classes)?;
 
-    let mut vehicle_profiles = env.vec(counts.vehicle_profiles)?;
-    for mir_key in env
-        .orders
-        .vehicle_profiles
-        .stage_keys_in_lir_order()
-        .iter()
-        .copied()
-    {
-        let profile = &env.mir.vehicle_profiles[mir_key.index()];
-        let identity_range = push_lir_identity(
-            env.identity_fields,
-            env.identity_field_bytes,
-            FieldTag::VehicleProfileKey,
-            &env.mir.modules[profile.module.index()].authoring_namespace_id,
-            &profile.stable_key,
-            None,
-            env.limits,
-            env.primary_span.clone(),
-        )?;
-        vehicle_profiles.push(LirVehicleProfile {
-            geometry: profile.geometry,
-            ordinal: env.orders.vehicle_profiles.ordinal(mir_key),
-            stable_id: profile.stable_id,
-            identity_fields: identity_range,
-            participant_class: env
-                .orders
-                .participant_classes
-                .ordinal(profile.participant_class),
-            length_mm: profile.length_mm,
-            desired_speed_mm_s: profile.desired_speed_mm_s,
-            min_gap_mm: profile.min_gap_mm,
-            time_headway_seconds: profile.time_headway_seconds,
-            max_acceleration_meters_per_second_squared: profile
-                .max_acceleration_meters_per_second_squared,
-            comfortable_deceleration_meters_per_second_squared: profile
-                .comfortable_deceleration_meters_per_second_squared,
-            emergency_deceleration_meters_per_second_squared: profile
-                .emergency_deceleration_meters_per_second_squared,
-        })?;
-    }
-
     Ok(AccessClassParts {
         participant_classes,
-        vehicle_profiles,
     })
 }
 

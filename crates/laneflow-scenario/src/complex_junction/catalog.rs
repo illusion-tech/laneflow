@@ -4,7 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 /// 当前 scenario-local complex-junction catalog 版本。
-pub const CATALOG_VERSION: &str = "0.1";
+pub const CATALOG_VERSION: &str = "0.2";
 
 /// 路口生成器明确编制的路权策略集合键。
 pub const POLICY_KEY: &str = "junction-policy";
@@ -44,6 +44,8 @@ pub const FOCUS_ROUTE_IDS: [&str; 2] = ["route-w-through-circuit", "route-n-left
 pub struct JunctionCatalog {
     /// 内部 catalog 版本。
     pub catalog_version: String,
+    /// 所配 LFPS 的配置集标识，使用 64 位小写十六进制。
+    pub profile_set_id: String,
     /// 宿主必须明确选择策略。
     pub policy_selection: CatalogPolicySelection,
     /// portal entries。
@@ -152,14 +154,16 @@ pub struct SpawnSlotCatalogEntry {
     pub progress: f64,
 }
 
-/// catalog 0.1 线格式或交叉引用不合法。
+/// catalog 0.2 线格式或交叉引用不合法。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CatalogError {
-    /// `catalog_version` 不等于封闭值 "0.1"，线格式代际不符（`validate`）。
+    /// `catalog_version` 不等于封闭值 "0.2"，线格式代际不符（`validate`）。
     UnsupportedVersion(String),
     /// Pinned 策略文本不是带实体种类的规范 RightOfWayPolicySet StableId
     /// （`CatalogPolicySelection::resolve`；`validate`/`bind` 首步同样可达）。
     InvalidPolicyIdentity,
+    /// 配置集标识长度或编码不规范。
+    InvalidProfileSetId,
     /// portal 数量不是 4，或 portal.id 未按序逐一匹配封闭集合 PORTAL_IDS（`validate`）。
     PortalSet,
     /// portal id 重复（`validate`；portal.id 已逐位匹配互异封闭集合，此检查防御性保留）。
@@ -279,6 +283,7 @@ pub enum CatalogError {
 impl fmt::Display for CatalogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidProfileSetId => formatter.write_str("配置集标识须为 64 位小写十六进制"),
             Self::InvalidPolicyIdentity => write!(
                 formatter,
                 "policy must be a canonical RightOfWayPolicySet StableId"
@@ -409,7 +414,7 @@ impl fmt::Display for CatalogError {
 
 impl std::error::Error for CatalogError {}
 
-/// 校验封闭 catalog 0.1 的版本、重复 ID、portal/lane/weight、focus 集合与 slot 交叉引用。
+/// 校验封闭 catalog 0.2 的版本、重复 ID、portal/lane/weight、focus 集合与 slot 交叉引用。
 ///
 /// 边是否属于所选 route、progress 是否落在已安装修订的边长内，由 `bind` 对照共享路网修订检查。
 ///
@@ -428,6 +433,14 @@ pub fn validate(catalog: &JunctionCatalog) -> Result<(), CatalogError> {
         return Err(CatalogError::UnsupportedVersion(
             catalog.catalog_version.clone(),
         ));
+    }
+    if catalog.profile_set_id.len() != 64
+        || !catalog
+            .profile_set_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+    {
+        return Err(CatalogError::InvalidProfileSetId);
     }
     if catalog.portals.len() != PORTAL_IDS.len() {
         return Err(CatalogError::PortalSet);

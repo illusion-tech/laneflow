@@ -178,15 +178,20 @@ impl LaneFlowSession {
         self.spatial.as_ref()
     }
 
-    /// 当前消费上下文（世界身份 + 世代）。
+    /// 当前消费上下文包括世界身份、世代、路网修订、策略与配置集。
     ///
     /// 位姿批次仅在采集时的上下文仍为当前世代时可应用到本世界；任何成功
     /// 切换（跨修订或同修订换根）都会使先前上下文过期。
     #[must_use]
-    pub const fn consumption_context(&self) -> LaneFlowConsumptionContext {
+    pub fn consumption_context(&self) -> LaneFlowConsumptionContext {
         LaneFlowConsumptionContext {
             world_id: self.world.world_id(),
             world_generation: self.world.world_generation(),
+            binding: Some(PoseBinding {
+                revision: self.world.profiles().network_revision(),
+                policy: self.world.policy_selection(),
+                profiles: self.world.profile_set_id(),
+            }),
         }
     }
 
@@ -864,12 +869,21 @@ impl LaneFlowCutoverRecord {
     }
 }
 
-/// 位姿结果的消费上下文：世界身份 + 世界世代。
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+struct PoseBinding {
+    revision: laneflow_static_contract::NetworkRevisionId,
+    policy: laneflow_runtime::WorldPolicySelection,
+    profiles: laneflow_static_contract::ParticipantProfileSetId,
+}
+
+/// 位姿结果的消费上下文包括世界身份、世代及提取时的三项绑定。
 ///
 /// 任何成功切换（跨修订或同修订换根）都使先前上下文过期；世代是
 /// Runtime 签发的规范轴，Adapter 只消费不重建。
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct LaneFlowConsumptionContext {
+    // 只有未提取过的空批次没有绑定。
+    binding: Option<PoseBinding>,
     world_id: WorldId,
     world_generation: WorldGeneration,
 }
@@ -906,6 +920,7 @@ impl Default for LaneFlowCommittedPoseBatch {
         Self {
             batch: CanonicalPoseBatch::new(),
             context: LaneFlowConsumptionContext {
+                binding: None,
                 world_id: WorldId::new(0),
                 world_generation: WorldGeneration::INITIAL,
             },
@@ -1122,34 +1137,7 @@ mod capacity_tests {
                 participant_class_key: "road-user",
                 extends: None,
             })
-            .expect("class")
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                    laneflow_compiler::RigidTwoAxleGeometryInput {
-                        wheelbase_m: 2.6,
-                        track_width_m: 1.6,
-                        reference_height_m: 0.35,
-                        rear_overhang_m: 0.75,
-                        width_m: 1.9,
-                        bottom_height_m: -0.15,
-                        top_height_m: 1.15,
-                        max_steering_angle_rad: 0.6,
-                        max_steering_rate_rad_s: 0.7,
-                    },
-                ),
-                vehicle_profile_key: "car",
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 4.5,
-                    desired_speed_meters_per_second: 13.75,
-                    min_gap_meters: 2.0,
-                    time_headway_seconds: 1.4,
-                    max_acceleration_meters_per_second_squared: 1.8,
-                    comfortable_deceleration_meters_per_second_squared: 2.0,
-                    emergency_deceleration_meters_per_second_squared: 4.5,
-                },
-            })
-            .expect("profile");
+            .expect("class");
         for key in main_keys.iter().chain(alt_keys.iter()) {
             module
                 .add_lane_edge(LaneEdgeInput {
@@ -1265,6 +1253,46 @@ mod capacity_tests {
         let root = revision();
         let origin = root.canonical_origin();
         let mut world = TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+            profiles: {
+                let compiled = laneflow_compiler::profile_set::compile_profile_set(
+                    NAMESPACE,
+                    &[VehicleProfileInput {
+                        geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
+                            laneflow_compiler::RigidTwoAxleGeometryInput {
+                                wheelbase_m: 2.6,
+                                track_width_m: 1.6,
+                                reference_height_m: 0.35,
+                                rear_overhang_m: 0.75,
+                                width_m: 1.9,
+                                bottom_height_m: -0.15,
+                                top_height_m: 1.15,
+                                max_steering_angle_rad: 0.6,
+                                max_steering_rate_rad_s: 0.7,
+                            },
+                        ),
+                        vehicle_profile_key: "car",
+                        participant_class: ParticipantClassReference::local("road-user"),
+                        iidm: IidmVehicleProfileInput {
+                            length_meters: 4.5,
+                            desired_speed_meters_per_second: 13.75,
+                            min_gap_meters: 2.0,
+                            time_headway_seconds: 1.4,
+                            max_acceleration_meters_per_second_squared: 1.8,
+                            comfortable_deceleration_meters_per_second_squared: 2.0,
+                            emergency_deceleration_meters_per_second_squared: 4.5,
+                        },
+                    }],
+                    laneflow_format::FormatLimits::HARD,
+                )
+                .unwrap();
+                std::sync::Arc::new(
+                    laneflow_static_network::CheckedParticipantProfileSet::read(
+                        compiled.bytes(),
+                        laneflow_format::FormatLimits::HARD,
+                    )
+                    .unwrap(),
+                )
+            },
             revision: Arc::clone(&root),
             config: WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
                 vehicle_capacity: 512,
@@ -1406,7 +1434,7 @@ mod capacity_tests {
         let context = output.context();
         let foreign = super::LaneFlowConsumptionContext {
             world_id: laneflow_runtime::WorldId::new(context.world_id.get().wrapping_add(1)),
-            world_generation: context.world_generation,
+            ..context
         };
         let token = laneflow_spatial::FramePlacementToken::new(2);
         let duplicate = [vehicles[0]; 2];

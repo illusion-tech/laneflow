@@ -2510,6 +2510,7 @@ mod tests {
         let started = worker_starts();
         let install = |execution| {
             TrafficWorld::install(crate::WorldInstallInput {
+                profiles: world.profiles().profile_set().clone(),
                 revision: world.revision(),
                 config: world.config(),
                 execution,
@@ -2539,6 +2540,7 @@ mod tests {
             crate::restore_lfrs(
                 bytes,
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 config(1),

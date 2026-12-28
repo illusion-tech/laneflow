@@ -1,6 +1,6 @@
 //! 可移植规范制品的 section/table/field 静态登记。
 //!
-//! 本模块逐项转录当前 LFCA 12、LFSM 12、LFSD 10 与 LFCP 的线格式形状。它是可供 emitter 与
+//! 本模块逐项转录 LFCA、LFSM、LFSD、LFCP 和 LFPS 的线格式形状。它是可供 emitter 与
 //! 结构预检共享的只读数据，不包含序列化器、文件系统发布、
 //! 跨表语义验证或摘要信任判断。
 
@@ -586,7 +586,7 @@ const ACCESS_RULE_ROW: PortableRowSchema = PortableRowSchema {
     shape: PortableRowShape::Uniform,
 };
 
-/// 车型 tag 11 内单刚体几何的 RowV1。LFSD 的前后值使用同一登记。
+/// LFPS 车型 tag 11 内单刚体几何的 RowV1。
 pub const ROAD_VEHICLE_GEOMETRY_ROW: PortableRowSchema = PortableRowSchema {
     fields: &[
         field(1, "wheelbaseMillimetres", PortableFieldType::U32, R),
@@ -604,44 +604,6 @@ pub const ROAD_VEHICLE_GEOMETRY_ROW: PortableRowSchema = PortableRowSchema {
             R,
         ),
     ],
-    shape: PortableRowShape::Uniform,
-};
-
-const VEHICLE_PROFILE_FIELDS: &[PortableFieldSchema] = &[
-    field(1, "typedOrdinal", PortableFieldType::U32, R),
-    field(2, "stableId", PortableFieldType::StableId128, R),
-    field(3, "participantClass", PortableFieldType::U32, R),
-    field(4, "lengthMillimetres", PortableFieldType::U32, R),
-    field(
-        5,
-        "desiredSpeedMillimetresPerSecond",
-        PortableFieldType::U32,
-        R,
-    ),
-    field(6, "minGapMillimetres", PortableFieldType::U32, R),
-    field(7, "timeHeadwaySeconds", PortableFieldType::F32, R),
-    field(
-        8,
-        "maxAccelerationMetersPerSecondSquared",
-        PortableFieldType::F32,
-        R,
-    ),
-    field(
-        9,
-        "comfortableDecelerationMetersPerSecondSquared",
-        PortableFieldType::F32,
-        R,
-    ),
-    field(
-        10,
-        "emergencyDecelerationMetersPerSecondSquared",
-        PortableFieldType::F32,
-        R,
-    ),
-    record_field(11, "geometry", R, &ROAD_VEHICLE_GEOMETRY_ROW),
-];
-const VEHICLE_PROFILE_ROW: PortableRowSchema = PortableRowSchema {
-    fields: VEHICLE_PROFILE_FIELDS,
     shape: PortableRowShape::Uniform,
 };
 
@@ -748,7 +710,6 @@ const LFCA_SECTION_3_TABLES: &[PortableTableSchema] = &[
     table(17, "FacilityBand", &FACILITY_BAND_ROW, ANY),
     table(18, "ParticipantClass", &PARTICIPANT_CLASS_ROW, ANY),
     table(19, "AccessRule", &ACCESS_RULE_ROW, ANY),
-    table(20, "VehicleProfile", &VEHICLE_PROFILE_ROW, ANY),
     table(21, "ConflictZone", &CONFLICT_ZONE_ROW, ANY),
     table(22, "CanonicalFrame", &CANONICAL_FRAME_ROW, ANY),
     table(23, "ParticipantStream", &PARTICIPANT_STREAM_ROW, ANY),
@@ -1859,6 +1820,68 @@ const LFCP_SECTIONS: &[PortableSectionSchema] = &[
     },
 ];
 
+// LFPS 的行不含序号，完整 RowV1 即为单款车型内容摘要的载荷。
+const LFPS_HEADER: PortableRowSchema = PortableRowSchema {
+    fields: &[
+        field(1, "identityEncodingVersion", PortableFieldType::U16, R),
+        field(2, "identityRegistryRevision", PortableFieldType::U16, R),
+        field(3, "participantProfileSetId", PortableFieldType::Sha256, R),
+    ],
+    shape: PortableRowShape::Uniform,
+};
+const LFPS_VEHICLE: PortableRowSchema = PortableRowSchema {
+    fields: &[
+        field(1, "authoringNamespaceId", PortableFieldType::Utf8, R),
+        field(2, "stableId", PortableFieldType::StableId128, R),
+        field(3, "participantClassId", PortableFieldType::StableId128, R),
+        field(4, "lengthMillimetres", PortableFieldType::U32, R),
+        field(
+            5,
+            "desiredSpeedMillimetresPerSecond",
+            PortableFieldType::U32,
+            R,
+        ),
+        field(6, "minGapMillimetres", PortableFieldType::U32, R),
+        field(7, "timeHeadwaySeconds", PortableFieldType::F32, R),
+        field(
+            8,
+            "maxAccelerationMetersPerSecondSquared",
+            PortableFieldType::F32,
+            R,
+        ),
+        field(
+            9,
+            "comfortableDecelerationMetersPerSecondSquared",
+            PortableFieldType::F32,
+            R,
+        ),
+        field(
+            10,
+            "emergencyDecelerationMetersPerSecondSquared",
+            PortableFieldType::F32,
+            R,
+        ),
+        record_field(11, "geometry", R, &ROAD_VEHICLE_GEOMETRY_ROW),
+        field(12, "vehicleProfileKey", PortableFieldType::Utf8, R),
+    ],
+    shape: PortableRowShape::Uniform,
+};
+const LFPS_SCHEMA: PortableObjectSchema = PortableObjectSchema {
+    kind: PortableObjectKind::ParticipantProfileSet,
+    sections: &[
+        PortableSectionSchema {
+            kind: 1,
+            name: "ProfileSetHeader",
+            tables: &[table(1, "ProfileSetHeader", &LFPS_HEADER, ONE)],
+        },
+        PortableSectionSchema {
+            kind: 2,
+            name: "VehicleProfiles",
+            tables: &[table(1, "VehicleProfile", &LFPS_VEHICLE, ANY)],
+        },
+    ],
+};
+
 const LFCA_SCHEMA: PortableObjectSchema = PortableObjectSchema {
     kind: PortableObjectKind::CanonicalArtifact,
     sections: LFCA_SECTIONS,
@@ -1884,6 +1907,7 @@ pub const fn portable_object_schema(kind: PortableObjectKind) -> &'static Portab
         PortableObjectKind::SourceMap => &LFSM_SCHEMA,
         PortableObjectKind::SemanticDiff => &LFSD_SCHEMA,
         PortableObjectKind::CanonicalPublicationDescriptor => &LFCP_SCHEMA,
+        PortableObjectKind::ParticipantProfileSet => &LFPS_SCHEMA,
     }
 }
 
@@ -1938,12 +1962,13 @@ mod tests {
         // LFCA 9 的间隔和支撑表字段与 §3.4 对照，两个表均只含必需字段。
         // LFCA 10 的门合规规则 tag 8/9 与路权设计 §3.4 对照：两组 SignalPhase
         // 有序向量均为可选 OrdinalVectorU32，其余表不变。
-        // LFCA 12 的分流邻接关系表与格式设计 §3.7、§3.7.2 对照：第 4 节表 6 的五个字段均必需，
+        // LFCA 13 的分流邻接关系表与格式设计 §3.7、§3.7.2 对照：第 4 节表 6 的五个字段均必需，
         // 两条分支为 OrdinalVectorU32，其余表不变。
         // LFCA 12 增加全网下限、边与路径上限、借道和转向条件、冲突保护范围与来源。
-        // LFSM 12 第 3 节表 1 保留原有五项，tag 6 为可选 OrdinalVectorU32。
-        // 仅车道边和路径必须带四个位置，顺序与设计车辆的尺寸字段一致。
-        assert_eq!(appendix_registry_fingerprint(), 0x3440_0c9c_67c2_b722);
+        // LFSM 13 第 3 节表 1 保留原有五项，tag 6 为可选 OrdinalVectorU32。
+        // 车道边和路径带四个位置，联合推导总长时带五个位置。
+        // LFPS 1 新增两个分块节，各一张表。车型行按稳定标识排序，不写序号。
+        assert_eq!(appendix_registry_fingerprint(), 0x6fdc_7d2a_e9ec_2bf7);
     }
 
     #[test]
@@ -2050,7 +2075,7 @@ mod tests {
         assert_eq!(parking[10].name, "widthMillimetres");
         assert_eq!(parking[10].field_type, PortableFieldType::U32);
 
-        let profile = schema.sections[2].tables[19].row.fields;
+        let profile = LFPS_VEHICLE.fields;
         assert_eq!(profile[3].name, "lengthMillimetres");
         assert_eq!(profile[3].field_type, PortableFieldType::U32);
         assert_eq!(profile[4].name, "desiredSpeedMillimetresPerSecond");

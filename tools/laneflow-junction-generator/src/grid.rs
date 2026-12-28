@@ -21,6 +21,7 @@ pub struct GridCatalog {
 pub struct GeneratedGrid {
     pub catalog: GridCatalog,
     pub lfca: Vec<u8>,
+    pub lfps: Vec<u8>,
 }
 
 pub fn generate_grid(config: &JunctionConfig, count: usize) -> Result<GeneratedGrid, Error> {
@@ -29,7 +30,8 @@ pub fn generate_grid(config: &JunctionConfig, count: usize) -> Result<GeneratedG
         return Err(Error::Config("grid cell count must be 1..=1000".to_owned()));
     }
     let base = build_topology(config)?;
-    let catalog = build_catalog(config, &base)?;
+    let lfps = crate::compile::emit_lfps(config)?;
+    let catalog = build_catalog(config, &base, lfps.id())?;
     validate_catalog(&catalog, &base, config)?;
     // 用全部曲线控制点的包围盒留出 100 m 隔离；Bezier 位于控制点凸包内。
     let mut radius = 0.0_f64;
@@ -75,7 +77,7 @@ pub fn generate_grid(config: &JunctionConfig, count: usize) -> Result<GeneratedG
     let profile = laneflow_compiler::CompileProfile::single_network_1m_stable_entities();
     let compilation = compile_cells(config, &cells, profile)?;
     let lfca = emit_lfca(&compilation)?;
-    drop_uncleared_slots(&mut catalogs, &lfca)?;
+    drop_uncleared_slots(&mut catalogs, &lfca, lfps.bytes())?;
     Ok(GeneratedGrid {
         catalog: GridCatalog {
             layout: "junction-grid-v1".to_owned(),
@@ -84,6 +86,7 @@ pub fn generate_grid(config: &JunctionConfig, count: usize) -> Result<GeneratedG
             cells: catalogs,
         },
         lfca,
+        lfps: lfps.bytes().to_vec(),
     })
 }
 

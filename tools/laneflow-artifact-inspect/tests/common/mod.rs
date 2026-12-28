@@ -102,7 +102,12 @@ fn default_value(
             (K::CanonicalArtifact, 1, 1, 6) | (K::CanonicalArtifact, 6, 1, 1) => {
                 STATIC_EXECUTION_CONTRACT_VERSION
             }
-            (K::CanonicalArtifact, 1, 1, 3) => IDENTITY_REGISTRY_REVISION,
+            (K::CanonicalArtifact, 1, 1, 3) | (K::ParticipantProfileSet, 1, 1, 2) => {
+                IDENTITY_REGISTRY_REVISION
+            }
+            (K::ParticipantProfileSet, 1, 1, 1) => {
+                laneflow_static_contract::IDENTITY_ENCODING_VERSION
+            }
             (K::CanonicalArtifact, 7, 1, 5) => 2,
             (K::CanonicalArtifact, 1, 1, 4)
             | (K::SourceMap, 1, 1, 1)
@@ -130,6 +135,12 @@ fn default_value(
         T::F64 => FieldWriteValue::F64(1.0),
         T::StableId128 => FieldWriteValue::StableId128([0; 16]),
         T::Sha256 => FieldWriteValue::Sha256(match key {
+            // LFPS 1 空车辆表的固定配置集标识。
+            (K::ParticipantProfileSet, 1, 1, 3) => [
+                0x31, 0xc5, 0x3c, 0xcc, 0xb0, 0x56, 0x85, 0xec, 0x32, 0x84, 0xb1, 0xfc, 0xe4, 0x0f,
+                0x9d, 0xad, 0x2d, 0x3d, 0x0f, 0x6d, 0x8b, 0x95, 0xf1, 0x57, 0x44, 0x27, 0x2d, 0xec,
+                0xe8, 0xf5, 0x18, 0xd9,
+            ],
             (K::CanonicalArtifact, 7, _, 4) => PORTABLE_COMPILE_OPTIONS_DIGEST_V1,
             (K::SemanticDiff, 1, _, 7 | 8)
             | (K::CanonicalPublicationDescriptor, 1, _, 4)

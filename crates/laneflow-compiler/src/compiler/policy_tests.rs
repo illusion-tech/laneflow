@@ -60,12 +60,6 @@ fn synthetic_policy(
         participant_class_key: "vehicle",
         extends: None,
     })?;
-    builder.add_vehicle_profile(VehicleProfileInput {
-        geometry: crate::test_support::CAR_GEOMETRY,
-        vehicle_profile_key: "car",
-        participant_class: ParticipantClassReference::local("vehicle"),
-        iidm: profile(),
-    })?;
     let span = SourceSpan::point(DOCUMENT.into(), 10, 3);
     let contributions = [span.clone()];
     let source = PolicyInputSource {
@@ -179,17 +173,6 @@ pub(crate) fn editing_policy_custom(
     builder
         .add_declaration(re::RoadEditingDeclaration::ParticipantClass(
             re::ParticipantClassInput::try_new("vehicle").unwrap(),
-        ))
-        .unwrap();
-    builder
-        .add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-            re::VehicleProfileInput::try_new(
-                "car",
-                re::ParticipantClassReference::local("vehicle").unwrap(),
-                re::IidmVehicleProfileInput::try_new(4.5, 12., 2., 1.4, 1.8, 2., 4.5).unwrap(),
-                crate::test_support::CAR_GEOMETRY,
-            )
-            .unwrap(),
         ))
         .unwrap();
     let stream = |suffix: &str| {
@@ -554,7 +537,7 @@ fn malformed_lfre_policy_is_rejected_and_admission_can_retry() {
         (stream, 3),
         (gate, 3),
         (gate, 4),
-        (root_at, 29),
+        (root_at, 28),
     ] {
         let mut bytes = valid.as_bytes().to_vec();
         let (slot, _) = raw_slot(&bytes, table, field);
@@ -593,7 +576,7 @@ fn malformed_lfre_policy_is_rejected_and_admission_can_retry() {
     unknown[..4].copy_from_slice(&length.to_le_bytes());
     cases.push(unknown);
     let mut old = valid.as_bytes().to_vec();
-    let (slot, _) = raw_slot(&old, root_at, 29);
+    let (slot, _) = raw_slot(&old, root_at, 28);
     old[slot..slot + 2].copy_from_slice(&0_u16.to_le_bytes());
     let (_, at) = raw_slot(&old, root_at, 0);
     old[at..at + 4].copy_from_slice(&3_u32.to_le_bytes());
@@ -606,7 +589,7 @@ fn malformed_lfre_policy_is_rejected_and_admission_can_retry() {
         error.diagnostics()[0].payload(),
         DiagnosticPayload::InvalidRoadEditingSource {
             violation: RoadEditingSourceViolation::UnsupportedFormatVersion {
-                expected: 11,
+                expected: 12,
                 actual: 3
             },
             ..
@@ -792,17 +775,13 @@ fn unit_editing_custom(
 #[test]
 fn denied_policy_candidates_exhaust_work_budget_and_can_retry() {
     let mut unit = unit_editing_custom(None, None, |builder, _| {
-        for index in 0..80 {
+        // 25 个类别的枚举能放入 64 单位的预算，禁行路径的候选检查仍须计费。
+        for index in 0..24 {
             builder
-                .add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-                    re::VehicleProfileInput::try_new(
-                        format!("car-{index}"),
-                        re::ParticipantClassReference::local("vehicle").unwrap(),
-                        re::IidmVehicleProfileInput::try_new(4.5, 12., 2., 1.4, 1.8, 2., 4.5)
-                            .unwrap(),
-                        crate::test_support::CAR_GEOMETRY,
-                    )
-                    .unwrap(),
+                .add_declaration(re::RoadEditingDeclaration::ParticipantClass(
+                    re::ParticipantClassInput::try_new(format!("child-{index}"))
+                        .unwrap()
+                        .with_extends(re::ParticipantClassReference::local("vehicle").unwrap()),
                 ))
                 .unwrap();
         }
@@ -1060,17 +1039,6 @@ fn every_enterable_target_profile_must_have_strictly_higher_priority() {
                 re::ParticipantClassInput::try_new("bus")
                     .unwrap()
                     .with_extends(re::ParticipantClassReference::local("vehicle").unwrap()),
-            ))
-            .unwrap();
-        builder
-            .add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-                re::VehicleProfileInput::try_new(
-                    "bus-profile",
-                    re::ParticipantClassReference::local("bus").unwrap(),
-                    re::IidmVehicleProfileInput::try_new(8., 12., 2., 1.4, 1.8, 2., 4.5).unwrap(),
-                    crate::test_support::CAR_GEOMETRY,
-                )
-                .unwrap(),
             ))
             .unwrap();
         let mut bus = policy

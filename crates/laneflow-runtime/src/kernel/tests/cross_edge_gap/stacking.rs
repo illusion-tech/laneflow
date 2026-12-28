@@ -13,6 +13,9 @@ use laneflow_static_contract::ParkingFacilityOrdinal;
 #[path = "duties.rs"]
 mod duties;
 
+#[path = "profile_sets.rs"]
+mod profile_sets;
+
 const FACILITY: ParkingFacilityOrdinal = ParkingFacilityOrdinal::from_raw(0);
 const CLEAR_MM: u32 = 70_000;
 /// 候选单车授权的终点。
@@ -874,41 +877,32 @@ fn members_owe_room_until_they_reach_their_position() {
 }
 
 #[test]
-fn a_revision_is_checked_with_its_own_stacking_gap() {
-    // 只改变最大加速度：叠放间距由 2.006 m 变为 2.020 m 或 2.003 m。
+fn a_revision_recomputes_the_same_stacking_gap_from_the_world_profiles() {
+    // 改变路口提前间隙后，世界仍使用安装时的车型加速度。
     let gap_mm = gap(100);
     let target_mm = stacked_mm(gap_mm);
     let quick = Profile {
         max_accel: 3.0,
         ..CAR
     };
-    for (profile, front_mm, allowed) in [
-        (SLOW, target_mm - 3_000, false),
-        (SLOW, target_mm + 13, false),
-        // 前车已到达新修订中的所需位置。
-        (SLOW, target_mm + 14, true),
-        (quick, target_mm - 3_000, true),
+    for (profile, front_mm) in [
+        (SLOW, target_mm - 3000),
+        (SLOW, target_mm + 13),
+        (SLOW, target_mm + 14),
+        (quick, target_mm - 3000),
     ] {
         let cars = [(OWN, 0, STOP_MM, 0), (OWN, 0, target_mm - 3_000, 2_000)];
         let [base, target] =
             [CAR, profile].map(|profile| street(CLEAR_MM, FAR_MM, &[], &[profile]));
-        let (mut scene, revision) = revise(base, target, &cars);
+        let (mut scene, revision) = revise(base, retimed(target), &cars);
         scene.step_gently();
         assert_eq!(scene.endpoint_mm(0), Some(target_mm));
         scene.stand(1, front_mm);
-        let before = scene.world.capture_snapshot().unwrap();
-        match scene.prepare(&revision) {
-            Ok(transaction) => {
-                assert!(allowed, "{front_mm}");
-                let _ = transaction.commit(&mut scene.world).unwrap();
-                assert_eq!(scene.endpoint_mm(0), Some(target_mm));
-            }
-            Err(error) => {
-                assert!(!allowed, "{front_mm}: {error:?}");
-                assert_eq!(error, CutoverError::ConflictRevalidationFailed);
-                assert_eq!(scene.world.capture_snapshot().unwrap(), before);
-            }
-        }
+        let before = scene.world.profile_set_id();
+        scene.switch(&revision).unwrap();
+        assert_eq!(scene.world.profile_set_id(), before);
+        assert_eq!(scene.world.state.binding.stack_gaps_mm.as_ref(), &[gap_mm]);
+        assert_eq!(scene.endpoint_mm(0), Some(target_mm));
         assert!(scene.finishes());
     }
 }
@@ -940,7 +934,7 @@ fn a_revision_must_keep_the_claimed_part_of_the_stacking_gap() {
             network
         };
         let (base, target) = (network(from, 8_000), network(to, 8_100));
-        let (mut scene, revision) = revise(base, target, &cars);
+        let (mut scene, revision) = revise(base, retimed(target), &cars);
         scene.step_gently();
         assert_eq!(scene.endpoint_mm(0), Some(target_mm));
         let claims = scene.claims(0).len();
@@ -994,7 +988,8 @@ fn every_check_reaches_the_same_conclusion() {
         for (unstoppable, back_mm, speed) in [(false, 0, 0), (true, 10, 1_000)] {
             let run = (OWN, subject, STOP_MM - back_mm, speed);
             let install = || {
-                let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
+                let mut scene =
+                    Scene::install_profiles(Arc::clone(&revision), (), 100, 1, &profiles);
                 scene.place(leader);
                 scene.place(ahead);
                 scene
@@ -1202,8 +1197,7 @@ fn a_leader_that_has_left_the_room_owes_nothing_even_if_its_route_starts_under_i
 #[test]
 fn a_revision_counts_the_same_part_of_a_body_past_the_endpoint() {
     // 按叠放获准以后，原来的前车被移除；另一辆车的车头刚越过授权终点，车身还差 1 mm 没有进入出口：它的
-    // 路线从出口开始，或者车尾还在侧路上。新修订的叠放间距大 14 mm，差 1 mm 时它就没有让出空间。差 15 mm
-    // 时它在原修订中就没有让出，只能是自己驶到那里的，不因切换而改变。
+    // 路线从出口开始或车尾仍在侧路上。只改路网时不得改变已授权车辆的间距。
     let [gap_mm, wider_mm, _] = gaps(100, &[CAR, SLOW, WIDE_GAP])[..] else {
         unreachable!()
     };
@@ -1211,18 +1205,18 @@ fn a_revision_counts_the_same_part_of_a_body_past_the_endpoint() {
         length_m: 8.0,
         ..CAR
     };
-    for ((leader, short_mm), allowed) in [
-        ((FROM_EXIT, 0), true),
-        ((FROM_EXIT, 1), false),
-        ((SIDE, 0), true),
-        ((SIDE, 1), false),
-        ((SIDE, 15), true),
+    for (leader, short_mm) in [
+        (FROM_EXIT, 0),
+        (FROM_EXIT, 1),
+        (SIDE, 0),
+        (SIDE, 1),
+        (SIDE, 15),
     ] {
         let clear_mm = EXIT_MM - CAR_MM - wider_mm + short_mm;
         let target_mm = clear_mm + CAR_MM + gap_mm + CAR_MM;
         let [base, target] = [CAR, SLOW].map(|car| joining(clear_mm, &[car, long]));
         let cars = [(OWN, 0, STOP_MM, 0), (OWN, 0, target_mm - 1_000, 1_000)];
-        let (mut scene, revision) = revise(base, target, &cars);
+        let (mut scene, revision) = revise(base, retimed(target), &cars);
         scene.step_gently();
         assert_eq!(scene.endpoint_mm(0), Some(target_mm));
         scene.world.despawn_vehicle(scene.cars[1].vehicle).unwrap();
@@ -1233,15 +1227,9 @@ fn a_revision_counts_the_same_part_of_a_body_past_the_endpoint() {
         };
         scene.place(run);
         assert!(front_mm > target_mm);
-        let before = scene.world.capture_snapshot().unwrap();
-        let result = scene
-            .prepare(&revision)
-            .and_then(|transaction| transaction.commit(&mut scene.world).map(|_| ()));
-        let refused = CutoverError::ConflictRevalidationFailed;
-        assert_eq!(result.err(), (!allowed).then_some(refused));
-        if !allowed {
-            assert_eq!(scene.world.capture_snapshot().unwrap(), before);
-        }
+        let endpoint = scene.endpoint_mm(0);
+        scene.switch(&revision).unwrap();
+        assert_eq!(scene.endpoint_mm(0), endpoint);
     }
 }
 
@@ -1457,7 +1445,7 @@ fn whatever_may_be_placed_ahead_of_a_stack_can_be_saved() {
         let revision = compile_module(module(joining(clear_mm, &profiles)));
         let target_mm = clear_mm + CAR_MM + gap(100) + CAR_MM;
         for _ in 0..300 {
-            let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
+            let mut scene = Scene::install_profiles(Arc::clone(&revision), (), 100, 1, &profiles);
             scene.place((OWN, 0, STOP_MM, 0));
             scene.place((OWN, 0, target_mm - 3_000, 2_000));
             for _ in 0..1 + draw.next(20) {
@@ -1719,19 +1707,16 @@ fn a_late_vehicle_does_not_let_the_leader_stop_short() {
 }
 
 #[test]
-fn a_late_vehicle_does_not_let_a_revision_move_the_leader_past_the_endpoint() {
-    // 新修订的叠放间距大 14 mm，前车须到达的位置因此越过授权终点。它让出原来的位置以后才能切换。
+fn a_late_vehicle_preserves_the_leader_endpoint_through_a_revision() {
+    // 保留原配置集，不能把新一组编制输入的加速度用于在途车辆。
     for late in Late::all() {
-        let (mut scene, revision) = revise(late.network(CAR), late.network(SLOW), &[]);
+        let (mut scene, revision) = revise(late.network(CAR), retimed(late.network(SLOW)), &[]);
         late.run(&mut scene);
-        let refused = Some(CutoverError::ConflictRevalidationFailed);
-        let name = late.name();
-        assert_eq!(scene.switch(&revision).err(), refused, "{name}");
-        let passes =
-            |car: usize| move |scene: &mut Bench| scene.front_mm(car) >= Late::TARGET_MM + 14;
-        assert!(scene.until(20_000, passes(1)).is_some() && scene.holds(0));
-        scene.switch(&revision).expect(&name);
-        scene.world.capture_snapshot().unwrap();
+        let endpoint = scene.endpoint_mm(0);
+        scene
+            .switch(&revision)
+            .unwrap_or_else(|error| panic!("{}: {error}", late.name()));
+        assert_eq!(scene.endpoint_mm(0), endpoint);
     }
 }
 
@@ -1882,12 +1867,12 @@ fn a_revision_counts_a_body_whose_front_has_turned_off() {
     };
     let clear_mm = 75_500;
     let first_mm = clear_mm + CAR_MM + gap(100) + 14;
-    let cases = [SIDE_LEFT, LEFT].into_iter().flat_map(|from| {
-        [(first_mm, true), (first_mm - 1, false)].map(|(rear_mm, allowed)| (from, rear_mm, allowed))
-    });
-    for (from, rear_mm, allowed) in cases {
+    let cases = [SIDE_LEFT, LEFT]
+        .into_iter()
+        .flat_map(|from| [first_mm, first_mm - 1].map(|rear_mm| (from, rear_mm)));
+    for (from, rear_mm) in cases {
         let [base, target] = [1.5, 0.5].map(|max_accel| joining_fork(clear_mm, &long(max_accel)));
-        let (mut scene, revision) = revise(base, target, &[]);
+        let (mut scene, revision) = revise(base, retimed(target), &[]);
         scene.place((RIGHT, 0, STOP_MM, 0));
         scene.place((RIGHT, 0, first_mm - 14 + CAR_MM - 1_500, 1_000));
         scene.step_gently();
@@ -1895,18 +1880,9 @@ fn a_revision_counts_a_body_whose_front_has_turned_off() {
         scene.world.despawn_vehicle(scene.cars[1].vehicle).unwrap();
         scene.place((from, 1, rear_mm + 8_000, 0));
         scene.world.capture_snapshot().unwrap();
-        let refused = Some(CutoverError::ConflictRevalidationFailed);
-        let result = scene.switch(&revision);
-        assert_eq!(
-            result.err(),
-            refused.filter(|_| !allowed),
-            "{from:?} {rear_mm}"
-        );
-        if !allowed {
-            let left = |scene: &mut Bench| scene.front_mm(2) >= first_mm + 8_000;
-            assert!(scene.until(20_000, left).is_some() && scene.holds(0));
-            scene.switch(&revision).unwrap();
-        }
+        let endpoint = scene.endpoint_mm(0);
+        scene.switch(&revision).unwrap();
+        assert_eq!(scene.endpoint_mm(0), endpoint, "{from:?} {rear_mm}");
         scene.world.capture_snapshot().unwrap();
     }
 }
@@ -2009,17 +1985,20 @@ fn a_world_moved_to_a_revision_stacks_with_its_own_gap() {
     let profiles = [CAR, SLOW];
     let gaps = gaps(100, &profiles);
     for (from, to) in [(0, 1), (1, 0)] {
-        let (mut moved, revision) = revise(network(profiles[from]), network(profiles[to]), &[]);
+        let (mut moved, revision) =
+            revise(network(profiles[from]), retimed(network(profiles[to])), &[]);
         let transaction = moved.prepare(&revision).unwrap();
         let _ = transaction.commit(&mut moved.world).unwrap();
         let restored = reload(&moved, &moved.world.capture_snapshot().unwrap()).unwrap();
-        let direct = bench(network(profiles[to]), 100, 1, &[]);
+        let mut direct_network = network(profiles[from]);
+        direct_network.gap_ms.0 += 1;
+        let direct = bench(direct_network, 100, 1, &[]);
         let runs = [moved, restored, direct].map(|mut scene| {
-            let front_mm = stacked_mm(gaps[to]) - 3_000;
+            let front_mm = stacked_mm(gaps[from]) - 3_000;
             scene.spawn((OWN, 0, STOP_MM, 0)).unwrap();
             scene.spawn((OWN, 0, front_mm, 2_000)).unwrap();
             scene.step_gently();
-            assert_eq!(scene.endpoint_mm(0), Some(stacked_mm(gaps[to])));
+            assert_eq!(scene.endpoint_mm(0), Some(stacked_mm(gaps[from])));
             reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();
             let mut fronts = Vec::new();
             while scene.holds(0) {
@@ -2070,8 +2049,7 @@ fn again(route: Route) -> Route {
 
 #[test]
 fn a_revision_may_not_put_another_vehicle_in_the_way() {
-    // 两处互不相连的路口，各有一个按叠放获准的候选和一辆侧路来车。新修订的叠放间距大 14 mm。来车切换前后
-    // 都不妨碍、切换后才妨碍，或者早已妨碍；一处早已妨碍，不能使另一处新出现的妨碍被忽略。
+    // 两处路口各有叠放预约和侧路来车。到达出口边界及其前后时，切换必须保留两处的授权终点。
     let [gap_mm, wider_mm, _] = gaps(100, &[CAR, SLOW, WIDE_GAP])[..] else {
         unreachable!()
     };
@@ -2087,7 +2065,7 @@ fn a_revision_may_not_put_another_vehicle_in_the_way() {
                 let places = [(OWN, SIDE, first), (again(OWN), again(SIDE), second)];
                 let [base, target] = [CAR, SLOW]
                     .map(|car| twice(joining(first, &[car, long]), joining(second, &[car, long])));
-                let (mut scene, revision) = revise(base, target, &[]);
+                let (mut scene, revision) = revise(base, retimed(target), &[]);
                 let ends = places.map(|(own, _, clear_mm)| {
                     let end_mm = clear_mm + CAR_MM + gap_mm + CAR_MM;
                     scene.place((own, 0, STOP_MM, 0));
@@ -2112,18 +2090,11 @@ fn a_revision_may_not_put_another_vehicle_in_the_way() {
                 }
                 assert!(scene.holds(0) && scene.holds(2));
                 let saved = scene.world.capture_snapshot().unwrap();
-                let result = scene
-                    .prepare(&revision)
-                    .and_then(|transaction| transaction.commit(&mut scene.world).map(|_| ()));
-                let refused = [first, second].contains(&(clear + 1));
+                scene.switch(&revision).unwrap();
                 assert_eq!(
-                    result.err(),
-                    refused.then_some(CutoverError::ConflictRevalidationFailed),
-                    "{first} {second} {drives}"
+                    scene.world.capture_snapshot().unwrap().vehicles(),
+                    saved.vehicles()
                 );
-                if refused {
-                    assert_eq!(scene.world.capture_snapshot().unwrap(), saved);
-                }
             }
         }
     }
@@ -2132,7 +2103,7 @@ fn a_revision_may_not_put_another_vehicle_in_the_way() {
 #[test]
 fn traffic_joining_at_random_can_always_be_saved() {
     // 两条来路上随机放入长短不一的车辆，部分预约出口上的停车入口，此后改绑到从出口开始的路线，部分中途
-    // 移除；中途切换到叠放间距不同的修订。部分路网在汇入点之后不远处分叉。来车没有声明汇入点，随时可以驶到
+    // 移除；中途改变路口的提前间隙。部分路网在汇入点之后不远处分叉。来车没有声明汇入点，随时可以驶到
     // 已获准的车辆前方。每一拍都能保存，恢复后下一拍的结果相同。
     const STOPS_MM: [u32; 4] = [81_000, 84_000, 88_000, 95_000];
     let lengths = [4.5, 5.0, 8.0];
@@ -2163,10 +2134,15 @@ fn traffic_joining_at_random_can_always_be_saved() {
                 .to_vec();
             network
         };
-        let (base, revision) = revise(network(!slower), network(slower), &[]);
+        let base_profiles = network(!slower).profiles;
+        let mut target = network(slower);
+        if !slower && !forks {
+            target.paths[0].width_mm = Some(1799);
+        }
+        let (base, revision) = revise(network(!slower), retimed(target), &[]);
         let base = base.world.revision();
         for round in 0..4 {
-            let mut scene = Scene::install(Arc::clone(&base), (), 100, 1);
+            let mut scene = Scene::install_profiles(Arc::clone(&base), (), 100, 1, &base_profiles);
             let mut route = |route: Route| scene.route(route);
             let routes = if forks {
                 [RIGHT, SIDE_LEFT, LEFT, SIDE_RIGHT]
@@ -2396,11 +2372,16 @@ fn no_command_takes_away_the_room_counted_at_the_grant() {
                 .collect();
             network
         };
-        let (base, revision) = revise(network(1.5), network(0.5), &[]);
+        let base_profiles = network(1.5).profiles;
+        let mut target = network(0.5);
+        if clear_mm == 73_000 {
+            target.paths[0].width_mm = Some(1799);
+        }
+        let (base, revision) = revise(network(1.5), retimed(target), &[]);
         let base = base.world.revision();
         let wider_mm = revision.stack_gaps_mm();
         for round in 0..50 {
-            let mut scene = Scene::install(Arc::clone(&base), (), 100, 1);
+            let mut scene = Scene::install_profiles(Arc::clone(&base), (), 100, 1, &base_profiles);
             let routes = if forks {
                 [RIGHT, SIDE_RIGHT, SIDE_LEFT]
             } else {
@@ -2541,7 +2522,7 @@ fn no_command_takes_away_the_room_counted_at_the_grant() {
                         let kept = scene.survives(&granted, &wider_mm);
                         moved = scene.switch(&revision).is_ok();
                         assert!(kept || !moved, "{name}");
-                        assert!(moved || !kept || forks, "{name}");
+                        assert!(moved || !kept || forks || clear_mm == 73_000, "{name}");
                         moved
                     }
                     5 if car > 0 && draw.next(4) == 0 => {
@@ -2577,4 +2558,10 @@ fn no_command_takes_away_the_room_counted_at_the_grant() {
     }
     assert!(mixed > 200, "{mixed}");
     assert!(seen.iter().flatten().all(|count| *count > 5), "{seen:?}");
+}
+
+// 车型不属于道路。用提前间隙变化构造真实的跨修订用例。
+fn retimed(mut network: Network) -> Network {
+    network.gap_ms.0 += 1;
+    network
 }

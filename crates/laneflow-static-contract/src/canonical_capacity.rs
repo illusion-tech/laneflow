@@ -67,8 +67,6 @@ pub enum SourceRelationRole {
     AccessRuleTarget = 25,
     /// 准入规则集合中的一项参与者类别选择器。
     AccessRuleParticipantClass = 26,
-    /// 车辆配置到其唯一参与者类别的静态分类关系。
-    VehicleProfileParticipantClass = 27,
     /// 规范坐标框架拥有的一条车道图边中心线。
     CanonicalFrameLaneEdgeGeometry = 28,
     /// 规范坐标框架拥有的一条 non-traversable 设施带中心线。
@@ -107,7 +105,7 @@ pub enum SourceRelationRole {
 
 impl SourceRelationRole {
     /// 按代码升序排列的全部登记角色。
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 43] = [
         Self::LaneEdgeSuccessor,
         Self::RoadCorridorElement,
         Self::RoadSectionLane,
@@ -134,7 +132,6 @@ impl SourceRelationRole {
         Self::ParticipantClassExtends,
         Self::AccessRuleTarget,
         Self::AccessRuleParticipantClass,
-        Self::VehicleProfileParticipantClass,
         Self::CanonicalFrameLaneEdgeGeometry,
         Self::CanonicalFrameFacilityBandGeometry,
         Self::ParticipantStreamManeuverPath,
@@ -190,7 +187,6 @@ impl SourceRelationRole {
             24 => Some(Self::ParticipantClassExtends),
             25 => Some(Self::AccessRuleTarget),
             26 => Some(Self::AccessRuleParticipantClass),
-            27 => Some(Self::VehicleProfileParticipantClass),
             28 => Some(Self::CanonicalFrameLaneEdgeGeometry),
             29 => Some(Self::CanonicalFrameFacilityBandGeometry),
             30 => Some(Self::ParticipantStreamManeuverPath),
@@ -245,7 +241,6 @@ impl SourceRelationRole {
             Self::ParticipantClassExtends => CanonicalRelationCapacity::Counted,
             Self::AccessRuleTarget => CanonicalRelationCapacity::Counted,
             Self::AccessRuleParticipantClass => CanonicalRelationCapacity::Counted,
-            Self::VehicleProfileParticipantClass => CanonicalRelationCapacity::Counted,
             Self::CanonicalFrameLaneEdgeGeometry => CanonicalRelationCapacity::Counted,
             Self::CanonicalFrameFacilityBandGeometry => CanonicalRelationCapacity::Counted,
             Self::ParticipantStreamManeuverPath => CanonicalRelationCapacity::Counted,
@@ -452,10 +447,14 @@ mod tests {
     #[test]
     fn role_codes_round_trip_and_follow_registry_order() {
         for (index, role) in SourceRelationRole::ALL.into_iter().enumerate() {
-            assert_eq!(usize::from(role.code()), index + 1);
+            assert_eq!(
+                usize::from(role.code()),
+                index + 1 + usize::from(index >= 26)
+            );
             assert_eq!(SourceRelationRole::from_code(role.code()), Some(role));
         }
         assert_eq!(SourceRelationRole::from_code(0), None);
+        assert_eq!(SourceRelationRole::from_code(27), None);
         assert_eq!(SourceRelationRole::from_code(45), None);
     }
 

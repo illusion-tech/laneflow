@@ -46,12 +46,7 @@ fn repeated_edge_pairs_require_distinct_ordered_occurrences_and_share_route_capa
         [0, 6]
     );
     assert!(bound.boundary_at(1).is_none());
-    let profile = |key| {
-        revision
-            .identity()
-            .stable_id(conflict_profile(&revision, key))
-            .unwrap()
-    };
+    let profile = |key| crate::profile_id(key);
     let trial = RouteHandoffTrial {
         profile: profile("car"),
         station_window_mm: [0, 50_000],

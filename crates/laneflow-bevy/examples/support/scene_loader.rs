@@ -32,9 +32,20 @@ pub fn shared_revision(lfca: &[u8]) -> Result<Arc<SharedNetworkRevision>, Box<dy
     Ok(revision)
 }
 
+/// 从独立 LFPS 读取本场景指定的配置集。
+pub fn shared_profiles(
+    bytes: &[u8],
+) -> Result<std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>, Box<dyn Error>> {
+    Ok(Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(bytes, FormatLimits::HARD)
+            .map_err(|e| format!("{e:?}"))?,
+    ))
+}
+
 /// 以检入制品作为已发布来源安装单线程世界；`scenario_key` 是宿主资产键。
 pub fn install_world(
     revision: &Arc<SharedNetworkRevision>,
+    profiles: std::sync::Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     scenario_key: &str,
     config: WorldConfig,
     policy_selection: WorldPolicySelection,
@@ -48,6 +59,7 @@ pub fn install_world(
     )
     .map_err(|error| format!("{error:?}"))?;
     Ok(TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(revision),
         config,
         execution: ExecutionConfig::new(NonZeroU32::MIN),

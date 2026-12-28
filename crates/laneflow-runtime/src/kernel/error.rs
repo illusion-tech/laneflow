@@ -49,6 +49,12 @@ pub enum CommittedPoseSourceError {
 /// `TrafficWorld::install` 失败。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum InstallError {
+    /// 候选世界的车型绑定认证失败。
+    #[error("车型绑定认证失败 {0}")]
+    ProfileBinding(#[from] crate::ProfileBindingError),
+    /// 无法按路网类别解析全部车型。
+    #[error("配置集绑定失败 {0}")]
+    Profiles(#[from] laneflow_static_network::ProfileClassError),
     /// 交通准备完成后，必需执行计划无法建立。
     #[error("执行计划准备失败: {0}")]
     ExecutionPlan(ExecutionPlanError),

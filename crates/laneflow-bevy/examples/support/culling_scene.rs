@@ -57,21 +57,22 @@ pub(super) fn build(config: SceneConfig) -> Result<Scene, Box<dyn Error>> {
     let junction = JunctionConfig::parse(CONFIG)?;
     let grid = generate_grid(&junction, config.cells)?;
     let revision = scene_loader::shared_revision(&grid.lfca)?;
-    let first = bind(grid.catalog.cells.first().ok_or("网格没有路口")?, &revision)?;
+    let profiles = scene_loader::shared_profiles(&grid.lfps)?;
+    let first = bind(
+        grid.catalog.cells.first().ok_or("网格没有路口")?,
+        &revision,
+        &profiles,
+    )?;
     let profile = *first
         .profiles
         .get(VEHICLE_PROFILE_KEY)
         .ok_or("缺少车型 profile")?;
-    let vehicle_length = revision
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
-        .ok_or("profile 不在共享路网修订内")?
-        .length_mm() as f32
-        / 1_000.0;
+    let vehicle_length =
+        profiles.get(profile).ok_or("配置集中缺少车型")?.length_mm() as f32 / 1_000.0;
     let cells = config.cells as u64;
     let mut world = scene_loader::install_world(
         &revision,
+        profiles.clone(),
         "scenario://culling-extraction",
         WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: u32::try_from(config.cells * config.vehicles_per_cell)?,
@@ -84,7 +85,7 @@ pub(super) fn build(config: SceneConfig) -> Result<Scene, Box<dyn Error>> {
     )?;
     let mut vehicles = Vec::with_capacity(config.cells * config.vehicles_per_cell);
     for catalog in &grid.catalog.cells {
-        let bound = bind(catalog, &revision)?;
+        let bound = bind(catalog, &revision, &profiles)?;
         // catalog 路段依次接续成长路线，保留全部真实边、门和策略。
         let mut routes = Vec::with_capacity(bound.route_exits.len());
         for (initial_index, initial) in bound.route_exits.iter().enumerate() {

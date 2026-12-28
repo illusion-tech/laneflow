@@ -29,7 +29,7 @@ pub(crate) struct Sample {
     pub transitions: u64,
     /// 减速诊断：最大观测减速度、超 profile 计数及其具名例外归因（#1487）。
     pub deceleration: crate::decel::Counters,
-    /// 车型最大加速度（毫米/秒²）：由共享路网 profile 视图派生，运动学语义
+    /// 车型最大加速度（毫米/秒²）：由配置集车型 视图派生，运动学语义
     /// 检查按车型上界判定（W 族 1.4、L 族 1.5，#1218）。
     pub max_accel_mm_s2: u32,
     /// 车型紧急减速度上限（毫米/秒²）：同一共享 profile 视图派生，减速
@@ -48,7 +48,7 @@ pub(crate) struct Sample {
     pub input_identity: String,
 }
 
-/// 共享路网 profile 视图派生的运动学判据：加减速度以毫米/秒² 计。
+/// 配置集车型 视图派生的运动学判据：加减速度以毫米/秒² 计。
 pub(crate) struct ProfileLimits {
     pub profile: VehicleProfileOrdinal,
     pub max_accel_mm_s2: u32,
@@ -56,13 +56,33 @@ pub(crate) struct ProfileLimits {
     pub emergency_decel_mm_s2: u64,
 }
 
-/// 由共享路网 profile 视图派生运动学判据（#1243 T5）。安装与恢复两侧共用同一事实源。
+pub(crate) fn checked_profiles(
+    bundle: &Bundle,
+) -> Result<std::sync::Arc<CheckedParticipantProfileSet>, Error> {
+    let profiles =
+        CheckedParticipantProfileSet::read(&bundle.files()["profiles.lfps"], FormatLimits::HARD)
+            .map_err(|e| failure("LFPS", e))?;
+    if bundle.manifest().profile_set_id != format!("{:x}", profiles.id().as_digest()) {
+        return Err(Error::Invalid("清单与配置集标识不符".into()));
+    }
+    Ok(std::sync::Arc::new(profiles))
+}
+
+pub(crate) fn policy_selection(state: &InitialState) -> Result<WorldPolicySelection, Error> {
+    Ok(WorldPolicySelection::Pinned(PolicyPin {
+        policy: state
+            .policy_id
+            .parse()
+            .map_err(|e| failure("policy id", e))?,
+    }))
+}
+
+/// 由配置集车型视图派生运动学判据（#1243 T5）。安装与恢复两侧共用同一事实源。
 pub(crate) fn profile_limits(
-    revision: &SharedNetworkRevision,
+    profiles: &laneflow_static_network::CheckedParticipantProfileSet,
     state: &InitialState,
 ) -> Result<ProfileLimits, Error> {
-    let profile = revision
-        .identity()
+    let profile = profiles
         .ordinal(
             state
                 .vehicle_profile_id
@@ -70,10 +90,8 @@ pub(crate) fn profile_limits(
                 .map_err(|e| failure("profile id", e))?,
         )
         .ok_or_else(|| failure("profile", "missing"))?;
-    let view = revision
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
+    let view = profiles
+        .get(profile)
         .ok_or_else(|| failure("profile view", "missing"))?;
     let max_accel_mm_s2 = (f64::from(view.max_accel()) * 1_000.0).round().max(0.0) as u32;
     let decel_mm_s2 = |value: f32| (f64::from(value) * 1_000.0).round().max(0.0) as u64;
@@ -95,6 +113,7 @@ pub(crate) fn profile_limits(
 /// 生成器演进后条件不再成立时在此失败，参考判定不得静默套用旧假设。
 pub(crate) fn validate_w_signal_reference_domain(
     revision: &SharedNetworkRevision,
+    profiles: &laneflow_static_network::CheckedParticipantProfileSet,
     state: &InitialState,
     route_offsets: &[Vec<u64>],
     emergency_decel_mm_s2: u64,
@@ -104,7 +123,7 @@ pub(crate) fn validate_w_signal_reference_domain(
     }
     let identity = revision.identity();
     let relations = revision.traffic().relations();
-    let profile = identity
+    let profile = profiles
         .ordinal(
             state
                 .vehicle_profile_id
@@ -112,8 +131,8 @@ pub(crate) fn validate_w_signal_reference_domain(
                 .map_err(|e| failure("profile id", e))?,
         )
         .ok_or_else(|| failure("profile", "missing"))?;
-    let profile_view = relations
-        .vehicle_profile(profile)
+    let profile_view = profiles
+        .get(profile)
         .ok_or_else(|| failure("profile view", "missing"))?;
     crate::require(
         profile_view.emergency_decel() == 6.0 && emergency_decel_mm_s2 == 6_000,
@@ -227,6 +246,7 @@ impl Sample {
             ),
         )
         .map_err(|e| failure("shared revision", e))?;
+        let profiles = checked_profiles(bundle)?;
         let state: InitialState = serde_json::from_slice(&bundle.files()["state.json"])?;
         let identity = revision.identity();
         let ProfileLimits {
@@ -234,7 +254,7 @@ impl Sample {
             max_accel_mm_s2,
             comfort_decel_mm_s2,
             emergency_decel_mm_s2,
-        } = profile_limits(&revision, &state)?;
+        } = profile_limits(&profiles, &state)?;
         let origin = *revision.canonical_origin();
         let source = PublishedLfcaReference::new(
             "fixture://lf-synth-harness",
@@ -253,17 +273,13 @@ impl Sample {
         let lane_change_route = lane_change_routes.first().copied();
         let config = world_config(&state)?;
         let mut world = TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+            profiles: profiles.clone(),
             revision: revision.clone(),
             config,
             execution,
             source: CommittedNetworkSource::Published { reference: source },
             world_id: laneflow_runtime::WorldId::new(0),
-            policy_selection: WorldPolicySelection::Pinned(PolicyPin {
-                policy: state
-                    .policy_id
-                    .parse()
-                    .map_err(|e| failure("policy id", e))?,
-            }),
+            policy_selection: policy_selection(&state)?,
         })
         .map_err(|e| failure("install", e))?;
         let mut routes = Vec::new();
@@ -366,6 +382,7 @@ impl Sample {
         let route_offsets = route_position_offsets(&state, &revision)?;
         validate_w_signal_reference_domain(
             &revision,
+            &profiles,
             &state,
             &route_offsets,
             emergency_decel_mm_s2,

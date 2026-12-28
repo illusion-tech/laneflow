@@ -157,10 +157,8 @@ impl<'a> Approach<'a> {
             .ok_or_else(|| work.invariant())?;
         let profile = state
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(vehicle.profile)
+            .profiles
+            .get(vehicle.profile)
             .ok_or_else(|| work.invariant())?;
         Ok(Self {
             route,

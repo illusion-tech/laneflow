@@ -36,9 +36,14 @@ fn joint_module(extra_profile: bool) -> RoadEditingSourceModule {
             builder.add_conflict_zone_region(region.clone()).unwrap();
         }
     }
-    for decl in road.declarations().iter().chain(junction.declarations().iter().filter(|d| {
-        !matches!(d, RoadEditingDeclaration::CanonicalFrame(_)) && !matches!(d, RoadEditingDeclaration::VehicleProfile(p) if p.vehicle_profile_key() == "car")
-    })) {builder.add_declaration(decl.clone()).unwrap();}
+    for decl in road.declarations().iter().chain(
+        junction
+            .declarations()
+            .iter()
+            .filter(|d| !matches!(d, RoadEditingDeclaration::CanonicalFrame(_))),
+    ) {
+        builder.add_declaration(decl.clone()).unwrap();
+    }
     builder.finish().unwrap()
 }
 
@@ -50,7 +55,7 @@ fn check_invalid_snapshots(world: &TrafficWorld, bytes: &[u8]) {
             root.runtime_state_version(),
             laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION
         ),
-        (9, 7, 10)
+        (10, 8, 11)
     );
     let format_slot = crate::wire_table_field_offset(
         root._tab,
@@ -60,20 +65,21 @@ fn check_invalid_snapshots(world: &TrafficWorld, bytes: &[u8]) {
         root._tab,
         crate::snapshot_wire::RuntimeSnapshot::VT_RUNTIME_STATE_VERSION,
     );
-    for (format, state) in [(8_u32, 6_u16), (8, 7), (9, 6)] {
+    for (format, state) in [(9_u32, 7_u16), (9, 8), (10, 7)] {
         let mut mixed = bytes.to_vec();
         mixed[format_slot..format_slot + 4].copy_from_slice(&format.to_le_bytes());
         mixed[state_slot..state_slot + 2].copy_from_slice(&state.to_le_bytes());
         let error = restore_lfrs(
             &mixed,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             world.execution_config(),
             SnapshotRestoreLimits::new(16 << 20, 4096),
         )
         .unwrap_err();
-        let expected = if format == 8 {
+        let expected = if format == 9 {
             SnapshotRestoreError::UnsupportedFormatVersion { actual: format }
         } else {
             SnapshotRestoreError::UnsupportedRuntimeStateVersion { actual: state }
@@ -115,6 +121,7 @@ fn check_invalid_snapshots(world: &TrafficWorld, bytes: &[u8]) {
             restore_lfrs(
                 &damaged,
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 world.execution_config(),
@@ -201,6 +208,7 @@ fn ordinary_and_lateral_reservations_roundtrip_together_before_and_after_front_t
         let mut restored = restore_lfrs(
             &bytes,
             base.clone(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             config,
             world.execution_config(),

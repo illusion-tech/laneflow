@@ -228,6 +228,9 @@ fn run() -> Result<(), String> {
                     outputs.output_dir.display()
                 );
             }
+            if let Some(profiles) = &outputs.profiles_lfps {
+                println!("  {}", profiles.display());
+            }
             if let Some(network_lfca) = &outputs.network_lfca {
                 println!("  {}", network_lfca.display());
             }

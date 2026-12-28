@@ -252,6 +252,7 @@ pub(super) fn check_isolated_source_trip(
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
     let catalog = read_route_catalog(
         &revision,
+        &data.topology.profiles_lfps,
         &build_manifest_toml(&data, false).unwrap(),
         bytes,
     )
@@ -263,7 +264,12 @@ pub(super) fn check_isolated_source_trip(
         revision.traffic().lane_lengths_millimetres()[target.index()],
         60_129
     );
-    let mut world = install_world(&revision, WorldPolicySelection::NotRequired, 16);
+    let mut world = install_world(
+        &revision,
+        crate::output::emit::test_profiles(&data.topology.profiles_lfps),
+        WorldPolicySelection::NotRequired,
+        16,
+    );
     let route = world.register_route(input.clone()).unwrap();
     let stable = laneflow_compiler::derive_canonical_stable_id_v1(
         EntityKind::VehicleProfile,
@@ -271,8 +277,7 @@ pub(super) fn check_isolated_source_trip(
         &record.type_id,
     )
     .unwrap();
-    let profile = revision
-        .identity()
+    let profile = crate::output::emit::test_profiles(&data.topology.profiles_lfps)
         .ordinal(VehicleProfileId::from_untyped(stable))
         .unwrap();
     let vehicle = world

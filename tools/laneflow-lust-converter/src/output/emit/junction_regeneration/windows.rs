@@ -15,7 +15,7 @@ use laneflow_static_network::{SharedNetworkRevision, vehicle::HandoffTargetsErro
 use super::{JunctionTrialSource, invalid};
 use crate::{
     Result,
-    convert::routes::compiled::{checked_revision, edge_ordinal, profile_class},
+    convert::routes::compiled::{checked_revision, edge_ordinal, passenger_class},
     output::{
         emit::{EdgeGeometry, LaneCuts, RecoveryMode, compile_graph, corridors, edge_key, geom},
         model::{
@@ -303,7 +303,7 @@ fn read<'a>(
     let profiles = profiles
         .iter()
         .map(|profile| {
-            profile_class(revision, &profile.id)
+            passenger_class(revision)
                 .map(|class| (profile.id.as_str(), class))
                 .ok_or_else(|| {
                     invalid(

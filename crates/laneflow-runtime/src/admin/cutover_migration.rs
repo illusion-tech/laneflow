@@ -183,7 +183,7 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
         });
     }
 
-    // 车辆：profile / 类别重绑，整值运动状态原样保留。停车由下方唯一 aggregate 重建。
+    // 车辆：车型序号不变，类别重绑，整值运动状态原样保留。停车由下方唯一 aggregate 重建。
     let mut vehicles = crate::kernel::vehicle_store::VehicleStore::default();
     vehicles
         .try_reserve_exact(world.committed.vehicles.len())
@@ -197,11 +197,6 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
             continue;
         };
         let mut migrated = *state;
-        migrated.profile = rebinding.vehicle_profile(state.profile).ok_or(
-            CutoverError::UnmappableVehicleProfile {
-                base_profile: state.profile.raw(),
-            },
-        )?;
         migrated.class = rebinding.participant_class(state.class).ok_or(
             CutoverError::UnmappableParticipantClass {
                 base_class: state.class.raw(),
@@ -517,12 +512,20 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
     let waiting_queue_ends = try_staging_slice(waiting_zone_count)?;
     let waiting_links = try_staging_slice(vehicle_capacity)?;
     let waiting_occupied_storage_mm = try_staging_slice(waiting_zone_count)?;
-    let profiles = revision
-        .traffic()
-        .entity_counts()
-        .count(EntityKind::VehicleProfile) as usize;
-    let mut stack_gaps_mm = try_staging_vec(profiles)?;
-    stack_gaps_mm.extend(crate::kernel::tick::stack_gaps_mm(&revision, config));
+    let profiles = laneflow_static_network::ResolvedVehicleProfiles::bind(
+        &revision,
+        std::sync::Arc::clone(world.binding.profiles.profile_set()),
+    )?;
+    let mut stack_gaps_mm = try_staging_vec(profiles.classes().len())?;
+    let profile_bounds = crate::kernel::profile_bounds::ProfileSearchBounds::from_profiles(
+        revision.traffic(),
+        config,
+        profiles.vehicles(),
+        &mut stack_gaps_mm,
+    );
+    if stack_gaps_mm.as_slice() != world.binding.stack_gaps_mm.as_ref() {
+        return Err(CutoverError::StackGapMismatch);
+    }
     let waiting_member_rows = try_staging_vec(vehicle_capacity)?;
     let waiting_claims = try_staging_vec(vehicle_capacity)?;
     let waiting_plans = try_staging_vec(vehicle_capacity)?;
@@ -537,10 +540,9 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
     let latest_transition_events = Vec::new();
     let (occupancy, occupancy_scratch) =
         crate::kernel::occupancy::OccupancyIndex::with_capacity(0, 0);
-    let migration_journal = None;
-    let migration_epoch = 0;
     let mut candidate = WorldState {
         binding: crate::kernel::state::WorldBindingState {
+            profiles,
             policy_binding,
             revision,
             source,
@@ -548,6 +550,7 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
             world_generation,
             config,
             stack_gaps_mm: stack_gaps_mm.into_boxed_slice(),
+            profile_bounds,
         },
         committed: crate::kernel::state::CommittedWorldState {
             handoffs: Vec::new(),
@@ -635,11 +638,11 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
             conflict_slots: Vec::new(),
             frontier_maintenance: crate::kernel::entry_frontier::FrontierMaintenance::default(),
         },
-        admin: crate::admin::state::AdministrativeState {
-            migration_journal,
-            migration_epoch,
-        },
+        admin: world.admin.for_cutover(),
     };
+    candidate
+        .admin
+        .check_binding(&candidate.binding, &candidate.binding.revision)?;
     if candidate.committed.live_route_edge_occurrence_count
         > world.binding.config.route_edge_occurrence_capacity()
     {
@@ -830,7 +833,7 @@ pub(crate) fn revalidate_vehicle_on(
     // 派生不变量（重执行 spawn 检查的派生面）：target profile 派生的
     // class/length 必须与车辆存量一致，否则不可映射——直移保留存量会
     // 与 save/restore 的派生态分歧（class 侧恢复被拒、length 侧静默漂移）。
-    let profile = traffic.relations().vehicle_profile(state.profile).ok_or(
+    let profile = candidate.binding.profiles.get(state.profile).ok_or(
         CutoverError::ProfileDerivationMismatch {
             vehicle: handle.index(),
         },

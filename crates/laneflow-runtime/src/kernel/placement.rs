@@ -9,7 +9,7 @@ use super::conflict::{ApproachEstimate, ApproachFrontierCell, PreparedApproachEt
 use super::diverging::FirstRefused;
 use super::entry_frontier::{
     CachedOccurrence, FrontierMaintenance, PreparedSignalApproach, finite_entry_distance,
-    held_entry_mm, horizon_reach_mm,
+    held_entry_mm,
 };
 use super::held_approach::{self, NEW_VEHICLE};
 use super::occupancy::LeaderQueryHorizon;
@@ -518,10 +518,8 @@ impl crate::kernel::state::WorldState {
     ) -> Result<(), FreshAdmissionFailure> {
         let profile = self
             .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(input.profile())
+            .profiles
+            .get(input.profile())
             .expect("未停车校验已经解析过车辆 profile");
         let emergency = profile.emergency_decel();
         let cursor = usize::try_from(input.route_edge_index()).expect("route index fits usize");
@@ -709,7 +707,7 @@ impl crate::kernel::state::WorldState {
                 )?;
             }
         }
-        let reach_mm = self.max_rest_reach_mm();
+        let reach_mm = self.binding.profile_bounds.rest_reach_mm;
         for body in bodies {
             let windows = std::cell::RefCell::new(&mut spans);
             self.search_upstream(body, reach_mm, true, |_, window, _| {
@@ -739,40 +737,6 @@ impl crate::kernel::state::WorldState {
         holders.sort_unstable();
         holders.dedup();
         Ok(holders)
-    }
-
-    /// 任一车型的车辆停稳时车头到前方车尾的最远距离，或者它的叠放间距，取较大者，另加取整的余量。
-    fn max_rest_reach_mm(&mut self) -> u32 {
-        if let Some(reach) = self.workspace.occupancy_scratch.rest_reach_mm() {
-            return reach;
-        }
-        let traffic = self.binding.revision.traffic();
-        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
-        let profiles = traffic
-            .entity_counts()
-            .count(laneflow_static_contract::EntityKind::VehicleProfile);
-        let reach = (0..profiles)
-            .filter_map(|raw| {
-                traffic
-                    .relations()
-                    .vehicle_profile(VehicleProfileOrdinal::from_raw(raw))
-            })
-            .filter_map(|profile| held_approach::rest_window_mm(profile, delta_s))
-            // 起不了步的车型不能叠放。
-            .chain(
-                self.binding
-                    .stack_gaps_mm
-                    .iter()
-                    .filter(|gap| **gap != u32::MAX)
-                    .map(|gap| i64::from(*gap)),
-            )
-            .max()
-            .and_then(|window_mm| u32::try_from(window_mm + 2).ok())
-            .unwrap_or(u32::MAX);
-        self.workspace
-            .occupancy_scratch
-            .remember_rest_reach_mm(reach);
-        reach
     }
 
     /// `leader` 已驶过、还没有全部让开的各处分流点上游 `reach_mm` 以内的活动车辆。
@@ -810,7 +774,7 @@ impl crate::kernel::state::WorldState {
         for end in ends {
             let reach_mm = match reach_mm {
                 Some(reach_mm) => reach_mm,
-                None => self.max_follower_bumper_mm(),
+                None => self.binding.profile_bounds.follower_bumper_mm,
             };
             let upstream =
                 self.search_upstream(end, reach_mm, false, |occupancy, window, found| {
@@ -878,13 +842,7 @@ impl crate::kernel::state::WorldState {
         ) else {
             return false;
         };
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
-        else {
+        let Some(profile) = self.binding.profiles.get(profile) else {
             return true;
         };
         let required = super::handoff::braking::service_stop_distance_um(
@@ -1791,13 +1749,7 @@ impl crate::kernel::state::WorldState {
         if state.status != VehicleStatus::Active || !self.route_needs_contender(state.route) {
             return Ok(());
         }
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-        else {
+        let Some(profile) = self.binding.profiles.get(state.profile) else {
             return Err(FreshAdmissionFailure::StopConstraint);
         };
         let preview_next = if may_reach {
@@ -2794,13 +2746,7 @@ impl crate::kernel::state::WorldState {
                 waiting: None,
             });
         }
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-        else {
+        let Some(profile) = self.binding.profiles.get(state.profile) else {
             return Err(FreshAdmissionFailure::StopConstraint);
         };
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
@@ -3018,7 +2964,7 @@ impl crate::kernel::state::WorldState {
         if !self.some_vehicle_waits() {
             return Ok(false);
         }
-        let limit_mm = i64::from(self.chain_reach_mm(horizon_ms));
+        let limit_mm = i64::from(self.binding.profile_bounds.chain_reach_mm(horizon_ms));
         let mut pending = self.direct_followers(candidate.state, Some(candidate))?;
         let mut next = 0usize;
         while let Some(handle) = pending.get(next).copied() {
@@ -3038,10 +2984,8 @@ impl crate::kernel::state::WorldState {
             }
             let max_accel = self
                 .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(follower.profile)
+                .profiles
+                .get(follower.profile)
                 .ok_or(FreshAdmissionFailure::StopConstraint)?
                 .max_accel();
             let held_from = |read| held_entry_mm(read, (&follower).into(), max_accel, horizon_ms);
@@ -3055,46 +2999,6 @@ impl crate::kernel::state::WorldState {
         Ok(false)
     }
 
-    /// 一次前车链查询最远能看到哪里：任一车型在证明时窗内的可达距离，加上车尾和
-    /// 最小间距可能多占的长度，并且不小于停稳判定要看的范围。
-    fn chain_reach_mm(&mut self, horizon_ms: u64) -> u32 {
-        if let Some(reach) = self.workspace.occupancy_scratch.chain_reach_mm(horizon_ms) {
-            return reach;
-        }
-        let traffic = self.binding.revision.traffic();
-        let speed = traffic
-            .lane_speed_limits_millimetres_per_second()
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(0);
-        let profiles = traffic
-            .entity_counts()
-            .count(laneflow_static_contract::EntityKind::VehicleProfile);
-        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
-        let (mut travel, mut body) = (0f64, 0u32);
-        for raw in 0..profiles {
-            if let Some(profile) = traffic
-                .relations()
-                .vehicle_profile(VehicleProfileOrdinal::from_raw(raw))
-            {
-                travel = travel.max(horizon_reach_mm(speed, profile.max_accel(), horizon_ms));
-                let rest = held_approach::rest_window_mm(profile, delta_s)
-                    .and_then(|window| u32::try_from(window).ok())
-                    .unwrap_or(0);
-                body = body
-                    .max(profile.length_mm().saturating_add(profile.min_gap_mm()))
-                    .max(rest);
-            }
-        }
-        // 浮点转整数在超出范围时取边界值。
-        let reach = (travel.ceil() as u32).saturating_add(body);
-        self.workspace
-            .occupancy_scratch
-            .remember_chain_reach_mm(horizon_ms, reach);
-        reach
-    }
-
     /// 最近前车是 `leader` 的已有车。`leader` 自己还没提交时，同时由 `new_vehicle` 给出。
     fn direct_followers(
         &mut self,
@@ -3104,7 +3008,7 @@ impl crate::kernel::state::WorldState {
         let Some(horizon_ms) = self.binding.policy_binding.horizon() else {
             return Ok(Vec::new());
         };
-        let window_mm = self.chain_reach_mm(horizon_ms);
+        let window_mm = self.binding.profile_bounds.chain_reach_mm(horizon_ms);
         let body = OccupiedBody {
             route: leader.route,
             cursor: leader.route_edge_index,
@@ -3291,10 +3195,8 @@ impl crate::kernel::state::WorldState {
             }
             let profile = self
                 .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(follower.profile)
+                .profiles
+                .get(follower.profile)
                 .ok_or(FreshAdmissionFailure::UnsafeFollower(handle))?;
             let sequence = self
                 .recorded_sequence(handle)
@@ -3355,7 +3257,7 @@ impl crate::kernel::state::WorldState {
         input: VehicleSpawnInput,
         vehicle_length_mm: u32,
     ) -> Result<Vec<VehicleHandle>, FreshAdmissionFailure> {
-        let reach = self.max_follower_bumper_mm();
+        let reach = self.binding.profile_bounds.follower_bumper_mm;
         let body = OccupiedBody {
             route: input.route(),
             cursor: input.route_edge_index(),
@@ -3521,39 +3423,6 @@ impl crate::kernel::state::WorldState {
         Ok(handles)
     }
 
-    fn max_follower_bumper_mm(&mut self) -> u32 {
-        if let Some(reach) = self.workspace.occupancy_scratch.follower_bumper_mm() {
-            return reach;
-        }
-        let traffic = self.binding.revision.traffic();
-        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
-        let speed = traffic
-            .lane_speed_limits_millimetres_per_second()
-            .iter()
-            .copied()
-            .max()
-            .unwrap_or(0);
-        let profiles = traffic
-            .entity_counts()
-            .count(laneflow_static_contract::EntityKind::VehicleProfile);
-        let mut reach = 0u32;
-        for raw in 0..profiles {
-            let Some(profile) = traffic
-                .relations()
-                .vehicle_profile(VehicleProfileOrdinal::from_raw(raw))
-            else {
-                continue;
-            };
-            if let Some(horizon) = leader_query_horizon(speed, profile, delta_s) {
-                reach = reach.max(horizon.bumper_gap_mm);
-            }
-        }
-        self.workspace
-            .occupancy_scratch
-            .remember_follower_bumper_mm(reach);
-        reach
-    }
-
     /// 活动顺序里的序号。先用争用名单上记下的，没有再看占用记录。
     fn recorded_sequence(&self, handle: VehicleHandle) -> Option<u32> {
         if let Some(sequence) = self.owner_sequence(handle) {
@@ -3708,10 +3577,8 @@ impl crate::kernel::state::WorldState {
             self.materialized(filled)?;
             let body_gap = self
                 .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(candidate.profile)
+                .profiles
+                .get(candidate.profile)
                 .map(|profile| profile.min_gap_mm())
                 .ok_or(FreshAdmissionFailure::StopConstraint)?;
             // 路线经过车身所在边的申请者：先查「边 → 路线 → 申请者」索引，索引不可用时
@@ -4315,13 +4182,7 @@ fn reject_induced_stop(
     else {
         return Ok(());
     };
-    let Some(existing_profile) = world
-        .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(existing.profile)
-    else {
+    let Some(existing_profile) = world.binding.profiles.get(existing.profile) else {
         return Err(FreshAdmissionFailure::StopConstraint);
     };
     let exceeds = |motion| {
@@ -4463,10 +4324,8 @@ impl crate::kernel::phase::StepReadView<'_> {
             let horizon_ms = self.binding.policy_binding.horizon().ok_or(())?;
             let max_accel = self
                 .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
+                .profiles
+                .get(state.profile)
                 .ok_or(())?
                 .max_accel();
             if entry_mm >= held_entry_mm(self, state.into(), max_accel, horizon_ms) {
@@ -4521,13 +4380,7 @@ impl crate::kernel::phase::StepReadView<'_> {
             let Some(distance_mm) = occurrence.distance_mm.checked_sub(traveled) else {
                 return Ok(());
             };
-            let profile = self
-                .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile)
-                .ok_or(())?;
+            let profile = self.binding.profiles.get(state.profile).ok_or(())?;
             let prepared = PreparedApproachEta::new(
                 state.carry_um,
                 state.speed_mm_s,

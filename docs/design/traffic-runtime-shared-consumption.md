@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-shared-consumption"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-27"
+revised_date = "2026-12-28"
 summary = "定义运行时对共享静态路网的消费合同。"
 scope = "laneflow-runtime / TrafficWorld 对共享路网修订的消费，以及 SpatialSession 绑定"
 applicability = "#applicability"
@@ -30,7 +30,7 @@ related = ["adr-0003", "adr-0017", "adr-0018", "adr-0020", "adr-0021", "adr-0025
 `../adr/0017-static-road-junction-maneuver-and-gate-identity.md`、
 `../adr/0018-multimodal-cross-section-and-access-overlay.md`
 
-本文规定 `TrafficWorld` 如何安装并消费 `SharedNetworkRevision`。同修订换根的入口形状在 §4，事务合同不在本文。
+本文规定 `TrafficWorld` 如何绑定共享路网修订与受检参与者配置集。同修订换根的入口形状在 §4，事务合同不在本文。
 已提交一维几何以 `traffic-runtime-integer-geometry.md` / ADR 0028 为准。
 worker 范围、快照容器与修订切换分别见
 [执行配置][execution-config]、[单世界并行][parallel-execution]、
@@ -214,7 +214,7 @@ TrafficWorld::cutover_same_revision(
     target_source: CommittedNetworkSource,
     descriptor: &NetworkRevisionCutoverDescriptor,
     limits: &CutoverPreflightLimits,
-) -> Result<(), CutoverError>;
+) -> Result<CutoverEventBatch, CutoverError>;
 
 TrafficWorld::world_binding() -> WorldBinding;
 ```
@@ -223,6 +223,10 @@ TrafficWorld::world_binding() -> WorldBinding;
 [修订切换][revision-cutover]。本文只登记入口形状。
 
 ### 4.1 安装与绑定
+
+- `WorldInstallInput::profiles` 是必填的 `Arc<CheckedParticipantProfileSet>`，由宿主从 LFPS 独立读入。
+  每款车型的类别均须在路网中可解析。世界保存类别序号对应表、搜索上界和本步长下的叠放间距。
+  `TrafficWorld::profiles` 只读查询车型绑定，`profile_set_id` 返回配置集标识。
 
 - `WorldConfig` 含每世界容量（包括 #303 的必填 `u64
   route_edge_occurrence_capacity`），以及 `fixed_delta_time_ms`（同一
@@ -235,7 +239,7 @@ TrafficWorld::world_binding() -> WorldBinding;
   不支持的值在完整交通准备后返回 `ExecutionInit`，不静默降级。恢复的执行错误位于
   完整逻辑状态与派生索引重建之后，见[执行配置合同][execution-config]。
 - 失败原子：失败不留下可观察的半个 world / session。
-- 多世界：再次 `install`，只克隆根 `Arc`。
+- 多世界分别安装。相同的路网修订或配置集各自只需克隆 `Arc`，每个世界独立构造派生表。
 - `spatial()` 为 `None`：`bind` 返回 `Ok(None)`，不建 session（headless）。
 - 有 Spatial 但无 `lane_pose()`：不得走车辆 pose 采样。
 - `bind` 的长期所有权只认根 `Arc`，不把 `&SharedSpatialNetwork` 提升为可独立持有
@@ -259,7 +263,7 @@ TrafficWorld::world_binding() -> WorldBinding;
   准入判断（ADR 0018：Route 无 class 上下文）。
 - `remove_route`：移除本世界路线。仍有 live 车辆引用则失败；成功后旧句柄 stale。
 - 人口是调用方所有：`install` 不接受初始车辆。`VehicleSpawnInput` 含共享静态路网车辆
-  profile 序号、已有 `RouteHandle`、**路线序列下标**（ADR 0017 `routeEdgeIndex`：该
+  受检配置集中的车型序号、已有 `RouteHandle`、**路线序列下标**（ADR 0017 `routeEdgeIndex`：该
   `RouteHandle` 边序列上的 occurrence 位置，不是共享静态路网 `LaneEdgeOrdinal`；`[A, B, A]`
   的两个 A 靠下标区分）、该 occurrence 对应边上与共享静态路网边长同域的进度、初速。
   进度与初速为 `progress_mm` / `speed_mm_s`，新车 `carry_um = 0`，进度
@@ -267,9 +271,10 @@ TrafficWorld::world_binding() -> WorldBinding;
   米→毫米量化。下标必须落在 `0..len`，越界失败、不留车。tick 内部车辆状态继续
   带着这个序列下标前进。`committed_pose_sources` 的 `PoseSource::Lane` 仍用该
   occurrence 解出的 `LaneEdgeOrdinal` + `progress_mm`。
-- `spawn_vehicle` 返回代际感知 `VehicleHandle`（不是 `PoseRecordId`）。由 profile
+- `spawn_vehicle` 返回代际感知 `VehicleHandle`（不是 `PoseRecordId`）。通过世界绑定
   解析 `ParticipantClass`，对本世界已注册 `RouteHandle` 按 ADR 0018 做
-  `(class, Route)` 绑定期准入（只查当前 cursor / 序列下标起的可达后缀）。初速可以
+  `(class, Route)` 绑定期准入（按当前游标起的可达后缀）。
+  再按实际车型检查道路与机动路径的尺寸上限，包括车身仍覆盖的前缀。初速可以
   等于该 occurrence 当前边的基础限速，超过则拒绝。它表示当前提交时点的状态，不表示
   车辆从路线起点零速出发。生成和替换还要满足
   [新生成的运动安全准入][vehicle-placement]：当前必须停车的约束

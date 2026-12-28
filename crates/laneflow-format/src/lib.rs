@@ -13,6 +13,7 @@ mod object;
 mod object_source;
 mod policy_value;
 mod post_emission;
+mod profile_set;
 #[cfg(test)]
 mod security_tests;
 mod source_digest;
@@ -44,6 +45,7 @@ pub use post_emission::{
     ExpectedSemanticDiffBase, PostEmissionCheckError, PostEmissionCheckedBundle,
     check_post_emission_bundle,
 };
+pub use profile_set::{CheckedProfileSetInput, check_profile_set_input};
 pub use source_digest::{source_collection_digest_v1, source_document_set_digest_v1};
 #[cfg(feature = "std")]
 pub use staged_object::{

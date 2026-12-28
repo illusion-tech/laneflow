@@ -12,7 +12,12 @@ fn oblique_handoff_plan_at_kilometre_coordinates() {
     let revision = compile_slice(&net, &ReportSource::unverified_unknown());
     let [a, b] =
         ["sumo:oblique_0", "sumo:oblique_1"].map(|id| edge_ordinal(&revision, id).unwrap());
-    let world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
+    let world = install_world(
+        &revision,
+        crate::convert::executable_demand::historical_profiles(),
+        WorldPolicySelection::NotRequired,
+        STEP,
+    );
     for direction in [[a, b], [b, a]] {
         let (input, trial) = control_trial(&revision, direction);
         let bound = world.bind_route_handoffs(&input, input.handoffs()).unwrap();
@@ -83,7 +88,12 @@ fn check_widened_motion(
             .unwrap()
             .is_none()
     );
-    let mut world = install_world(revision, WorldPolicySelection::NotRequired, STEP);
+    let mut world = install_world(
+        revision,
+        crate::convert::executable_demand::historical_profiles(),
+        WorldPolicySelection::NotRequired,
+        STEP,
+    );
     let bound = world.bind_route_handoffs(&input, input.handoffs()).unwrap();
     let world_config = world.config();
     let config = world_config.handoff_driving().unwrap();
@@ -116,7 +126,12 @@ fn check_widened_motion(
             "{frame:?} {direction:?}"
         );
     }
-    let mut denied = install_world(revision, WorldPolicySelection::NotRequired, STEP);
+    let mut denied = install_world(
+        revision,
+        crate::convert::executable_demand::historical_profiles(),
+        WorldPolicySelection::NotRequired,
+        STEP,
+    );
     let rejected = request_control_handoff(&mut denied, revision, input.clone(), limited);
     assert!(denied.vehicle_route_handoffs(rejected).next().is_none());
     assert_eq!(denied.vehicle(rejected).unwrap().route_edge_index(), 0);

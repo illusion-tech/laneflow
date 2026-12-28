@@ -19,6 +19,8 @@ use super::{
 pub struct BoundJunctionCatalog {
     /// 绑定所用共享路网修订的身份；`install_routes` 据此校验世界修订一致。
     pub network_revision: NetworkRevisionId,
+    /// 解析车型序号所用配置集。
+    pub profile_set_id: laneflow_static_contract::ParticipantProfileSetId,
     /// catalog 策略选择解析出的世界路权策略选择。
     pub policy_selection: laneflow_runtime::WorldPolicySelection,
     /// 按 route_id 索引的路线边序号序列。
@@ -104,6 +106,8 @@ pub enum BindError {
     UnknownPolicy(laneflow_static_contract::RightOfWayPolicySetId),
     /// 目标世界的策略选择与 bind 产生的策略选择不一致（`install_routes`）。
     WorldPolicyMismatch,
+    /// 配置集与解析序号时不一致。
+    ProfileSetMismatch,
     /// 路线/槽位边键或 profile 键派生规范 StableId 失败，违反 Identity v1 或编译限制（`bind`）。
     Identity(CanonicalIdentityViolation),
     /// route_id 不在已绑定路线表：`install_routes` 的世界修订与本 bind 不一致（裸字符串
@@ -112,7 +116,7 @@ pub enum BindError {
     /// catalog laneEdgeKey（路线或 slot）派生的 StableId 未登记在本修订；slot 边表与
     /// 边长回查的构造点在解析之后，属防御路径（`bind`）。
     UnknownEdge(String),
-    /// profile 编制键 standard-car 派生的 StableId 未登记在本修订（`bind`）。
+    /// profile 编制键 standard-car 派生的 StableId 未登记在配置集（`bind`）。
     UnknownProfile(String),
     /// slot 所在边不是其 portal lane 某条路线选项的首边，无法作为该路线的生成入口（`bind`）。
     SlotEdgeNotEntry {
@@ -149,6 +153,7 @@ impl fmt::Display for BindError {
                 write!(formatter, "this network requires an explicit policy pin")
             }
             Self::UnknownPolicy(id) => write!(formatter, "policy {id} is absent from this network"),
+            Self::ProfileSetMismatch => formatter.write_str("配置集与目录绑定不一致"),
             Self::WorldPolicyMismatch => {
                 write!(formatter, "world policy differs from catalog selection")
             }
@@ -171,7 +176,7 @@ impl fmt::Display for BindError {
             Self::UnknownProfile(id) => {
                 write!(
                     formatter,
-                    "vehicle profile {id:?} is not in this network revision"
+                    "vehicle profile {id:?} is not in this profile set"
                 )
             }
             Self::SlotEdgeNotEntry { slot_id, route_id } => write!(
@@ -225,8 +230,12 @@ impl From<CatalogError> for BindError {
 pub fn bind(
     catalog: &JunctionCatalog,
     revision: &SharedNetworkRevision,
+    profile_set: &laneflow_static_network::CheckedParticipantProfileSet,
 ) -> Result<BoundJunctionCatalog, BindError> {
     validate(catalog)?;
+    if catalog.profile_set_id != format!("{:x}", profile_set.id().as_digest()) {
+        return Err(BindError::ProfileSetMismatch);
+    }
     let policy_selection = catalog.policy_selection.resolve()?;
     match policy_selection {
         laneflow_runtime::WorldPolicySelection::NotRequired => {
@@ -275,7 +284,7 @@ pub fn bind(
     }
 
     let mut profiles = BTreeMap::new();
-    let ordinal = resolve_profile(revision, VEHICLE_PROFILE_KEY)?;
+    let ordinal = resolve_profile(profile_set, VEHICLE_PROFILE_KEY)?;
     profiles.insert(VEHICLE_PROFILE_KEY.to_owned(), ordinal);
 
     let mut spawn_slots = catalog
@@ -404,6 +413,7 @@ pub fn bind(
     Ok(BoundJunctionCatalog {
         policy_selection,
         network_revision: revision.network_revision(),
+        profile_set_id: profile_set.id(),
         routes,
         edges,
         profiles,
@@ -427,6 +437,9 @@ impl BoundJunctionCatalog {
     /// 时返回；失败时尝试撤回本次已注册的句柄——命令游标耗尽时撤回同样失败，
     /// 已注册路线可能残留在世界中。
     pub fn install_routes(&self, world: &mut TrafficWorld) -> Result<Vec<RouteHandle>, BindError> {
+        if world.profile_set_id() != self.profile_set_id {
+            return Err(BindError::ProfileSetMismatch);
+        }
         if world.policy_selection() != self.policy_selection {
             return Err(BindError::WorldPolicyMismatch);
         }
@@ -532,14 +545,13 @@ fn resolve_edge(revision: &SharedNetworkRevision, key: &str) -> Result<LaneEdgeO
 }
 
 fn resolve_profile(
-    revision: &SharedNetworkRevision,
+    profile_set: &laneflow_static_network::CheckedParticipantProfileSet,
     key: &str,
 ) -> Result<VehicleProfileOrdinal, BindError> {
     let stable =
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, AUTHORING_NAMESPACE, key)
             .map_err(BindError::Identity)?;
-    revision
-        .identity()
+    profile_set
         .ordinal(VehicleProfileId::from_untyped(stable))
         .ok_or_else(|| BindError::UnknownProfile(key.to_owned()))
 }

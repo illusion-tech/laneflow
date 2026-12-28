@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
@@ -19,8 +19,8 @@ related = ["adr-0036", "design-borrowed-lane-turns", "design-core-runtime-perfor
 本文冻结 v2 来源人口和 v3 到达位置、路线与工作负载契约；验收范围见 §3.6。
 
 转换器按 [#1904][issue-1904] 和 [ADR 0036][adr-0036] 执行[参与者配置集与设计车辆][participant-profile-set]
-§11 第 1 步。六款车型仍编入路网。计算冲突通行段、停车空间和出口净空时，全网使用同一份车体尺寸
-范围，见[来源让行的编制][lust-source-yield]。范围不写入制品，不能按车道边或机动路径局部收紧。
+§11 前三步。六款车型编入独立的 LFPS。道路按这六款车型确定统一的设计车辆范围，供冲突通行段、
+停车空间和出口净空使用。编制与读回见[来源让行的编制][lust-source-yield]。转换器不在局部收紧范围。
 
 [借道转弯设计][borrowed-lane-turns] §5、§8 对导入路网只要求报告，尚未实现。手工路口的
 停止线和换道窗口调整规则不改变本文的来源限制。
@@ -273,8 +273,9 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
 合法转移仍无路可达、站位或许可资料不足、输入或机动无效。正式转换保留失败
 车辆和道路出现位置，依 §4 处理入选人口。
 
-**目录与读回。** 含到达位置的工作负载路线目录采用 `format_version = "0.3"`。
-其配对 `network.lfca` 由 §3.6 的 manifest 确认。每条路线保留有序 `edge_ids`，
+**目录与读回。** 含到达位置的工作负载路线目录采用 `format_version = "0.4"`。
+§3.6 的清单配对 `network.lfca`、`profiles.lfps` 和路线目录。目录中的 `profile_set_id`
+须与读回的配置集标识一致。调用方先将配置集绑定到路网。每条路线保留有序 `edge_ids`，
 新增按源出现下标严格递增的 `handoffs`，零换道时为空数组。每个窗口取
 `StableRouteHandoffWindow` 的 `source_index`、`owner_kind`、`owner`、
 `left_member`、`right_member` 与 `stations_mm`。每个稳定标识按其原始 16 字节顺序
@@ -284,7 +285,7 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
 配对修订解析边与成员，核对终点、物理边界、允许站位和出现位置后通过 `register_route`
 登记。修订不符、未知成员、重复或越界下标和失效窗口都拒绝整条路线。
 目录仅当完整边序列与全部窗口都相等时复用；每条人口记录仍持有原 rank、车型和
-路线引用。应先编译并读取真实 LFCA，再求路线；诊断模式可继续独立验证人口和来源。
+路线引用。应先编译并读取实际 LFCA 和 LFPS，再求路线；诊断模式可继续独立验证人口和来源。
 
 **车辆执行。** 工作负载宿主读取已提交的车辆进度、车型和下一处登记窗口，在车辆仍可
 完成横移的位置提出 `RouteHandoffRequest`。Runtime 核验车辆几何、可用路面与当拍
@@ -322,14 +323,14 @@ LuST v2.0 上游使用 SUMO 0.26 测试。该版本默认车道宽 3.20 m，铺�
   具名跨越规则。单向禁跨仍允许车轮支撑；有实体隔离或缺少支撑证据时不授予交接。
 - **身份与交付。** 每段可追溯到固定源修订、原始有向道路、按横断面排序的两条车道、
   来源站位与规范站位、支撑假设及方向依据。同一受检修订同时发布实际路幅、支撑和规则。
-  路线端只消费 `handoff_targets` 返回的允许毫米区间，沿用 `routes.toml` 0.3 的有序成员身份。
+  路线端只消费 `handoff_targets` 返回的允许毫米区间，沿用 `routes.toml` 0.4 的有序成员身份。
   需要横移且没有可登记完整解的入选 DUE 行程，按 §9 拒绝可执行交付并报告车辆和道路出现。
 
 **共享合同的缺口。** LFRE 8 以相邻成员半宽之和推导中心距。两个 3.20 m 车道直接共边
 时中心距为 3.20 m。全部加宽到 3.30 m 会把两侧外缘各外移 50 mm。插入 0.10 m 的设施带
 可以保留中心距，但设施带不提供车轮支撑，两侧也不再构成 `handoff_targets` 的相邻车道。
 三车道直段对照把中间车道加宽到 3.40 m，能同时保持三个中心和两条外缘，却把两条间隔
-都写成了中间车道的路幅。LFRE 11 的目标合同独立声明间隔宽度及具名支撑区间。LFCA 12 将其与
+都写成了中间车道的路幅。LFRE 12 独立声明间隔宽度及具名支撑区间。LFCA 13 将其与
 标称车道路幅和既有定向规则配对读回，供四轮支撑、前杠交接和车尾释放使用。格式布局、
 修订绑定及固定片段的实现验收见[相邻车道间隔][lane-gap-support]。
 
@@ -456,7 +457,7 @@ SUMO 在整条车道上取样，这里有意不取道路的前 15 米。路口�
 道路与沿途他车的切点均保留。只有完整边序列及全部窗口都相等的路线才可复用。
 [路线完成与登记][route-registration]
 
-**目录和验证。** `routes.toml` 0.3 的 `selection.arrival_derivation_id` 固定为
+**目录和验证。** `routes.toml` 0.4 的 `selection.arrival_derivation_id` 固定为
 `LF-REAL-LUST-ARRIVAL-v2`。每条人口记录附 `arrival` 表，包含来源原文车道
 `reference_lane_id`（末道路 0 号）、`lane_id`（实际终到车道），以及整数
 `reference_length_mm` 和 `position_mm`。原有道路出现、车辆、rank 与来源序号保留。
@@ -868,8 +869,8 @@ Spatial contract 在本 ID 下解决。
 最大车长，即使前两项的上限由不同车型给出，也不把它们相加作为总长上限。
 
 按[设计车辆][participant-profile-set] §2.3 核对每款车型，取等通过。所有车道边和机动路径的
-范围相同，逐款核对一次即适用于全部边和路径。发射后按稳定标识从 LFCA 读回车型，核对数量、
-车长、车体几何和最小车距，核对全部边和机动。按读回的车型和最终几何重新计算保护范围，核对实际的机动、
+范围相同，逐款核对一次即适用于全部边和路径。发射后按稳定标识从 LFPS 读回车型，核对数量、
+车长、车体几何和最小车距。从 LFCA 核对全部边和机动路径的设计车辆范围。按读回的车型和最终几何重新计算保护范围，核对实际的机动、
 门、冲突双方和通行段。任何一项失配或无法完成证明时拒绝转换。
 
 **停车空间。** 让行方和占用互斥的双方，从入口车道起点到所绑定的门须停得下总长上限对应的整车，
@@ -1787,12 +1788,11 @@ report（明列 controller id 与缺失 index；pinned 实例：controller `-139
 
 ### 3.4 Vehicle Profile
 
-只允许六个 passenger vtypes。Traffic v0.10 输出固定声明
-`motorVehicle -> car` 两级 ParticipantClass，全部六个 profile 必填
-`participantClassId: "car"`；bus class/profile 不生成。Traffic v0.10 wire
-normalization 使用：
+只允许六个 passenger vtypes。路网声明 `motorVehicle -> car` 两级参与者类别。六款车型
+均在 LFPS 中按稳定标识引用 `car`。不生成公交类别或车型。转换器将 SUMO 参数映射到下表中的
+动力学字段，再由编译器换算为 LFPS 的规范值。
 
-| SUMO vtype 输入 | Traffic v0.10 wire field  |
+| SUMO vtype 输入 | 转换器车型参数            |
 | --------------- | ------------------------- |
 | `accel`         | `maxAcceleration`         |
 | `decel`         | `comfortableDeceleration` |
@@ -1820,7 +1820,7 @@ artifact digest，必须使用新 workload ID。
 > #253 的交付是来源转换和确定性诊断清单（§2.2.1）。完整城市交付由 #252 将
 > #790 的全城静态几何、符合[历史布局偏移设计][lust-lateral-support]的横移几何、
 > #1665 的来源车型材料与 #806 的固定人口
-> 路线登记整合到同一修订，核对 `network.lfca`、`routes.toml`、清单及转换报告，
+> 路线登记整合到同一修订，核对 `network.lfca`、`profiles.lfps`、`routes.toml`、清单及转换报告，
 > 再发布可离线消费的制品。受检的单个路口仅支持该分量的静态结论。
 
 converter 分别生成（G1 修订，2026-09-27：产物轴从旧 JSON 三件套 retarget 至
@@ -1829,21 +1829,22 @@ compiler/LFCA，原因见 #253 的 G1 修订评论——#301 拆除旧 JSON sche
 
 - `network.lfca`（道路编辑来源经 `laneflow-compiler` 受检编译发射）：junctions、
   movements、maneuverPaths、signals（stopLines / maneuverGates / groups /
-  controllers / phases）、上述 ParticipantClass/profile binding、CanonicalFrame 与
+  controllers / phases）、上述参与者类别、道路设计车辆、CanonicalFrame 与
   全部车道几何。允许换道的道路按 §3.1.1 提供区段、完整路面、具名跨越规则和车型准入；
   设施带等声明须有来源依据。compiler 受检编译（preflight / lowering fail-closed）即产物
   验收，不再存在独立的 JSON Schema 校验或 Core admission 环节。路口穿越由
   ManeuverPath 独占裁决权：路径链不写 LaneEdge 后继，approach 边界边由
   alignment → corridor → section → lane 链派生；
+- `profiles.lfps` 单独保存 §3.4 的六款车型，读回后须与路网中的类别相符。
 - `routes.toml`：DUE 展开后的 route catalog 与精确一万 population record（含
   selection config），替代旧 Traffic package 内嵌 routes 与独立 population JSON；
   路线登记字段见 §3.1.1。固定源可运行制品的交付状态见 §4；
-- `manifest.toml`：以 size 和 SHA-256 配对 `network.lfca` / `routes.toml`，并记录
+- `manifest.toml`：以 size 和 SHA-256 配对 `network.lfca` / `profiles.lfps` / `routes.toml`，并记录
   normalization object counts 与 fixed step（16 ms）；
 - conversion report，记录 source health、normalization object counts、
-  warning/loss boundaries，以及 `network.lfca` / `routes.toml` / `manifest.toml`
-  三个 direct payload 的 raw digests；report 不记录自身、shared static archive 或
-  外部 manifest 的 digest；
+  warning/loss boundaries，以及 `network.lfca` / `profiles.lfps` / `routes.toml` / `manifest.toml`
+  四份载荷的字节摘要。报告 `formatVersion` 保持 `0.3`，可执行交付的 `digests.profilesLfps` 记录
+  配置集文件的 SHA-256，诊断模式省略此项。报告不记录自身、共享静态包或外部清单的摘要。
 - semantic provenance manifest，记录第 2 节 source chain、config digest、licenses、
   Release assets 和 normalized semantic output digests；其内容和 digest 不包含
   converter commit、toolchain、build timestamp 或 host；config digest 只对语义
@@ -1855,13 +1856,13 @@ compiler/LFCA，原因见 #253 的 G1 修订评论——#301 拆除旧 JSON sche
   serialization，且不得写入 wall-clock timestamp、host name、绝对路径或未冻结的
   environment value，也不记录自身 digest。
 
-`network.lfca`、`routes.toml`、`manifest.toml` 与 conversion report 组成 shared
+`network.lfca`、`profiles.lfps`、`routes.toml`、`manifest.toml` 与 conversion report 组成 shared
 static bundle。semantic provenance manifest 是 bundle 外的 versioned index，记录该
 bundle 和其他 Release assets 的 URL/size/digest；它不得嵌入任何由自己索引的
 asset，否则会形成 self-digest cycle。build provenance record 同样位于 bundle 外，
 作为逐次生成审计证据，不进入 semantic bundle 或 cross-build comparison digest。
 初始车辆、release schedule、runtime handles、Parking binding、lifecycle call log
-和 presentation selection 不写入 `network.lfca` / `routes.toml` / `manifest.toml`。
+和 presentation selection 不写入 `network.lfca` / `profiles.lfps` / `routes.toml` / `manifest.toml`。
 
 ## 4. 共享精确一万 source population
 
@@ -1885,7 +1886,7 @@ source-file ordinal 与 XML vehicle ordinal 进入转换报告，但不参与唯
 > 不能解释为路线质量判定，也不能用尾部候选补位。
 >
 > **实现状态。** 转换器的可执行模式从同一份 LFCA 查询完整机动和有向换道区间，
-> 按入选车辆的来源终点编制 `routes.toml` 0.3。当前车道几何导入覆盖全长对齐且路口端切线相符的相邻平行直车道。
+> 按入选车辆的来源终点编制 `routes.toml` 0.4。当前车道几何导入覆盖全长对齐且路口端切线相符的相邻平行直车道。
 > 固定源在内部连接几何编译阶段仍会中止，全城一万人口的登记与可达性验收由
 > [#806][lust-routing-issue] 跟踪。历史严格续行基线中有 9,344 条入选行程无法展开，
 > 其余 592 个候选中有 564 条无法展开。
@@ -1896,7 +1897,8 @@ SUMO 0.26 按末条道路第 0 条车道的长度抽取到达位置。按来源�
 有 2,196 条行程落在 453 条末道路上，其所有准入车道都带停止线。另有 1 条行程
 的末道路仅部分准入车道带停止线。其余 592 个候选中有 132 条的末道路也只有带
 停止线的准入车道。0.2 目录以整条车道出口作终点，上述 2,196 条入选行程即使在末道路换道也
-无法合法结束。0.3 把来源到达位置编制为车道内的切点，受控进口仍保留原停止线。
+无法合法结束。0.3 引入按来源到达位置切分车道的规则，受控进口仍保留原停止线。
+0.4 沿用该规则并绑定独立的参与者配置集。
 每条路线都须在同一 LFCA 上展开和登记。[受控路口之前的行程终点][lust-arrival-cuts]
 [SUMO 0.26 到达位置][sumo-026-arrival] · [路线系统 D2][route-registration]
 
@@ -2283,8 +2285,7 @@ asset SHA-256 为 key，不以 tag、latest、文件名或 URL basename 作为 a
 以下任一条件失败都停止转换或运行，并回到 #224 G1：
 
 - 固定 source URL/commit/file bytes、对象计数或 201-controller closure 不匹配；
-- XML shape、current Traffic v0.10 schema/full-reference、ParticipantClass/profile
-  binding、显式 CrossSection/Access arrays、Junction/Movement/ManeuverPath
+- XML 结构、来源引用、配置集与路网的类别绑定、显式 CrossSection/Access arrays、Junction/Movement/ManeuverPath
   ownership/path connectivity、ManeuverGate binding 或 Traffic/Spatial
   length/endpoint binding 失败；
 - SUMO internal / `via` chain unknown、dangling、cyclic、跨 Junction，或任何
@@ -2313,7 +2314,7 @@ asset SHA-256 为 key，不以 tag、latest、文件名或 URL basename 作为 a
 
 | 任务             | 交付                                                                                                          | 依赖/边界                                                                                                                                                                                             |
 | ---------------- | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 0.3 支持车道内部终点和按窗口换道，完整人口验收见 #806；全城几何见 #790，整包发布见 #252；其他 workload 的共同前置 |
+| A (#253，已交付) | source/static converter、provenance 与 conversion report；验收为 converter 交付 + 确定性 fail-closed 诊断清单 | 实现入口：[`tools/laneflow-lust-converter`][laneflow-lust-converter]；`routes.toml` 0.4 支持车道内部终点和按窗口换道，完整人口验收见 #806；全城几何见 #790，整包发布见 #252；其他 workload 的共同前置 |
 | B                | TOPO plan、harness 与 evidence                                                                                | 依赖 A                                                                                                                                                                                                |
 | C                | DEMAND caller policy、plan、harness 与 evidence                                                               | 依赖 A                                                                                                                                                                                                |
 | D                | DUA rerouting                                                                                                 | 独立 G1/ADR 判断                                                                                                                                                                                      |

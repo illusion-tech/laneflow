@@ -1,4 +1,4 @@
-//! LFCA / LFSM / LFSD / LFCP 制品的只读检视、结构化差异与 fixture 断言辅助。
+//! LFCA / LFSM / LFSD / LFCP / LFPS 制品的只读检视、结构化差异与 fixture 断言辅助。
 //!
 //! 本 crate 是库 + CLI：库承载输入解码、借用遍历、结构比较与有界渲染，
 //! CLI（`main.rs`）承载参数、文件读取、输出与退出码。检查语义复用

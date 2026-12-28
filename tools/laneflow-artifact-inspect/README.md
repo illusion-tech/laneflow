@@ -1,6 +1,6 @@
 # laneflow-artifact-inspect
 
-LFCA / LFSM / LFSD / LFCP 可移植规范制品的只读检视与结构化差异工具（库 + CLI），交付于 [#1424][issue-1424]。
+LFCA / LFSM / LFSD / LFCP / LFPS 可移植规范制品的只读检视与结构化差异工具（库 + CLI），交付于 [#1424][issue-1424]。
 
 ## 边界
 
@@ -33,11 +33,11 @@ cargo run --locked -p laneflow-artifact-inspect -- inspect --hex expected.lfcp.h
 
 ## 退出码
 
-| 结果 | 退出码 |
-| --- | --- |
-| inspect 完成规定的单对象检查与请求的有界展示；或 diff 检查完成且 bytes 相同 | 0 |
-| diff 检查完成且 bytes 不同 | 1 |
-| 无法完成：参数、I/O、格式、版本、对象种类或资源限制错误 | 2 |
+| 结果                                                                        | 退出码 |
+| --------------------------------------------------------------------------- | ------ |
+| inspect 完成规定的单对象检查与请求的有界展示；或 diff 检查完成且 bytes 相同 | 0      |
+| diff 检查完成且 bytes 不同                                                  | 1      |
+| 无法完成：参数、I/O、格式、版本、对象种类或资源限制错误                     | 2      |
 
 预定展示限额造成的明确截断不等于失败，仍按完整比较结果退出；两个相同的非法对象不能因 bytes 相等而成功。报告正文走 stdout，执行错误走 stderr。
 

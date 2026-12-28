@@ -18,6 +18,7 @@ pub(super) fn recover(world: &TrafficWorld, workers: u32) -> TrafficWorld {
     let restored = restore_lfrs(
         &snapshot,
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         ExecutionConfig::new(NonZeroU32::new(workers).unwrap()),
@@ -51,6 +52,7 @@ fn run(revision: Arc<SharedNetworkRevision>, workers: u32, cold: bool) -> Vec<Fr
     })
     .unwrap();
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: compiled_profiles(&revision),
         config,
         execution: ExecutionConfig::new(NonZeroU32::new(workers).unwrap()),
         world_id: WorldId::new(1511),

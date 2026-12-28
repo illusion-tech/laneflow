@@ -30,12 +30,17 @@
       "name": "network.lfca"
     },
     {
+      "byte_length": 512,
+      "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+      "name": "profiles.lfps"
+    },
+    {
       "byte_length": 2081242,
       "digest": "3333333333333333333333333333333333333333333333333333333333333333",
       "name": "state.json"
     }
   ],
-  "format": "lf-synth-manifest-1",
+  "format": "lf-synth-manifest-2",
   "generator_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "identity": {
     "case": {
@@ -49,5 +54,6 @@
     "seed": 0,
     "workload_id": "LF-SYNTH-v2"
   },
-  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  "source_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "profile_set_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }

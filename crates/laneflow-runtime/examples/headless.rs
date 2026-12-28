@@ -234,12 +234,20 @@ fn run() -> ExampleResult<HeadlessReport> {
         .into());
     }
     let (revision, reference) = admit_and_build(LFCA)?;
-    let bound = bind(&catalog, &revision)?;
+    let profiles = Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfps"),
+            FORMAT_LIMITS,
+        )
+        .map_err(debug_error)?,
+    );
+    let bound = bind(&catalog, &revision, &profiles)?;
     let WorldPolicySelection::Pinned(_) = bound.policy_selection else {
         return Err("走廊含 Gate / ConflictZone / ParticipantStream，不能使用 NotRequired".into());
     };
     let choice = entry_choice(&catalog, &bound)?;
     let (attestation_verdict, mut world) = attest_and_install(
+        profiles,
         &revision,
         reference,
         LFCA,
@@ -272,11 +280,10 @@ fn run() -> ExampleResult<HeadlessReport> {
         .profiles
         .get(PASSENGER_CAR_PROFILE_KEY)
         .ok_or("bind 没有乘用车 profile")?;
-    let profile_view = revision
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
-        .ok_or("共享路网修订没有乘用车 profile")?;
+    let profile_view = world
+        .profiles()
+        .get(profile)
+        .ok_or("配置集没有乘用车 profile")?;
     let speed_limit = *revision
         .traffic()
         .lane_speed_limits_millimetres_per_second()
@@ -422,6 +429,7 @@ fn admit_and_build(
 /// 认证使用与检查、构建相同的格式限额、Spatial 选项和构建预算。安装时发布来源
 /// 只按 `NetworkRevisionId` 拒绝错修订；digest / 精确长度只作来源审计。
 fn attest_and_install(
+    profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     revision: &Arc<SharedNetworkRevision>,
     reference: PublishedLfcaReference,
     lfca: &[u8],
@@ -459,6 +467,7 @@ fn attest_and_install(
         fixed_delta_time_ms: TICK_MS,
     })?;
     let world = TrafficWorld::install(WorldInstallInput {
+        profiles,
         revision: Arc::clone(revision),
         config,
         execution: ExecutionConfig::new(NonZeroU32::MIN),
@@ -550,7 +559,7 @@ mod behavior {
         assert!(report.source_revision_matches, "published source revision");
         assert_eq!(
             report.network_revision,
-            "4fd653067ace49d025811c1108e5792d784f5461ee1e6b19a8b2a57a52832b58"
+            "f93d1f46a1036bcc46655e443c5d0c75a70c566048ffdc9e925ae83b7e8c4779"
         );
         assert_eq!(report.portal_id, "portal-main-west");
         assert_eq!(report.lane_index, 0);
@@ -597,6 +606,13 @@ mod behavior {
         // 交给认证的来源字节被截断：来源准备阶段失败，不得继续安装。
         let truncated = &LFCA[..LFCA.len() - 1];
         let error = attest_and_install(
+            std::sync::Arc::new(
+                laneflow_static_network::CheckedParticipantProfileSet::read(
+                    include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfps"),
+                    super::FORMAT_LIMITS,
+                )
+                .unwrap(),
+            ),
             &revision,
             reference,
             truncated,

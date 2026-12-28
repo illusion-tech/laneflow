@@ -5,14 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use laneflow_format::{RegistryCheckedFieldValue, RegistryCheckedRowView, ValueCheckedObjectView};
 use laneflow_static_contract::{
     AccessEffect, AccessRuleOrdinal, AuthoringLaneOrdinal, EntityKind, FacilityBandOrdinal,
-    JunctionOrdinal, LaneEdgeOrdinal, LaneGroupOrdinal, MAX_ACCEL_METERS_PER_SECOND_SQUARED,
-    MAX_MIN_GAP_MM, MAX_PARKING_LATERAL_OFFSET_ABS_MM, MAX_TIME_HEADWAY_SECONDS,
-    MAX_VEHICLE_LENGTH_MM, MIN_ACCEL_METERS_PER_SECOND_SQUARED, MIN_PARKING_LATERAL_OFFSET_ABS_MM,
-    MIN_SPEED_MM_S, MIN_VEHICLE_LENGTH_MM, ManeuverGateOrdinal, ManeuverPathOrdinal,
-    MovementOrdinal, PARKING_ANCHOR_ENDPOINT_CLEARANCE_MM, ParkingFacilityOrdinal,
-    ParkingSpaceOrdinal, ParticipantClassOrdinal, RoadCorridorOrdinal, RoadSectionOrdinal,
-    RoadVehicleGeometry, SignalAspect, SignalControllerOrdinal, SignalGroupOrdinal,
-    SignalPhaseOrdinal, StableId128, StopLineOrdinal, WaitingZoneOrdinal,
+    JunctionOrdinal, LaneEdgeOrdinal, LaneGroupOrdinal, MAX_PARKING_LATERAL_OFFSET_ABS_MM,
+    MAX_VEHICLE_LENGTH_MM, MIN_PARKING_LATERAL_OFFSET_ABS_MM, MIN_VEHICLE_LENGTH_MM,
+    ManeuverGateOrdinal, ManeuverPathOrdinal, MovementOrdinal,
+    PARKING_ANCHOR_ENDPOINT_CLEARANCE_MM, ParkingFacilityOrdinal, ParkingSpaceOrdinal,
+    ParticipantClassOrdinal, RoadCorridorOrdinal, RoadSectionOrdinal, SignalAspect,
+    SignalControllerOrdinal, SignalGroupOrdinal, SignalPhaseOrdinal, StableId128, StopLineOrdinal,
+    WaitingZoneOrdinal,
 };
 
 use crate::builder::{
@@ -204,7 +203,6 @@ pub(crate) fn build_relations(
     let mut classes = build_classes(view, entity_counts, options)?;
     close_class_forest(&mut classes, options)?;
     let rules = build_access_rules(view, entity_counts, &mut unique, options)?;
-    let profiles = build_profiles(view, entity_counts, options)?;
     let (edge_row_starts, edge_cells, path_row_starts, path_cells, access_class_count) =
         resolve_access_planes(
             entity_counts,
@@ -300,15 +298,6 @@ pub(crate) fn build_relations(
         rules.class_ranges,
         rules.classes,
         rules.priority,
-        profiles.class,
-        profiles.geometry,
-        profiles.length,
-        profiles.desired_speed,
-        profiles.min_gap,
-        profiles.time_headway,
-        profiles.max_accel,
-        profiles.comfort_decel,
-        profiles.emergency_decel,
         access_class_count,
         edge_row_starts,
         edge_cells,
@@ -1053,10 +1042,6 @@ fn close_overlay_membership(
         }
     }
     Ok(())
-}
-
-fn accel_in_range(value: f32) -> bool {
-    (MIN_ACCEL_METERS_PER_SECOND_SQUARED..=MAX_ACCEL_METERS_PER_SECOND_SQUARED).contains(&value)
 }
 
 fn close_parking_progress(
@@ -2844,127 +2829,6 @@ fn parse_access_target(
         });
     }
     Ok(target)
-}
-
-struct Profiles {
-    class: Box<[ParticipantClassOrdinal]>,
-    geometry: Box<[RoadVehicleGeometry]>,
-    length: Box<[u32]>,
-    desired_speed: Box<[u32]>,
-    min_gap: Box<[u32]>,
-    time_headway: Box<[f32]>,
-    max_accel: Box<[f32]>,
-    comfort_decel: Box<[f32]>,
-    emergency_decel: Box<[f32]>,
-}
-
-fn build_profiles(
-    view: ValueCheckedObjectView<'_>,
-    entity_counts: &EntityCounts,
-    options: SharedNetworkBuildOptions<'_>,
-) -> Result<Profiles, BuildError> {
-    let count = entity_counts.count(EntityKind::VehicleProfile);
-    let table = entity_table(view, EntityKind::VehicleProfile)?;
-    let class_limit = entity_counts.count(EntityKind::ParticipantClass);
-    let mut class = allocate_vec(count, STRUCTURE)?;
-    let mut geometry = allocate_vec(count, STRUCTURE)?;
-    let mut length = allocate_vec(count, STRUCTURE)?;
-    let mut desired = allocate_vec(count, STRUCTURE)?;
-    let mut gap = allocate_vec(count, STRUCTURE)?;
-    let mut headway = allocate_vec(count, STRUCTURE)?;
-    let mut accel = allocate_vec(count, STRUCTURE)?;
-    let mut comfort = allocate_vec(count, STRUCTURE)?;
-    let mut emergency = allocate_vec(count, STRUCTURE)?;
-    for (index, row) in table.rows().enumerate() {
-        let expected = u32::try_from(index).map_err(|_| BuildError::ArithmeticOverflow {
-            structure: STRUCTURE,
-        })?;
-        poll_cancelled(options, expected)?;
-        expect_row_ordinal(row, expected)?;
-        let class_ordinal = checked_u32(row, 3, STRUCTURE)?;
-        if class_ordinal >= class_limit {
-            return Err(BuildError::ReferenceOutOfBounds {
-                structure: STRUCTURE,
-                ordinal: class_ordinal,
-                limit: class_limit,
-            });
-        }
-        class.push(ParticipantClassOrdinal::from_raw(class_ordinal));
-        let length_mm = u32_in_closed_range(
-            checked_u32(row, 4, STRUCTURE)?,
-            MIN_VEHICLE_LENGTH_MM,
-            MAX_VEHICLE_LENGTH_MM,
-            STRUCTURE,
-        )?;
-        length.push(length_mm);
-        let records = checked_record_vector(row, 11, STRUCTURE)?;
-        let invalid = BuildError::InputInvariant {
-            structure: STRUCTURE,
-        };
-        let mut rows = records.rows();
-        let r = rows.next().ok_or(invalid)?;
-        let shape = RoadVehicleGeometry {
-            wheelbase_mm: checked_u32(r, 1, STRUCTURE)?,
-            track_width_mm: checked_u32(r, 2, STRUCTURE)?,
-            reference_height_mm: checked_i32(r, 3, STRUCTURE)?,
-            rear_overhang_mm: checked_u32(r, 4, STRUCTURE)?,
-            width_mm: checked_u32(r, 5, STRUCTURE)?,
-            bottom_height_mm: checked_i32(r, 6, STRUCTURE)?,
-            top_height_mm: checked_i32(r, 7, STRUCTURE)?,
-            max_steering_angle_rad: checked_f32(r, 8, STRUCTURE)?,
-            max_steering_rate_rad_s: checked_f32(r, 9, STRUCTURE)?,
-        };
-        if rows.next().is_some() || shape.validate(length_mm).is_err() {
-            return Err(invalid);
-        }
-        geometry.push(shape);
-        desired.push(u32_in_closed_range(
-            checked_u32(row, 5, STRUCTURE)?,
-            MIN_SPEED_MM_S,
-            laneflow_static_contract::MAX_SPEED_MM_S,
-            STRUCTURE,
-        )?);
-        let min_gap = checked_u32(row, 6, STRUCTURE)?;
-        if min_gap > MAX_MIN_GAP_MM {
-            return Err(BuildError::InputInvariant {
-                structure: STRUCTURE,
-            });
-        }
-        gap.push(min_gap);
-        let time_headway = checked_f32(row, 7, STRUCTURE)?;
-        if !(time_headway > 0.0 && time_headway <= MAX_TIME_HEADWAY_SECONDS) {
-            return Err(BuildError::InputInvariant {
-                structure: STRUCTURE,
-            });
-        }
-        headway.push(time_headway);
-        let max_accel = checked_f32(row, 8, STRUCTURE)?;
-        let comfort_decel = checked_f32(row, 9, STRUCTURE)?;
-        let emergency_decel = checked_f32(row, 10, STRUCTURE)?;
-        if !accel_in_range(max_accel)
-            || !accel_in_range(comfort_decel)
-            || !accel_in_range(emergency_decel)
-            || emergency_decel < comfort_decel
-        {
-            return Err(BuildError::InputInvariant {
-                structure: STRUCTURE,
-            });
-        }
-        accel.push(max_accel);
-        comfort.push(comfort_decel);
-        emergency.push(emergency_decel);
-    }
-    Ok(Profiles {
-        class: class.into_boxed_slice(),
-        geometry: geometry.into_boxed_slice(),
-        length: length.into_boxed_slice(),
-        desired_speed: desired.into_boxed_slice(),
-        min_gap: gap.into_boxed_slice(),
-        time_headway: headway.into_boxed_slice(),
-        max_accel: accel.into_boxed_slice(),
-        comfort_decel: comfort.into_boxed_slice(),
-        emergency_decel: emergency.into_boxed_slice(),
-    })
 }
 
 #[derive(Clone, Copy)]

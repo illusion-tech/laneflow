@@ -12,11 +12,10 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
-    LaneEdgeReference, ParkingFacilityInput, ParkingLaneAnchorInput, ParticipantClassInput,
-    ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader,
-    SourceModuleHeaderInput, SyntheticModuleBuilder, VehicleProfileInput,
-    derive_canonical_stable_id_v1, emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, LaneEdgeInput, LaneEdgeReference,
+    ParkingFacilityInput, ParkingLaneAnchorInput, ParticipantClassInput, PortableDiffBase,
+    PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
+    SyntheticModuleBuilder, derive_canonical_stable_id_v1, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_runtime::{
@@ -65,21 +64,6 @@ fn compile_capacity(capacity: u32) -> Arc<SharedNetworkRevision> {
             extends: None,
         })
         .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("profile")
         .add_lane_edge(LaneEdgeInput {
             lane_edge_key: "edge",
             length_meters: 100.0,
@@ -131,6 +115,7 @@ fn compile_capacity(capacity: u32) -> Arc<SharedNetworkRevision> {
 fn install(revision: Arc<SharedNetworkRevision>) -> TrafficWorld {
     let origin = *revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("city/parking-scale"),
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,

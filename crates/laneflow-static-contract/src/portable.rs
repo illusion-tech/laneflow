@@ -7,7 +7,7 @@
 use core::fmt;
 
 /// 当前 LFCA 对象格式版本。读取器只承认该值。
-pub const CANONICAL_ARTIFACT_FORMAT_VERSION: u16 = 12;
+pub const CANONICAL_ARTIFACT_FORMAT_VERSION: u16 = 13;
 
 /// 当前约束契约版本。
 pub const CONSTRAINT_CONTRACT_VERSION: u16 = 6;
@@ -16,13 +16,16 @@ pub const CONSTRAINT_CONTRACT_VERSION: u16 = 6;
 pub const STATIC_EXECUTION_CONTRACT_VERSION: u16 = 7;
 
 /// 当前 LFSM 对象格式版本。
-pub const SOURCE_MAP_FORMAT_VERSION: u16 = 12;
+pub const SOURCE_MAP_FORMAT_VERSION: u16 = 13;
 
 /// 当前 LFSD 对象格式版本。
-pub const SEMANTIC_DIFF_FORMAT_VERSION: u16 = 10;
+pub const SEMANTIC_DIFF_FORMAT_VERSION: u16 = 11;
 
 /// LFCP 的对象格式版本；生产代码只接受无 receipt 的 v2。
 pub const CANONICAL_PUBLICATION_DESCRIPTOR_VERSION: u16 = 2;
+
+/// 参与者配置集 LFPS 的对象格式版本。
+pub const PARTICIPANT_PROFILE_SET_FORMAT_VERSION: u16 = 1;
 
 /// 七个 LFCA 语义节派生 [`NetworkRevisionId`] 的算法版本。
 pub const NETWORK_REVISION_DERIVATION_VERSION: u16 = 2;
@@ -36,7 +39,7 @@ pub const OBJECT_PREAMBLE_BYTE_LENGTH: u16 = 32;
 /// 节目录项的固定字节长度。
 pub const SECTION_DIRECTORY_ENTRY_BYTE_LENGTH: u64 = 24;
 
-/// LFCA/LFSM/LFSD 的分块节格式版本。
+/// LFCA/LFSM/LFSD/LFPS 的分块节格式版本。
 pub const CHUNKED_SECTION_FORMAT_VERSION: u16 = 2;
 
 /// LFCP singleton 节格式版本。
@@ -92,15 +95,18 @@ pub enum PortableObjectKind {
     SemanticDiff,
     /// 规范发布描述符 `LFCP`。
     CanonicalPublicationDescriptor,
+    /// 独立于路网发布的参与者配置集 `LFPS`。
+    ParticipantProfileSet,
 }
 
 impl PortableObjectKind {
-    /// 按 wire magic 排列的四种当前对象。
-    pub const ALL: [Self; 4] = [
+    /// 全部已登记的可移植对象。
+    pub const ALL: [Self; 5] = [
         Self::CanonicalArtifact,
         Self::SourceMap,
         Self::SemanticDiff,
         Self::CanonicalPublicationDescriptor,
+        Self::ParticipantProfileSet,
     ];
 
     /// 对象前导中的四字节 ASCII magic。
@@ -111,6 +117,7 @@ impl PortableObjectKind {
             Self::SourceMap => *b"LFSM",
             Self::SemanticDiff => *b"LFSD",
             Self::CanonicalPublicationDescriptor => *b"LFCP",
+            Self::ParticipantProfileSet => *b"LFPS",
         }
     }
 
@@ -122,6 +129,7 @@ impl PortableObjectKind {
             Self::SourceMap => SOURCE_MAP_FORMAT_VERSION,
             Self::SemanticDiff => SEMANTIC_DIFF_FORMAT_VERSION,
             Self::CanonicalPublicationDescriptor => CANONICAL_PUBLICATION_DESCRIPTOR_VERSION,
+            Self::ParticipantProfileSet => PARTICIPANT_PROFILE_SET_FORMAT_VERSION,
         }
     }
 
@@ -133,6 +141,7 @@ impl PortableObjectKind {
             Self::SourceMap => 5,
             Self::SemanticDiff => 8,
             Self::CanonicalPublicationDescriptor => 3,
+            Self::ParticipantProfileSet => 2,
         }
     }
 
@@ -140,10 +149,11 @@ impl PortableObjectKind {
     #[must_use]
     pub const fn table_count(self) -> u32 {
         match self {
-            Self::CanonicalArtifact => 52,
+            Self::CanonicalArtifact => 51,
             Self::SourceMap => 8,
             Self::SemanticDiff => 8,
             Self::CanonicalPublicationDescriptor => 3,
+            Self::ParticipantProfileSet => 2,
         }
     }
 
@@ -152,9 +162,10 @@ impl PortableObjectKind {
     pub const fn section_format_version(self) -> u16 {
         match self {
             Self::CanonicalPublicationDescriptor => SINGLETON_SECTION_FORMAT_VERSION,
-            Self::CanonicalArtifact | Self::SourceMap | Self::SemanticDiff => {
-                CHUNKED_SECTION_FORMAT_VERSION
-            }
+            Self::CanonicalArtifact
+            | Self::SourceMap
+            | Self::SemanticDiff
+            | Self::ParticipantProfileSet => CHUNKED_SECTION_FORMAT_VERSION,
         }
     }
 
@@ -176,6 +187,8 @@ impl PortableObjectKind {
             Some(Self::SemanticDiff)
         } else if magic[0] == b'L' && magic[1] == b'F' && magic[2] == b'C' && magic[3] == b'P' {
             Some(Self::CanonicalPublicationDescriptor)
+        } else if magic[0] == b'L' && magic[1] == b'F' && magic[2] == b'P' && magic[3] == b'S' {
+            Some(Self::ParticipantProfileSet)
         } else {
             None
         }
@@ -311,6 +324,44 @@ impl fmt::Debug for Sha256Digest {
     }
 }
 
+/// 一款车型完整规范行的 BLAKE3-256 摘要，与车型在表中所在位置无关。
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
+pub struct VehicleProfileContentDigest([u8; 32]);
+
+impl VehicleProfileContentDigest {
+    /// 包装摘要字节，不证明已从受检车型重算。
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// 借用摘要字节，供快照和状态完整性检查使用。
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// LFPS 规范语义载荷的持久标识，与分块方式无关。
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(transparent)]
+pub struct ParticipantProfileSetId(Sha256Digest);
+
+impl ParticipantProfileSetId {
+    /// 包装已计算的标识，不授予受检配置集能力。
+    #[must_use]
+    pub const fn from_digest(digest: Sha256Digest) -> Self {
+        Self(digest)
+    }
+
+    /// 借用标识的原始摘要。
+    #[must_use]
+    pub const fn as_digest(&self) -> &Sha256Digest {
+        &self.0
+    }
+}
+
 /// 由七个 LFCA 语义节独立派生的 32-byte 路网修订标识。
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
@@ -363,13 +414,13 @@ mod tests {
 
     #[test]
     fn lfca_contract_versions_match_current() {
-        assert_eq!(CANONICAL_ARTIFACT_FORMAT_VERSION, 12);
+        assert_eq!(CANONICAL_ARTIFACT_FORMAT_VERSION, 13);
         assert_eq!(CONSTRAINT_CONTRACT_VERSION, 6);
         assert_eq!(STATIC_EXECUTION_CONTRACT_VERSION, 7);
-        assert_eq!(SOURCE_MAP_FORMAT_VERSION, 12);
-        assert_eq!(SEMANTIC_DIFF_FORMAT_VERSION, 10);
+        assert_eq!(SOURCE_MAP_FORMAT_VERSION, 13);
+        assert_eq!(SEMANTIC_DIFF_FORMAT_VERSION, 11);
         assert_eq!(NETWORK_REVISION_DERIVATION_VERSION, 2);
-        assert_eq!(PortableObjectKind::CanonicalArtifact.format_version(), 12);
+        assert_eq!(PortableObjectKind::CanonicalArtifact.format_version(), 13);
     }
 
     #[test]
@@ -379,7 +430,7 @@ mod tests {
                 PortableObjectKind::CanonicalArtifact,
                 *b"LFCA",
                 9,
-                52,
+                51,
                 0x00f8,
             ),
             (PortableObjectKind::SourceMap, *b"LFSM", 5, 8, 0x0098),
@@ -390,6 +441,13 @@ mod tests {
                 3,
                 3,
                 0x0068,
+            ),
+            (
+                PortableObjectKind::ParticipantProfileSet,
+                *b"LFPS",
+                2,
+                2,
+                0x0050,
             ),
         ];
 
@@ -403,10 +461,11 @@ mod tests {
             assert_eq!(
                 kind.format_version(),
                 match kind {
-                    PortableObjectKind::CanonicalArtifact => 12,
-                    PortableObjectKind::SourceMap => 12,
-                    PortableObjectKind::SemanticDiff => 10,
+                    PortableObjectKind::CanonicalArtifact => 13,
+                    PortableObjectKind::SourceMap => 13,
+                    PortableObjectKind::SemanticDiff => 11,
                     PortableObjectKind::CanonicalPublicationDescriptor => 2,
+                    PortableObjectKind::ParticipantProfileSet => 1,
                 }
             );
             assert_eq!(kind.section_count(), sections);

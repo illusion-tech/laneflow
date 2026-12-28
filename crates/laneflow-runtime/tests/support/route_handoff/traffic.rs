@@ -40,7 +40,7 @@ fn external_trial_checks_current_bodies_on_both_physical_lanes_until_the_tail_cl
     let binding = world.bind_route_handoff(&route, occurrence).unwrap();
     let profile = conflict_profile(&revision, "car");
     let trial = RouteHandoffTrial {
-        profile: revision.identity().stable_id(profile).unwrap(),
+        profile: crate::profile_id("car"),
         station_window_mm: [0, 50_000],
         rear_stations_mm: [10_000, 40_000],
         speed_m_s: 1.,
@@ -119,10 +119,7 @@ fn external_trial_checks_current_bodies_on_both_physical_lanes_until_the_tail_cl
         RouteHandoffTrafficError::Sample(RouteHandoffSampleError::DistanceOverflow)
     );
     let fixed = RouteHandoffTrial {
-        profile: revision
-            .identity()
-            .stable_id(conflict_profile(&revision, "fixed"))
-            .unwrap(),
+        profile: crate::profile_id("fixed"),
         ..trial
     };
     assert_eq!(

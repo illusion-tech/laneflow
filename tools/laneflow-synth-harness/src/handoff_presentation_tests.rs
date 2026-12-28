@@ -62,6 +62,7 @@ fn first_changer() -> (TrafficWorld, RouteHandoffRequest) {
     })
     .unwrap();
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: sample.world.profiles().profile_set().clone(),
         revision: sample.world.revision(),
         config: handoff::configure_world(&sample.state, config).unwrap(),
         execution,
@@ -98,6 +99,7 @@ fn restore_host(world: &TrafficWorld) -> (App, VehicleHandle, RouteHandle) {
     let restored = restore_lfrs(
         &encode_lfrs(&snapshot),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         world.execution_config(),
@@ -217,12 +219,7 @@ fn extract(
     assert_eq!(selected.handoffs(), full.handoffs());
 
     let state = headless.vehicle(baseline_vehicle).unwrap();
-    let revision = headless.revision();
-    let profile = revision
-        .traffic()
-        .relations()
-        .vehicle_profile(state.profile())
-        .unwrap();
+    let profile = headless.profiles().get(state.profile()).unwrap();
     let geometry = profile.geometry();
     let pose = full.batch().records()[0].pose();
     let placement = Placement::from_host(pose, geometry, profile.length_mm());

@@ -25,7 +25,7 @@ fn entity_modify_tags(entity_kind: EntityKind) -> &'static [u16] {
         EntityKind::StopLine => &[3],
         EntityKind::ParkingSpace => &[5, 7, 8, 9, 10, 11],
         EntityKind::FacilityBand | EntityKind::ParticipantClass => &[4],
-        EntityKind::VehicleProfile => &[4, 5, 6, 7, 8, 9, 10, 11],
+        EntityKind::VehicleProfile => &[],
         EntityKind::ParticipantStream => &[5],
         EntityKind::Movement => &[7],
     }
@@ -399,7 +399,7 @@ pub(super) fn genesis_entity_changes<'a>(
         .ok_or(PortableEmissionError::InternalBindingMismatch)?;
     let mut tables = section.tables();
     for entity_kind in EntityKind::ALL {
-        if !entity_kind.is_constructible() {
+        if entity_kind.network_table_index().is_none() {
             continue;
         }
         let table = tables
@@ -464,11 +464,7 @@ mod tests {
             (EntityKind::FacilityBand, &[4][..], &[][..]),
             (EntityKind::ParticipantClass, &[4][..], &[][..]),
             (EntityKind::AccessRule, &[][..], &[5, 7, 8][..]),
-            (
-                EntityKind::VehicleProfile,
-                &[4, 5, 6, 7, 8, 9, 10, 11][..],
-                &[][..],
-            ),
+            (EntityKind::VehicleProfile, &[][..], &[][..]),
             (EntityKind::ConflictZone, &[][..], &[][..]),
             (EntityKind::CanonicalFrame, &[][..], &[][..]),
             (EntityKind::ParticipantStream, &[5][..], &[][..]),

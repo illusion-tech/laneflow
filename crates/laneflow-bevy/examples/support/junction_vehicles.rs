@@ -1,14 +1,12 @@
 //! 车辆表现：按角色着色的车体、Entity 绑定与每帧位姿同步。
 use bevy::prelude::*;
 use laneflow_bevy::{LaneFlowCommittedPoseBatch, LaneFlowSession};
+use laneflow_runtime::TrafficWorld;
 use laneflow_spatial::{CanonicalPoseF32, FramePlacementToken};
-use laneflow_static_contract::VehicleProfileOrdinal;
-use laneflow_static_network::SharedNetworkRevision;
+use laneflow_static_network::VehicleProfileView;
 
 use super::junction_debug_scene::{SpawnedVehicle, VehicleRole};
 
-/// 车辆 box 宽度近似（米）；车型线格式只有车长。
-pub(super) const VEHICLE_WIDTH_METERS: f32 = 1.8;
 const VEHICLE_HEIGHT_METERS: f32 = 1.5;
 
 #[derive(Resource)]
@@ -27,13 +25,15 @@ pub(super) struct VehicleMetrics {
 #[derive(Component)]
 pub(super) struct VehicleBox;
 
-/// 首个车型的车长（毫米）；缺省 4.5 m。
-pub(super) fn profile_length(revision: &SharedNetworkRevision) -> u32 {
-    revision
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
-        .map_or(4_500, |profile| profile.length_mm())
+/// 路口演示固定使用交付目录中的唯一车型，与实际生成车辆共享世界绑定。
+pub(super) fn vehicle_profile(world: &TrafficWorld) -> VehicleProfileView {
+    let mut profiles = world.profiles().vehicles();
+    assert_eq!(
+        profiles.len(),
+        1,
+        "junction demo requires a single vehicle profile"
+    );
+    profiles.next().expect("checked junction profile")
 }
 
 /// 按角色着色，车体 + 深色 cabin 子实体，中心落在前保险杠后方半个车长。
@@ -44,16 +44,14 @@ pub(super) fn spawn(
     session: &mut LaneFlowSession,
     plan: &[SpawnedVehicle],
 ) {
-    let length = profile_length(&session.world().revision()) as f32 / 1_000.0;
+    let profile = vehicle_profile(session.world());
+    let length = profile.length_mm() as f32 / 1_000.0;
+    let width = profile.geometry().width_mm as f32 / 1_000.0;
     commands.insert_resource(VehicleMetrics {
         half_length: length / 2.0,
     });
-    let vehicle_mesh = meshes.add(Cuboid::new(
-        VEHICLE_WIDTH_METERS,
-        VEHICLE_HEIGHT_METERS,
-        length,
-    ));
-    let cabin_mesh = meshes.add(Cuboid::new(VEHICLE_WIDTH_METERS * 0.85, 0.55, length * 0.5));
+    let vehicle_mesh = meshes.add(Cuboid::new(width, VEHICLE_HEIGHT_METERS, length));
+    let cabin_mesh = meshes.add(Cuboid::new(width * 0.85, 0.55, length * 0.5));
     let cabin_material = materials.add(StandardMaterial {
         base_color: Color::srgb(0.08, 0.09, 0.12),
         ..default()

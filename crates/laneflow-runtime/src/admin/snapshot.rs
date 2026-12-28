@@ -22,9 +22,9 @@ use crate::{
 use crate::{WorldConfigInput, WorldId, WorldInstallInput};
 
 /// LFRS 容器格式版本（快照合同 §4）。
-pub const SNAPSHOT_FORMAT_VERSION: u32 = 9;
+pub const SNAPSHOT_FORMAT_VERSION: u32 = 10;
 /// Runtime 逻辑状态形状轴（快照合同 §2 版本轴分离）。
-pub const RUNTIME_STATE_VERSION: u16 = 7;
+pub const RUNTIME_STATE_VERSION: u16 = 8;
 
 /// 快照局部标识的起点（1..=N 分配，0 保留为非法）。
 pub(crate) const FIRST_SNAPSHOT_ID: u64 = 1;
@@ -148,6 +148,8 @@ fn persisted_admission_gate(
 /// 快照点已捕获的逻辑状态：编码无关的绑定集 + 全部每世界可变状态。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CapturedSnapshot {
+    pub(crate) profile_set_id: laneflow_static_contract::ParticipantProfileSetId,
+    pub(crate) used_profiles: Vec<UsedProfile>,
     /// 宿主指定的世界身份，从快照恢复时沿用。
     pub(crate) world_id: crate::WorldId,
     /// tick 游标。
@@ -541,6 +543,23 @@ pub fn encode_lfrs(snapshot: &CapturedSnapshot) -> Vec<u8> {
 }
 
 impl CapturedSnapshot {
+    /// 捕获时的完整配置集标识。精确回放要求该值相同，单点恢复只要求在用行相同。
+    #[must_use]
+    pub const fn profile_set_id(&self) -> laneflow_static_contract::ParticipantProfileSetId {
+        self.profile_set_id
+    }
+
+    /// 至少被一辆存量车辆引用的车型及其内容摘要，按稳定标识升序。
+    #[must_use]
+    pub fn used_profiles(
+        &self,
+    ) -> &[(
+        laneflow_static_contract::VehicleProfileId,
+        laneflow_static_contract::VehicleProfileContentDigest,
+    )] {
+        &self.used_profiles
+    }
+
     /// 保存时绑定的策略身份。
     #[must_use]
     pub const fn policy_selection(&self) -> crate::WorldPolicySelection {
@@ -620,7 +639,23 @@ impl CapturedSnapshot {
     }
 }
 
+pub(crate) type UsedProfile = (
+    laneflow_static_contract::VehicleProfileId,
+    laneflow_static_contract::VehicleProfileContentDigest,
+);
+
 impl crate::kernel::state::WorldState {
+    /// 调用方按存量车辆数预留，覆盖停放和已完成但未离场的车辆。
+    pub(crate) fn collect_used_profiles(&self, rows: &mut Vec<UsedProfile>) {
+        let profiles = self.binding.profiles.profile_set();
+        for state in self.committed.vehicles.iter().filter_map(|slot| slot.state) {
+            let profile = profiles.get(state.profile).expect("live profile is bound");
+            rows.push((profile.id(), profile.content_digest()));
+        }
+        rows.sort_unstable_by_key(|row| row.0);
+        rows.dedup_by_key(|row| row.0);
+    }
+
     /// 所需位置的出现下标，从负义务车辆当前的 `route_edge_index` 起算。
     pub(super) fn duty_occurrence_offset(&self, duty: &ClearingDuty) -> Option<u32> {
         let vehicle = self.vehicle_state(duty.vehicle)?;
@@ -834,7 +869,12 @@ impl crate::kernel::state::WorldState {
             )
         });
 
+        let mut used_profiles = Vec::new();
+        capture_try_reserve_exact(&mut used_profiles, vehicles.len())?;
+        self.collect_used_profiles(&mut used_profiles);
         Ok(CapturedSnapshot {
+            profile_set_id: self.binding.profiles.profile_set().id(),
+            used_profiles,
             world_id: self.binding.world_id,
             tick: self.committed.tick_index,
             time_ms: self.committed.time_ms,
@@ -1229,8 +1269,12 @@ impl crate::kernel::state::WorldState {
             carry_um: state.carry_um,
             speed_mm_s: state.speed_mm_s,
             status: state.status,
-            profile: *identity
-                .stable_id(state.profile)
+            profile: *self
+                .binding
+                .profiles
+                .profile_set()
+                .get(state.profile)
+                .map(laneflow_static_network::CheckedVehicleProfile::id)
                 .expect("live profile ordinal resolves to stable id")
                 .as_untyped(),
             class: *identity
@@ -1275,7 +1319,7 @@ mod tests {
     use super::*;
     use crate::admin::cutover::tests::transaction_tests::world_with_vehicle;
     use crate::{ParkedVehicleSpawnInput, ParkingTarget, RouteRegisterInput, TickInput};
-    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v9 as wire;
+    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v10 as wire;
 
     #[test]
     fn capture_binds_cursors_config_and_origin() {
@@ -1613,6 +1657,7 @@ mod tests {
         let root_revision = crate::admin::cutover::tests::transaction_tests::revision(true);
         let origin = *root_revision.canonical_origin();
         let world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&root_revision),
             revision: std::sync::Arc::clone(&root_revision),
             config: WorldConfig::try_new(WorldConfigInput {
                 vehicle_capacity: 8,

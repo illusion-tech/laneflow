@@ -15,23 +15,22 @@ use laneflow_static_contract::{
 use super::location::RoadEditingLocationFactory;
 use super::rules::validate_wire_reference;
 use crate::declaration::{
-    AccessRuleDeclaration, AdmittedIidmProfile, AdmittedParkingGeometry,
-    AuthoringCurveCubicPointSpans, AuthoringCurveProgramDeclaration,
-    AuthoringCurveSegmentDeclaration, AuthoringCurveSegmentGeometry,
-    AuthoringCurveSegmentPointSpans, AuthoringLaneDeclaration, AuthoringLaneDirection,
-    AuthoringLaneGeometry, AuthoringPoint2F64, AuthoringPoint3F64, AuthoringStationEnd,
-    AuthoringWidthProfile, CanonicalFrameDeclaration, ConflictPassageDeclaration,
-    ConflictZoneDeclaration, ConflictZoneRegionDeclaration, DeclarationHeader,
-    FacilityBandDeclaration, JunctionDeclaration, LaneEdgeDeclaration, LaneEdgeGeometryAuthority,
-    LaneGroupDeclaration, ManeuverGateDeclaration, ManeuverPathDeclaration, MovementDeclaration,
-    OwnedAccessRuleTarget, OwnedCorridorElementReference, OwnedEntityReference,
-    OwnedRegulationIdentity, OwnedSignalControl, ParkingFacilityDeclaration,
-    ParkingLaneAnchorDeclaration, ParkingSpaceDeclaration, ParticipantClassDeclaration,
-    ParticipantStreamDeclaration, PathAnchorDeclaration, RoadAlignmentDeclaration,
-    RoadCorridorAuthoringGeometry, RoadCorridorDeclaration, RoadSectionDeclaration,
-    SignalControllerDeclaration, SignalGroupDeclaration, SignalGroupStateDeclaration,
-    SignalPhaseDeclaration, SpeedLimit, StopLineDeclaration, TypedAstDeclaration,
-    TypedAstEntityAddress, VehicleProfileDeclaration, WaitingZoneDeclaration,
+    AccessRuleDeclaration, AdmittedParkingGeometry, AuthoringCurveCubicPointSpans,
+    AuthoringCurveProgramDeclaration, AuthoringCurveSegmentDeclaration,
+    AuthoringCurveSegmentGeometry, AuthoringCurveSegmentPointSpans, AuthoringLaneDeclaration,
+    AuthoringLaneDirection, AuthoringLaneGeometry, AuthoringPoint2F64, AuthoringPoint3F64,
+    AuthoringStationEnd, AuthoringWidthProfile, CanonicalFrameDeclaration,
+    ConflictPassageDeclaration, ConflictZoneDeclaration, ConflictZoneRegionDeclaration,
+    DeclarationHeader, FacilityBandDeclaration, JunctionDeclaration, LaneEdgeDeclaration,
+    LaneEdgeGeometryAuthority, LaneGroupDeclaration, ManeuverGateDeclaration,
+    ManeuverPathDeclaration, MovementDeclaration, OwnedAccessRuleTarget,
+    OwnedCorridorElementReference, OwnedEntityReference, OwnedRegulationIdentity,
+    OwnedSignalControl, ParkingFacilityDeclaration, ParkingLaneAnchorDeclaration,
+    ParkingSpaceDeclaration, ParticipantClassDeclaration, ParticipantStreamDeclaration,
+    PathAnchorDeclaration, RoadAlignmentDeclaration, RoadCorridorAuthoringGeometry,
+    RoadCorridorDeclaration, RoadSectionDeclaration, SignalControllerDeclaration,
+    SignalGroupDeclaration, SignalGroupStateDeclaration, SignalPhaseDeclaration, SpeedLimit,
+    StopLineDeclaration, TypedAstDeclaration, TypedAstEntityAddress, WaitingZoneDeclaration,
 };
 use crate::identity::derive_canonical_stable_id_v1;
 use crate::{
@@ -135,7 +134,7 @@ pub(super) fn lower_conflict_zone_regions(
                     &[
                         RoadEditingPropertyStep::TableField {
                             table: RoadEditingTableKind::RoadEditingSource,
-                            field_id: 28,
+                            field_id: 27,
                         },
                         RoadEditingPropertyStep::TableField {
                             table: RoadEditingTableKind::ConflictZoneRegion,
@@ -782,42 +781,6 @@ pub(super) fn lower_independent_declarations(
                     ),
                 )
             }),
-        })
-    }));
-
-    let mut vehicle_profiles: Vec<_> = root.vehicle_profiles().iter().collect();
-    vehicle_profiles.sort_unstable_by(|left, right| {
-        left.vehicle_profile_key()
-            .as_bytes()
-            .cmp(right.vehicle_profile_key().as_bytes())
-    });
-    declarations.extend(vehicle_profiles.into_iter().map(|value| {
-        let key = value.vehicle_profile_key();
-        let iidm = admit_iidm_profile(value.iidm());
-        let geometry = super::vehicle_geometry::admit(value.geometry(), iidm.length_mm)
-            .expect("semantic preflight validated vehicle geometry");
-        TypedAstDeclaration::VehicleProfile(VehicleProfileDeclaration {
-            header: module_scoped_header(
-                locations,
-                EntityKind::VehicleProfile,
-                key,
-                value.canvas_selection(),
-            ),
-            participant_class: lower_reference::<ParticipantClassKind>(
-                value.participant_class(),
-                1,
-                shared_namespace,
-                property_location(
-                    locations,
-                    EntityKind::VehicleProfile,
-                    key,
-                    RoadEditingTableKind::VehicleProfile,
-                    1,
-                    value.canvas_selection(),
-                ),
-            ),
-            iidm,
-            geometry,
         })
     }));
 
@@ -2348,40 +2311,18 @@ fn admit_parking_geometry(geometry: wire::ParkingSpaceGeometry<'_>) -> AdmittedP
     }
 }
 
-fn admit_iidm_profile(iidm: wire::IidmVehicleProfile<'_>) -> AdmittedIidmProfile {
-    AdmittedIidmProfile {
-        length_mm: millimetres_from_si(canonicalize_zero(iidm.length_meters()))
-            .expect("semantic preflight validated vehicle length"),
-        desired_speed_mm_s: SpeedLimit::try_new(iidm.desired_speed_meters_per_second())
-            .expect("semantic preflight validated desired speed")
-            .millimetres_per_second(),
-        min_gap_mm: millimetres_from_si(canonicalize_zero(iidm.min_gap_meters()))
-            .expect("semantic preflight validated min gap"),
-        time_headway_seconds: canonicalize_zero(iidm.time_headway_seconds()) as f32,
-        max_acceleration_meters_per_second_squared: canonicalize_zero(
-            iidm.max_acceleration_meters_per_second_squared(),
-        ) as f32,
-        comfortable_deceleration_meters_per_second_squared: canonicalize_zero(
-            iidm.comfortable_deceleration_meters_per_second_squared(),
-        ) as f32,
-        emergency_deceleration_meters_per_second_squared: canonicalize_zero(
-            iidm.emergency_deceleration_meters_per_second_squared(),
-        ) as f32,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use laneflow_static_contract::{ManeuverGateKind, SignalGroupKind};
 
     use super::*;
     use crate::road_editing::{
-        CanonicalFrameInput, IidmVehicleProfileInput as RoadEditingIidmInput, JunctionInput,
-        JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverPathInput, MovementInput,
-        MovementReference, ParkingFacilityInput, ParticipantClassInput, ParticipantClassReference,
-        RegulationIdentity, RoadEditingDeclaration, RoadEditingModuleHeader,
-        RoadEditingModuleInput, RoadEditingProvenance, RoadEditingSourceModuleBuilder,
-        RoadEditingSourceWriter, StopLineInput, VehicleProfileInput,
+        CanonicalFrameInput, JunctionInput, JunctionReference, LaneEdgeInput, LaneEdgeReference,
+        ManeuverPathInput, MovementInput, MovementReference, ParkingFacilityInput,
+        ParticipantClassInput, ParticipantClassReference, RegulationIdentity,
+        RoadEditingDeclaration, RoadEditingModuleHeader, RoadEditingModuleInput,
+        RoadEditingProvenance, RoadEditingSourceModuleBuilder, RoadEditingSourceWriter,
+        StopLineInput,
     };
     use crate::{CompileProfile, GeometryAccuracyProfile, GeometryDirectionProfile, SourceSpan};
 
@@ -2567,17 +2508,6 @@ mod tests {
             .with_extends(parent);
         builder
             .add_declaration(RoadEditingDeclaration::ParticipantClass(participant))
-            .unwrap();
-        builder
-            .add_declaration(RoadEditingDeclaration::VehicleProfile(
-                VehicleProfileInput::try_new(
-                    "vehicle-car",
-                    ParticipantClassReference::local("participant-car").unwrap(),
-                    RoadEditingIidmInput::try_new(4.5, 15.0, 2.0, 1.5, 2.0, 3.0, 6.0).unwrap(),
-                    crate::test_support::CAR_GEOMETRY,
-                )
-                .unwrap(),
-            ))
             .unwrap();
         let imported_edge =
             LaneEdgeReference::imported("city/base", Vec::new(), "edge-main").unwrap();

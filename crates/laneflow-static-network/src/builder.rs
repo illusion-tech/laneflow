@@ -390,7 +390,7 @@ fn count_and_preflight(
             EntityKind::from_code(table.kind()).ok_or(BuildError::InputInvariant {
                 structure: BuildStructure::CanonicalEntityTable,
             })?;
-        if !entity_kind.is_constructible() {
+        if entity_kind.network_table_index().is_none() {
             return Err(BuildError::InputInvariant {
                 structure: BuildStructure::CanonicalEntityTable,
             });
@@ -410,7 +410,7 @@ fn count_and_preflight(
     }
     let entity_counts = EntityCounts::new(entity_counts);
 
-    let participant_stream_table = entity_section.table(22).ok_or(BuildError::InputInvariant {
+    let participant_stream_table = entity_section.table(21).ok_or(BuildError::InputInvariant {
         structure: BuildStructure::Conflict,
     })?;
     let mut conflict_passage_count = 0_u32;
@@ -2494,7 +2494,7 @@ fn build_traffic(
             EntityKind::from_code(table.kind()).ok_or(BuildError::InputInvariant {
                 structure: BuildStructure::CanonicalEntityTable,
             })?;
-        if !entity_kind.is_constructible() {
+        if entity_kind.network_table_index().is_none() {
             return Err(BuildError::InputInvariant {
                 structure: BuildStructure::CanonicalEntityTable,
             });

@@ -29,6 +29,7 @@ fn assert_registration(
     // T 路口的信号相位持续 31 s 和 4 s，两者都是 8 ms 的整数倍。
     let mut world = install_world(
         &revision,
+        crate::output::emit::test_profiles(&host.topology.profiles_lfps),
         WorldPolicySelection::Pinned(PolicyPin { policy }),
         8,
     );
@@ -37,8 +38,13 @@ fn assert_registration(
         world.register_route(RouteRegisterInput::new(vec![stop])),
         Err(RouteError::ManeuverMismatch)
     );
-    let mut routes =
-        read_route_catalog(&revision, &manifest, host.routes_toml.as_ref().unwrap()).unwrap();
+    let mut routes = read_route_catalog(
+        &revision,
+        &host.topology.profiles_lfps,
+        &manifest,
+        host.routes_toml.as_ref().unwrap(),
+    )
+    .unwrap();
     world
         .register_route(routes.remove("sumo:route-0").unwrap())
         .unwrap();
@@ -76,7 +82,8 @@ fn catalog_accepts_the_complete_maneuver_and_rejects_its_stop_line_as_a_destinat
     let revision = checked_revision(&data.topology.network_lfca).unwrap();
     let manifest = build_manifest_toml(&data, false).unwrap();
     let routes = data.routes_toml.as_ref().unwrap();
-    let good = read_route_catalog(&revision, &manifest, routes).unwrap();
+    let good =
+        read_route_catalog(&revision, &data.topology.profiles_lfps, &manifest, routes).unwrap();
     let full = &good["sumo:route-0"];
     let edges = [
         "sumo:west_0",
@@ -100,8 +107,13 @@ fn catalog_accepts_the_complete_maneuver_and_rejects_its_stop_line_as_a_destinat
         .truncate(1);
     data.routes_toml = Some(toml::to_string(&doc).unwrap().into_bytes());
     let paired = build_manifest_toml(&data, false).unwrap();
-    let error =
-        read_route_catalog(&revision, &paired, data.routes_toml.as_ref().unwrap()).unwrap_err();
+    let error = read_route_catalog(
+        &revision,
+        &data.topology.profiles_lfps,
+        &paired,
+        data.routes_toml.as_ref().unwrap(),
+    )
+    .unwrap_err();
     assert_eq!(
         error.check_fault(),
         Some((
@@ -148,8 +160,13 @@ fn last_road_can_end_before_its_own_signal_without_crossing() {
         let data = data.unwrap();
         let revision = checked_revision(&data.topology.network_lfca).unwrap();
         let manifest = build_manifest_toml(&data, false).unwrap();
-        let routes =
-            read_route_catalog(&revision, &manifest, data.routes_toml.as_ref().unwrap()).unwrap();
+        let routes = read_route_catalog(
+            &revision,
+            &data.topology.profiles_lfps,
+            &manifest,
+            data.routes_toml.as_ref().unwrap(),
+        )
+        .unwrap();
         let input = &routes["sumo:route-0"];
         let edges: Vec<_> = expected
             .iter()

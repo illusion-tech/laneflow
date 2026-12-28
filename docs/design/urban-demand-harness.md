@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-urban-demand-harness"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-26"
+revised_date = "2026-12-28"
 summary = "定义城市需求计划、无界面执行与结果核验。"
 scope = "LF-CN-URBAN-v1 的调用方需求、无界面运行程序、有限行为校验和结果包"
 issues = ["https://github.com/illusion-tech/laneflow/issues/544", "https://github.com/illusion-tech/laneflow/issues/608"]
@@ -20,7 +20,7 @@ related = ["design-chinese-style-city-workload", "design-core-runtime-performanc
 ## 1. 交付边界
 
 #304 已冻结七套 case、两档规模、初态比例和有限验收矩阵。本文细化 #544 的实现输入，
-不重新裁决产品定位、车型分类或性能达标条件。#542 的正式 LFCA 与路线目录是共同输入；
+不重新裁决产品定位、车型分类或性能达标条件。#542 的正式 LFCA、LFPS 与路线目录是共同输入；
 七套 case 改变调用方计划，使用同一档路网和正式 `PolicyPin`。
 
 实现放在非发布的 `tools/laneflow-urban-harness`：复用 `laneflow-urban-generator`
@@ -44,6 +44,11 @@ G1 接受不关闭 #544。小型试跑只用于检验计划可实施性；#544 �
 #545 拥有 Adapter、保存/恢复和固定增容切换证据；#539/#305 拥有产品预算认证。
 
 ## 2. 共同输入与稳定身份
+
+读取 `routes.toml`（`catalog_version = 3`）时，分别对照 LFCA 和 LFPS 核对
+`network_revision` 和 `profile_set_id`。道路、信号和策略引用在共享路网修订中解析，
+车型引用在受检配置集中解析。安装世界时同时给出两者与路权策略选择。增容变体只改道路，
+从基座复制 `profiles.lfps` 并核对文件摘要。
 
 计划版本使用 `urban-demand-v3`，固定 `seed=544`、`world_id=544`。worker 数是
 执行配置/测量来源记录（run 级 `--workers` 参数，记入运行 provenance 与
@@ -316,7 +321,7 @@ command、step、observation 计时数组还须与 diagnostics 副本一致，�
 加一，决策/事件使用 `(warm_up_ticks,end]`，排除最后一个暖机 step、包含最后一个观察
 step。显式启用诊断时，完整逐 tick 日志保留暖机与观察两段。
 
-两个独立运行从同一 LFCA 和同一展开计划各自创建新世界，不用首轮快照启动第二轮。
+两个独立运行从同一 LFCA、同一 LFPS 和同一展开计划各自创建新世界，不用首轮快照启动第二轮。
 比较输入摘要、逐 tick 状态/事件序列与完整状态检查点；首个差异保留 tick、稳定个体和
 命令信息，运行失败返回非零。完整快照检查点不能代替逐 tick 摘要，反之亦然。
 运行程序将非语义执行编号写入诊断记录，比较时要求编号存在且不同，以拦截误复制
@@ -403,10 +408,10 @@ Burst 仍保留共同有限窗口，但重点另列两个提交边界的 raw 结
 CLI 输出错误并非零退出；本段接受部分准备文件，不提供结构化初始化失败记录或
 半成品世界状态。显式启用诊断的运行及受控执行/校验失败，其结果包最少包含：
 
-- `resolved-plan.toml`：上述实际输入和预期触发；其摘要与来源制品四联进入结果。
+- `resolved-plan.toml`：上述实际输入和预期触发；其摘要与实际读取的来源文件摘要一同进入结果。
 - `commands`、`events`、`ticks`：实际顺序、结果和逐域计数，及用于重复比较的摘要。
-- `result.json`：工作负载/计划/结果版本、case/scale、LFCA/config/catalog
-  摘要、world/policy identity、实际窗口、逐 tile 触发、检查点及本次运行结论。
+- `result.json`：工作负载/计划/结果版本、case/scale、两个 LFRE、LFCA、LFPS、
+  配置和路线目录的摘要、world/policy identity、实际窗口、逐 tile 触发、检查点及本次运行结论。
 - `comparison.json`：比较结论、case/scale、计划摘要、比较区间、两次运行的起止与 worker 数、
   两个执行编号和两份 result 的文件字节摘要与字节数。CLI 必须指定新报告路径，成功比较才写入；
   两份原始 result 保持不可变。当前载荷为 `urban-result-v9`（显式绑定详细诊断开关；

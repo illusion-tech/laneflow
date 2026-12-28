@@ -243,10 +243,10 @@ pub(crate) fn build_conflict(
             structure: BuildStructure::CanonicalEntityTable,
         })?;
     let zone_table = entity_section
-        .table(20)
+        .table(19)
         .ok_or(BuildError::InputInvariant { structure })?;
     let stream_table = entity_section
-        .table(22)
+        .table(21)
         .ok_or(BuildError::InputInvariant { structure })?;
     let counts = traffic.entity_counts();
     let zone_count = counts.count(EntityKind::ConflictZone);

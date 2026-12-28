@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fixed_delta_time_ms: 16,
     })?;
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: artifacts.profiles().clone(),
         revision: revision.clone(),
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -99,6 +100,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     laneflow_runtime::restore_lfrs(
         &bytes,
         revision.clone(),
+        artifacts.profiles().clone(),
         restore_source,
         config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

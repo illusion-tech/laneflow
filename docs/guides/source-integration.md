@@ -3,7 +3,7 @@ schema_version = 1
 id = "guides-source-integration"
 kind = "guide"
 status = "active"
-revised_date = "2026-12-25"
+revised_date = "2026-12-28"
 summary = "指导从源码接入无窗口交通运行时。"
 scope = "指导从源码接入无窗口交通运行时。"
 applicability = "#applicability"
@@ -29,7 +29,7 @@ registry 安装，也不把仓库相对路径写成安装后仍然有效。外�
 [当前能力与限制][capabilities]。首次 Alpha 的范围、稳定性、平台和
 公开支持矩阵不在这里写。
 
-可移植对象的现行版本是 LFCA 12 / LFSM 12 / LFSD 10 / LFCP 2。下面用到的文件名
+可移植对象的现行版本是 LFCA 13 / LFSM 13 / LFSD 11 / LFCP 2，参与者配置集为 LFPS 1。下面用到的文件名
 `v0.2-signalized-corridor` 是检入场景制品名，不是格式版本。
 
 ## 先运行
@@ -42,9 +42,10 @@ registry 安装，也不把仓库相对路径写成安装后仍然有效。外�
 cargo run --locked -p laneflow-runtime --example headless
 ```
 
-程序通过 `include_bytes!` / `include_str!` 读取这两份检入资产，不接受命令行路径：
+程序通过 `include_bytes!` / `include_str!` 读取这三份检入资产，不接受命令行路径：
 
 - `examples/data/v0.2-signalized-corridor.lfca`
+- `examples/data/v0.2-signalized-corridor.lfps`
 - `examples/data/v0.2-signalized-corridor.catalog.toml`
 
 行为测试和这份程序是同一个文件。Cargo 把它登记成集成测试 `headless_smoke`，nextest 会执行其中的断言，不另写一套装配：
@@ -57,10 +58,10 @@ cargo test --locked -p laneflow-runtime --test headless_smoke
 
 ```text
 asset=checked-in:v0.2-signalized-corridor
-catalog_version=0.4
+catalog_version=0.5
 spatial=omitted
 policy=pinned
-network_revision=0d5f9ccd2d1c0c107ca36c115c082dca1558085a55fe0f21661ea3b8594d97a3
+network_revision=f93d1f46a1036bcc46655e443c5d0c75a70c566048ffdc9e925ae83b7e8c4779
 attestation=pass
 source_revision_matches=true
 portal=portal-main-west
@@ -88,7 +89,7 @@ rejected_observation=FirstExportMustBeFull
 session_after_rejected_delta=empty
 observation=full
 observation_base=none
-observation_revision=0d5f9ccd2d1c0c107ca36c115c082dca1558085a55fe0f21661ea3b8594d97a3
+observation_revision=f93d1f46a1036bcc46655e443c5d0c75a70c566048ffdc9e925ae83b7e8c4779
 observation_tick=64
 observation_world_matches=true
 observation_entries=66
@@ -107,17 +108,19 @@ front_vehicle_count=1
 ## 管线
 
 宿主自己完成资产准入。编译器在更上游把编制来源做成可移植对象；交通运行时不解析 JSON，
-也不把 LFCA 字节当作安装格式。本示例从已经检入的 LFCA 开始，不在程序里调用编译器。
+也不把 LFCA 字节当作安装格式。本示例从已经检入的 LFCA 和 LFPS 开始，不在程序里调用编译器。
 
 顺序是：
 
 1. `check_canonical_network_input` 得到受检 LFCA（`CheckedCanonicalNetworkInput`），宿主
    在这一步从受检输入记下发布来源引用 `PublishedLfcaReference`。
 2. `build_shared_network_revision` 得到进程内的 `SharedNetworkRevision`。
-3. `attest_published_shared_network_revision` 认证这份修订。只有结论为 `Pass` 才继续。
-4. `TrafficWorld::install` 安装这份修订，并带上宿主点名的已提交来源和策略选择。
-5. 宿主 `register_route`，再 `spawn_vehicle`。
-6. 以世界配置里的固定步长调用 `step`。
+3. `CheckedParticipantProfileSet::read` 受限读取独立的 LFPS，得到可共享的配置集。
+   `bind(&catalog, &revision, &profiles)` 解析道路、车型和策略，核对目录。
+4. `attest_published_shared_network_revision` 认证这份修订。只有结论为 `Pass` 才继续。
+5. `TrafficWorld::install` 绑定这份修订和配置集，并带上宿主点名的已提交来源和策略选择。
+6. 宿主 `register_route`，再 `spawn_vehicle`。
+7. 以世界配置里的固定步长调用 `step`。
 7. 打开观测 session，第一次导出必须是 Full。
 
 共享修订不是文件、ABI 或存档。路线只存在于这个世界里，不写回静态制品。
@@ -194,7 +197,9 @@ digest / length 对应。本示例走的是发布来源。
 这次注册没有冲突出现记录，不说明整网没有门、冲突区或参与者流。策略仍然必须 Pinned。
 
 宿主将预算和安装来源交给 Runtime 的调用如下。这里的 `reference` 已通过上一步修订认证，
-`policy` 来自走廊 catalog。
+`policy` 来自走廊 catalog，`profiles` 是先前从检入的 LFPS 字节建立的
+`Arc<CheckedParticipantProfileSet>`。其他宿主可用同一入口读取自己的配置集。
+LFCP 只绑定路网发布对象，宿主另行保存 LFPS 的精确长度、对象摘要和配置集标识供认证。
 
 ```rust
 let config = WorldConfig::try_new(WorldConfigInput {
@@ -206,6 +211,7 @@ let config = WorldConfig::try_new(WorldConfigInput {
 })?;
 let world = TrafficWorld::install(WorldInstallInput {
     revision: Arc::clone(&revision),
+    profiles,
     config,
     execution: ExecutionConfig::new(NonZeroU32::MIN),
     source: CommittedNetworkSource::Published { reference },
@@ -217,7 +223,7 @@ let world = TrafficWorld::install(WorldInstallInput {
 `try_new` 在步长超出 `4..=1000` 毫秒时返回 `WorldConfigError`。在有效范围内，
 仍要由安装入口核对修订中的相位时长。例如本走廊改用 100 毫秒后，相位与步长无法对齐，
 会收到 `InstallError`。普通安装由宿主分配世界身份，每个逻辑世界使用自己的值。
-从快照新建世界时，`restore_lfrs` 接收同样受检的目标配置，沿用快照里的世界身份与策略。
+从快照新建世界时，`restore_lfrs` 在修订之后接收受检参与者配置集，并要求受检的目标交通配置，沿用快照里的世界身份与策略。
 
 ### worker
 
@@ -229,7 +235,8 @@ let world = TrafficWorld::install(WorldInstallInput {
 
 ### Pinned 策略
 
-走廊 catalog 0.4 的 `policy_selection` 是显式 `pinned`。`bind` 把它解析成
+走廊目录 0.5 的 `profile_set_id` 必须与受检配置集标识的 64 位小写十六进制文本相同。
+`policy_selection` 显式选择 `pinned`。`bind` 把它解析成
 `WorldPolicySelection::Pinned`，再原样交给 `TrafficWorld::install`。没有默认策略，也没有
 安装后的 setter。
 
@@ -253,7 +260,9 @@ Pinned，会直接返回错误，而不是装一个不需要策略的世界。
 
 不启动 `CorridorPopulationController`，也不调用 `place_existing_active_vehicle` 或
 `replace_existing_completed_vehicle`。人口、出发计划和路线选择策略留在宿主。catalog 的
-`bind` 只负责把编制字符串换成这条修订上的序号、策略和入口，不在 `step` 里做回流。
+`bind` 在路网修订中解析道路和策略，在配置集中解析车型。
+路线注册与车型无关。生成时再按实际车型检查类别、车体尺寸和通行空间。
+缓存计划前后要核对路网修订、策略选择和配置集标识，任何一项改变都须重新绑定。
 
 ### 固定步进
 

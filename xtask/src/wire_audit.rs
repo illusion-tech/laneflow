@@ -213,9 +213,9 @@ const RUNTIME_SNAPSHOT_WIRE_LIB_RS_PIN: &str =
 /// 内闭合；schema+flatc → bytes 的语义对应另由 clean-regeneration 证明。
 /// 更新常量时取提交文件的 LF 字节；Windows flatc 临时输出的 CRLF 在 clean-regeneration 中归一化。
 const ROAD_EDITING_GENERATED_RS_SHA256: &str =
-    "03c960650a77c6d466c14fde6d1d9e19a64bac8376b06763f34208c6d1f5b8f9";
+    "57fd209489f5b848b9ee0d820a0f4d98111e599f61e63dc2dd27ddcd0812e140";
 const RUNTIME_SNAPSHOT_GENERATED_RS_SHA256: &str =
-    "3052e8b31a3d15f656f85f9de5483f38e17042ce4cef8da1cbf3c6f2ad0a9278";
+    "7732d8d6f4c6fb0722b45bb1ef760c5ba00ed09ec73046fc22c0b302fe97f744";
 
 /// 分类断言：workspace 内唯一登记的手写 unsafe 例外 crate（平台私有临时文件
 /// staging + 只读映射）。它与两个 wire crate 构成 `allow` 登记名单；新增

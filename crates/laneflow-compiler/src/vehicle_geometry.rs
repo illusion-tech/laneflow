@@ -345,24 +345,6 @@ fn conservative_limit(source: f64) -> f32 {
     }
 }
 
-/// Synthetic 记录与编译器内的规范摘要均取九个规范字的有序小端字节。
-pub(crate) fn canonical_words(geometry: RoadVehicleGeometry) -> [u8; 36] {
-    let words = [
-        geometry.wheelbase_mm.to_le_bytes(),
-        geometry.track_width_mm.to_le_bytes(),
-        geometry.reference_height_mm.to_le_bytes(),
-        geometry.rear_overhang_mm.to_le_bytes(),
-        geometry.width_mm.to_le_bytes(),
-        geometry.bottom_height_mm.to_le_bytes(),
-        geometry.top_height_mm.to_le_bytes(),
-        geometry.max_steering_angle_rad.to_le_bytes(),
-        geometry.max_steering_rate_rad_s.to_le_bytes(),
-    ];
-    let mut bytes = [0; 36];
-    bytes.copy_from_slice(words.as_flattened());
-    bytes
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

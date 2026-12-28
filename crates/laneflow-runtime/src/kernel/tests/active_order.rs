@@ -357,6 +357,7 @@ fn restore_starts_cold_and_same_revision_cutover_preserves_valid_prefix() {
     let restored = crate::restore_lfrs(
         &crate::encode_lfrs(&captured),
         revision.clone(),
+        f.world.profiles().profile_set().clone(),
         f.world.committed_source().clone(),
         f.world.config(),
         f.world.execution_config(),

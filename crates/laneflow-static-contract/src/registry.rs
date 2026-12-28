@@ -156,6 +156,22 @@ impl EntityKind {
         }
     }
 
+    /// 道路实体的表序号，车型仅由 LFPS 构造，保留其身份种类代码。
+    #[must_use]
+    pub const fn network_table_index(self) -> Option<u32> {
+        match self {
+            Self::VehicleProfile => None,
+            _ => Some(
+                self.code() as u32
+                    - if self.code() > Self::VehicleProfile.code() {
+                        2
+                    } else {
+                        1
+                    },
+            ),
+        }
+    }
+
     /// revision 4 登记中的所有种类都可构造。
     #[must_use]
     pub const fn is_constructible(self) -> bool {

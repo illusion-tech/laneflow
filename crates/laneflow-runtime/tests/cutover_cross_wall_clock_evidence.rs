@@ -89,6 +89,7 @@ fn descriptor_for(world: &TrafficWorld) -> NetworkRevisionCutoverDescriptor {
 fn world_with_fleet() -> TrafficWorld {
     let revision = build(ORACLE_BASE);
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: VEHICLES,

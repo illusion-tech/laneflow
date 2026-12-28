@@ -108,7 +108,7 @@ pub enum FormatError {
     },
     /// 车型 tag 11 的形状或单刚体量值无效。保留原有的错误分类。
     VehicleGeometry {
-        /// 已解码的车型序号。独立 LFSD 几何值没有 LFCA 车型序号。
+        /// LFPS 车型逻辑表内从零起算的序号。单独检查内嵌行时为空。
         profile: Option<u32>,
         /// 内嵌字段标签；整组缺少或行数不符时为空。
         field: Option<u16>,

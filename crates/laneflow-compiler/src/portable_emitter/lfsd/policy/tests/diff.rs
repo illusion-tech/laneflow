@@ -64,7 +64,7 @@ fn without_policies() -> OwnedObject {
         .filter(|r| r.fields[0].value != OwnedValue::U16(24))
         .cloned()
         .collect();
-    object.sections[2].tables[23].rows = Box::new([]);
+    object.sections[2].tables[22].rows = Box::new([]);
     for table in 1..=4 {
         object.sections[3].tables[table].rows = Box::new([]);
     }
@@ -188,10 +188,16 @@ fn policy_diff_checker_rejects_omission_extra_wrong_owner_kind_side_and_payload(
 }
 
 fn reorder_kind(object: &mut OwnedObject, kind: u16) {
-    object.sections[2].tables[usize::from(kind - 1)]
+    object.sections[2].tables[laneflow_static_contract::EntityKind::from_code(kind)
+        .unwrap()
+        .network_table_index()
+        .unwrap() as usize]
         .rows
         .swap(0, 1);
-    for (i, row) in object.sections[2].tables[usize::from(kind - 1)]
+    for (i, row) in object.sections[2].tables[laneflow_static_contract::EntityKind::from_code(kind)
+        .unwrap()
+        .network_table_index()
+        .unwrap() as usize]
         .rows
         .iter_mut()
         .enumerate()
@@ -253,7 +259,7 @@ fn policy_diff_uses_stable_identity_across_ordinal_reordering_and_renames() {
 fn policy_diff_preserves_entity_attribute_partition_and_checks_exact_roots() {
     let base = root(&fixture());
     let mut object = fixture();
-    object.sections[2].tables[23].rows[0].fields[3].value = OwnedValue::Utf8("policy-v2".into());
+    object.sections[2].tables[22].rows[0].fields[3].value = OwnedValue::Utf8("policy-v2".into());
     let mut movement = object.sections[2].tables[5].rows[0].fields.to_vec();
     movement.push(field(7, OwnedValue::U8(1)));
     object.sections[2].tables[5].rows[0].fields = movement.into();

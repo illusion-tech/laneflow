@@ -206,6 +206,7 @@ fn all_registration_paths_preserve_repeated_windows_and_reject_invalid_inputs_at
     let restored = restore_lfrs(
         &encode_lfrs(&snapshot),
         Arc::clone(&revision),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         laneflow_runtime::ExecutionConfig::new(NonZeroU32::MIN),

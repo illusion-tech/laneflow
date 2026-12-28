@@ -59,6 +59,7 @@ fn install_published(
 ) -> TrafficWorld {
     let origin = revision.canonical_origin();
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(revision),
         revision: Arc::clone(revision),
         config,
         execution: execution(1),
@@ -100,7 +101,12 @@ fn parking_revision() -> Arc<SharedNetworkRevision> {
 fn corridor_world() -> TrafficWorld {
     let revision = corridor_revision();
     let catalog: CorridorCatalog = toml::from_str(CORRIDOR_CATALOG).expect("catalog TOML");
-    let bound = bind(&catalog, &revision).expect("bind catalog");
+    let bound = bind(
+        &catalog,
+        &revision,
+        &laneflow_synth_generator::test_profiles::corridor(),
+    )
+    .expect("bind catalog");
     let mut world = install_published(
         &revision,
         WorldConfig::try_new(WorldConfigInput {

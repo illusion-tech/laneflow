@@ -133,6 +133,11 @@ fn signal_policy_controls_registration_while_static_expansion_remains_available(
             &arrivals,
             &cuts,
             &checked_revision(bytes).unwrap(),
+            &crate::convert::routes::compiled::checked_profiles(
+                &checked_revision(bytes).unwrap(),
+                &topology.profiles_lfps,
+            )
+            .unwrap(),
             RouteAuditHost {
                 policy,
                 fixed_delta_time_ms: 8,
@@ -156,6 +161,7 @@ fn signal_policy_controls_registration_while_static_expansion_remains_available(
     };
     let refused = world::install(
         &checked_revision(&topology.network_lfca).unwrap(),
+        crate::output::emit::test_profiles(&topology.profiles_lfps),
         WorldPolicySelection::NotRequired,
         config,
     )
@@ -185,6 +191,7 @@ fn signal_policy_controls_registration_while_static_expansion_remains_available(
     let revision = checked_revision(&bytes).unwrap();
     let mut world = world::install(
         &revision,
+        crate::output::emit::test_profiles(&topology.profiles_lfps),
         WorldPolicySelection::Pinned(PolicyPin { policy }),
         WorldConfigInput {
             vehicle_capacity: 0,

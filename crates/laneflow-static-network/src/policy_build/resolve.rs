@@ -1,7 +1,7 @@
 use super::*;
 use laneflow_static_contract::{
     AccessEffect, ConflictZoneOrdinal, ManeuverPathOrdinal, ParticipantClassOrdinal,
-    ParticipantStreamOrdinal, SignalAspect, SignalPhaseOrdinal, VehicleProfileOrdinal,
+    ParticipantStreamOrdinal, SignalAspect, SignalPhaseOrdinal,
 };
 
 /// 策略规则解析的输出：机动门与参与者流的已解析策略及其让行目标范围。
@@ -36,34 +36,14 @@ struct Coverage {
     gate: ManeuverGateOrdinal,
 }
 
-fn used_classes(
+fn declared_classes(
     traffic: &SharedTrafficNetwork,
     budget: &mut Budget<'_>,
 ) -> Result<Vec<ParticipantClassOrdinal>, BuildError> {
-    let class_count = traffic.entity_counts().count(EntityKind::ParticipantClass);
-    let profile_count = traffic.entity_counts().count(EntityKind::VehicleProfile);
-    budget.charge_work(u64::from(class_count) * 2 + u64::from(profile_count))?;
-    let mut used = budget.allocate(u64::from(class_count), true)?;
-    used.resize(class_count as usize, false);
-    let mut count = 0_u64;
-    for p in 0..profile_count {
-        let class = traffic
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(p))
-            .ok_or(INVALID)?
-            .class();
-        let flag = used.get_mut(class.index()).ok_or(INVALID)?;
-        if !*flag {
-            *flag = true;
-            count += 1;
-        }
-    }
-    let mut classes = budget.allocate(count, true)?;
-    for (index, used) in used.into_iter().enumerate() {
-        if used {
-            classes.push(ParticipantClassOrdinal::from_raw(raw(index)?));
-        }
-    }
+    let count = traffic.entity_counts().count(EntityKind::ParticipantClass);
+    budget.charge_work(u64::from(count))?;
+    let mut classes = budget.allocate(u64::from(count), true)?;
+    classes.extend((0..count).map(ParticipantClassOrdinal::from_raw));
     Ok(classes)
 }
 
@@ -438,7 +418,7 @@ pub(super) fn build(
     let classes = if policies.is_empty() {
         Vec::new()
     } else {
-        used_classes(traffic, budget)?
+        declared_classes(traffic, budget)?
     };
     let gate_rows = if policies.is_empty() {
         Vec::new()

@@ -24,18 +24,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use laneflow_compiler::road_editing::*;
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, GateInterpretation, GateProhibition,
-    GeometryAccuracyProfile, GeometryDirectionProfile, PortableDiffBase,
-    PortableEmissionProvenance, RegulationIdentity, RigidTwoAxleGeometryInput,
-    RoadVehicleGeometryInput, derive_canonical_stable_id_v1, emit_portable_candidate,
+    derive_canonical_stable_id_v1, emit_portable_candidate, CompilationUnitBuilder, CompileProfile,
+    Compiler, GateInterpretation, GateProhibition, GeometryAccuracyProfile,
+    GeometryDirectionProfile, PortableDiffBase, PortableEmissionProvenance, RegulationIdentity,
+    RigidTwoAxleGeometryInput, RoadVehicleGeometryInput,
 };
-use laneflow_format::{FormatLimits, check_canonical_network_input};
+use laneflow_format::{check_canonical_network_input, FormatLimits};
 use laneflow_runtime::{
-    BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
+    encode_lfrs, BoundRouteHandoff, PolicyPin, RouteHandoffApproachError, RouteHandoffApproaches,
     RouteHandoffEntrantError, RouteHandoffEntrantReason, RouteHandoffOccurrence,
     RouteHandoffPreview, RouteHandoffTrial, RouteHandoffTrialError, RouteRegisterInput,
     TrafficWorld, VehicleSpawnInput, WorldBinding, WorldId, WorldInstallInput,
-    WorldPolicySelection, encode_lfrs,
+    WorldPolicySelection,
 };
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, RightOfWayPolicySetId, RoadSectionOrdinal, VehicleProfileId,
@@ -45,8 +45,8 @@ use laneflow_static_network::vehicle::{
     GeometryWorkLimits, HandoffOutcome, SWEEP_WORK_LIMIT, TRACK_WORK_LIMIT,
 };
 use laneflow_static_network::{
-    BoundaryOwner, SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision,
-    SpatialBuildOption, build_shared_network_revision,
+    build_shared_network_revision, BoundaryOwner, SharedNetworkBuildLimits,
+    SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
 };
 
 use crate::snapshot;
@@ -304,6 +304,7 @@ fn add_stop(
 }
 
 struct Built {
+    profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     network: Arc<SharedNetworkRevision>,
 }
 
@@ -491,34 +492,48 @@ fn build(spec: &[u8], design: NetworkVehicleDesign) -> Result<Built, String> {
             source_keys = keys;
         }
     }
-    let class = ParticipantClassReference::local("car").why()?;
     module
         .add_declaration(D::ParticipantClass(
             ParticipantClassInput::try_new("car").why()?,
         ))
         .why()?;
-    module
-        .add_declaration(D::VehicleProfile(
-            VehicleProfileInput::try_new(
-                "car",
-                class,
-                IidmVehicleProfileInput::try_new(4.15, 13., min_gap, 1.2, 2., 3., 7.).why()?,
-                RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
-                    wheelbase_m: 2.60,
-                    track_width_m: 1.60,
-                    reference_height_m: 0.55,
-                    // 接缝输入后悬为 0，车身不向切点上游伸出。外扩圆整仍可能在前驱留下闭端。
-                    rear_overhang_m: if flags & SEAM != 0 { 0. } else { 0.75 },
-                    width_m: 1.90,
-                    bottom_height_m: 0.,
-                    top_height_m: 1.50,
-                    max_steering_angle_rad: 0.6,
-                    max_steering_rate_rad_s: 0.6,
-                }),
-            )
-            .why()?,
-        ))
-        .why()?;
+    let authored = laneflow_compiler::profile_set::compile_profile_set(
+        NAMESPACE,
+        &[laneflow_compiler::VehicleProfileInput {
+            vehicle_profile_key: "car",
+            participant_class: laneflow_compiler::ParticipantClassReference::local("car"),
+            geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.60,
+                track_width_m: 1.60,
+                reference_height_m: 0.55,
+                // 接缝输入后悬为 0，车身不向切点上游伸出。外扩圆整仍可能在前驱留下闭端。
+                rear_overhang_m: if flags & SEAM != 0 { 0. } else { 0.75 },
+                width_m: 1.90,
+                bottom_height_m: 0.,
+                top_height_m: 1.50,
+                max_steering_angle_rad: 0.6,
+                max_steering_rate_rad_s: 0.6,
+            }),
+            iidm: laneflow_compiler::IidmVehicleProfileInput {
+                length_meters: 4.15,
+                desired_speed_meters_per_second: 13.,
+                min_gap_meters: min_gap,
+                time_headway_seconds: 1.2,
+                max_acceleration_meters_per_second_squared: 2.,
+                comfortable_deceleration_meters_per_second_squared: 3.,
+                emergency_deceleration_meters_per_second_squared: 7.,
+            },
+        }],
+        FormatLimits::HARD,
+    )
+    .why()?;
+    let profiles = Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            authored.bytes(),
+            FormatLimits::HARD,
+        )
+        .why()?,
+    );
     if flags & STOP_LINE != 0 && source_keys.len() >= 2 {
         add_stop(&mut module, &source_keys[0], &source_keys[1])?;
     }
@@ -565,7 +580,7 @@ fn build(spec: &[u8], design: NetworkVehicleDesign) -> Result<Built, String> {
         ),
     )
     .why()?;
-    Ok(Built { network })
+    Ok(Built { network, profiles })
 }
 
 fn built(spec: &[u8; NETWORK_BYTES]) -> Result<Arc<Built>, String> {
@@ -581,10 +596,12 @@ fn built(spec: &[u8; NETWORK_BYTES]) -> Result<Arc<Built>, String> {
     value
 }
 
-fn profile(network: &SharedNetworkRevision) -> Option<(VehicleProfileId, VehicleProfileOrdinal)> {
+fn profile(
+    profiles: &laneflow_static_network::CheckedParticipantProfileSet,
+) -> Option<(VehicleProfileId, VehicleProfileOrdinal)> {
     let raw = derive_canonical_stable_id_v1(EntityKind::VehicleProfile, NAMESPACE, "car").ok()?;
     let id = VehicleProfileId::from_untyped(raw);
-    let ordinal = network.identity().ordinal(id)?;
+    let ordinal = profiles.ordinal(id)?;
     Some((id, ordinal))
 }
 
@@ -1259,10 +1276,11 @@ fn evaluate(data: &[u8]) -> Result<String, String> {
 }
 
 fn evaluate_on(data: &[u8], built: &Built, flags: u8) -> Result<String, String> {
-    let (profile_id, profile_ordinal) = profile(&built.network).ok_or("profile")?;
+    let (profile_id, profile_ordinal) = profile(&built.profiles).ok_or("profile")?;
     let lanes = lanes(&built.network).ok_or("lanes")?;
     let policy = policy(&built.network).ok_or("policy")?;
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: Arc::clone(&built.profiles),
         revision: Arc::clone(&built.network),
         config: snapshot::config(),
         execution: snapshot::execution(),

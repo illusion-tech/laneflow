@@ -37,12 +37,32 @@ fn multiple_cells_share_one_policy_and_keep_distinct_formal_resource_owners() {
         .catalog
         .cells
         .iter()
-        .map(|catalog| bind(catalog, &revision).unwrap())
+        .map(|catalog| {
+            bind(
+                catalog,
+                &revision,
+                &std::sync::Arc::new(
+                    laneflow_static_network::CheckedParticipantProfileSet::read(
+                        &first.lfps,
+                        laneflow_format::FormatLimits::HARD,
+                    )
+                    .unwrap(),
+                ),
+            )
+            .unwrap()
+        })
         .collect();
     assert_eq!(bound[0].policy_selection, bound[1].policy_selection);
     assert_ne!(bound[0].route_exits[0].edges, bound[1].route_exits[0].edges);
     let origin = revision.canonical_origin();
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                &first.lfps,
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        ),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,

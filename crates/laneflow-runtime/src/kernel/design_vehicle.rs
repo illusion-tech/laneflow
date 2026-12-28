@@ -284,13 +284,7 @@ impl WorldState {
         state: VehicleState,
         held: Option<u32>,
     ) -> Result<(), VehicleDesignError> {
-        let profile = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .ok_or(Unresolved)?;
+        let profile = self.binding.profiles.get(state.profile).ok_or(Unresolved)?;
         self.check_route_design(
             state.route,
             profile,

@@ -86,6 +86,7 @@ pub struct SemanticProvenanceInput<'a> {
     pub static_tar: Option<&'a [u8]>,
     /// 同上：诊断模式无 network.lfca（编译另立 G1），认证对象为诊断清单。
     pub network_lfca_bytes: Option<&'a [u8]>,
+    pub profiles_lfps_bytes: Option<&'a [u8]>,
     /// 诊断交付物（`issue253-infeasible-survey.md`）；fail-fast 路径为 None。
     pub infeasibility_survey_bytes: Option<&'a [u8]>,
     /// 诊断模式为 None（#253 L1：routes.toml 不产出）。
@@ -120,6 +121,8 @@ pub struct RawOutputDigests {
     /// 诊断模式为 None（该字段序列化不出现）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_lfca: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles_lfps: Option<String>,
     /// 诊断模式为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub routes_toml: Option<String>,
@@ -197,6 +200,8 @@ struct SemanticOutputs {
     /// 交付物认证（#253 N1）。
     #[serde(skip_serializing_if = "Option::is_none")]
     network_lfca: Option<ArtifactDigest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    profiles_lfps: Option<ArtifactDigest>,
     /// 诊断模式为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     routes_toml: Option<ArtifactDigest>,
@@ -281,6 +286,9 @@ pub fn build_semantic_provenance(input: &SemanticProvenanceInput) -> Result<Vec<
             network_lfca: input
                 .network_lfca_bytes
                 .map(|bytes| artifact("network.lfca", bytes)),
+            profiles_lfps: input
+                .profiles_lfps_bytes
+                .map(|bytes| artifact("profiles.lfps", bytes)),
             routes_toml: input
                 .routes_toml_bytes
                 .map(|bytes| artifact("routes.toml", bytes)),
@@ -394,6 +402,7 @@ mod tests {
             source_tar: &source_tar,
             static_tar: None,
             network_lfca_bytes: Some(b"LFCA\\n"),
+            profiles_lfps_bytes: Some(b"LFPS\\n"),
             infeasibility_survey_bytes: None,
             routes_toml_bytes: Some(b"format_version = \"0.1\"\n"),
             manifest_bytes: b"manifest_version = 1\\n",
@@ -418,6 +427,7 @@ mod tests {
             },
             raw_output_digests: RawOutputDigests {
                 network_lfca: Some("sha256:a".to_owned()),
+                profiles_lfps: Some("sha256:a".to_owned()),
                 routes_toml: Some("sha256:b".to_owned()),
                 manifest_toml: "sha256:c".to_owned(),
                 conversion_report: "sha256:d".to_owned(),
@@ -450,6 +460,7 @@ mod tests {
                 source_tar,
                 static_tar: Some(static_tar),
                 network_lfca_bytes: Some(b"LFCA\\n"),
+                profiles_lfps_bytes: Some(b"LFPS\\n"),
                 infeasibility_survey_bytes: None,
                 routes_toml_bytes: Some(b"format_version = \"0.1\"\n"),
                 manifest_bytes: b"manifest_version = 1\\n",

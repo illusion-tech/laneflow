@@ -1,4 +1,5 @@
-catalog_version = "0.4"
+catalog_version = "0.5"
+profile_set_id = "f71970d646c3ac1e42590ec859f301b699e650b07a153b627830fa496926758f"
 
 [policy_selection]
 kind = "pinned"

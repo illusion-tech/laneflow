@@ -14,6 +14,11 @@ mod identity;
 mod origin;
 mod policy;
 mod policy_build;
+mod profile_set;
+pub use profile_set::{
+    CheckedParticipantProfileSet, CheckedVehicleProfile, ProfileClassError, ProfileSetCheckError,
+    ProfileSetExpectation, ResolvedVehicleProfiles,
+};
 mod relations;
 mod relations_build;
 mod route_steps;

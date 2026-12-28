@@ -59,12 +59,7 @@ impl<'a> StepReadView<'a> {
 
     /// 投影间隙不为负，并且后车从当前速度以紧急减速度能停在保留的最小间隙之前。
     pub(crate) fn stops_behind(self, follower: &VehicleState, gap_mm: i64) -> Option<bool> {
-        let profile = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(follower.profile)?;
+        let profile = self.binding.profiles.get(follower.profile)?;
         let room_um = follower_safe_room_um(gap_mm, profile.min_gap_mm(), follower.carry_um);
         Some(
             gap_mm >= 0
@@ -74,12 +69,7 @@ impl<'a> StepReadView<'a> {
 
     /// 间隙不小于这个值时，车辆一定能停在前车之后。
     fn stopping_window_mm(self, state: &VehicleState) -> Option<i64> {
-        let profile = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)?;
+        let profile = self.binding.profiles.get(state.profile)?;
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
         leader_query_horizon(state.speed_mm_s, profile, delta_s)
             .map(|horizon| i64::from(horizon.bumper_gap_mm))

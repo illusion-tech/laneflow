@@ -184,6 +184,10 @@ path = "crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/ful
 consumers = ["laneflow-bevy", "laneflow-compiler", "laneflow-runtime", "laneflow-scenario", "laneflow-static-network"]
 
 [[embed]]
+path = "crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfps"
+consumers = ["laneflow-bevy"]
+
+[[embed]]
 path = "crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfsd"
 consumers = ["laneflow-runtime"]
 
@@ -216,14 +220,6 @@ path = "crates/laneflow-compiler/tests/fixtures/portable/lfsd-migration/oracle-t
 consumers = ["laneflow-compiler", "laneflow-runtime"]
 
 [[embed]]
-path = "crates/laneflow-compiler/tests/fixtures/portable/lfsd-migration/profile-base.lfca"
-consumers = ["laneflow-compiler", "laneflow-runtime"]
-
-[[embed]]
-path = "crates/laneflow-compiler/tests/fixtures/portable/lfsd-migration/profile-target.lfca"
-consumers = ["laneflow-compiler", "laneflow-runtime"]
-
-[[embed]]
 path = "crates/laneflow-compiler/tests/fixtures/portable/lfsd-migration/target.lfca"
 consumers = ["laneflow-compiler", "laneflow-runtime"]
 
@@ -253,6 +249,10 @@ consumers = ["laneflow-bevy", "laneflow-junction-generator"]
 
 [[embed]]
 path = "examples/data/v0.1-complex-junction.lfca"
+consumers = ["laneflow-bevy", "laneflow-static-network"]
+
+[[embed]]
+path = "examples/data/v0.1-complex-junction.lfps"
 consumers = ["laneflow-bevy"]
 
 [[embed]]
@@ -261,7 +261,11 @@ consumers = ["laneflow-bevy", "laneflow-corridor-generator", "laneflow-runtime",
 
 [[embed]]
 path = "examples/data/v0.2-signalized-corridor.lfca"
-consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow-web-demo"]
+consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow-web-demo", "laneflow-static-network"]
+
+[[embed]]
+path = "examples/data/v0.2-signalized-corridor.lfps"
+consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow-web-demo", "laneflow-synth-generator"]
 
 [[embed]]
 path = "rust-toolchain.toml"
@@ -289,7 +293,15 @@ path = "examples/data/v0.1-complex-junction.lfca"
 consumers = ["laneflow-junction-generator"]
 
 [[input]]
+path = "examples/data/v0.1-complex-junction.lfps"
+consumers = ["laneflow-junction-generator"]
+
+[[input]]
 path = "examples/data/v0.2-signalized-corridor.lfca"
+consumers = ["laneflow-corridor-generator"]
+
+[[input]]
+path = "examples/data/v0.2-signalized-corridor.lfps"
 consumers = ["laneflow-corridor-generator"]
 
 # 不是文件读取：首页演示的构建与核对命令写在 xtask 里，改它时 `Web demo checks` 要

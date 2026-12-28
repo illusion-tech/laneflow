@@ -1,6 +1,9 @@
 use std::fmt;
 
-use laneflow_static_contract::{LaneEdgeOrdinal, ManeuverPathOrdinal, ParticipantClassOrdinal};
+use laneflow_static_contract::{
+    DimensionError, LaneEdgeOrdinal, ManeuverPathOrdinal, ParticipantClassOrdinal,
+    VehicleDimensions,
+};
 
 use crate::{AccessCell, SharedTrafficNetwork};
 
@@ -30,6 +33,8 @@ pub enum RouteStepError {
     InternalStart,
     /// 有效类别在起边被禁止通行。
     StartDenied,
+    /// 车体尺寸不满足起边的范围。
+    StartDimensionsDenied(DimensionError),
 }
 
 impl fmt::Display for RouteStepError {
@@ -39,6 +44,7 @@ impl fmt::Display for RouteStepError {
             Self::UnknownClass => "参与者类别序号越界",
             Self::InternalStart => "不能从路口内部边独立起步",
             Self::StartDenied => "该参与者类别禁止通行起边",
+            Self::StartDimensionsDenied(_) => "车体尺寸不满足起边的范围",
         })
     }
 }
@@ -48,18 +54,21 @@ impl std::error::Error for RouteStepError {}
 impl SharedTrafficNetwork {
     /// 按当前修订的规范顺序，先枚举普通后继（边序号顺序），再枚举完整机动（路径序号顺序）。
     /// `Some(class)` 按起边、后继边或整条机动路径及其各边的准入裁决过滤，保留项相对次序相同。
-    /// `None` 仅略过车型准入。调用方须从同一修订解析输入序号。
+    /// `Some(body)` 按相同范围独立过滤车体尺寸。宿主有四个数值时先用
+    /// [`VehicleDimensions::from_parts`] 核对。任一参数为 `None` 只略过对应的检查。
+    /// 调用方须从同一修订解析输入序号。
     ///
     /// 创建与遍历都借用当前边的邻接和机动数据，无需堆分配。合法起边没有可追加项时，
     /// 迭代器为空。终点选择、搜索成本与横向交接由宿主另行处理。
     ///
     /// # Errors
     ///
-    /// 起边越界、起边位于路口内部、类别越界或起边禁行分别返回对应的 [`RouteStepError`]。
+    /// 起边越界、起边位于路口内部、类别越界、起边禁行或起边尺寸不符时返回对应的 [`RouteStepError`]。
     pub fn route_steps(
         &self,
         from: LaneEdgeOrdinal,
         class: Option<ParticipantClassOrdinal>,
+        body: Option<VehicleDimensions>,
     ) -> Result<impl Iterator<Item = RouteStep<'_>>, RouteStepError> {
         let successors = self.successors(from).ok_or(RouteStepError::UnknownEdge)?;
         let relations = self.relations();
@@ -75,14 +84,26 @@ impl SharedTrafficNetwork {
             }
         }
 
+        let minimums = self.vehicle_minimums();
+        if let Some(body) = body {
+            self.lane_design(from)
+                .ok_or(RouteStepError::UnknownEdge)?
+                .admit(minimums, body)
+                .map_err(RouteStepError::StartDimensionsDenied)?;
+        }
         let maneuvers = self.maneuvers();
         let candidates = maneuvers
             .transition_candidates(from)
             .ok_or(RouteStepError::UnknownEdge)?;
-        let edge_allowed = move |edge, class| {
-            relations
-                .edge_access(edge, class)
-                .is_some_and(AccessCell::permits)
+        let edge_allowed = move |edge| {
+            class.is_none_or(|class| {
+                relations
+                    .edge_access(edge, class)
+                    .is_some_and(AccessCell::permits)
+            }) && body.is_none_or(|body| {
+                self.lane_design(edge)
+                    .is_some_and(|design| design.admit(minimums, body).is_ok())
+            })
         };
         let ordinary = successors.iter().copied().filter_map(move |next| {
             // 零内部边机动的出口也是外部边。即使该机动禁行，其首跳也已被占用。
@@ -90,7 +111,7 @@ impl SharedTrafficNetwork {
                 && !candidates
                     .iter()
                     .any(|candidate| candidate.successor() == next)
-                && class.is_none_or(|class| edge_allowed(next, class)))
+                && edge_allowed(next))
             .then_some(RouteStep::Ordinary(next))
         });
         let paths = candidates
@@ -103,8 +124,11 @@ impl SharedTrafficNetwork {
                     relations
                         .path_access(path, class)
                         .is_some_and(AccessCell::permits)
-                        && append_edges.iter().all(|&edge| edge_allowed(edge, class))
-                });
+                }) && body.is_none_or(|body| {
+                    self.path_design(path)
+                        .is_some_and(|design| design.admit(minimums, body).is_ok())
+                }) && ((class.is_none() && body.is_none())
+                    || append_edges.iter().copied().all(edge_allowed));
                 allowed.then_some(RouteStep::Maneuver { path, append_edges })
             });
         Ok(ordinary.chain(paths))

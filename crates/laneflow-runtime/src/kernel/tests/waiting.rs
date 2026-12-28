@@ -3,13 +3,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, JunctionInput,
-    JunctionReference, LaneEdgeInput, LaneEdgeReference, ManeuverGateInput, ManeuverGateReference,
-    ManeuverPathInput, ManeuverPathReference, MovementInput, MovementReference,
-    ParticipantClassInput, ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance,
-    SignalControlInput, SourceModuleHeader, SourceModuleHeaderInput, StopLineInput,
-    StopLineReference, SyntheticModuleBuilder, VehicleProfileInput, WaitingZoneInput,
-    derive_canonical_stable_id_v1, emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, JunctionInput, JunctionReference,
+    LaneEdgeInput, LaneEdgeReference, ManeuverGateInput, ManeuverGateReference, ManeuverPathInput,
+    ManeuverPathReference, MovementInput, MovementReference, ParticipantClassInput,
+    PortableDiffBase, PortableEmissionProvenance, SignalControlInput, SourceModuleHeader,
+    SourceModuleHeaderInput, StopLineInput, StopLineReference, SyntheticModuleBuilder,
+    WaitingZoneInput, derive_canonical_stable_id_v1, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_canonical_network_input, check_post_emission_bundle};
 use laneflow_static_contract::{
@@ -265,6 +264,7 @@ fn combined_scheduler_preserves_same_zone_physical_order() {
     let revision = waiting_scale_revision_with_layout(8.0, 1, ScaleLayout::MergingApproaches);
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 2,
@@ -395,6 +395,7 @@ fn waiting_world_at_delta(
     .expect("revision");
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 16,
@@ -530,6 +531,7 @@ fn install_multi_gate(
     let origin = *revision.canonical_origin();
     let count_u32 = u32::try_from(count).unwrap();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("city/waiting-scale"),
         revision: Arc::clone(revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: count_u32,
@@ -701,22 +703,7 @@ fn waiting_scale_candidate_with_layout(
             participant_class_key: "road-user",
             extends: None,
         })
-        .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("profile");
+        .expect("class");
     let stems = (0..STEM_COUNT)
         .map(|index| format!("stem-{index:02}"))
         .collect::<Vec<_>>();
@@ -1129,6 +1116,7 @@ fn waiting_scale_world_with_route_capacity(
     const SPACING_MM: u64 = 6_500;
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("city/waiting-scale"),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: vehicle_count,
@@ -1176,11 +1164,7 @@ fn waiting_scale_world_with_route_capacity(
         .register_route(RouteRegisterInput::new(edges))
         .expect("route");
     let profile = VehicleProfileOrdinal::from_raw(0);
-    let profile_view = world
-        .traffic()
-        .relations()
-        .vehicle_profile(profile)
-        .expect("profile");
+    let profile_view = world.profiles().get(profile).expect("profile");
     let profile_class = profile_view.class();
     let profile_length_mm = profile_view.length_mm();
     let entry_boundary_mm = u64::try_from(STEM_COUNT + 1).expect("count") * EDGE_LENGTH_MM;
@@ -1390,6 +1374,7 @@ fn parking_route_world(
     .expect("revision");
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 12,

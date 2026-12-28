@@ -1,10 +1,9 @@
 //! #678 的生产命令与测试计数共用同一个正式编译 fixture。
 use laneflow_compiler::{
-    CompilationUnitBuilder, CompileProfile, Compiler, IidmVehicleProfileInput, LaneEdgeInput,
-    LaneEdgeReference, ParkingFacilityInput, ParkingLaneAnchorInput, ParticipantClassInput,
-    ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader,
-    SourceModuleHeaderInput, SyntheticModuleBuilder, VehicleProfileInput,
-    derive_canonical_stable_id_v1, emit_portable_candidate,
+    CompilationUnitBuilder, CompileProfile, Compiler, LaneEdgeInput, LaneEdgeReference,
+    ParkingFacilityInput, ParkingLaneAnchorInput, ParticipantClassInput, PortableDiffBase,
+    PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
+    SyntheticModuleBuilder, derive_canonical_stable_id_v1, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_runtime::{
@@ -21,17 +20,6 @@ use laneflow_static_network::{
     build_shared_network_revision,
 };
 use std::sync::Arc;
-fn iidm() -> IidmVehicleProfileInput {
-    IidmVehicleProfileInput {
-        length_meters: 4.5,
-        desired_speed_meters_per_second: 13.75,
-        min_gap_meters: 2.0,
-        time_headway_seconds: 1.4,
-        max_acceleration_meters_per_second_squared: 1.8,
-        comfortable_deceleration_meters_per_second_squared: 2.0,
-        emergency_deceleration_meters_per_second_squared: 4.5,
-    }
-}
 
 fn compile_revision_with_limits(
     limits: CompileProfile,
@@ -119,14 +107,7 @@ fn add_standard_profiles(module: &mut SyntheticModuleBuilder) {
             participant_class_key: "road-user",
             extends: None,
         })
-        .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: iidm(),
-        })
-        .expect("profile");
+        .expect("class");
 }
 
 fn install_fixture(
@@ -144,6 +125,7 @@ fn install_fixture(
         "parking command fixture must remain policy-free"
     );
     laneflow_runtime::TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("city/runtime-coverage"),
         revision: Arc::clone(&revision),
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

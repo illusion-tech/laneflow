@@ -277,7 +277,7 @@ fn shared_network_revision_independently_rejects_access_policy_regulation_mismat
         rejects_input(
             FULL,
             |object| {
-                *value(&mut object.sections[2].tables[23].rows[0], tag) =
+                *value(&mut object.sections[2].tables[22].rows[0], tag) =
                     OwnedValue::Utf8("different".into());
             },
             V::RegulationMismatch,

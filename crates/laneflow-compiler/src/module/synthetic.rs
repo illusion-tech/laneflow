@@ -4,32 +4,30 @@ use std::sync::Arc;
 use laneflow_static_contract::{
     CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS, EntityKind,
     FieldTag, HEADING_MINUS_PI_F32_BITS, HEADING_PLUS_PI_F32_BITS, JunctionKind, LaneEdgeKind,
-    LaneGroupKind, MAX_ACCEL_METERS_PER_SECOND_SQUARED, MAX_MIN_GAP_MM,
-    MAX_PARKING_LATERAL_OFFSET_ABS_MM, MAX_TIME_HEADWAY_SECONDS, MAX_VEHICLE_LENGTH_MM,
-    MIN_ACCEL_METERS_PER_SECOND_SQUARED, MIN_PARKING_LATERAL_OFFSET_ABS_MM, MIN_VEHICLE_LENGTH_MM,
-    ManeuverGateKind, ManeuverPathKind, MovementKind, ParticipantClassKind, RoadSectionKind,
-    SignalGroupKind, StopLineKind, heading_f32_from_si, heading_f32_in_legal_closure,
-    millimetres_from_si, millimetres_i32_from_si,
+    LaneGroupKind, MAX_PARKING_LATERAL_OFFSET_ABS_MM, MAX_VEHICLE_LENGTH_MM,
+    MIN_PARKING_LATERAL_OFFSET_ABS_MM, MIN_VEHICLE_LENGTH_MM, ManeuverGateKind, ManeuverPathKind,
+    MovementKind, ParticipantClassKind, RoadSectionKind, SignalGroupKind, StopLineKind,
+    heading_f32_from_si, heading_f32_in_legal_closure, millimetres_from_si,
+    millimetres_i32_from_si,
 };
 
 use crate::declaration::{
-    AccessRuleDeclaration, AccessRuleInput, AccessRuleTargetInput, AdmittedIidmProfile,
-    AdmittedParkingGeometry, AuthoringLaneDeclaration, CanonicalFrameDeclaration,
-    CanonicalFrameInput, CanonicalPoint3F32Input, CorridorElementReference, DeclarationHeader,
-    EdgeLength, FacilityBandDeclaration, FacilityBandInput, FacilityKindCategory,
-    FacilityKindViolation, JunctionDeclaration, JunctionInput, LaneEdgeDeclaration,
-    LaneEdgeGeometryAuthority, LaneEdgeGeometryDeclaration, LaneEdgeInput, LaneGroupDeclaration,
-    LaneGroupInput, ManeuverGateDeclaration, ManeuverGateInput, ManeuverPathDeclaration,
-    ManeuverPathInput, MovementDeclaration, MovementInput, OwnedAccessRuleTarget,
-    OwnedCorridorElementReference, OwnedEntityReference, OwnedRegulationIdentity,
-    OwnedSignalControl, ParkingFacilityDeclaration, ParkingFacilityInput,
-    ParkingLaneAnchorDeclaration, ParkingSpaceDeclaration, ParkingSpaceInput,
+    AccessRuleDeclaration, AccessRuleInput, AccessRuleTargetInput, AdmittedParkingGeometry,
+    AuthoringLaneDeclaration, CanonicalFrameDeclaration, CanonicalFrameInput,
+    CanonicalPoint3F32Input, CorridorElementReference, DeclarationHeader, EdgeLength,
+    FacilityBandDeclaration, FacilityBandInput, FacilityKindCategory, FacilityKindViolation,
+    JunctionDeclaration, JunctionInput, LaneEdgeDeclaration, LaneEdgeGeometryAuthority,
+    LaneEdgeGeometryDeclaration, LaneEdgeInput, LaneGroupDeclaration, LaneGroupInput,
+    ManeuverGateDeclaration, ManeuverGateInput, ManeuverPathDeclaration, ManeuverPathInput,
+    MovementDeclaration, MovementInput, OwnedAccessRuleTarget, OwnedCorridorElementReference,
+    OwnedEntityReference, OwnedRegulationIdentity, OwnedSignalControl, ParkingFacilityDeclaration,
+    ParkingFacilityInput, ParkingLaneAnchorDeclaration, ParkingSpaceDeclaration, ParkingSpaceInput,
     ParticipantClassDeclaration, ParticipantClassInput, RoadCorridorDeclaration, RoadCorridorInput,
     RoadSectionDeclaration, RoadSectionInput, ScalarViolation, SignalControlInput,
     SignalControllerDeclaration, SignalControllerInput, SignalGroupDeclaration, SignalGroupInput,
     SignalGroupStateDeclaration, SignalPhaseDeclaration, SpeedLimit, StopLineDeclaration,
-    StopLineInput, TypedAstDeclaration, VehicleProfileDeclaration, VehicleProfileInput,
-    WaitingZoneDeclaration, WaitingZoneInput, closed_millimetres, facility_kind_category,
+    StopLineInput, TypedAstDeclaration, WaitingZoneDeclaration, WaitingZoneInput,
+    facility_kind_category,
 };
 use crate::diagnostic::{DiagnosticCollector, ParkingAnchorProgress};
 use crate::source::external_token_violation;
@@ -52,7 +50,7 @@ use super::synthetic_record::{
     maneuver_gate_declaration_len, maneuver_path_declaration_len, movement_declaration_len,
     parking_facility_input_len, parking_space_input_len, participant_class_declaration_len,
     road_corridor_declaration_len, road_section_declaration_len, signal_controller_input_len,
-    stop_line_declaration_len, vehicle_profile_declaration_len, waiting_zone_declaration_len,
+    stop_line_declaration_len, waiting_zone_declaration_len,
 };
 
 /// 当前合成领域专用语言 `LFSOURCE` 来源记录编码版本。
@@ -1803,93 +1801,6 @@ impl SyntheticModuleBuilder {
         Ok(self)
     }
 
-    /// 声明一个当前道路机动车执行域使用的 IIDM 车辆配置。
-    ///
-    /// # Errors
-    ///
-    /// 稳定键或参与者类别引用非法、任一 IIDM 数值违反领域约束、减速度
-    /// 顺序非法、跨模块引用未显式导入、声明重复，或资源上限超限时失败。类别目标
-    /// 存在性在完整模块图建立后的 HIR 阶段验证。
-    #[track_caller]
-    pub fn add_vehicle_profile(
-        &mut self,
-        input: VehicleProfileInput<'_>,
-    ) -> Result<&mut Self, DiagnosticBundle> {
-        let span = SourceSpan::at_caller(
-            Arc::clone(&self.header.source_document_key),
-            std::panic::Location::caller(),
-        );
-        self.validate_declaration_key(
-            EntityKind::VehicleProfile,
-            input.vehicle_profile_key,
-            &span,
-        )?;
-        self.validate_reference(EntityKind::ParticipantClass, input.participant_class, &span)?;
-        let iidm = admit_vehicle_profile_scalars(input, &span)?;
-        let geometry = input.geometry.canonical(iidm.length_mm).map_err(|error| {
-            DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-                input.vehicle_profile_key,
-                error.field(),
-                error.value,
-                error.violation,
-                span.clone(),
-            ))
-        })?;
-
-        let participant_class =
-            self.own_reference(EntityKind::ParticipantClass, input.participant_class, &span)?;
-        let namespace_bytes =
-            u64::try_from(self.header.authoring_namespace_id.len()).unwrap_or(u64::MAX);
-        let key_bytes = u64::try_from(input.vehicle_profile_key.len()).unwrap_or(u64::MAX);
-        let reference_bytes = reference_spelling_bytes(&participant_class);
-        let controlled_reference_bytes =
-            u64::try_from(participant_class.declaration_key().len()).unwrap_or(u64::MAX);
-        let state = self.check_declaration_resources(
-            DeclarationResourceDelta {
-                declarations: 1,
-                typed_ast_records: 5,
-                references: 1,
-                relations: 1,
-                identity_fields: 2,
-                symbols: 1,
-                string_items: 3,
-                string_bytes: namespace_bytes
-                    .saturating_add(key_bytes)
-                    .saturating_add(reference_bytes),
-                controlled_string_bytes: key_bytes.saturating_add(controlled_reference_bytes),
-                controlled_structural_bytes: size_bytes::<VehicleProfileDeclaration>(1)
-                    .saturating_add(size_bytes::<OwnedEntityReference<ParticipantClassKind>>(1)),
-                source_bytes: vehicle_profile_declaration_len(
-                    input.vehicle_profile_key,
-                    &participant_class,
-                ),
-                ..DeclarationResourceDelta::default()
-            },
-            input.vehicle_profile_key,
-            &span,
-        )?;
-
-        let stable_key: Arc<str> = input.vehicle_profile_key.into();
-        self.declaration_index
-            .entry(EntityKind::VehicleProfile)
-            .or_default()
-            .insert(Arc::clone(&stable_key), span.clone().into());
-        self.declarations.push(TypedAstDeclaration::VehicleProfile(
-            VehicleProfileDeclaration {
-                header: DeclarationHeader::module_scoped(
-                    EntityKind::VehicleProfile,
-                    stable_key,
-                    span.clone().into(),
-                ),
-                participant_class,
-                iidm,
-                geometry,
-            },
-        ));
-        self.commit_declaration_resources(state);
-        Ok(self)
-    }
-
     /// 声明一个 SpatialPackage v0.1 使用的规范坐标框架及其车道边中心线。
     ///
     /// 坐标单位、轴向、手性和范围沿用全局空间契约，调用方不得借此编码 CRS、宿主
@@ -3209,113 +3120,6 @@ fn reference_spelling_parts_bytes(module_namespace: &str, declaration_key: &str)
         .saturating_add(u64::try_from(declaration_key.len()).unwrap_or(u64::MAX))
 }
 
-fn admit_vehicle_profile_scalars(
-    input: VehicleProfileInput<'_>,
-    span: &SourceSpan,
-) -> Result<AdmittedIidmProfile, DiagnosticBundle> {
-    let iidm = input.iidm;
-    let length_mm = closed_millimetres(
-        iidm.length_meters,
-        MIN_VEHICLE_LENGTH_MM,
-        MAX_VEHICLE_LENGTH_MM,
-    )
-    .map_err(|violation| {
-        DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-            input.vehicle_profile_key,
-            "length",
-            iidm.length_meters,
-            violation,
-            span.clone(),
-        ))
-    })?;
-    let desired_speed_mm_s = SpeedLimit::try_new(iidm.desired_speed_meters_per_second)
-        .map(|limit| limit.millimetres_per_second())
-        .map_err(|violation| {
-            DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-                input.vehicle_profile_key,
-                "desiredSpeed",
-                iidm.desired_speed_meters_per_second,
-                violation,
-                span.clone(),
-            ))
-        })?;
-    let min_gap_mm =
-        closed_millimetres(iidm.min_gap_meters, 0, MAX_MIN_GAP_MM).map_err(|violation| {
-            DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-                input.vehicle_profile_key,
-                "minGap",
-                iidm.min_gap_meters,
-                violation,
-                span.clone(),
-            ))
-        })?;
-    let time_headway_seconds =
-        admit_time_headway(iidm.time_headway_seconds).map_err(|violation| {
-            DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-                input.vehicle_profile_key,
-                "timeHeadway",
-                iidm.time_headway_seconds,
-                violation,
-                span.clone(),
-            ))
-        })?;
-    let max_acceleration_meters_per_second_squared =
-        admit_accel(iidm.max_acceleration_meters_per_second_squared).map_err(|violation| {
-            DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-                input.vehicle_profile_key,
-                "maxAcceleration",
-                iidm.max_acceleration_meters_per_second_squared,
-                violation,
-                span.clone(),
-            ))
-        })?;
-    let comfortable_deceleration_meters_per_second_squared = admit_accel(
-        iidm.comfortable_deceleration_meters_per_second_squared,
-    )
-    .map_err(|violation| {
-        DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-            input.vehicle_profile_key,
-            "comfortableDeceleration",
-            iidm.comfortable_deceleration_meters_per_second_squared,
-            violation,
-            span.clone(),
-        ))
-    })?;
-    let emergency_deceleration_meters_per_second_squared = admit_accel(
-        iidm.emergency_deceleration_meters_per_second_squared,
-    )
-    .map_err(|violation| {
-        DiagnosticBundle::single(Diagnostic::invalid_vehicle_profile_value(
-            input.vehicle_profile_key,
-            "emergencyDeceleration",
-            iidm.emergency_deceleration_meters_per_second_squared,
-            violation,
-            span.clone(),
-        ))
-    })?;
-    if emergency_deceleration_meters_per_second_squared
-        < comfortable_deceleration_meters_per_second_squared
-    {
-        return Err(DiagnosticBundle::single(
-            Diagnostic::invalid_vehicle_profile_deceleration_order(
-                input.vehicle_profile_key,
-                iidm.comfortable_deceleration_meters_per_second_squared,
-                iidm.emergency_deceleration_meters_per_second_squared,
-                span.clone(),
-            ),
-        ));
-    }
-    Ok(AdmittedIidmProfile {
-        length_mm,
-        desired_speed_mm_s,
-        min_gap_mm,
-        time_headway_seconds,
-        max_acceleration_meters_per_second_squared,
-        comfortable_deceleration_meters_per_second_squared,
-        emergency_deceleration_meters_per_second_squared,
-    })
-}
-
 fn admit_parking_space_scalars(
     input: ParkingSpaceInput<'_>,
     span: &SourceSpan,
@@ -3482,39 +3286,4 @@ fn parking_heading_f32(value: f64) -> Result<f32, ParkingGeometryViolation> {
             maximum_exclusive_bits: HEADING_PLUS_PI_F32_BITS,
         })
     }
-}
-
-fn admit_time_headway(value: f64) -> Result<f32, ScalarViolation> {
-    if !value.is_finite() {
-        return Err(ScalarViolation::NotFinite);
-    }
-    let quantized = value as f32;
-    if !quantized.is_finite() || quantized <= 0.0 {
-        return Err(ScalarViolation::NotGreaterThan {
-            exclusive_minimum_bits: 0.0_f64.to_bits(),
-        });
-    }
-    if quantized > MAX_TIME_HEADWAY_SECONDS {
-        return Err(ScalarViolation::NotAtMost {
-            inclusive_maximum_bits: f64::from(MAX_TIME_HEADWAY_SECONDS).to_bits(),
-        });
-    }
-    Ok(quantized)
-}
-
-fn admit_accel(value: f64) -> Result<f32, ScalarViolation> {
-    if !value.is_finite() {
-        return Err(ScalarViolation::NotFinite);
-    }
-    let quantized = value as f32;
-    if !quantized.is_finite()
-        || quantized < MIN_ACCEL_METERS_PER_SECOND_SQUARED
-        || quantized > MAX_ACCEL_METERS_PER_SECOND_SQUARED
-    {
-        return Err(ScalarViolation::OutsideClosedF32Range {
-            min_bits: MIN_ACCEL_METERS_PER_SECOND_SQUARED.to_bits(),
-            max_bits: MAX_ACCEL_METERS_PER_SECOND_SQUARED.to_bits(),
-        });
-    }
-    Ok(quantized)
 }

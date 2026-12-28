@@ -1287,8 +1287,10 @@ fn gate_opens(
                 .map(|(_, aspect)| aspect)
         })
         .unwrap_or(SignalAspect::Red);
-    let Some(class) = relations
-        .vehicle_profile(profile)
+    let Some(class) = read
+        .binding
+        .profiles
+        .get(profile)
         .map(|profile| profile.class())
     else {
         return false;
@@ -1854,10 +1856,8 @@ fn collect_vehicle_targets(
 ) -> Result<(), StepError> {
     let profile = read
         .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(state.profile)
+        .profiles
+        .get(state.profile)
         .ok_or(StepError::ConflictInvariantViolation)?;
     let class = profile.class();
     let reach = one_tick_reach_mm(state.speed_mm_s, profile.max_accel(), delta_s);
@@ -2087,10 +2087,8 @@ fn record_walk(
         .push(vehicle);
     let profile = step
         .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(state.profile)
+        .profiles
+        .get(state.profile)
         .ok_or(StepError::ConflictInvariantViolation)?;
     let max_accel = profile.max_accel();
     let (hold, held_from_mm, gate_distance) = {
@@ -2835,12 +2833,7 @@ mod tests {
         let horizon = world
             .frontier_proof_horizon_ms()
             .expect("scale world has a proof horizon");
-        let accel = world
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
-            .expect("profile")
-            .max_accel();
+        let accel = world.profiles().get(profile).expect("profile").max_accel();
         let speed = 10_000_u32;
         let reach = super::horizon_reach_mm(speed, accel, horizon);
         let progress = remembered as f64 - reach - 20.0;

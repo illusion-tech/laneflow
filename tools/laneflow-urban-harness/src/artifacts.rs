@@ -41,6 +41,7 @@ struct Manifest {
 pub struct Artifacts {
     pub(crate) catalog: Catalog,
     pub(crate) revision: Arc<SharedNetworkRevision>,
+    pub(crate) profiles: Arc<laneflow_static_network::CheckedParticipantProfileSet>,
     pub(crate) files: BTreeMap<String, ArtifactFileDigest>,
     pub(crate) manifest_digest: String,
     pub(crate) individuals: u32,
@@ -55,6 +56,10 @@ impl Artifacts {
         &self.catalog
     }
 
+    /// 与本组路网和场景清单一起校验的配置集。
+    pub fn profiles(&self) -> &Arc<laneflow_static_network::CheckedParticipantProfileSet> {
+        &self.profiles
+    }
     /// Borrows the shared network bound to the loaded source digests.
     pub fn revision(&self) -> &Arc<SharedNetworkRevision> {
         &self.revision
@@ -77,7 +82,7 @@ impl Artifacts {
             std::str::from_utf8(&manifest_bytes).map_err(|e| invalid(e.to_string()))?,
         )?;
         let scale = checked("artifact scale", Scale::parse(&manifest.scale))?;
-        if manifest.manifest_version != 1
+        if manifest.manifest_version != 2
             || manifest.tiles != scale.tile_count()
             || manifest.nominal_individuals != scale.nominal_individual_count()
             || manifest.fixed_step_ms != scale.fixed_step_ms()
@@ -109,6 +114,13 @@ impl Artifacts {
         for name in ["common.lfre", "topology.lfre"] {
             let _ = read(name)?;
         }
+        let profiles = Arc::new(checked(
+            "LFPS",
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                &read("profiles.lfps")?,
+                FormatLimits::HARD,
+            ),
+        )?);
         let bytes = read("network.lfca")?;
         let input = checked(
             "LFCA check",
@@ -124,7 +136,7 @@ impl Artifacts {
                 ),
             ),
         )?;
-        if catalog.catalog_version != 2
+        if catalog.catalog_version != laneflow_urban_generator::CATALOG_VERSION
             || catalog.scale != manifest.scale
             || catalog.network_revision != manifest.network_revision
             || format!(
@@ -133,6 +145,9 @@ impl Artifacts {
             ) != manifest.network_revision
         {
             return Err(invalid("catalog and LFCA identity differ"));
+        }
+        if catalog.profile_set_id != format!("{:x}", profiles.id().as_digest()) {
+            return Err(invalid("catalog and LFPS identity differ"));
         }
         let mut edges = BTreeMap::new();
         for (key, id) in &catalog.edge_ids {
@@ -144,6 +159,7 @@ impl Artifacts {
             edges.insert(key.clone(), ordinal);
         }
         Ok(Self {
+            profiles,
             catalog,
             revision,
             files: consumed,
@@ -191,6 +207,7 @@ impl Artifacts {
         let world = checked(
             "world install",
             TrafficWorld::install(WorldInstallInput {
+                profiles: self.profiles.clone(),
                 revision: self.revision.clone(),
                 config,
                 execution,
@@ -275,6 +292,13 @@ impl Artifacts {
 
     /// 世界（含快照恢复所得）必须使用 urban-conservative-v1 间隙策略。
     pub(crate) fn check_policy(&self, world: &TrafficWorld) -> Result<()> {
+        let policy: RightOfWayPolicySetId = crate::catalog_id(&self.catalog.policy_id)?;
+        if world.profile_set_id() != self.profiles.id()
+            || world.profiles().network_revision() != self.revision.network_revision()
+            || world.policy_selection() != WorldPolicySelection::Pinned(PolicyPin { policy })
+        {
+            return Err(invalid("world network, policy or profile set mismatch"));
+        }
         if world.policy_gap_profiles().is_empty()
             || world
                 .policy_gap_profiles()

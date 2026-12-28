@@ -1172,19 +1172,6 @@ fn charge_declaration(
             }
             usage.charge_canvas(value.canvas_selection(), limits)?;
         }
-        RoadEditingDeclaration::VehicleProfile(value) => {
-            usage.charge_table(5, 20);
-            usage.charge_table(7, 56);
-            usage.charge_table(10, 80);
-            usage.typed_ast_record_count = usage.typed_ast_record_count.saturating_add(2);
-            usage.charge_reference(
-                value.participant_class(),
-                current_namespace,
-                import_namespaces,
-                limits,
-            )?;
-            usage.charge_canvas(value.canvas_selection(), limits)?;
-        }
         RoadEditingDeclaration::CanonicalFrame(value) => {
             usage.charge_table(2, 8);
             usage.charge_canvas(value.canvas_selection(), limits)?

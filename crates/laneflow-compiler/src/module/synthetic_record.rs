@@ -203,10 +203,6 @@ pub(super) fn encoded_declaration_len(declaration: &TypedAstDeclaration) -> Opti
                 declaration.extends.as_ref(),
             ))
         }
-        TypedAstDeclaration::VehicleProfile(declaration) => Some(vehicle_profile_declaration_len(
-            &declaration.header.stable_key,
-            &declaration.participant_class,
-        )),
         TypedAstDeclaration::CanonicalFrame(declaration) => {
             Some(canonical_frame_declaration_len(declaration))
         }
@@ -229,20 +225,6 @@ pub(super) fn declaration_header_len(stable_key: &str) -> u64 {
         .saturating_add(4)
         .saturating_add(u64::try_from(stable_key.len()).unwrap_or(u64::MAX))
         .saturating_add(16)
-}
-
-/// 计算车辆配置声明的编码字节长度。
-#[inline]
-pub(super) fn vehicle_profile_declaration_len(
-    stable_key: &str,
-    participant_class: &OwnedEntityReference<ParticipantClassKind>,
-) -> u64 {
-    declaration_header_len(stable_key)
-        .saturating_add(encoded_reference_len(
-            &participant_class.module_namespace,
-            participant_class.declaration_key(),
-        ))
-        .saturating_add(7 * 4 + 1 + 9 * 4)
 }
 
 /// 按构建输入计算规范坐标框架声明的编码字节长度。
@@ -1029,26 +1011,6 @@ pub(super) fn put_declaration(output: &mut Vec<u8>, declaration: &TypedAstDeclar
             if let Some(parent) = &declaration.extends {
                 put_owned_reference(output, parent);
             }
-        }
-        TypedAstDeclaration::VehicleProfile(declaration) => {
-            put_declaration_header(output, &declaration.header);
-            put_owned_reference(output, &declaration.participant_class);
-            let iidm = declaration.iidm;
-            for value in [iidm.length_mm, iidm.desired_speed_mm_s, iidm.min_gap_mm] {
-                output.extend_from_slice(&value.to_le_bytes());
-            }
-            for value in [
-                iidm.time_headway_seconds,
-                iidm.max_acceleration_meters_per_second_squared,
-                iidm.comfortable_deceleration_meters_per_second_squared,
-                iidm.emergency_deceleration_meters_per_second_squared,
-            ] {
-                output.extend_from_slice(&value.to_bits().to_le_bytes());
-            }
-            output.push(crate::RoadVehicleConfiguration::RigidTwoAxle as u8);
-            output.extend_from_slice(&crate::vehicle_geometry::canonical_words(
-                declaration.geometry,
-            ));
         }
         TypedAstDeclaration::CanonicalFrame(declaration) => {
             put_declaration_header(output, &declaration.header);

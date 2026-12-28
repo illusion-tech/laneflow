@@ -746,13 +746,8 @@ mod tests {
                 sides.iter().all(|side| *side >= -0.001) || sides.iter().all(|side| *side <= 0.001)
             })
         };
-        let profile = scene
-            .session
-            .world()
-            .traffic()
-            .relations()
-            .vehicle_profile(laneflow_static_contract::VehicleProfileOrdinal::from_raw(0))
-            .expect("reference vehicle profile");
+        let profile = super::super::junction_vehicles::vehicle_profile(scene.session.world());
+        let vehicle_width = profile.geometry().width_mm as f32 / 1_000.0;
         let vehicle_length = profile.length_mm() as f32 / 1_000.0;
         let lane_pose = revision.spatial().unwrap().lane_pose().unwrap();
         for (name, ordinal) in junction_debug_scene::edge_ordinals(&revision) {
@@ -771,11 +766,7 @@ mod tests {
                 let forward = Vec3::new(normal.z, 0.0, -normal.x);
                 // 与实际模型一致：规范位姿是前保险杠，车身向后延伸一整车长。
                 for along in [0.0, -vehicle_length * 0.5, -vehicle_length] {
-                    for side in [
-                        -super::super::junction_vehicles::VEHICLE_WIDTH_METERS * 0.5,
-                        0.0,
-                        super::super::junction_vehicles::VEHICLE_WIDTH_METERS * 0.5,
-                    ] {
+                    for side in [-vehicle_width * 0.5, 0.0, vehicle_width * 0.5] {
                         let edge = *point + normal * side + forward * along;
                         assert!(
                             contains(asphalt, edge) && !contains(islands, edge),

@@ -25,13 +25,13 @@ impl Default for RelationRoleCounts {
 impl RelationRoleCounts {
     /// 为某角色累加出现记录数；饱和累加使超大输入仍按容量拒绝而非回绕。
     pub(crate) fn add(&mut self, role: SourceRelationRole, count: u64) {
-        let slot = &mut self.0[usize::from(role.code() - 1)];
+        let slot = &mut self.0[usize::from(role.code() - 1 - u8::from(role.code() > 27))];
         *slot = slot.saturating_add(count);
     }
 
     /// 某角色的出现记录数。
     pub(crate) fn get(&self, role: SourceRelationRole) -> u64 {
-        self.0[usize::from(role.code() - 1)]
+        self.0[usize::from(role.code() - 1 - u8::from(role.code() > 27))]
     }
 
     /// 按角色登记的容量归属求 `CanonicalRelationCount`。
@@ -163,7 +163,6 @@ fn lir_role_count(lir: &crate::lir::LirUnit, role: SourceRelationRole) -> Option
         SourceRelationRole::AccessRuleParticipantClass => {
             ranges!(lir.access_rules, participant_classes)
         }
-        SourceRelationRole::VehicleProfileParticipantClass => count(lir.vehicle_profiles.len()),
         SourceRelationRole::CanonicalFrameLaneEdgeGeometry => count(lir.lane_edge_geometries.len()),
         SourceRelationRole::CanonicalFrameFacilityBandGeometry => {
             count(lir.facility_band_geometries.len())

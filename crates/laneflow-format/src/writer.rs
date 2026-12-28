@@ -88,6 +88,29 @@ impl PreparedObject<'_> {
     pub const fn byte_len(self) -> u64 {
         self.byte_length
     }
+
+    /// 对 LFPS 的车辆表逐行执行与正式发射相同的 RowV1 编码，求出应写入头部的标识。
+    /// 头部不参与派生，其他种类没有配置集标识。
+    #[must_use]
+    pub fn participant_profile_set_id(
+        self,
+    ) -> Option<laneflow_static_contract::ParticipantProfileSetId> {
+        use laneflow_static_contract::{ParticipantProfileSetId, Sha256Digest};
+        if self.input.kind != PortableObjectKind::ParticipantProfileSet {
+            return None;
+        }
+        let rows = self.input.sections[1].tables[0].rows;
+        let mut cursor = WriteCursor::new(RowHash {
+            state: crate::profile_set::profile_set_hash(rows.len() as u32),
+            length: 0,
+        });
+        for row in rows {
+            let Ok(()) = write_row(&mut cursor, *row);
+        }
+        Some(ParticipantProfileSetId::from_digest(
+            Sha256Digest::from_bytes(cursor.sink.state.finalize().into()),
+        ))
+    }
 }
 
 /// 封闭 field type 的有类型写入值。
@@ -622,28 +645,6 @@ fn change_value_budget(
 ) -> Result<crate::table::PreflightBudget, FormatError> {
     let mut budget = crate::table::PreflightBudget::default();
     if shape == PortableRowShape::EntityChange {
-        let mut vehicle_profile = false;
-        let mut geometry = false;
-        let mut sides = 0;
-        for field in row.fields {
-            match (field.tag, field.value) {
-                (2, FieldWriteValue::U16(kind)) => {
-                    vehicle_profile =
-                        kind == laneflow_static_contract::EntityKind::VehicleProfile.code()
-                }
-                (6, FieldWriteValue::U16(tag)) => geometry = tag == 11,
-                (9 | 10, FieldWriteValue::Bytes(bytes)) if vehicle_profile && geometry => {
-                    crate::table::preflight_vehicle_geometry_value(bytes, limits, &mut budget)?;
-                    sides += 1;
-                }
-                _ => {}
-            }
-        }
-        if vehicle_profile && geometry && sides != 2 {
-            return Err(FormatError::BindingMismatch {
-                structure: FormatStructure::RowFields,
-            });
-        }
         return Ok(budget);
     }
     let kind = row
@@ -1181,6 +1182,30 @@ pub(crate) trait ObjectWriteSink {
     #[cfg(feature = "std")]
     fn finish(&mut self) -> Result<(), Self::Error> {
         Ok(())
+    }
+}
+
+// 单行只做顺序写入，不经过目录回填，也不需要第二份与配置集等长的缓冲区。
+struct RowHash {
+    state: Sha256,
+    length: u64,
+}
+
+impl ObjectWriteSink for RowHash {
+    type Error = core::convert::Infallible;
+
+    fn position(&self) -> u64 {
+        self.length
+    }
+
+    fn write_exact(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+        self.state.update(bytes);
+        self.length += bytes.len() as u64;
+        Ok(())
+    }
+
+    fn patch_exact_at(&mut self, _: u64, _: &[u8]) -> Result<(), Self::Error> {
+        unreachable!("RowV1 has no backpatches")
     }
 }
 

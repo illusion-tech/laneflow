@@ -24,11 +24,7 @@ fn near_stop_reuses_hard_stops_and_submillimetre_motion_but_not_crossings() {
         hop: 0,
         distance: BoundedDistance::Finite(2),
     };
-    let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(state.profile)
-        .unwrap();
+    let profile = world.profiles().get(state.profile).unwrap();
     let horizon = leader_query_horizon(0, profile, 0.016).unwrap();
     let view = world.state.read_view();
     let preview = view

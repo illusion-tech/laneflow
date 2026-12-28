@@ -4,7 +4,7 @@ use super::{STEP, VTYPES, install_world};
 use crate::{
     convert::{
         profiles::{convert_vehicle_profiles, select_passenger_vtypes},
-        routes::compiled::{edge_ordinal, profile_class},
+        routes::compiled::{edge_ordinal, passenger_class},
         topology::{TopologyConvertOptions, convert_network_topology_with_tll_and_profiles},
     },
     output::{emit::LUST_NAMESPACE, geom::ReportSource},
@@ -70,21 +70,20 @@ fn compile_slice(net: &SumoNetwork, source: &ReportSource) -> Arc<SharedNetworkR
     .unwrap()
 }
 
-fn passenger(revision: &SharedNetworkRevision) -> VehicleProfileOrdinal {
+fn passenger() -> VehicleProfileOrdinal {
     let id = laneflow_compiler::derive_canonical_stable_id_v1(
         EntityKind::VehicleProfile,
         LUST_NAMESPACE,
         "passenger1",
     )
     .unwrap();
-    revision
-        .identity()
+    crate::convert::executable_demand::historical_profiles()
         .ordinal(VehicleProfileId::from_untyped(id))
         .unwrap()
 }
 
 fn assert_no_target(revision: &SharedNetworkRevision, edge: LaneEdgeOrdinal) {
-    let class = profile_class(revision, "sumo:passenger1").unwrap();
+    let class = passenger_class(revision).unwrap();
     match revision.handoff_targets(edge, Some(class)) {
         Ok(mut targets) => assert!(targets.next().is_none()),
         Err(error) => assert_eq!(error, HandoffTargetsError::Unavailable),
@@ -244,18 +243,17 @@ fn historical_layout_original_maneuvers() {
         let turn = libm::atan2f(a[0] * b[2] - a[2] * b[0], a[0] * b[0] + a[2] * b[2]);
         assert!(turn.to_degrees().abs() <= 2.0);
     }
-    let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
+    let mut world = install_world(
+        &revision,
+        crate::convert::executable_demand::historical_profiles(),
+        WorldPolicySelection::NotRequired,
+        STEP,
+    );
     let route = world
         .register_route(RouteRegisterInput::new(edges))
         .unwrap();
     let vehicle = world
-        .spawn_vehicle(VehicleSpawnInput::new(
-            passenger(&revision),
-            route,
-            0,
-            5_000,
-            0,
-        ))
+        .spawn_vehicle(VehicleSpawnInput::new(passenger(), route, 0, 5_000, 0))
         .unwrap();
     let mut seen = [false; 7];
     for _ in 0..4_000 {
@@ -297,25 +295,25 @@ fn check_source_catalog(network: &SumoNetwork, source: &ReportSource) {
     let manifest = super::build_manifest_toml(&artifacts, false).unwrap();
     let routes = super::read_route_catalog(
         &revision,
+        &artifacts.topology.profiles_lfps,
         &manifest,
         artifacts.routes_toml.as_deref().unwrap(),
     )
     .unwrap();
     assert_eq!(routes.len(), 1);
     let incoming = edge_ordinal(&revision, &format!("sumo:{}", THROUGH[1])).unwrap();
-    let mut world = install_world(&revision, WorldPolicySelection::NotRequired, STEP);
+    let mut world = install_world(
+        &revision,
+        crate::convert::executable_demand::historical_profiles(),
+        WorldPolicySelection::NotRequired,
+        STEP,
+    );
     let input = routes.into_values().next().unwrap();
     assert!(input.edges().contains(&incoming));
     let terminal = *input.edges().last().unwrap();
     let route = world.register_route(input).unwrap();
     let vehicle = world
-        .spawn_vehicle(VehicleSpawnInput::new(
-            passenger(&revision),
-            route,
-            0,
-            5_000,
-            0,
-        ))
+        .spawn_vehicle(VehicleSpawnInput::new(passenger(), route, 0, 5_000, 0))
         .unwrap();
     for _ in 0..4_000 {
         world.step(TickInput::new(STEP)).unwrap();
@@ -465,7 +463,7 @@ fn control_trial(
     revision: &SharedNetworkRevision,
     direction: [LaneEdgeOrdinal; 2],
 ) -> (RouteRegisterInput, RouteHandoffTrial) {
-    let class = profile_class(revision, "sumo:passenger1").unwrap();
+    let class = passenger_class(revision).unwrap();
     let target = revision
         .handoff_targets(direction[0], Some(class))
         .unwrap()
@@ -485,7 +483,7 @@ fn control_trial(
         stations_mm: stations,
     }]);
     let trial = RouteHandoffTrial {
-        profile: revision.identity().stable_id(passenger(revision)).unwrap(),
+        profile: super::historical_profiles().get(passenger()).unwrap().id(),
         station_window_mm: stations,
         rear_stations_mm: [3_000, 28_000],
         speed_m_s: 3.0,
@@ -503,13 +501,7 @@ fn request_control_handoff(
     let route = world.register_route(input).unwrap();
     // 后轴在 3 m 处，夹具 passenger1 前保险杠在后轴前 4.25 m。
     let vehicle = world
-        .spawn_vehicle(VehicleSpawnInput::new(
-            passenger(revision),
-            route,
-            0,
-            7_250,
-            3_000,
-        ))
+        .spawn_vehicle(VehicleSpawnInput::new(passenger(), route, 0, 7_250, 3_000))
         .unwrap();
     world
         .step_with_route_handoffs(
@@ -557,7 +549,12 @@ fn check_control_motion(
     let (base, heading) = map.surface_frame_at(gap.corridor, frame_id, 0).unwrap();
     let origin = [base[0], base[2]];
     let normal = [heading[1], -heading[0]];
-    let mut world = install_world(revision, WorldPolicySelection::NotRequired, STEP);
+    let mut world = install_world(
+        revision,
+        crate::convert::executable_demand::historical_profiles(),
+        WorldPolicySelection::NotRequired,
+        STEP,
+    );
     let bound = world.bind_route_handoffs(&input, input.handoffs()).unwrap();
     let preview = world.preview_route_handoff_at(&bound, 0, &trial).unwrap();
     assert!(
@@ -612,6 +609,7 @@ fn check_control_motion(
                 let restored = restore_lfrs(
                     &encode_lfrs(&snapshot),
                     revision.clone(),
+                    world.profiles().profile_set().clone(),
                     world.committed_source().clone(),
                     world.config(),
                     ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -709,7 +707,7 @@ fn historical_layout_interior_support_control() {
             .passenger
             .change_left = crate::sumo::net::Crossing::PassengerDenied;
         let denied = compile_slice(&net, &source);
-        let class = profile_class(&denied, "sumo:passenger1").unwrap();
+        let class = passenger_class(&denied).unwrap();
         for (from, to) in [(0, 1), (1, 0), (1, 2), (2, 1)] {
             let [a, b] =
                 [from, to].map(|i| edge_ordinal(&denied, &format!("sumo:{ROAD}_{i}")).unwrap());

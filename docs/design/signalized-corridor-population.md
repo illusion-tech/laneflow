@@ -3,9 +3,9 @@ schema_version = 1
 id = "design-signalized-corridor-population"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义信号化走廊人口与车辆回流。"
-scope = "current v0.10 signalized-corridor catalog 0.4 人口/回流 policy； caller-owned authority 继续继承 ADR 0016。catalog 字符串在 prepare 绑到共享路网修订 （#472）；50–200 原子替换由 #475 交付。"
+scope = "信号化走廊目录 0.5 的车型绑定、50 至 200 车人口和回流策略。宿主负责计划与生命周期，遵循 ADR 0016。"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/203", "https://github.com/illusion-tech/laneflow/issues/475", "https://github.com/illusion-tech/laneflow/issues/1904"]
 related = ["adr-0016", "adr-0036", "design-bevy-reference-adapter", "design-example-scenarios", "design-participant-profile-set", "design-signalized-corridor-protected-turning", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-shared-consumption"]
@@ -18,9 +18,8 @@ related = ["adr-0016", "adr-0036", "design-bevy-reference-adapter", "design-exam
 
 本文包含 Runtime 完成路线后的回流设计。
 
-计划的绑定由 [#1904][issue-1904] 接受增加配置集标识（[ADR 0036][adr-0036]），尚未实现。届时计划保存路网修订标识、策略
-选择和配置集标识，三项都与世界一致才可使用，见[参与者配置集与设计车辆][participant-profile-set] §5.6。
-在此之前，本文仍指当前生产合同。
+按 [#1904][issue-1904] 与 [ADR 0036][adr-0036]，人口计划保存路网修订标识、策略选择和配置集标识。
+三项都与世界一致才可使用，见[参与者配置集与设计车辆][participant-profile-set] §5.6。
 
 关联文档：
 
@@ -38,7 +37,7 @@ related = ["adr-0016", "adr-0036", "design-bevy-reference-adapter", "design-exam
 ```text
 laneflow-corridor-generator -> laneflow-scenario
   -> laneflow-compiler（Identity v1 派生）
-  -> laneflow-static-network（已安装共享路网修订）
+  -> laneflow-static-network（共享路网修订与受检参与者配置集）
   -> laneflow-runtime（TrafficWorld 生命周期命令）
 ```
 
@@ -63,34 +62,35 @@ generator 只复用 scenario crate 公开的 catalog wire DTO；scenario crate �
 
 启动使用 catalog `bind`、`CorridorPopulationPrepare::prepare` 与 controller `bind`：
 
-1. caller 从受检 LFCA 构建共享路网修订，在内存中解析 catalog 0.4；
-2. catalog `bind` 执行 `validate`，通过 Identity v1 与 `SharedIdentityIndex` 解析
-   编制边键和 profile，并校验显式 `policy_selection`；此时尚未创建世界或路线句柄；
-3. `prepare` 校验 config/profile，执行一次确定性 Fisher–Yates，返回完整
-   `CorridorVehiclePlan` batch，计划保留 `NetworkRevisionId` 与策略选择；
-4. caller 把 bound catalog 的 `policy_selection` 显式传入唯一
-   `TrafficWorld::install`；
+1. 宿主从 LFCA 构建共享路网修订，从 LFPS 读取受检参与者配置集，解析 catalog 0.5。
+2. `bind(&catalog, &revision, &profiles)` 校验目录、配置集标识和策略选择，
+   在修订的身份索引中解析边键，在配置集中解析车型。此时尚未创建世界或路线句柄。
+3. `CorridorPopulationPrepare::prepare` 校验配置、目录绑定与车型，执行一次确定性 Fisher–Yates。
+   每份 `CorridorVehiclePlan` 都保存 `NetworkRevisionId`、`WorldPolicySelection` 和 `ParticipantProfileSetId`。
+4. 宿主将同一修订、受检配置集和目录中的 `policy_selection` 显式传入 `TrafficWorld::install`。
 5. caller 在同一个世界调用 `spawn_initial_vehicles`。计划已经取走时，它在注册路线
    之前拒绝。注册成功后，外部传入的计划在第一辆生成前必须与 prepare 的 slot 条数、
-   顺序、修订、策略和身份一致，否则整批拒绝，不改速度。计划初速在准备时是
+   顺序、修订、策略、配置集标识和身份一致，否则整批拒绝，不改速度。计划初速在准备时是
    `min(desiredSpeed, 边限速)`。这个速度若过不了当前停车、前方降速或前后车的这一拍
    检查，就按 1 m/s 往下降，直到放得进。位置和路线不改。降下来的速度同时写回调用方
    交出的计划、prepare 的 slot，以及还没取走的 `initial_vehicles`。`bind` 只比较
    世界里的车速和 slot，不读调用方另外保存的原速副本。预检通过也不表示第一辆一定
    放得进；第一辆失败时世界里还没有这批车；
-6. population bind 必须发生在 tick 0，校验世界修订、策略和所有 vehicle、route、
+6. population bind 必须发生在 tick 0，校验世界修订、策略、配置集标识和所有 vehicle、route、
    profile identity；全部一致后，controller 才进入 `Running = target, Pending = 0`。
 
 `RouteHandle` 与 `VehicleHandle` 是世界局部句柄。宿主必须维持 controller 与世界的
 一对一绑定；同一修订上的第二个世界仍须独立注册、生成和绑定，不能复用句柄。
-修订和策略值不表示世界实例身份，当前 API 不提供或校验不透明安装令牌。
+修订、策略与配置集标识不表示世界实例身份，当前 API 不提供或校验不透明安装令牌。
 
-`take_initial_vehicles` 是一次性转移。`admit_initial_plans` 在第一辆生成前核对完整计划，以及已注册路线的条数和每条路线的边序列。条数、顺序、修订、策略、身份或路线对不上时直接拒绝，不生成、不改速度。中途有一辆放不进时，按相反顺序撤已经放进去的车。车都撤掉，才把计划、slot 和还拿着的 `initial_vehicles` 改回调用前；还留着车时这三处保持已经写下的降速，错误与“世界已经空了”分开，调用方不能按空世界重试。`admit_initial_plans` 不撤调用方自己注册的路线。`spawn_initial_vehicles` 只撤它这次注册成功的路线，而且要等车都撤掉之后；撤路线没完成时也不假装路线已经没了。`install_routes` 自己注册到一半失败时，由它内部撤，`spawn_initial_vehicles` 不再撤一次。bind 发现任一缺失、stale、route/profile/status/progress 不一致时，启动整体失败，不进入首个 step；bind 不撤已经生成的车，也不改速度、不撤路线。
+`take_initial_vehicles` 是一次性转移。`admit_initial_plans` 在第一辆生成前核对完整计划，以及已注册路线的条数和每条路线的边序列。条数、顺序、修订、策略、配置集标识、身份或路线对不上时直接拒绝，不生成、不改速度。中途有一辆放不进时，按相反顺序撤已经放进去的车。车都撤掉，才把计划、slot 和还拿着的 `initial_vehicles` 改回调用前；还留着车时这三处保持已经写下的降速，错误与“世界已经空了”分开，调用方不能按空世界重试。`admit_initial_plans` 不撤调用方自己注册的路线。`spawn_initial_vehicles` 只撤它这次注册成功的路线，而且要等车都撤掉之后；撤路线没完成时也不假装路线已经没了。`install_routes` 自己注册到一半失败时，由它内部撤，`spawn_initial_vehicles` 不再撤一次。bind 发现任一缺失、stale、route/profile/status/progress 不一致时，启动整体失败，不进入首个 step；bind 不撤已经生成的车，也不改速度、不撤路线。
 
 ## 3. Catalog 契约
 
-catalog version 固定为 `0.4`，拒绝 `0.3` 及更早版本。必须精确包含：
+catalog version 固定为 `0.5`，拒绝其他版本。必须精确包含：
 
+- 顶层 `profile_set_id` 必须是配置集标识的 64 位小写十六进制字符串，与受检 LFPS 重算的标识相同。
+  该标识不等同于文件摘要。只增删闲置车型也要重新生成目录、解析序号和准备计划。
 - 顶层 `policy_selection` 闭合选择，不能省略、使用未知 kind 或增加未知字段；
 - 文档化顺序中的 6 个 portal；
 - 每个 portal 的 ordered PortalLane：主干道 portal 各 3 条、次干道 portal 各 2 条；
@@ -103,7 +103,8 @@ catalog version 固定为 `0.4`，拒绝 `0.3` 及更早版本。必须精确包
 受保护走廊使用生成器显式声明的 `protected-entry` 策略，TOML 形状为：
 
 ```toml
-catalog_version = "0.4"
+catalog_version = "0.5"
+profile_set_id = "f71970d646c3ac1e42590ec859f301b699e650b07a153b627830fa496926758f"
 
 [policy_selection]
 kind = "pinned"
@@ -154,9 +155,9 @@ apply pending lifecycle commands
   -> enqueue frozen plans for next lifecycle boundary
 ```
 
-`consume_world` 与 `pending_spawn_input` 先校验传入世界的 `NetworkRevisionId` 和
-`WorldPolicySelection` 均与 catalog bind 一致。`apply_pending` 对宿主显式传入的
-同一组上下文执行相同校验。同一共享路网修订上的不同策略世界必须被拒绝；拒绝发生在
+`consume_world` 与 `pending_spawn_input` 先校验传入世界的 `NetworkRevisionId`、
+`WorldPolicySelection` 和 `ParticipantProfileSetId` 均与目录绑定一致。`apply_pending` 对宿主显式传入的
+同一组上下文执行相同校验。同一修订上的不同策略或不同配置集均须拒绝；拒绝发生在
 消费 completion、修改队列或调用 host callback 之前。世界实例与局部句柄的对应
 关系仍由宿主保证（见两阶段启动）。
 `consume_world` 再要求恰好消费上一拍之后的那一拍（`last_consumed_tick + 1`），并以先验证、后提交的方式处理整个 completion batch。跳过中间 tick 或同一拍重复消费都失败。Running 句柄若已从 world 消失，视为「先消失再生成」契约失败。每个 completion 必须满足：
@@ -186,9 +187,9 @@ Running(vehicle, route)
 Pending(old, frozen route plan)
 ```
 
-`apply_pending(network_revision, policy_selection, callback)` 的前两个参数必须取自
-即将提交替换的世界；二者都与 catalog bind 匹配后才开始处理 FIFO。仅传修订的旧
-签名不再保留。可复制上下文避免借用世界时与可变替换回调冲突，但不能证明回调实际
+`apply_pending(network_revision, policy_selection, profile_set_id, callback)` 的前三个参数
+必须取自即将执行替换的世界。三项都与目录匹配后才开始处理 FIFO。
+可复制上下文避免借用世界时与可变替换回调冲突，但不能证明回调实际
 使用哪个世界；宿主必须把上下文与 callback 绑定到同一个世界。caller 可把同一
 `VehicleSpawnInput` 交给 `TrafficWorld` 或 Adapter 的 typed transaction，并将结果映射为：
 
@@ -231,18 +232,18 @@ headless world 结果；目标矩阵见 [Bevy 设计 §15][bevy-adapter-acceptan
 
 ## 8. Replay 与兼容性
 
-catalog 0.4 的策略选择、规范顺序、每条路线的有序边键、SplitMix64 算法、physical-slot
+catalog 0.5 的配置集标识、策略选择、规范顺序、每条路线的有序边键、SplitMix64 算法、physical-slot
 Fisher–Yates、initial weighted route draw、completion 的 portal/lane/route draw
 order、raw weights、initial ID 和 batch permutation 共同构成 current replay
 contract。blocked retry 不 draw、不改变 frozen plan。修改其中任一项必须通过新的
 设计/迁移决策，不能作为无说明的内部重构。
 
-catalog `0.2 -> 0.3` 是无兼容 clean break（补边键、启动时 `register_route`），
-`0.3 -> 0.4` 继续直接替换当前格式（必填策略选择），不提供旧 DTO、dual parser、
-alias 或 migration shim。本实现通过
+目录只接受现行结构，顶层须同时指定配置集标识和策略选择。增删闲置车型后，
+在另一份目录中按稳定标识重建计划。相同逻辑输入应有相同的结果、事件、错误和逐拍状态摘要。
+对拍整段精确回放仍须核对配置集标识。控制器通过
 `TrafficWorld::replace_completed_vehicle` 与 Adapter typed 换绑交付回流。人口政策不写入 `step`。
 
-## 9. 当时 catalog 0.2 实现（历史；现行契约为 0.4）
+## 9. 当时 catalog 0.2 实现（历史；现行契约为 0.5）
 
 #190 在不改变 caller-owned lifecycle、ordered completion、bounded state 与 blocked
 retry authority 的前提下，已按 #196 clean-break 实现：

@@ -212,6 +212,7 @@ fn registered_vehicle_executes_its_handoff_and_releases_only_after_the_tail_clea
                 let rebuilt = restore_lfrs(
                     &encode_lfrs(&world.capture_snapshot().unwrap()),
                     world.revision(),
+                    world.profiles().profile_set().clone(),
                     world.committed_source().clone(),
                     config,
                     world.execution_config(),
@@ -241,6 +242,7 @@ fn a_front_within_one_millimetre_keeps_moving_across_tick_79_and_restores_identi
     let restored = restore_lfrs(
         &encode_lfrs(&world.capture_snapshot().unwrap()),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         world.execution_config(),
@@ -336,7 +338,7 @@ fn reserved_dual_side_front_keeps_its_source_cursor_until_the_target_is_proven()
             },
         )
         .unwrap();
-    let mut trial = stop_line::car_trial(&revision, request.rear_stations_mm);
+    let mut trial = stop_line::car_trial(request.rear_stations_mm);
     trial.speed_m_s = request.speed_m_s;
     let strict = world
         .preview_route_handoff(&candidate, &trial)
@@ -387,6 +389,7 @@ fn reserved_dual_side_front_keeps_its_source_cursor_until_the_target_is_proven()
     let restored = restore_lfrs(
         &bytes,
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         world.execution_config(),
@@ -434,6 +437,7 @@ fn held_front_crosses_an_intermediate_longitudinal_cut_and_replays() {
     let mut replay = restore_lfrs(
         &encode_lfrs(&world.capture_snapshot().unwrap()),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         world.execution_config(),
@@ -476,6 +480,7 @@ fn four_millisecond_ticks_accumulate_low_speed_travel_across_a_millimetre() {
     let restored = restore_lfrs(
         &encode_lfrs(&world.capture_snapshot().unwrap()),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         world.execution_config(),

@@ -55,6 +55,7 @@ fn restore_requires_stopping_room_before_the_remaining_handoff() {
         restore_lfrs(
             trial,
             scene.world.revision(),
+            scene.world.profiles().profile_set().clone(),
             scene.world.committed_source().clone(),
             scene.world.config(),
             scene.world.execution_config(),
@@ -143,6 +144,7 @@ fn restore_checks_the_body_on_both_lanes_after_the_front_changes_occurrence() {
             restore_lfrs(
                 bytes,
                 scene.world.revision(),
+                scene.world.profiles().profile_set().clone(),
                 scene.world.committed_source().clone(),
                 scene.world.config(),
                 scene.world.execution_config(),

@@ -4,7 +4,7 @@ use laneflow_road_editing_wire::generated::lane_flow::road_editing::v1 as wire;
 use laneflow_road_editing_wire::runtime::{ForwardsUOffset, Vector};
 use laneflow_static_contract::{
     CANONICAL_POINT_COMPONENT_MAX_METERS, CANONICAL_POINT_COMPONENT_MIN_METERS, EntityKind,
-    MAX_CONFLICT_ZONE_REGION_RING_POINTS, MAX_LANE_EDGE_LENGTH_MM, MAX_MIN_GAP_MM,
+    MAX_CONFLICT_ZONE_REGION_RING_POINTS, MAX_LANE_EDGE_LENGTH_MM,
     MAX_PARKING_LATERAL_OFFSET_ABS_MM, MAX_SPEED_MM_S, MAX_VEHICLE_LENGTH_MM,
     MIN_PARKING_LATERAL_OFFSET_ABS_MM, MIN_SPEED_MM_S, MIN_VEHICLE_LENGTH_MM,
     PARKING_ANCHOR_ENDPOINT_CLEARANCE_MM,
@@ -14,10 +14,9 @@ use super::model::{
     DIRECT_FRONTEND_OPTIONS_DIGEST, DIRECT_GENERATOR_BUILD_ID, DIRECT_INPUTS_DIGEST,
 };
 use super::rules::{
-    accel_violation, heading_violation, inclusive_range_violation,
-    millimetre_i32_abs_range_violation, millimetre_range_violation, non_negative_violation,
-    positive_violation, time_headway_violation, token_violation, validate_wire_reference,
-    visible_ascii_violation,
+    heading_violation, inclusive_range_violation, millimetre_i32_abs_range_violation,
+    millimetre_range_violation, non_negative_violation, positive_violation, token_violation,
+    validate_wire_reference, visible_ascii_violation,
 };
 use crate::declaration::{MAX_PORTABLE_SIGNAL_TIME_MS, facility_kind_category};
 use crate::{
@@ -525,7 +524,7 @@ fn preflight_with(
         limits,
         expected_key,
     )?;
-    validate_access_and_profiles(&mut usage, root, namespace, imports, limits, expected_key)?;
+    validate_access(&mut usage, root, namespace, imports, limits, expected_key)?;
     validate_routes_and_frames(&mut usage, root, namespace, imports, limits, expected_key)?;
     validate_conflicts_and_regions(&mut usage, root, namespace, imports, limits, expected_key)?;
     policy::validate(&mut usage, root, namespace, imports, limits, expected_key)?;
@@ -609,7 +608,6 @@ pub(super) fn preflight_plan(root: wire::RoadEditingSource<'_>) -> Plan {
         addresses(root.facility_bands().len()),
         keys(root.participant_classes().len()),
         keys(root.access_rules().len()),
-        keys(root.vehicle_profiles().len()),
         keys(root.canonical_frames().len()),
         addresses(root.conflict_zones().len()),
         addresses(root.participant_streams().len()),
@@ -2255,7 +2253,7 @@ fn validate_lane_groups_and_facility_bands(
     Ok(())
 }
 
-fn validate_access_and_profiles(
+fn validate_access(
     usage: &mut RoadEditingPreflightCounts,
     root: wire::RoadEditingSource<'_>,
     namespace: &str,
@@ -2370,124 +2368,6 @@ fn validate_access_and_profiles(
         usage.charge_canvas(value.canvas_selection(), limits, expected_key)?;
     }
 
-    ensure_unique_by(
-        root.vehicle_profiles().iter(),
-        |value| value.vehicle_profile_key(),
-        "vehicleProfiles.vehicleProfileKey",
-        expected_key,
-        limits,
-    )?;
-    for value in root.vehicle_profiles() {
-        usage.charge_declaration(EntityKind::VehicleProfile);
-        usage.typed_ast_record_count = usage.typed_ast_record_count.saturating_add(2);
-        usage.charge_token(
-            value.vehicle_profile_key(),
-            "vehicleProfile.vehicleProfileKey",
-            limits,
-            expected_key,
-        )?;
-        usage.charge_reference(
-            value.participant_class(),
-            1,
-            true,
-            "vehicleProfile.participantClass",
-            namespace,
-            imports,
-            limits,
-            expected_key,
-        )?;
-        validate_iidm(value.iidm(), expected_key)?;
-        let length_mm = laneflow_static_contract::millimetres_from_si(value.iidm().length_meters())
-            .expect("validated vehicle length");
-        super::vehicle_geometry::admit(value.geometry(), length_mm).map_err(
-            |(index, reason)| {
-                DiagnosticBundle::single(Diagnostic::invalid_road_editing_source_at(
-                    RoadEditingSourceViolation::InvalidSemanticValue(reason),
-                    Some(super::vehicle_geometry::field_name(index)),
-                    expected_key,
-                    Some(expected_key),
-                    Some(
-                        super::location::RoadEditingLocationFactory::invalid_vehicle_geometry(
-                            namespace,
-                            expected_key,
-                            value.vehicle_profile_key(),
-                            index,
-                        ),
-                    ),
-                ))
-            },
-        )?;
-        usage.charge_canvas(value.canvas_selection(), limits, expected_key)?;
-    }
-    Ok(())
-}
-
-fn validate_iidm(
-    value: wire::IidmVehicleProfile<'_>,
-    expected_key: &str,
-) -> Result<(), DiagnosticBundle> {
-    if let Some(violation) = millimetre_range_violation(
-        value.length_meters(),
-        MIN_VEHICLE_LENGTH_MM,
-        MAX_VEHICLE_LENGTH_MM,
-    ) {
-        return Err(semantic_error(
-            "vehicleProfile.iidm.lengthMeters",
-            violation,
-            expected_key,
-        ));
-    }
-    if let Some(violation) = millimetre_range_violation(
-        value.desired_speed_meters_per_second(),
-        MIN_SPEED_MM_S,
-        MAX_SPEED_MM_S,
-    ) {
-        return Err(semantic_error(
-            "vehicleProfile.iidm.desiredSpeedMetersPerSecond",
-            violation,
-            expected_key,
-        ));
-    }
-    if let Some(violation) = millimetre_range_violation(value.min_gap_meters(), 0, MAX_MIN_GAP_MM) {
-        return Err(semantic_error(
-            "vehicleProfile.iidm.minGapMeters",
-            violation,
-            expected_key,
-        ));
-    }
-    if let Some(violation) = time_headway_violation(value.time_headway_seconds()) {
-        return Err(semantic_error(
-            "vehicleProfile.iidm.timeHeadwaySeconds",
-            violation,
-            expected_key,
-        ));
-    }
-    for (field, number) in [
-        (
-            "vehicleProfile.iidm.maxAccelerationMetersPerSecondSquared",
-            value.max_acceleration_meters_per_second_squared(),
-        ),
-        (
-            "vehicleProfile.iidm.comfortableDecelerationMetersPerSecondSquared",
-            value.comfortable_deceleration_meters_per_second_squared(),
-        ),
-        (
-            "vehicleProfile.iidm.emergencyDecelerationMetersPerSecondSquared",
-            value.emergency_deceleration_meters_per_second_squared(),
-        ),
-    ] {
-        if let Some(violation) = accel_violation(number) {
-            return Err(semantic_error(field, violation, expected_key));
-        }
-    }
-    if (value.emergency_deceleration_meters_per_second_squared() as f32)
-        < (value.comfortable_deceleration_meters_per_second_squared() as f32)
-    {
-        return Err(invalid_combination(
-            "vehicleProfile.iidm.emergencyDecelerationMetersPerSecondSquared",
-            expected_key,
-        ));
-    }
     Ok(())
 }
 

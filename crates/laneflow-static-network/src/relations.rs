@@ -4,7 +4,7 @@ use laneflow_static_contract::{
     MovementOrdinal, ParkingFacilityOrdinal, ParkingSpaceOrdinal, ParticipantClassOrdinal,
     RoadCorridorOrdinal, RoadSectionOrdinal, RoadVehicleGeometry, SignalAspect,
     SignalControllerOrdinal, SignalGroupOrdinal, SignalPhaseOrdinal, StopLineOrdinal,
-    VehicleProfileOrdinal, WaitingZoneOrdinal,
+    WaitingZoneOrdinal,
 };
 
 use crate::RangeU32;
@@ -537,7 +537,24 @@ pub struct VehicleProfileView {
 }
 
 impl VehicleProfileView {
-    /// 本修订内该车型的单刚体几何与前轮转向上限。
+    pub(crate) fn resolved(
+        profile: &crate::CheckedVehicleProfile,
+        class: ParticipantClassOrdinal,
+    ) -> Self {
+        Self {
+            class,
+            geometry: profile.geometry(),
+            length_mm: profile.length_mm(),
+            desired_speed_mm_s: profile.desired_speed_mm_s(),
+            min_gap_mm: profile.min_gap_mm(),
+            time_headway: profile.time_headway(),
+            max_accel: profile.max_accel(),
+            comfort_decel: profile.comfort_decel(),
+            emergency_decel: profile.emergency_decel(),
+        }
+    }
+
+    /// 该车型的单刚体几何与前轮转向上限。
     #[must_use]
     pub const fn geometry(self) -> RoadVehicleGeometry {
         self.geometry
@@ -715,15 +732,6 @@ pub struct SharedRelationClosure {
     pub(crate) rule_class_ranges: Box<[RangeU32]>,
     pub(crate) rule_classes: Box<[ParticipantClassOrdinal]>,
     pub(crate) rule_priority: Box<[i32]>,
-    pub(crate) profile_class: Box<[ParticipantClassOrdinal]>,
-    pub(crate) profile_geometry: Box<[RoadVehicleGeometry]>,
-    pub(crate) profile_length: Box<[u32]>,
-    pub(crate) profile_desired_speed: Box<[u32]>,
-    pub(crate) profile_min_gap: Box<[u32]>,
-    pub(crate) profile_time_headway: Box<[f32]>,
-    pub(crate) profile_max_accel: Box<[f32]>,
-    pub(crate) profile_comfort_decel: Box<[f32]>,
-    pub(crate) profile_emergency_decel: Box<[f32]>,
     pub(crate) access_class_count: u32,
     pub(crate) edge_row_starts: Box<[u32]>,
     pub(crate) edge_cells: Box<[AccessCell]>,
@@ -1078,22 +1086,6 @@ impl SharedRelationClosure {
         })
     }
 
-    /// 查询车辆配置视图：归属类别与跟车参数。
-    #[must_use]
-    pub fn vehicle_profile(&self, profile: VehicleProfileOrdinal) -> Option<VehicleProfileView> {
-        Some(VehicleProfileView {
-            class: *self.profile_class.get(profile.index())?,
-            geometry: *self.profile_geometry.get(profile.index())?,
-            length_mm: *self.profile_length.get(profile.index())?,
-            desired_speed_mm_s: *self.profile_desired_speed.get(profile.index())?,
-            min_gap_mm: *self.profile_min_gap.get(profile.index())?,
-            time_headway: *self.profile_time_headway.get(profile.index())?,
-            max_accel: *self.profile_max_accel.get(profile.index())?,
-            comfort_decel: *self.profile_comfort_decel.get(profile.index())?,
-            emergency_decel: *self.profile_emergency_decel.get(profile.index())?,
-        })
-    }
-
     /// 查询车道图边对指定参与者类别的准入裁决单元。
     #[must_use]
     pub fn edge_access(
@@ -1244,15 +1236,6 @@ impl SharedRelationClosure {
             + logical_bytes::<RangeU32>(self.rule_class_ranges.len())
             + logical_bytes::<ParticipantClassOrdinal>(self.rule_classes.len())
             + logical_bytes::<i32>(self.rule_priority.len())
-            + logical_bytes::<ParticipantClassOrdinal>(self.profile_class.len())
-            + logical_bytes::<RoadVehicleGeometry>(self.profile_geometry.len())
-            + logical_bytes::<u32>(self.profile_length.len())
-            + logical_bytes::<u32>(self.profile_desired_speed.len())
-            + logical_bytes::<u32>(self.profile_min_gap.len())
-            + logical_bytes::<f32>(self.profile_time_headway.len())
-            + logical_bytes::<f32>(self.profile_max_accel.len())
-            + logical_bytes::<f32>(self.profile_comfort_decel.len())
-            + logical_bytes::<f32>(self.profile_emergency_decel.len())
             + logical_bytes::<u32>(self.edge_row_starts.len())
             + logical_bytes::<AccessCell>(self.edge_cells.len())
             + logical_bytes::<u32>(self.path_row_starts.len())
@@ -1329,7 +1312,6 @@ pub(crate) fn relation_retained_floor(
     let band = counts.count(EntityKind::FacilityBand);
     let class = counts.count(EntityKind::ParticipantClass);
     let rule = counts.count(EntityKind::AccessRule);
-    let profile = counts.count(EntityKind::VehicleProfile);
     total = floor_add::<RoadSectionOrdinal>(total, corridor)?;
     total = floor_add::<RangeU32>(total, corridor)?;
     total = floor_add::<RoadCorridorOrdinal>(total, section)?;
@@ -1389,15 +1371,6 @@ pub(crate) fn relation_retained_floor(
     total = floor_add::<AccessEffect>(total, rule)?;
     total = floor_add::<RangeU32>(total, rule)?;
     total = floor_add::<i32>(total, rule)?;
-    total = floor_add::<ParticipantClassOrdinal>(total, profile)?;
-    total = floor_add::<RoadVehicleGeometry>(total, profile)?;
-    total = floor_add::<u32>(total, profile)?;
-    total = floor_add::<u32>(total, profile)?;
-    total = floor_add::<u32>(total, profile)?;
-    total = floor_add::<f32>(total, profile)?;
-    total = floor_add::<f32>(total, profile)?;
-    total = floor_add::<f32>(total, profile)?;
-    total = floor_add::<f32>(total, profile)?;
     total = floor_add::<u32>(total, lane)?;
     total = floor_add::<u32>(total, path)?;
     total = floor_add::<CorridorElement>(total, payloads.corridor_elements)?;
@@ -1547,15 +1520,6 @@ mod builder_support {
         rule_class_ranges: Box<[RangeU32]>,
         rule_classes: Box<[ParticipantClassOrdinal]>,
         rule_priority: Box<[i32]>,
-        profile_class: Box<[ParticipantClassOrdinal]>,
-        profile_geometry: Box<[RoadVehicleGeometry]>,
-        profile_length: Box<[u32]>,
-        profile_desired_speed: Box<[u32]>,
-        profile_min_gap: Box<[u32]>,
-        profile_time_headway: Box<[f32]>,
-        profile_max_accel: Box<[f32]>,
-        profile_comfort_decel: Box<[f32]>,
-        profile_emergency_decel: Box<[f32]>,
         access_class_count: u32,
         edge_row_starts: Box<[u32]>,
         edge_cells: Box<[AccessCell]>,
@@ -1639,15 +1603,6 @@ mod builder_support {
             rule_class_ranges,
             rule_classes,
             rule_priority,
-            profile_class,
-            profile_geometry,
-            profile_length,
-            profile_desired_speed,
-            profile_min_gap,
-            profile_time_headway,
-            profile_max_accel,
-            profile_comfort_decel,
-            profile_emergency_decel,
             access_class_count,
             edge_row_starts,
             edge_cells,
@@ -1733,16 +1688,7 @@ mod builder_support {
             Box::new([]),
             Box::new([]),
             empty_optional(0).expect("empty"),
-            // participant classes / rules / profiles
-            Box::new([]),
-            Box::new([]),
-            Box::new([]),
-            Box::new([]),
-            Box::new([]),
-            Box::new([]),
-            Box::new([]),
-            Box::new([]),
-            Box::new([]),
+            // participant classes / rules
             Box::new([]),
             Box::new([]),
             Box::new([]),

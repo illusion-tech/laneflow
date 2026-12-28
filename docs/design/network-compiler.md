@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-network-compiler"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-28"
 summary = "定义静态路网编译架构、实体身份和规范化。"
 scope = "正本来源模块图（Authoritative Source Module Graph）、编译器中间表示 （Compiler IR）、静态路网编译裁决方、标识派生、可移植规范制品（Portable Canonical Artifact）、共享静态路网（Shared Static Network）、源映射（Source Map）、语义差异 （Semantic Diff）、compiler 后发射检查、交通运行时（Traffic Runtime）命名、 静态执行约束（Static Execution Constraints）、不可变路网修订 （Immutable Network Revision）"
 applicability = "#applicability"
@@ -20,11 +20,11 @@ related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015
 再由受检 LFCA 构建 `SharedNetworkRevision` 并供 `TrafficWorld` 与可选
 `SharedSpatialNetwork` 消费
 
-按 [#1904][issue-1904] 和 [ADR 0036][adr-0036]，道路编辑与合成来源同时保存车型与设计车辆。
+按 [#1904][issue-1904] 和 [ADR 0036][adr-0036]，道路编辑与合成路网来源只声明设计车辆约束和参与者类别，车型另行编制。
 编译器解析每条车道边和机动路径的车体尺寸上限，核对冲突通行段的来源及范围，再沿合法连接检查到下一道门的物理空间。
 冲突门之后能用的距离至少为到最远清空点的距离加沿途允许的最小总长上限。
 搜索遇下一道门即止，在到达该门前已满足要求时可提前结束。运行时仍按实际路线和车型检查净空。
-参与者配置集后续交付，见[参与者配置集与设计车辆][participant-profile-set] §3 和 §4。
+`laneflow_compiler::profile_set` 独立编制 LFPS。安装时按车型记录的类别稳定标识绑定路网，见[参与者配置集与设计车辆][participant-profile-set] §4 和 §5。
 
 [借道转弯设计][borrowed-lane-turns] §3 至 §5、§8 规定涉及借道的路径对如何证明和读回核对，
 尚未实现。
@@ -226,7 +226,7 @@ SHA-256；`sourceDocumentSetDigest` 是对模块内按文档键排序的文档�
 
 - 道路编辑状态是 production 编辑器和程序化生成场景的主要 source language；可视化编辑器、
   第一方 Rust 构造面与 importer 共享有类型道路编辑模型，使用按模块的
-  `LF-ROAD-EDITING-SOURCE-v11` FlatBuffers 来源缓冲区持久化；
+  `LF-ROAD-EDITING-SOURCE-v12` FlatBuffers 来源缓冲区持久化；
 - Synthetic DSL source 是测试、fixture、benchmark 和示例 module 的正本输入；
 - import module 必须记录原始 source bytes/digest、importer build、选项和 provenance；
   选择 materialize 为道路编辑来源模块时，必须显式记录 authority 切换；
@@ -331,7 +331,7 @@ source buffer/document”应用同一规则。
 
 这不是第三方前端插件协议。公开面只使用 LaneFlow 拥有的具体入口以及它们进入共同
 私有接入的规则，不冻结 Geometry 公共签名。Road Editing 接口借用完整
-`LF-ROAD-EDITING-SOURCE-v11` bytes 的字段私有 `RoadEditingModuleInput` 和唯一原子
+`LF-ROAD-EDITING-SOURCE-v12` bytes 的字段私有 `RoadEditingModuleInput` 和唯一原子
 `add_road_editing_module`；wire DTO、typed module 和 descriptor 均保持私有。
 当前树不存在 JSON 迁移入口、相应特性、输入类型或导入器。
 通用 `add_module`、公共前端
@@ -340,7 +340,7 @@ source buffer/document”应用同一规则。
 ### 5.3 道路编辑与几何编制前端（Road Editing and Geometry Frontend）
 
 长期 production authoring frontend 使用
-`LF-ROAD-EDITING-SOURCE-v11`（按模块的 size-prefixed FlatBuffers 来源缓冲区）；道路编辑
+`LF-ROAD-EDITING-SOURCE-v12`（按模块的 size-prefixed FlatBuffers 来源缓冲区）；道路编辑
 状态、有类型道路编辑模型、公开 Rust 构造面、generated `unsafe` 审计边界、阶段
 生命周期、曲线细分、stationing、资源/诊断顺序、验证矩阵和性能门槛统一由
 `road-editing-source-and-geometry-frontend.md` 管理。本节只保留综合架构边界。目标模型包含：
@@ -547,8 +547,8 @@ encoding version。
 |           23 | `ParticipantStream`   | 声明（Declaration）                           | `participant-stream`      | `1,30,34`                 |
 |           24 | `RightOfWayPolicySet` | 声明（Declaration）                           | `right-of-way-policy-set` | `1,35`                    |
 
-本表冻结的是 identity v1 可构造静态实体集合，不是 Traffic
-Runtime 永久封闭的参与单元种类表。`VehicleProfile` 只服务当前道路机动车执行域；
+本表登记 identity v1 的全部种类。种类 20 的 `VehicleProfile` 仅由 LFPS 构造，不在路网声明、身份表或语义差异中出现。
+其余 23 种由道路编制前端构造。`VehicleProfile` 只服务当前道路机动车执行域，
 路线不再作为路网声明种类（ADR 0029）。未来非机动车、步行或轨道执行域若需要不同的
 运行参数配置（Runtime Parameter Profile）或通行定义，必须由其 G1 登记新的实体种类/
 标签（Entity Kind/Tag）和约束，不得把非车辆参数塞进
@@ -801,7 +801,7 @@ freeze 后计算该字段；#299 后发射检查从 artifact semantic payload �
 只接受字段私有的 `CheckedCanonicalNetworkInput`，按 LFCA wire order 先计数和预算，
 再一次性 reserve/fill 连续 typed columns、CSR/ranges、身份索引、按显式非语义 derivation
 version 从受检关系确定性派生的规划提示，以及可选 Spatial 数据，完成跨表/身份/
-Traffic-Spatial/执行约束闭合后返回。构建只认 `formatVersion = 5` 的受检输入；
+Traffic-Spatial/执行约束闭合后返回。构建只认 `formatVersion = 13` 的受检输入；
 详见 `shared-static-network.md` §3.1。闭合后返回：
 
 ```text
@@ -833,13 +833,13 @@ backing；runtime-only 调用方可释放 LFCA，可编辑 session 所需 exact 
 
 ### 8.4 源映射与诊断（Source Map and Diagnostics）
 
-源映射线格式是 [LFSM 12][portable-lfsm]。发布 binding 的检查行为见 [后发射检查 §8][post-emission-lfcp]。
+源映射线格式是 [LFSM 13][portable-lfsm]。发布 binding 的检查行为见 [后发射检查 §8][post-emission-lfcp]。
 
 源映射不是一组可以脱离编译批次复用的裸记录。即使实体 `StableId128` 与 typed ordinal 都未变化，来源位置、来源模块或编译输入变化也必须生成新的 LFSM exact bytes。诊断使用稳定 code、severity、primary/secondary source location、原因和可执行建议；文本来源可把 location 渲染为 span。authoring error 指向 source 或画布；artifact corruption 或 version mismatch 面向运维，不返回 generated JSON 行号。
 
 ### 8.5 语义差异（Semantic Diff）
 
-语义差异线格式是 [LFSD 10][portable-lfsd]。
+语义差异线格式是 [LFSD 11][portable-lfsd]。
 
 语义差异不能脱离旧/新规范制品解释。Stable entity 按 `StableId128` 报告；owner-local derived record 在 owning `StableId128` 与 typed role 内按 canonical relation value 做确定性 sequence diff，报告 before/after `localIndex`，但不把位置当成跨编译标识：
 
@@ -1259,8 +1259,8 @@ compiler/format 反向依赖动态运行时。
 [post-emission]: compiler-post-emission-check-and-minimal-publication-closure.md
 
 [portable-lfcp]: portable-canonical-artifact.md#6-lfcp-2-与发布闭合
-[portable-lfsm]: portable-canonical-artifact.md#4-lfsm-12
-[portable-lfsd]: portable-canonical-artifact.md#5-lfsd-10
+[portable-lfsm]: portable-canonical-artifact.md#4-lfsm-13
+[portable-lfsd]: portable-canonical-artifact.md#5-lfsd-11
 [post-emission-lfcp]: compiler-post-emission-check-and-minimal-publication-closure.md#8-lfcp-v2
 [post-emission-matrix]: compiler-post-emission-check-and-minimal-publication-closure.md#11-验证矩阵
 [revision-cutover]: traffic-runtime-revision-cutover.md

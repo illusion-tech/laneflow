@@ -61,6 +61,7 @@ fn reference(bytes: &[u8]) -> PublishedLfcaReference {
 fn world(root: &Arc<SharedNetworkRevision>, workers: u32) -> TrafficWorld {
     static NEXT_WORLD_ID: AtomicU64 = AtomicU64::new(96_300_000);
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(root),
         revision: root.clone(),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,

@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-junction-observation-and-validation"
 kind = "design"
 status = "accepted"
-revised_date = "2026-09-14"
+revised_date = "2026-12-28"
 summary = "定义复杂路口只读观测、参考场景与有限验证。"
 scope = "道路机动车复杂路口的 Runtime 只读定位、Bevy 观测与参考场景、 有限正确性回归和一万／十万有界运行"
 applicability = "#applicability"
@@ -37,7 +37,7 @@ related = ["adr-0019", "adr-0021", "design-adapter-api", "design-bevy-reference-
 本提案只增加精确的路线机动门只读定位，以及由活动 Bevy Session 借出的领域观测视图；
 不改变准入、间隙、下游净空、预约、信号解释或最终运动。
 
-静态输入仍走 compiler → LFCA → `SharedNetworkRevision`，动态路线仍由每世界
+道路输入经编译、受检 LFCA 构建 `SharedNetworkRevision`。安装另需独立读取的 LFPS，动态路线由每世界
 `register_route` 注册。只读观测不新增 LFCA、catalog、LFRS 或摘要版本，不保存
 Adapter 缓存，也不恢复已删除的 JSON/Core 入口或公共 JSON schema 发布义务。
 
@@ -159,7 +159,7 @@ mesh／文本能力，不为了恢复历史 Gizmos API 增加兼容层。
 ### 4.1 当前状态与交付证据
 
 阶段二已交付（`junction_debug` native example + `junction_debug_smoke` 无窗口
-smoke，均基于检入 catalog 0.1 + LFCA 与固定四车 spawn 计划）：同修订几何生成的连续
+smoke，均基于检入 catalog 0.2、LFCA、LFPS 与固定四车 spawn 计划）：同修订几何生成的连续
 道路、相切路缘、同向双车道回流与车辆 box 表现；四车从环路末段的固定槽位出发。
 F2 默认关闭的调试 overlay（静态 Gate 标记、Waiting 区间 ribbon、Conflict
 区域 ring 描边／无区域文字标记、选定车辆面板、信号状态点）、静态缓存按
@@ -188,7 +188,7 @@ ASCII 字体限制使用精确英文标识符；实现与纪律见
 不变量。只有已确认的现实缺陷才扩大矩阵。raw-handle permutation 比较按逻辑身份
 归一化的结果，不要求本来含不同句柄的序列化载荷逐字节相等。
 
-制品闭合验证覆盖编制→后发射检查→LFCA→共享静态路网→Runtime/Spatial。相同来源重建的
+制品闭合验证覆盖道路编译、后发射检查、LFCA 读取和共享路网构建，并独立读取 LFPS，核对目录与世界的绑定。相同来源重建的
 规范制品必须逐字节一致；不同声明顺序比较按现行制品合同定义的语义／来源范围，
 不得把来源映射字节变化误报为 Runtime 非确定性。发布认证复用当前 LFCP v2 合同。
 
@@ -226,7 +226,7 @@ Waiting/Conflict 的持有、申请、事件与候选数量按实际窗口报告
 中达到目标车辆数，不用多个小世界拼接吞吐。一万提取并应用全部可表现车辆；十万先
 全量提取，再按调用方稳定车辆身份选取前 `floor(可表现数量 / 10)` 应用 Transform，
 报告全量提取与部分应用的实际计数和成本。该十万行属于观测，不伪称按 10% 选集提取的
-产品认证。输入配置、来源／LFCA／catalog 摘要、车辆组成、seed、命令计划及复现命令
+产品认证。输入配置、来源／LFCA／catalog 摘要、配置集标识、车辆组成、seed、命令计划及复现命令
 必须在正式取证前冻结，不能根据结果挑选输入。
 
 该独立路口参考负载不冠以未经满足生成合同的 `LF-SYNTH-v2` 或 `LF-CN-URBAN-v1`

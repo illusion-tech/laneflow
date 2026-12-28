@@ -108,6 +108,8 @@ pub enum BuildStructure {
     ConflictZoneRegion,
     /// 静态关系闭合。
     RelationClosure,
+    /// 独立 LFPS 中的车辆配置表。
+    ParticipantProfileSet,
     /// Access 准入平面构建。
     AccessPlane,
     /// 构建输出的保留内存预算。

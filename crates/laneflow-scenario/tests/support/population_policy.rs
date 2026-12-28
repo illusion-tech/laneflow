@@ -6,8 +6,7 @@ use laneflow_compiler::*;
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_runtime::{PolicyPin, WorldPolicySelection};
 use laneflow_scenario::signalized_corridor::{
-    AUTHORING_NAMESPACE, CatalogPolicySelection, CorridorCatalog, PASSENGER_CAR_PROFILE_KEY,
-    SHUTTLE_BUS_PROFILE_KEY,
+    AUTHORING_NAMESPACE, CatalogPolicySelection, CorridorCatalog,
 };
 use laneflow_static_contract::RightOfWayPolicySetOrdinal;
 use laneflow_static_network::{
@@ -44,33 +43,11 @@ pub fn fixture(
             extends: None,
         })
         .unwrap();
-    for key in [PASSENGER_CAR_PROFILE_KEY, SHUTTLE_BUS_PROFILE_KEY] {
+    for participant_class_key in ["car", "bus"] {
         module
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                    laneflow_compiler::RigidTwoAxleGeometryInput {
-                        wheelbase_m: 2.6,
-                        track_width_m: 1.6,
-                        reference_height_m: 0.35,
-                        rear_overhang_m: 0.75,
-                        width_m: 1.9,
-                        bottom_height_m: -0.15,
-                        top_height_m: 1.15,
-                        max_steering_angle_rad: 0.6,
-                        max_steering_rate_rad_s: 0.7,
-                    },
-                ),
-                vehicle_profile_key: key,
-                participant_class: ParticipantClassReference::local("road-user"),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 4.5,
-                    desired_speed_meters_per_second: 13.75,
-                    min_gap_meters: 2.0,
-                    time_headway_seconds: 1.4,
-                    max_acceleration_meters_per_second_squared: 1.8,
-                    comfortable_deceleration_meters_per_second_squared: 2.0,
-                    emergency_deceleration_meters_per_second_squared: 4.5,
-                },
+            .add_participant_class(ParticipantClassInput {
+                participant_class_key,
+                extends: Some(ParticipantClassReference::local("road-user")),
             })
             .unwrap();
     }

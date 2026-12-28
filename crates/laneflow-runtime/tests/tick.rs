@@ -24,6 +24,7 @@ fn install_fixture(
 ) -> Result<laneflow_runtime::TrafficWorld, laneflow_runtime::InstallError> {
     let origin = *revision.canonical_origin();
     laneflow_runtime::TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config,
         execution: laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -248,9 +249,8 @@ fn follower_cannot_penetrate_leader_occupancy() {
     let route = fixture_route(&mut world);
     let edges = world.route_edges(route).expect("edges").to_vec();
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let leader = world
         .spawn_vehicle(
@@ -301,9 +301,8 @@ fn both_vehicles_can_advance_on_fixture_route() {
     let route = fixture_route(&mut world);
     let edges = world.route_edges(route).expect("edges").to_vec();
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let follower_start = 1_000;
     let leader_start = follower_start + profile.length_mm() + profile.min_gap_mm() + 2_000;
@@ -418,9 +417,8 @@ fn min_gap_is_preserved_when_spawn_gap_is_feasible() {
     let route = fixture_route(&mut world);
     let edges = world.route_edges(route).expect("edges").to_vec();
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let leader = world
         .spawn_vehicle(
@@ -457,9 +455,8 @@ fn min_gap_is_preserved_when_spawn_gap_is_feasible() {
 fn follower_is_observably_constrained_versus_solo() {
     let profile_of = |world: &TrafficWorld| {
         world
-            .traffic()
-            .relations()
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+            .profiles()
+            .get(VehicleProfileOrdinal::from_raw(0))
             .expect("profile")
     };
     let mut paired = world();
@@ -702,9 +699,8 @@ fn spawn_at_vacated_progress_succeeds_after_leader_advances() {
     let route = fixture_route(&mut world);
     let edges = world.route_edges(route).expect("edges").to_vec();
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let leader = world
         .spawn_vehicle(
@@ -918,9 +914,8 @@ fn registered_vehicles_follow_on_shared_edges() {
     let route = fixture_route(&mut world);
     let edges = world.route_edges(route).expect("edges").to_vec();
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     let leader = world
         .spawn_vehicle(
@@ -955,9 +950,8 @@ fn spawn_rejects_overlap_across_adjacent_edges() {
     let mut world = parking_world();
     let route = parking_route(&mut world);
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .expect("profile");
     world
         .spawn_vehicle(

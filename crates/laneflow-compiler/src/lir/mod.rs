@@ -18,8 +18,7 @@ use laneflow_static_contract::{
     LaneEdgeOrdinal, LaneGroupOrdinal, ManeuverGateOrdinal, ManeuverPathOrdinal, MovementOrdinal,
     ParkingFacilityOrdinal, ParkingSpaceOrdinal, ParticipantClassOrdinal, ParticipantStreamOrdinal,
     RoadCorridorOrdinal, RoadSectionOrdinal, SignalAspect, SignalControllerOrdinal,
-    SignalGroupOrdinal, SignalPhaseOrdinal, StopLineOrdinal, VehicleProfileOrdinal,
-    WaitingZoneOrdinal,
+    SignalGroupOrdinal, SignalPhaseOrdinal, StopLineOrdinal, WaitingZoneOrdinal,
 };
 
 use crate::arena::{ArenaKey, ArenaKeyOverflow, TableRange};
@@ -31,8 +30,7 @@ use crate::mir::{
     MirLaneGroupKey, MirManeuverGateKey, MirManeuverPathKey, MirMovementKey, MirParkingFacilityKey,
     MirParkingSpaceKey, MirParticipantClassKey, MirParticipantStreamKey, MirRoadCorridorKey,
     MirRoadSectionKey, MirSignalControllerGroup, MirSignalControllerKey, MirSignalGroupKey,
-    MirSignalPhaseKey, MirSignalPhaseState, MirStopLineKey, MirUnit, MirVehicleProfileKey,
-    MirWaitingZoneKey,
+    MirSignalPhaseKey, MirSignalPhaseState, MirStopLineKey, MirUnit, MirWaitingZoneKey,
 };
 use crate::{CompilationUnit, CompileLimitDimension, Diagnostic, DiagnosticBundle, SourceLocation};
 
@@ -67,7 +65,6 @@ const LIR_CONFLICT_PASSAGE_LOGICAL_BYTES: u64 = 4 + (1 + 4 + 1 + 4) * 2 + 4;
 const LIR_PARKING_FACILITY_LOGICAL_BYTES: u64 = 4 + 16 + 8 + 8 + 4 + 8 + 8;
 const LIR_PARKING_SPACE_LOGICAL_BYTES: u64 = 4 + 16 + 8 + 1 + 4 + (4 + 4) * 2 + 4 * 4;
 const LIR_PARTICIPANT_CLASS_LOGICAL_BYTES: u64 = 4 + 16 + 8 + 1 + 4 + 4 + 4 + 4;
-const LIR_VEHICLE_PROFILE_LOGICAL_BYTES: u64 = 4 + 16 + 8 + 4 + 4 * 7;
 const LIR_CANONICAL_FRAME_LOGICAL_BYTES: u64 = 4 + 16 + 8;
 const LIR_SPATIAL_GEOMETRY_LOGICAL_BYTES: u64 = 4 + 8 + 8 + 4;
 const LIR_FACILITY_BAND_GEOMETRY_LOGICAL_BYTES: u64 = 4 + 4 + 8;
@@ -126,7 +123,7 @@ mod spatial;
 mod tests;
 
 use access::{AccessClassParts, AccessRuleParts};
-pub(crate) use access::{LirAccessRule, LirAccessTarget, LirParticipantClass, LirVehicleProfile};
+pub(crate) use access::{LirAccessRule, LirAccessTarget, LirParticipantClass};
 use conflict::ConflictParts;
 pub(crate) use conflict::{
     LirConflictPassage, LirConflictZone, LirParticipantStream, LirPathAnchor,
@@ -216,7 +213,6 @@ pub(crate) struct LirUnitStorage {
     pub(crate) parking_facility_virtual_entries: Frozen<parking::LirParkingLaneAnchor>,
     pub(crate) parking_facility_virtual_exits: Frozen<parking::LirParkingLaneAnchor>,
     pub(crate) participant_classes: Frozen<LirParticipantClass>,
-    pub(crate) vehicle_profiles: Frozen<LirVehicleProfile>,
     pub(crate) canonical_frames: Frozen<LirCanonicalFrame>,
     pub(crate) lane_edge_geometries: Frozen<LirLaneEdgeGeometry>,
     pub(crate) facility_band_geometries: Frozen<LirFacilityBandGeometry>,
@@ -341,7 +337,6 @@ impl LirUnit {
             parking_facility_virtual_entries,
             parking_facility_virtual_exits,
             participant_classes,
-            vehicle_profiles,
             canonical_frames,
             lane_edge_geometries,
             facility_band_geometries,
@@ -389,7 +384,6 @@ pub(crate) struct LirFreezeOutput {
     pub(crate) parking_facilities: LirEntityOrder<MirParkingFacilityKey, ParkingFacilityOrdinal>,
     pub(crate) parking_spaces: LirEntityOrder<MirParkingSpaceKey, ParkingSpaceOrdinal>,
     pub(crate) participant_classes: LirEntityOrder<MirParticipantClassKey, ParticipantClassOrdinal>,
-    pub(crate) vehicle_profiles: LirEntityOrder<MirVehicleProfileKey, VehicleProfileOrdinal>,
     pub(crate) canonical_frames: LirEntityOrder<MirCanonicalFrameKey, CanonicalFrameOrdinal>,
     pub(crate) access_rules: LirEntityOrder<MirAccessRuleKey, AccessRuleOrdinal>,
 }
@@ -646,7 +640,6 @@ pub(crate) fn freeze_lir_in(
     } = parking;
     let AccessClassParts {
         participant_classes,
-        vehicle_profiles,
     } = access_classes;
     let SpatialParts {
         canonical_frames,
@@ -711,7 +704,6 @@ pub(crate) fn freeze_lir_in(
         parking_facility_virtual_entries: parking_facility_virtual_entries.freeze()?,
         parking_facility_virtual_exits: parking_facility_virtual_exits.freeze()?,
         participant_classes: participant_classes.freeze()?,
-        vehicle_profiles: vehicle_profiles.freeze()?,
         canonical_frames: canonical_frames.freeze()?,
         lane_edge_geometries: lane_edge_geometries.freeze()?,
         facility_band_geometries: facility_band_geometries.freeze()?,
@@ -763,7 +755,6 @@ pub(crate) fn freeze_lir_in(
         parking_facilities: orders.parking_facilities,
         parking_spaces: orders.parking_spaces,
         participant_classes: orders.participant_classes,
-        vehicle_profiles: orders.vehicle_profiles,
         canonical_frames: orders.canonical_frames,
         access_rules: orders.access_rules,
     };
@@ -1027,14 +1018,6 @@ fn identity_field_byte_count(mir: &MirUnit) -> u64 {
             false,
         );
     }
-    for profile in &mir.vehicle_profiles {
-        add(
-            &mut total,
-            profile.module.index(),
-            &profile.stable_key,
-            false,
-        );
-    }
     for frame in &mir.canonical_frames {
         add(&mut total, frame.module.index(), &frame.stable_key, false);
     }
@@ -1125,7 +1108,6 @@ fn digest_tables(lir: &LirUnitStorage, proof: bool) -> [u8; 32] {
         &lir.parking_facility_virtual_entries,
         &lir.parking_facility_virtual_exits,
         &lir.participant_classes,
-        &lir.vehicle_profiles,
         &lir.canonical_frames,
         &lir.lane_edge_geometries,
         &lir.facility_band_geometries,
@@ -1187,7 +1169,6 @@ fn semantic_digest(
     parking_facility_virtual_entries: &[parking::LirParkingLaneAnchor],
     parking_facility_virtual_exits: &[parking::LirParkingLaneAnchor],
     participant_classes: &[LirParticipantClass],
-    vehicle_profiles: &[LirVehicleProfile],
     canonical_frames: &[LirCanonicalFrame],
     lane_edge_geometries: &[LirLaneEdgeGeometry],
     facility_band_geometries: &[LirFacilityBandGeometry],
@@ -1697,34 +1678,6 @@ fn semantic_digest(
         hash_u32(&mut hasher, participant_class.subtree_enter);
         hash_u32(&mut hasher, participant_class.subtree_exit);
     }
-    hash_u32(&mut hasher, EntityKind::VehicleProfile.code().into());
-    hash_u32(
-        &mut hasher,
-        vehicle_profiles.len().try_into().unwrap_or(u32::MAX),
-    );
-    for profile in vehicle_profiles {
-        hash_u32(&mut hasher, profile.ordinal.raw());
-        hasher.update(profile.stable_id.as_untyped().as_bytes());
-        hash_identity(
-            &mut hasher,
-            profile.identity_fields,
-            identity_fields,
-            identity_field_bytes,
-        );
-        hash_u32(&mut hasher, profile.participant_class.raw());
-        hash_u32(&mut hasher, profile.length_mm);
-        hash_u32(&mut hasher, profile.desired_speed_mm_s);
-        hash_u32(&mut hasher, profile.min_gap_mm);
-        for value in [
-            profile.time_headway_seconds,
-            profile.max_acceleration_meters_per_second_squared,
-            profile.comfortable_deceleration_meters_per_second_squared,
-            profile.emergency_deceleration_meters_per_second_squared,
-        ] {
-            hasher.update(&value.to_bits().to_le_bytes());
-        }
-        hasher.update(&crate::vehicle_geometry::canonical_words(profile.geometry));
-    }
     hash_u32(&mut hasher, EntityKind::CanonicalFrame.code().into());
     hash_u32(
         &mut hasher,
@@ -2088,10 +2041,6 @@ macro_rules! for_each_lir_entity_table {
         $apply!(
             laneflow_static_contract::EntityKind::AccessRule,
             $lir.access_rules
-        );
-        $apply!(
-            laneflow_static_contract::EntityKind::VehicleProfile,
-            $lir.vehicle_profiles
         );
         $apply!(
             laneflow_static_contract::EntityKind::ConflictZone,

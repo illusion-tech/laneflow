@@ -4,7 +4,9 @@ use laneflow_runtime::{
     ParkingError, RouteHandle, TrafficWorld, VehicleHandle, VehicleReplaceBlock,
     VehicleReplaceRecord, VehicleSpawnInput, VehicleStatus, WorldPolicySelection,
 };
-use laneflow_static_contract::{LaneEdgeOrdinal, NetworkRevisionId, VehicleProfileOrdinal};
+use laneflow_static_contract::{
+    LaneEdgeOrdinal, NetworkRevisionId, ParticipantProfileSetId, VehicleProfileOrdinal,
+};
 use laneflow_static_network::SharedNetworkRevision;
 use thiserror::Error;
 
@@ -26,6 +28,8 @@ pub struct CorridorVehiclePlan {
     pub initial_speed_mm_s: u32,
     /// 产出该计划的共享路网修订。
     pub network_revision: NetworkRevisionId,
+    /// 解析车型时绑定的配置集标识。
+    pub profile_set_id: ParticipantProfileSetId,
     /// 产出该计划的 catalog 世界策略选择。
     pub policy_selection: WorldPolicySelection,
 }
@@ -45,6 +49,11 @@ impl CorridorVehiclePlan {
         if world.revision().network_revision() != self.network_revision {
             return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
                 detail: "计划 NetworkRevisionId 与 TrafficWorld 不一致".to_owned(),
+            });
+        }
+        if world.profile_set_id() != self.profile_set_id {
+            return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
+                detail: "计划配置集与世界不一致".to_owned(),
             });
         }
         if world.policy_selection() != self.policy_selection {
@@ -362,13 +371,14 @@ impl CorridorPopulationPrepare {
     /// # Errors
     ///
     /// catalog 与共享路网修订绑定不一致（[`CorridorPopulationError::BoundWorldCatalogMismatch`]）、
-    /// 车辆 profile 不在共享静态路网、catalog 路线缺少入口边或生成槽位不足
+    /// 车型不在配置集、catalog 路线缺少入口边或生成槽位不足
     /// （[`CorridorPopulationError::InsufficientSpawnSlots`]）时返回相应
     /// [`CorridorPopulationError`]；失败不创建 `TrafficWorld`。
     pub fn prepare(
         config: CorridorPopulationConfig,
         catalog: BoundCorridorCatalog,
         revision: &SharedNetworkRevision,
+        profiles: &laneflow_static_network::CheckedParticipantProfileSet,
         profile: VehicleProfileOrdinal,
     ) -> Result<Self, CorridorPopulationError> {
         if catalog.network_revision != revision.network_revision() {
@@ -376,10 +386,13 @@ impl CorridorPopulationPrepare {
                 detail: "catalog NetworkRevisionId 与共享路网修订不一致".to_owned(),
             });
         }
-        let view = revision
-            .traffic()
-            .relations()
-            .vehicle_profile(profile)
+        if catalog.profile_set_id != profiles.id() {
+            return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
+                detail: "人口计划与目录配置集不一致".to_owned(),
+            });
+        }
+        let view = profiles
+            .get(profile)
             .ok_or(CorridorPopulationError::UnknownVehicleProfile)?;
         if catalog.spawn_slots.len() < config.target_vehicle_count {
             return Err(CorridorPopulationError::InsufficientSpawnSlots {
@@ -428,6 +441,7 @@ impl CorridorPopulationPrepare {
                 progress_mm: spawn_slot.progress_mm,
                 initial_speed_mm_s: initial_speed,
                 network_revision: catalog.network_revision,
+                profile_set_id: catalog.profile_set_id,
                 policy_selection: catalog.policy_selection,
             });
             slots.push(PreparedLogicalSlot {
@@ -680,6 +694,14 @@ impl CorridorPopulationPrepare {
         routes: &[RouteHandle],
         plans: &[CorridorVehiclePlan],
     ) -> Result<(), CorridorPopulationError> {
+        if world.profile_set_id() != self.catalog.profile_set_id
+            || world.revision().network_revision() != self.catalog.network_revision
+            || world.policy_selection() != self.catalog.policy_selection
+        {
+            return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
+                detail: "初始计划与世界绑定不一致".to_owned(),
+            });
+        }
         if plans.len() != self.slots.len() {
             return Err(CorridorPopulationError::InitialVehicleCount {
                 expected: self.slots.len(),
@@ -709,6 +731,7 @@ impl CorridorPopulationPrepare {
                 || plan.route_edge_index != slot.route_edge_index
                 || plan.progress_mm != slot.edge_progress_mm
                 || plan.initial_speed_mm_s != slot.initial_speed_mm_s
+                || plan.profile_set_id != self.catalog.profile_set_id
                 || plan.network_revision != self.catalog.network_revision
                 || plan.policy_selection != self.catalog.policy_selection
             {
@@ -759,6 +782,11 @@ impl CorridorPopulationPrepare {
         if world.tick_index() != 0 {
             return Err(CorridorPopulationError::WorldAlreadyStepped {
                 tick_index: world.tick_index(),
+            });
+        }
+        if world.profile_set_id() != self.catalog.profile_set_id {
+            return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
+                detail: "世界和目录配置集不一致".to_owned(),
             });
         }
         if world.policy_selection() != self.catalog.policy_selection {
@@ -950,12 +978,15 @@ impl CorridorPopulationController {
         &mut self,
         network_revision: NetworkRevisionId,
         policy_selection: WorldPolicySelection,
+        profile_set_id: ParticipantProfileSetId,
         mut apply: F,
     ) -> Result<CorridorBoundaryReport, CorridorReplaceApplyError<E>>
     where
         F: FnMut(VehicleHandle, VehicleSpawnInput) -> Result<CorridorReplaceAttemptOutcome, E>,
     {
-        if let Err(error) = self.require_bound_context(network_revision, policy_selection) {
+        if let Err(error) =
+            self.require_bound_context(network_revision, policy_selection, profile_set_id)
+        {
             return Err(CorridorReplaceApplyError::Policy(error));
         }
         let boundary_pending = self.pending.len();
@@ -1174,6 +1205,7 @@ impl CorridorPopulationController {
         self.require_bound_context(
             world.revision().network_revision(),
             world.policy_selection(),
+            world.profile_set_id(),
         )
     }
 
@@ -1181,7 +1213,13 @@ impl CorridorPopulationController {
         &self,
         network_revision: NetworkRevisionId,
         policy_selection: WorldPolicySelection,
+        profile_set_id: ParticipantProfileSetId,
     ) -> Result<(), CorridorPopulationError> {
+        if profile_set_id != self.catalog.profile_set_id {
+            return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
+                detail: "配置集与目录不一致".to_owned(),
+            });
+        }
         if network_revision != self.catalog.network_revision {
             return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
                 detail: "TrafficWorld 修订与 catalog bind 不一致".to_owned(),

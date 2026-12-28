@@ -1,11 +1,10 @@
 //! 参与者类别、车辆配置与静态准入规则视图。
 
 use super::{CanonicalIdentityFieldView, impl_stable_entity_view};
-use crate::lir::{LirAccessRule, LirAccessTarget, LirParticipantClass, LirUnit, LirVehicleProfile};
+use crate::lir::{LirAccessRule, LirAccessTarget, LirParticipantClass, LirUnit};
 use laneflow_static_contract::{
     AccessEffect, AccessRuleId, AccessRuleOrdinal, LaneEdgeOrdinal, LaneGroupOrdinal,
     ManeuverPathOrdinal, ParticipantClassId, ParticipantClassOrdinal, RoadSectionOrdinal,
-    VehicleProfileId, VehicleProfileOrdinal,
 };
 
 impl_stable_entity_view!(
@@ -14,13 +13,6 @@ impl_stable_entity_view!(
     ParticipantClassOrdinal,
     ParticipantClassId
 );
-impl_stable_entity_view!(
-    CanonicalVehicleProfileView,
-    LirVehicleProfile,
-    VehicleProfileOrdinal,
-    VehicleProfileId
-);
-
 impl_stable_entity_view!(
     CanonicalAccessRuleView,
     LirAccessRule,
@@ -57,63 +49,6 @@ impl CanonicalParticipantClassView<'_> {
                 self.record.subtree_enter <= candidate.subtree_enter
                     && candidate.subtree_enter < self.record.subtree_exit
             })
-    }
-}
-
-impl CanonicalVehicleProfileView<'_> {
-    /// 返回该车辆配置唯一引用的参与者类别。
-    #[must_use]
-    pub const fn participant_class(&self) -> ParticipantClassOrdinal {
-        self.record.participant_class
-    }
-
-    /// 返回车辆长度，单位为毫米。
-    #[must_use]
-    pub const fn length_mm(&self) -> u32 {
-        self.record.length_mm
-    }
-
-    /// 返回自由流期望速度，单位为毫米每秒。
-    #[must_use]
-    pub const fn desired_speed_mm_s(&self) -> u32 {
-        self.record.desired_speed_mm_s
-    }
-
-    /// 返回行为最小间距，单位为毫米。
-    #[must_use]
-    pub const fn min_gap_mm(&self) -> u32 {
-        self.record.min_gap_mm
-    }
-
-    /// 返回期望时间间隔，单位为秒。
-    #[must_use]
-    pub const fn time_headway_seconds(&self) -> f32 {
-        self.record.time_headway_seconds
-    }
-
-    /// 返回最大舒适加速度，单位为米每二次方秒。
-    #[must_use]
-    pub const fn max_acceleration_meters_per_second_squared(&self) -> f32 {
-        self.record.max_acceleration_meters_per_second_squared
-    }
-
-    /// 返回舒适减速度幅值，单位为米每二次方秒。
-    #[must_use]
-    pub const fn comfortable_deceleration_meters_per_second_squared(&self) -> f32 {
-        self.record
-            .comfortable_deceleration_meters_per_second_squared
-    }
-
-    /// 返回紧急减速度幅值，单位为米每二次方秒。
-    #[must_use]
-    pub const fn emergency_deceleration_meters_per_second_squared(&self) -> f32 {
-        self.record.emergency_deceleration_meters_per_second_squared
-    }
-
-    /// 返回在车型总长下受检的刚性双轴几何及转向限值。
-    #[must_use]
-    pub const fn geometry(&self) -> laneflow_static_contract::RoadVehicleGeometry {
-        self.record.geometry
     }
 }
 

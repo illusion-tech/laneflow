@@ -10,7 +10,7 @@ use laneflow_static_contract::{
     JunctionOrdinal, LaneEdgeOrdinal, LaneGroupOrdinal, ManeuverGateOrdinal, ManeuverPathOrdinal,
     MovementOrdinal, ParkingFacilityOrdinal, ParkingSpaceOrdinal, ParticipantClassOrdinal,
     RoadCorridorOrdinal, RoadSectionOrdinal, SignalControllerOrdinal, SignalGroupOrdinal,
-    SignalPhaseOrdinal, StopLineOrdinal, VehicleProfileOrdinal, WaitingZoneOrdinal,
+    SignalPhaseOrdinal, StopLineOrdinal, WaitingZoneOrdinal,
 };
 
 #[cfg(test)]
@@ -45,8 +45,7 @@ pub use views::{
     CanonicalParticipantClassView, CanonicalPoint3F32, CanonicalRoadCorridorView,
     CanonicalRoadSectionView, CanonicalSignalControl, CanonicalSignalControllerView,
     CanonicalSignalGroupView, CanonicalSignalPhaseStateView, CanonicalSignalPhaseView,
-    CanonicalSpatialSegment, CanonicalStopLineView, CanonicalVehicleProfileView,
-    CanonicalWaitingZoneView,
+    CanonicalSpatialSegment, CanonicalStopLineView, CanonicalWaitingZoneView,
 };
 
 /// 已完成 #292 当前支持子集全部静态语义验证的 Canonical LIR。
@@ -435,28 +434,6 @@ impl ValidatedCanonicalLir {
             .participant_classes
             .get(ordinal.index())
             .map(|record| CanonicalParticipantClassView::from_lir(&self.inner, record))
-    }
-
-    /// 按完整 Identity v1 原像规范顺序遍历全部车辆配置。
-    pub fn vehicle_profiles(
-        &self,
-    ) -> impl ExactSizeIterator<Item = CanonicalVehicleProfileView<'_>> {
-        self.inner
-            .vehicle_profiles
-            .iter()
-            .map(|record| CanonicalVehicleProfileView::from_lir(&self.inner, record))
-    }
-
-    /// 通过当前 LIR 实例的有类型序号读取车辆配置。
-    #[must_use]
-    pub fn vehicle_profile(
-        &self,
-        ordinal: VehicleProfileOrdinal,
-    ) -> Option<CanonicalVehicleProfileView<'_>> {
-        self.inner
-            .vehicle_profiles
-            .get(ordinal.index())
-            .map(|record| CanonicalVehicleProfileView::from_lir(&self.inner, record))
     }
 
     /// 按完整 Identity v1 原像规范顺序遍历全部规范坐标框架。

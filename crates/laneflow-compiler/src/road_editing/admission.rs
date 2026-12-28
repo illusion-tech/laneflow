@@ -176,7 +176,6 @@ fn lowering_sort_scratch_bytes(root: wire::RoadEditingSource<'_>) -> u64 {
     charge_root!(root.lane_groups(), wire::LaneGroup<'_>);
     charge_root!(root.facility_bands(), wire::FacilityBand<'_>);
     charge_root!(root.participant_classes(), wire::ParticipantClass<'_>);
-    charge_root!(root.vehicle_profiles(), wire::VehicleProfile<'_>);
     charge_root!(root.canonical_frames(), wire::CanonicalFrame<'_>);
     charge_root!(root.conflict_zones(), wire::ConflictZone<'_>);
     charge_root!(root.participant_streams(), wire::ParticipantStream<'_>);

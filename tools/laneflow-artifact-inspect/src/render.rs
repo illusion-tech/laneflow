@@ -27,6 +27,7 @@ pub fn object_kind_name(kind: PortableObjectKind) -> &'static str {
         PortableObjectKind::SourceMap => "LFSM（源映射封套）",
         PortableObjectKind::SemanticDiff => "LFSD（语义差异封套）",
         PortableObjectKind::CanonicalPublicationDescriptor => "LFCP（规范发布描述符）",
+        PortableObjectKind::ParticipantProfileSet => "LFPS（参与者配置集）",
     }
 }
 

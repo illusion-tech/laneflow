@@ -25,7 +25,7 @@ target/release/laneflow-urban-generator compare target/urban/100k-a target/urban
 小型规范 fixture 使用 `--scale fixture`，由两个相邻完整 tile、20 个 cells 组成；同样
 执行两次并比较。测试执行该完整链路，仓库的 `fixtures/v1` 保存其配置入口、规范
 manifest 与摘要基线。正式两档的报告在 `fixtures/v1/10k`、`fixtures/v1/100k`。
-生成的大型 LFRE / LFCA / LFSM / LFSD 和路线目录放在忽略的 `target/`，不依赖远端发布。
+生成的大型 LFRE / LFCA / LFSM / LFSD / LFPS 和路线目录放在忽略的 `target/`，不依赖远端发布。
 同一工具链、同一配置、同一版本源码是重现边界；计时不参与规范字节比较。
 
 输出包括：
@@ -35,13 +35,14 @@ manifest 与摘要基线。正式两档的报告在 `fixtures/v1/10k`、`fixture
 | `config.toml`                      | 规范化的完整配置，保留全部不同物理参数档           |
 | `common.lfre` / `topology.lfre`    | 通过 RoadEditing 正式前端编制的来源及其唯一导入边  |
 | `network.lfca`                     | 后发射检查通过的规范静态路网                       |
+| `profiles.lfps`                    | 独立的参与者配置集                                 |
 | `source-map.lfsm` / `genesis.lfsd` | 对应的来源映射、创世语义差分                       |
 | `routes.toml`                      | 调用方的路线、停车目标、信号周期及身份目录         |
 | `manifest.toml`                    | 规范摘要、计数、预算结果和静态验收结论             |
 | `measurements.toml`                | 本次运行的阶段计时及可选分配器观测，不属于规范字节 |
 
-`compare` 逐字节比较前八个规范文件（两个 LFRE 分别计数），包含 manifest；缺失或
-不同即失败。`manifest.files` 给出七个载荷的 SHA-256 和字节数，避免 manifest 自引用。
+`compare` 逐字节比较前九个规范文件（两个 LFRE 分别计数），包含 manifest；缺失或
+不同即失败。`manifest.files` 给出八个载荷的 SHA-256 和字节数，避免 manifest 自引用。
 
 <a id="templates"></a>
 
@@ -89,7 +90,7 @@ fixture 和本节一起替换单车道模板，不保留旧模板开关。
 
 ## 物理配置与停车
 
-共同模块只声明一个 `road-vehicle` 类别和三个不同的物理配置：4 m 的 compact、
+共同模块只声明一个 `road-vehicle` 类别。LFPS 声明三款物理配置，分别为 4 m 的 compact、
 4.5 m 的 car、6 m 的 van；完整速度、加减速度、间距和时距参数保存在配置中。
 两档共用该目录，同一类别按现有路权共享解析规则工作。外观目录由宿主拥有，本工具
 不生成模型、颜色或材质项；不能用外观数量替代物理配置数量。
@@ -112,9 +113,9 @@ fixture 和本节一起替换单车道模板，不保留旧模板开关。
 
 ## 调用方目录与度量边界
 
-目录是仓库内部版本化 TOML，不是新增 Runtime wire。调用方应将 `edge_ids`、
-`profile_ids`、`frame_id`、`policy_id` 绑定到同一个 `network_revision` 的实际共享路网修订，
-使用 `PolicyPin` 安装世界，然后注册 `routes` 的有序边序列。路线包括各路口转向、
+`routes.toml` 的 `catalog_version` 为 3。调用方按 `network_revision` 在共享路网修订中
+绑定 `edge_ids`、`frame_id`、`policy_id`，按 `profile_set_id` 在受检 LFPS 中绑定
+`profile_ids`，用两者和 `PolicyPin` 安装世界，然后注册 `routes` 的有序边序列。路线包括各路口转向、
 每个有向跨格/跨 tile 连接以及每个停车锚点的进入/离开行程。信号目录给出完整周期、
 偏移、相位顺序及灯态，需求计划无需从名称猜测时序。OD、出发时刻、case seed、
 车辆初态及运行命令由调用方计划拥有，不写入 LFCA。

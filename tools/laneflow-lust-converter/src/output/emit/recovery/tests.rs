@@ -421,9 +421,13 @@ fn executable_pair_preserves_both_arrivals_and_rejects_an_incomplete_controller(
     let revision =
         crate::convert::routes::compiled::checked_revision(&result.topology.network_lfca).unwrap();
     let manifest = crate::output::pipeline::build_manifest_toml(&result, false).unwrap();
-    let routes =
-        crate::read_route_catalog(&revision, &manifest, result.routes_toml.as_ref().unwrap())
-            .unwrap();
+    let routes = crate::read_route_catalog(
+        &revision,
+        &result.topology.profiles_lfps,
+        &manifest,
+        result.routes_toml.as_ref().unwrap(),
+    )
+    .unwrap();
     assert_eq!(routes.len(), 2);
     let kink = NET.replace("6734.43,7388.14", "6736.00,7388.14");
     let error = run(&kink, false).expect_err("second turn cannot be recovered");
@@ -500,9 +504,13 @@ fn compact_compiles_three_failed_turns_with_their_shared_signal_controller() {
         );
     }
     let manifest = crate::output::pipeline::build_manifest_toml(&compact, false).unwrap();
-    let routes =
-        crate::read_route_catalog(&revision, &manifest, compact.routes_toml.as_ref().unwrap())
-            .unwrap();
+    let routes = crate::read_route_catalog(
+        &revision,
+        &compact.topology.profiles_lfps,
+        &manifest,
+        compact.routes_toml.as_ref().unwrap(),
+    )
+    .unwrap();
     let cut = *routes.values().next().unwrap().edges().last().unwrap();
     let tail = crate::convert::routes::compiled::edge_ordinal(&revision, "sumo:outC_0").unwrap();
     assert_eq!(traffic.successors(cut), Some(&[tail][..]));
@@ -1056,9 +1064,13 @@ fn executable_xml_recovers_turn_and_preserves_the_arrival_cut() {
                 .is_some()
         );
         let manifest = crate::output::pipeline::build_manifest_toml(&result, false).unwrap();
-        let routes =
-            crate::read_route_catalog(&revision, &manifest, result.routes_toml.as_ref().unwrap())
-                .unwrap();
+        let routes = crate::read_route_catalog(
+            &revision,
+            &result.topology.profiles_lfps,
+            &manifest,
+            result.routes_toml.as_ref().unwrap(),
+        )
+        .unwrap();
         assert_eq!(routes.len(), 1);
         let cut = *routes.values().next().unwrap().edges().last().unwrap();
         let tail = crate::convert::routes::compiled::edge_ordinal(&revision, "sumo:out_0").unwrap();

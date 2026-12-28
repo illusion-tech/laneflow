@@ -18,6 +18,7 @@ pub use laneflow_scenario::signalized_corridor::{
 pub struct OutputPaths {
     pub catalog: PathBuf,
     pub lfca: PathBuf,
+    pub lfps: PathBuf,
 }
 
 pub fn load_config(path: &Path) -> Result<CorridorConfig, Error> {
@@ -31,6 +32,9 @@ pub fn output_paths(config_path: &Path, config: &CorridorConfig) -> OutputPaths 
     OutputPaths {
         catalog: directory.join(&config.output.catalog_file_name),
         lfca: directory.join(&config.output.lfca_file_name),
+        lfps: directory
+            .join(&config.output.lfca_file_name)
+            .with_extension("lfps"),
     }
 }
 
@@ -38,6 +42,9 @@ pub fn generate_files(config_path: &Path) -> Result<ScenarioCounts, Error> {
     let config = load_config(config_path)?;
     let generated = generate(&config)?;
     let paths = output_paths(config_path, &config);
+    if paths.lfps == paths.catalog || paths.lfps == paths.lfca || paths.lfps == config_path {
+        return Err(Error::Config("LFPS 输出路径冲突".into()));
+    }
     let parent = paths
         .catalog
         .parent()
@@ -45,6 +52,7 @@ pub fn generate_files(config_path: &Path) -> Result<ScenarioCounts, Error> {
     std::fs::create_dir_all(parent).at(parent)?;
     write(&paths.catalog, generated.catalog_bytes())?;
     write(&paths.lfca, generated.lfca_bytes())?;
+    write(&paths.lfps, generated.lfps_bytes())?;
     Ok(generated.counts())
 }
 
@@ -54,6 +62,7 @@ pub fn check_files(config_path: &Path) -> Result<ScenarioCounts, Error> {
     let paths = output_paths(config_path, &config);
     compare(&paths.catalog, generated.catalog_bytes())?;
     compare(&paths.lfca, generated.lfca_bytes())?;
+    compare(&paths.lfps, generated.lfps_bytes())?;
     Ok(generated.counts())
 }
 

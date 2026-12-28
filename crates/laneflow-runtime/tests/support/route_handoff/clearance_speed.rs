@@ -88,10 +88,7 @@ fn world_with_post(
         )
         .unwrap();
     let trial = RouteHandoffTrial {
-        profile: revision
-            .identity()
-            .stable_id(conflict_profile(&revision, "car"))
-            .unwrap(),
+        profile: crate::profile_id("car"),
         station_window_mm: [0, 50_000],
         rear_stations_mm: [start, end].map(|s| s * 1_000),
         speed_m_s: 8.,
@@ -263,6 +260,7 @@ fn restoring_an_active_handoff_checks_its_speed_at_the_saved_rear_travel() {
             restore_lfrs(
                 bytes,
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 world.execution_config(),

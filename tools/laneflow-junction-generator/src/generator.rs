@@ -13,6 +13,7 @@ use crate::topology::{COMPILER_BUILD_ID, build_topology};
 pub struct GeneratedScenario {
     catalog: Vec<u8>,
     lfca: Vec<u8>,
+    lfps: laneflow_compiler::profile_set::CompiledProfileSet,
     counts: ScenarioCounts,
     compilation: laneflow_compiler::CompilationOutput,
 }
@@ -42,6 +43,12 @@ impl GeneratedScenario {
 
     pub fn lfca_bytes(&self) -> &[u8] {
         &self.lfca
+    }
+
+    /// 与道路制品配套交付、由世界独立绑定的配置集。
+    #[must_use]
+    pub fn lfps_bytes(&self) -> &[u8] {
+        self.lfps.bytes()
     }
 
     pub fn emit_portable_sidecars(&self) -> Result<(Vec<u8>, Vec<u8>), Error> {
@@ -97,12 +104,13 @@ impl GeneratedScenario {
 pub fn generate(config: &JunctionConfig) -> Result<GeneratedScenario, Error> {
     config.validate()?;
     let topology = build_topology(config)?;
-    let mut catalog = build_catalog(config, &topology)?;
+    let lfps = crate::compile::emit_lfps(config)?;
+    let mut catalog = build_catalog(config, &topology, lfps.id())?;
     validate_catalog(&catalog, &topology, config)?;
     let profile = laneflow_compiler::CompileProfile::single_network_1m_stable_entities();
     let compilation = compile_junction(config, &topology, profile)?;
     let lfca = emit_lfca(&compilation)?;
-    drop_uncleared_slots(std::slice::from_mut(&mut catalog), &lfca)?;
+    drop_uncleared_slots(std::slice::from_mut(&mut catalog), &lfca, lfps.bytes())?;
 
     let mut catalog_text = toml::to_string_pretty(&catalog)?;
     while catalog_text.ends_with(['\r', '\n']) {
@@ -137,6 +145,7 @@ pub fn generate(config: &JunctionConfig) -> Result<GeneratedScenario, Error> {
     Ok(GeneratedScenario {
         catalog: catalog_bytes,
         lfca,
+        lfps,
         counts,
         compilation,
     })

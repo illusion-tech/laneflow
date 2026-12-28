@@ -13,7 +13,7 @@ use crate::{
     SectionFramingView,
     framing::ObjectFramingProof,
     limits::{CanonicalChunkMetrics, canonical_chunk_with_appended_row},
-    table::{PreflightBudget, preflight_table_with_registry},
+    table::{PreflightBudget, preflight_table_chunk_with_registry, preflight_table_with_registry},
     wire::{checked_slice, read_u8, read_u16, read_u32, read_u64},
 };
 
@@ -1256,7 +1256,13 @@ fn preflight_chunked_section(
             });
         }
         let mut budget = PreflightBudget::default();
-        let summary = preflight_table_with_registry(chunk, table_schema, limits, &mut budget)?;
+        let summary = preflight_table_chunk_with_registry(
+            chunk,
+            table_schema,
+            first_row,
+            limits,
+            &mut budget,
+        )?;
         if let Some(previous) = previous_canonical_chunk
             && canonical_chunk_with_appended_row(
                 object_kind,
@@ -1648,6 +1654,10 @@ mod tests {
             })
             .map(|field| encoded_field(field, field.field_type))
             .collect::<Vec<_>>();
+        row_from_fields(fields)
+    }
+
+    fn row_from_fields(fields: Vec<Vec<u8>>) -> Vec<u8> {
         let length = 16 + fields.iter().map(Vec::len).sum::<usize>();
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&(length as u64).to_le_bytes());
@@ -1680,15 +1690,7 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let length = 16 + fields.iter().map(Vec::len).sum::<usize>();
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(&(length as u64).to_le_bytes());
-        bytes.extend_from_slice(&(fields.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&0_u32.to_le_bytes());
-        for field in fields {
-            bytes.extend_from_slice(&field);
-        }
-        bytes
+        row_from_fields(fields)
     }
 
     fn table_with_rows(
@@ -2560,6 +2562,50 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn missing_lfps_geometry_reports_the_outer_row_and_missing_field() {
+        let schema = portable_object_schema(PortableObjectKind::ParticipantProfileSet);
+        let vehicles = &schema.sections[1].tables[0];
+        let geometry = &laneflow_static_contract::ROAD_VEHICLE_GEOMETRY_ROW;
+        for missing in [None, Some(1), Some(8), Some(9)] {
+            let invalid = if missing.is_some() {
+                let mut value = 1_u32.to_le_bytes().to_vec();
+                value.extend(encoded_row(geometry, missing));
+                row_from_fields(
+                    vehicles
+                        .row
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            if field.tag == 11 {
+                                encoded_field_with_value(field, field.field_type, &value)
+                            } else {
+                                encoded_field(field, field.field_type)
+                            }
+                        })
+                        .collect(),
+                )
+            } else {
+                encoded_row(vehicles.row, Some(11))
+            };
+            let rows = table_with_rows(vehicles, &[encoded_row(vehicles.row, None), invalid]);
+            assert_eq!(
+                preflight_table_with_registry(
+                    &rows,
+                    vehicles,
+                    FormatLimits::HARD,
+                    &mut PreflightBudget::default()
+                )
+                .unwrap_err(),
+                FormatError::VehicleGeometry {
+                    profile: Some(1),
+                    field: missing,
+                    class: FormatErrorClass::BindingMismatch,
+                }
+            );
         }
     }
 

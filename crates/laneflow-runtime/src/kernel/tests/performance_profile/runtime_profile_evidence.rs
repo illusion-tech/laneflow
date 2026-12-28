@@ -30,30 +30,30 @@ impl RoadWindowBaseline {
     }
 }
 
-// 摘要 10 只在末尾增加腾让义务一段。以 0ee04ca16 的运行时按摘要 10 的编码独立回放四个
-// 普通窗口，与当前实现取得相同的格式派生摘要。
+// 摘要 11 在腾让义务之后记录在用车型的稳定标识和内容摘要。
+// 配置集标识只参与精确回放前提，不写入确定性状态摘要。
 // Journal 开关共用同一状态摘要基线（#1557）。
 const ROAD_1K_256: RoadWindowBaseline = RoadWindowBaseline {
     count: 1_000,
     edges: 256,
     expected_digest: ROAD_1K_256_DIGEST,
 };
-const ROAD_1K_256_DIGEST: &str = "1a0062bde13f15ec3a636c977f7a79ade2cef5f36684b65f4f658373955bf89a";
+const ROAD_1K_256_DIGEST: &str = "397e2ae9b1c25cccf011b2cdc5d92cf621c4af67487c087c52bf28186c764285";
 const ROAD_10K_256: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 256,
     expected_digest: ROAD_10K_256_DIGEST,
 };
 const ROAD_10K_256_DIGEST: &str =
-    "0b1d5f0fac1ea62114e0b355621310e0920a1211ccd3c61adcd6b8f1e8639660";
+    "f8972954b5ebaa977cc2fac6c26a958cc131d58731482e4632a74c2929e4303f";
 const ROAD_10K_16: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 16,
     expected_digest: ROAD_10K_16_DIGEST,
 };
-const ROAD_10K_16_DIGEST: &str = "8c87214c5011e734b3d6720cf7e943fb2485c75b554e7f05cd7605fad99358f4";
+const ROAD_10K_16_DIGEST: &str = "730687e7f80946a1f392280b77e3d05658ff641dd1484a4e727799ad4dee0470";
 #[cfg(feature = "placement-fixtures")]
-const STATE_DIGEST: &str = "bb04474d6e36b009f526f121f924b0315be67df19222686584364d9192bb3ad5";
+const STATE_DIGEST: &str = "76e286eafb73f274185d56ccbaf45a376923b7e4bf485b949c297732ca855d7e";
 
 #[test]
 fn road_1k_256_window_matches_frozen_digest() {

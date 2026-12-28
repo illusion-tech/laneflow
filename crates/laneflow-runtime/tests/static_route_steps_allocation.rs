@@ -21,13 +21,20 @@ fn main() {
             let entry = route_steps_fixture::ordinal(&revision, "entry");
             let freight = route_steps_fixture::ordinal(&revision, "freight");
             let traffic = revision.traffic();
-            for (class, expected) in [(Some(freight), (2, 1, 5)), (None, (2, 3, 9))] {
+            let body =
+                Some(laneflow_static_contract::VehicleDimensions::new(1900, 4500, 750).unwrap());
+            for (class, dimensions, expected) in [
+                (Some(freight), None, (2, 1, 5)),
+                (None, None, (2, 3, 9)),
+                (Some(freight), body, (2, 1, 5)),
+                (None, body, (2, 3, 9)),
+            ] {
                 let mut ordinary = 0;
                 let mut maneuvers = 0;
                 let mut appended = 0;
                 let region = Region::new(GLOBAL);
                 for step in traffic
-                    .route_steps(black_box(entry), black_box(class))
+                    .route_steps(black_box(entry), black_box(class), black_box(dimensions))
                     .unwrap()
                 {
                     match black_box(step) {

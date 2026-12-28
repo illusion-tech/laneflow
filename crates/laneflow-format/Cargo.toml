@@ -17,6 +17,7 @@ name = "laneflow_format"
 path = "src/lib.rs"
 
 [dependencies]
+blake3 = { version = "1.8", default-features = false }
 laneflow-static-contract = { version = "0.0.0", path = "../laneflow-static-contract" }
 laneflow-format-mmap = { version = "0.0.0", path = "../laneflow-format-mmap", optional = true }
 sha2 = { version = "0.11", default-features = false }

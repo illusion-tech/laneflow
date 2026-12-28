@@ -91,6 +91,7 @@ fn attestation_and_digest_heap_peak_evidence() {
         let increment = lfca.len() + attestation.max_bytes;
         let coexist = increment + root_stats.curr_bytes;
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::resource(),
             revision: root.clone(),
             config: WorldConfig::try_new(WorldConfigInput {
                 vehicle_capacity: vehicles,

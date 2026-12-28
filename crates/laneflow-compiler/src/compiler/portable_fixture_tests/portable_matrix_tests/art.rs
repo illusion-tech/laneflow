@@ -24,7 +24,7 @@ fn art_candidate_closes_identity_tables_and_all_computed_bindings() {
     let entities = artifact.section(2).unwrap();
     let constructible = EntityKind::ALL
         .into_iter()
-        .filter(|kind| kind.is_constructible())
+        .filter(|kind| kind.network_table_index().is_some())
         .collect::<Vec<_>>();
     assert_eq!(
         entities.table_count(),
@@ -84,7 +84,7 @@ fn art_candidate_closes_identity_tables_and_all_computed_bindings() {
         field_sha256(source_binding, 2),
         candidate.network_revision().into_digest().into_bytes()
     );
-    assert_eq!(field_u16(source_binding, 3), 12);
+    assert_eq!(field_u16(source_binding, 3), 13);
     assert_eq!(
         field_sha256(source_binding, 4),
         candidate.canonical_artifact().digest().into_bytes()

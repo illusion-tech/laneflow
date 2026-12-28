@@ -46,7 +46,9 @@ impl LaneChange {
         .unwrap();
         let state: InitialState = serde_json::from_slice(&bundle.files()["state.json"]).unwrap();
         let identity = revision.identity();
-        let profile = identity
+        let profiles =
+            laneflow_synth_generator::test_profiles::read(&bundle.files()["profiles.lfps"]);
+        let profile = profiles
             .ordinal(
                 state
                     .vehicle_profile_id
@@ -63,6 +65,7 @@ impl LaneChange {
         )
         .unwrap();
         let mut world = TrafficWorld::install(crate::WorldInstallInput {
+            profiles,
             revision: revision.clone(),
             config: driver::configure_world(
                 &state,

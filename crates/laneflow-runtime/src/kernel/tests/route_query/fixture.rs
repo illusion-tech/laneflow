@@ -35,27 +35,11 @@ pub fn revision(red: bool) -> Arc<SharedNetworkRevision> {
     )
     .unwrap();
     let mut module = SyntheticModuleBuilder::new(header, &limits).unwrap();
-    for (class, profile) in [("road-user", "car"), ("restricted-user", "restricted")] {
+    for class in ["road-user", "restricted-user"] {
         module
             .add_participant_class(ParticipantClassInput {
                 participant_class_key: class,
                 extends: None,
-            })
-            .unwrap();
-        module
-            .add_vehicle_profile(VehicleProfileInput {
-                geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-                vehicle_profile_key: profile,
-                participant_class: ParticipantClassReference::local(class),
-                iidm: IidmVehicleProfileInput {
-                    length_meters: 4.5,
-                    desired_speed_meters_per_second: 13.75,
-                    min_gap_meters: 2.0,
-                    time_headway_seconds: 1.4,
-                    max_acceleration_meters_per_second_squared: 1.8,
-                    comfortable_deceleration_meters_per_second_squared: 2.0,
-                    emergency_deceleration_meters_per_second_squared: 4.5,
-                },
             })
             .unwrap();
     }
@@ -254,6 +238,7 @@ pub fn world_with_policy(
             .unwrap(),
     );
     let mut world = rt::TrafficWorld::install(rt::WorldInstallInput {
+        profiles: route_profiles(),
         revision: Arc::clone(root),
         config: rt::WorldConfig::try_new(rt::WorldConfigInput {
             vehicle_capacity: VEHICLES,
@@ -321,9 +306,19 @@ pub fn validate(world: &rt::TrafficWorld) -> u64 {
         .sum()
 }
 
-pub fn profile(root: &SharedNetworkRevision, key: &str) -> VehicleProfileOrdinal {
+fn route_profiles() -> laneflow_synth_generator::test_profiles::Profiles {
+    use laneflow_synth_generator::test_profiles::{car, compile};
+    compile(
+        NAMESPACE,
+        &[
+            car("car", "road-user"),
+            car("restricted", "restricted-user"),
+        ],
+    )
+}
+pub fn profile(_root: &SharedNetworkRevision, key: &str) -> VehicleProfileOrdinal {
     let id = VehicleProfileId::from_untyped(
         derive_canonical_stable_id_v1(EntityKind::VehicleProfile, NAMESPACE, key).unwrap(),
     );
-    root.identity().ordinal(id).unwrap()
+    route_profiles().ordinal(id).unwrap()
 }

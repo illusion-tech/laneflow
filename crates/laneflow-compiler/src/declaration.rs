@@ -12,8 +12,7 @@ use laneflow_static_contract::{
     EntityKindMarker, FacilityBandKind, JunctionKind, LaneEdgeKind, LaneGroupKind,
     MAX_LANE_EDGE_LENGTH_MM, MAX_SPEED_MM_S, MIN_LANE_EDGE_LENGTH_MM, MIN_SPEED_MM_S,
     ManeuverGateKind, ManeuverPathKind, MovementKind, ParkingFacilityKind, ParticipantClassKind,
-    RoadSectionKind, SignalAspect, SignalGroupKind, StopLineKind, VehicleProfileKind,
-    millimetres_from_si,
+    RoadSectionKind, SignalAspect, SignalGroupKind, StopLineKind, millimetres_from_si,
 };
 
 use crate::SourceLocation;
@@ -112,8 +111,6 @@ pub type SignalGroupReference<'a> = EntityReference<'a, SignalGroupKind>;
 pub type ParkingFacilityReference<'a> = EntityReference<'a, ParkingFacilityKind>;
 /// 指向参与者类别声明的有类型未解析引用。
 pub type ParticipantClassReference<'a> = EntityReference<'a, ParticipantClassKind>;
-/// 指向车辆配置声明的有类型未解析引用。
-pub type VehicleProfileReference<'a> = EntityReference<'a, VehicleProfileKind>;
 /// 横断面物理设施类别可承载的结构形态。
 ///
 /// 该分类只约束 `FacilityKind` token 可以用于道路区段还是设施带，不授予任何交通
@@ -461,14 +458,14 @@ pub struct IidmVehicleProfileInput {
     pub emergency_deceleration_meters_per_second_squared: f64,
 }
 
-/// 合成领域专用语言的当前道路机动车车辆配置声明输入。
+/// 道路机动车车辆配置的有类型编制输入。
 ///
 /// `participant_class` 只决定静态准入分类，不改变 IIDM 模型或交通执行域。
 #[derive(Clone, Copy, Debug)]
 pub struct VehicleProfileInput<'a> {
     /// 来源模块内显式持久化且唯一的车辆配置稳定键。
     pub vehicle_profile_key: &'a str,
-    /// 恰好一个参与者类别；目标必须存在于同一编译单元。
+    /// 恰好一个参与者类别。LFPS 按命名空间和键生成类别标识，绑定时在目标路网解析。
     pub participant_class: ParticipantClassReference<'a>,
     /// 当前道路机动车执行域采用的 IIDM 静态参数。
     pub iidm: IidmVehicleProfileInput,
@@ -1288,14 +1285,6 @@ pub(crate) struct AdmittedIidmProfile {
     pub(crate) emergency_deceleration_meters_per_second_squared: f32,
 }
 
-/// 已通过字段级检查、等待解析唯一参与者类别的车辆配置 Typed AST 记录。
-pub(crate) struct VehicleProfileDeclaration {
-    pub(crate) header: DeclarationHeader,
-    pub(crate) participant_class: OwnedEntityReference<ParticipantClassKind>,
-    pub(crate) iidm: AdmittedIidmProfile,
-    pub(crate) geometry: laneflow_static_contract::RoadVehicleGeometry,
-}
-
 /// 已通过字段级检查、等待冻结稳定身份的规范坐标框架 Typed AST 记录。
 pub(crate) struct CanonicalFrameDeclaration {
     pub(crate) header: DeclarationHeader,
@@ -1442,7 +1431,6 @@ pub(crate) enum TypedAstDeclaration {
     ParkingFacility(ParkingFacilityDeclaration),
     ParkingSpace(ParkingSpaceDeclaration),
     ParticipantClass(ParticipantClassDeclaration),
-    VehicleProfile(VehicleProfileDeclaration),
     CanonicalFrame(CanonicalFrameDeclaration),
     ConflictZone(ConflictZoneDeclaration),
     ParticipantStream(ParticipantStreamDeclaration),
@@ -1714,15 +1702,6 @@ impl TypedAstDeclaration {
                 if let Some(extends) = extends {
                     try_visit_reference(extends, &mut visit)?;
                 }
-            }
-            Self::VehicleProfile(VehicleProfileDeclaration {
-                header,
-                participant_class,
-                iidm: _,
-                geometry: _,
-            }) => {
-                try_visit_declaration_header(header, &mut visit)?;
-                try_visit_reference(participant_class, &mut visit)?;
             }
             Self::CanonicalFrame(CanonicalFrameDeclaration {
                 header,

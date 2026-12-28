@@ -22,6 +22,7 @@ fn committed_handoff_keeps_each_interval_and_continues_from_saved_travel() {
         restore_lfrs(
             bytes,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             config,
             world.execution_config(),
@@ -138,6 +139,7 @@ fn empty_world_policy_and_unoccupied_windows_are_distinct_and_round_trip() {
         restore_lfrs(
             &encode_lfrs(&w.capture_snapshot().unwrap()),
             w.revision(),
+            w.profiles().profile_set().clone(),
             w.committed_source().clone(),
             c,
             w.execution_config(),

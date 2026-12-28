@@ -5,10 +5,9 @@ use std::sync::Arc;
 
 use laneflow_compiler::{
     AccessEffect, AccessRuleInput, AccessRuleTargetInput, CompilationUnitBuilder, CompileProfile,
-    Compiler, IidmVehicleProfileInput, LaneEdgeInput, LaneEdgeReference, ParticipantClassInput,
-    ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader,
-    SourceModuleHeaderInput, SyntheticModuleBuilder, VehicleProfileInput,
-    derive_canonical_stable_id_v1, emit_portable_candidate,
+    Compiler, LaneEdgeInput, LaneEdgeReference, ParticipantClassInput, ParticipantClassReference,
+    PortableDiffBase, PortableEmissionProvenance, SourceModuleHeader, SourceModuleHeaderInput,
+    SyntheticModuleBuilder, derive_canonical_stable_id_v1, emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
 use laneflow_runtime::{
@@ -28,6 +27,7 @@ fn install_revision(
     vehicles: u32,
 ) -> TrafficWorld {
     TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::road("city/runtime-coverage"),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: vehicles,
@@ -137,22 +137,7 @@ fn compile_module(extend: impl FnOnce(&mut SyntheticModuleBuilder)) -> Arc<Share
             participant_class_key: "road-user",
             extends: None,
         })
-        .expect("class")
-        .add_vehicle_profile(VehicleProfileInput {
-            geometry: laneflow_synth_generator::PASSENGER_CAR_GEOMETRY,
-            vehicle_profile_key: "car",
-            participant_class: ParticipantClassReference::local("road-user"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 13.75,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.4,
-                max_acceleration_meters_per_second_squared: 1.8,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 4.5,
-            },
-        })
-        .expect("profile");
+        .expect("class");
     extend(&mut module);
     let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_synthetic_module(module.finish().expect("module"))

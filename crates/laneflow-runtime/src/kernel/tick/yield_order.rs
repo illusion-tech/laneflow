@@ -650,13 +650,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             return Ok(false);
         }
         let body = self.body_intervals(obstacle)?;
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(obstacle.profile)
-        else {
+        let Some(profile) = self.binding.profiles.get(obstacle.profile) else {
             return Err(AdmissionPreview::Unprovable);
         };
         let body_gap_mm = profile.min_gap_mm();

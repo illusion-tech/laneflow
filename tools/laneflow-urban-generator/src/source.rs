@@ -100,6 +100,8 @@ pub struct SignalPhase {
 
 pub struct GeneratedSource {
     compile_profile: CompileProfile,
+    /// 独立编制的 LFPS，不属于道路编辑模块。
+    pub profiles: laneflow_compiler::profile_set::CompiledProfileSet,
     pub layout: Layout,
     pub common: re::OwnedRoadEditingSourceBuffer,
     pub topology: re::OwnedRoadEditingSourceBuffer,
@@ -158,7 +160,7 @@ fn generate_source_inner(
     increment: Option<&str>,
     limits: CompileProfile,
 ) -> Result<GeneratedSource> {
-    config.validate()?;
+    let profiles = config.validated_profiles()?;
     let config_text = toml::to_string(config)?;
     let config_digest: [u8; 32] = Sha256::digest(config_text.as_bytes()).into();
     let mut topology_digest = Sha256::new();
@@ -170,8 +172,7 @@ fn generate_source_inner(
     }
     let mut design: Option<re::NetworkVehicleDesign> = None;
     for profile in &config.profiles {
-        let vehicle =
-            re::VehicleProfileInput::road_design(profile.length_meters, profile.geometry()?)?;
+        let vehicle = re::vehicle_road_design(profile.length_meters, profile.geometry()?)?;
         design = Some(design.map_or(vehicle, |prior| prior.union(vehicle)));
     }
     let design =
@@ -187,16 +188,6 @@ fn generate_source_inner(
     common.add_declaration(re::RoadEditingDeclaration::ParticipantClass(
         re::ParticipantClassInput::try_new("road-vehicle")?,
     ))?;
-    for profile in &config.profiles {
-        common.add_declaration(re::RoadEditingDeclaration::VehicleProfile(
-            re::VehicleProfileInput::try_new(
-                &profile.key,
-                re::ParticipantClassReference::local("road-vehicle")?,
-                profile.iidm()?,
-                profile.geometry()?,
-            )?,
-        ))?;
-    }
     let mut counts = BTreeMap::new();
     let mut references = BTreeMap::new();
     let common = finish(common, &limits, &mut counts, &mut references, 0)?;
@@ -256,6 +247,7 @@ fn generate_source_inner(
     )?;
     Ok(GeneratedSource {
         compile_profile: limits,
+        profiles,
         layout,
         common,
         topology,
@@ -316,7 +308,7 @@ fn finish(
             D::AuthoringLane(v) => 2 + usize::from(v.lane_group().is_some()),
             D::LaneEdge(v) => v.successors().len(),
             D::Junction(v) => v.approach_edges().len() + v.internal_edges().len(),
-            D::Movement(_) | D::StopLine(_) | D::ConflictZone(_) | D::VehicleProfile(_) => 1,
+            D::Movement(_) | D::StopLine(_) | D::ConflictZone(_) => 1,
             D::ManeuverPath(v) => 3 + v.internal_edges().len(),
             D::ManeuverGate(v) => {
                 2 + usize::from(matches!(

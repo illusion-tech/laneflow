@@ -1,6 +1,6 @@
 use super::super::{
     BoundaryOwner, GeometryWorkLimits, RoadSectionOrdinal, RouteHandoffOccurrence,
-    RouteHandoffTrial, RouteRegisterInput, TRAVEL_TOLERANCE_MM, conflict_profile,
+    RouteHandoffTrial, RouteRegisterInput, TRAVEL_TOLERANCE_MM,
 };
 use super::{Scene, deterministic_state_digest};
 use laneflow_runtime::{
@@ -41,7 +41,12 @@ fn prepare(scene: &mut Scene, target_lane: usize, rear_mm: u32) -> RouteHandoffR
     let vehicle = scene
         .world
         .spawn_vehicle(VehicleSpawnInput::new(
-            conflict_profile(&revision, "car"),
+            scene
+                .world
+                .profiles()
+                .profile_set()
+                .ordinal(crate::profile_id("car"))
+                .unwrap(),
             route,
             1,
             rear_mm + (4_150 - 750) - 10_000,
@@ -90,6 +95,7 @@ fn distant_simultaneous_handoffs_restore_and_continue_after_front_transfer() {
     let mut replay = restore_lfrs(
         &encode_lfrs(&capture.unwrap()),
         scene.world.revision(),
+        scene.world.profiles().profile_set().clone(),
         scene.world.committed_source().clone(),
         scene.world.config(),
         ExecutionConfig::new(NonZeroU32::new(3).unwrap()),
@@ -159,12 +165,8 @@ fn probe(
 ) -> Result<RouteHandoffApproaches, RouteHandoffApproachError> {
     let (route, occurrence) = route_window(scene, 2, rear_mm);
     let binding = scene.world.bind_route_handoff(&route, occurrence).unwrap();
-    let revision = scene.world.revision();
     let trial = RouteHandoffTrial {
-        profile: revision
-            .identity()
-            .stable_id(conflict_profile(&revision, "car"))
-            .unwrap(),
+        profile: crate::profile_id("car"),
         rear_stations_mm: [u64::from(rear_mm), u64::from(rear_mm + 30_000)],
         station_window_mm: [0, 200_000],
         speed_m_s: 1.,

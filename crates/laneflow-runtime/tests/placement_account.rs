@@ -51,6 +51,7 @@ fn placement_bounded_account() {
     .expect("revision");
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::full(),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 32,

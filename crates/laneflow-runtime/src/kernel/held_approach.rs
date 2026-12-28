@@ -143,10 +143,8 @@ fn held_entry(read: StepReadView<'_>, subject: ChainVehicle, reach_mm: f64) -> O
     };
     let emergency_decel = read
         .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(subject.profile)?
+        .profiles
+        .get(subject.profile)?
         .emergency_decel();
     // 能停在前面的 Gate 的距离。停不住的 Gate 挡不住来车。
     let stoppable_gate_mm = |index: usize| {
@@ -252,7 +250,7 @@ pub(crate) fn farthest(
     // Brent 判环：前车关系成环时不会遇到等候车辆。
     let (mut anchor, mut steps, mut power) = (current.handle, 0_u32, 1_u32);
     loop {
-        let profile = traffic.relations().vehicle_profile(current.profile)?;
+        let profile = read.binding.profiles.get(current.profile)?;
         let min_gap_mm = i64::from(profile.min_gap_mm());
         // 更远的前车使本车的最远前进距离超过 `limit_mm`，本车后面的车也一样。
         let mut window = limit_mm.saturating_add(min_gap_mm);
@@ -400,14 +398,7 @@ fn link(
 ) -> Option<Link> {
     let lengths = read.binding.revision.traffic().lane_lengths_millimetres();
     let length = |edge: LaneEdgeOrdinal| lengths.get(edge.index()).copied().map(i64::from);
-    let length_mm = i64::from(
-        read.binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(leader.profile)?
-            .length_mm(),
-    );
+    let length_mm = i64::from(read.binding.profiles.get(leader.profile)?.length_mm());
     let leg_start = leader_route.ordinary_leg_start(leader.edge());
     let mut start_mm = -i64::from(follower.position.progress_mm);
     for (at, &edge) in follower_route

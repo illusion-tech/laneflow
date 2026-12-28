@@ -18,7 +18,10 @@ fn network(
     speed_limits: [f64; 3],
     spaces: &[(&str, usize, f64)],
     cache: &OnceLock<Arc<SharedNetworkRevision>>,
-) -> Arc<SharedNetworkRevision> {
+) -> (
+    Arc<SharedNetworkRevision>,
+    laneflow_synth_generator::test_profiles::Profiles,
+) {
     network_with_prefix(
         cuts_m,
         length_m,
@@ -38,8 +41,11 @@ fn network_with_prefix(
     spaces: &[(&str, usize, f64)],
     cache: &OnceLock<Arc<SharedNetworkRevision>>,
     prefix_width: Option<u32>,
-) -> Arc<SharedNetworkRevision> {
-    Arc::clone(cache.get_or_init(|| {
+) -> (
+    Arc<SharedNetworkRevision>,
+    laneflow_synth_generator::test_profiles::Profiles,
+) {
+    let revision = Arc::clone(cache.get_or_init(|| {
         use RoadEditingDeclaration as D;
         let limits = CompileProfile::single_network_10k_stable_entities();
         let mut builder = RoadEditingSourceModuleBuilder::new(
@@ -209,42 +215,43 @@ fn network_with_prefix(
         add(D::ParticipantClass(
             ParticipantClassInput::try_new("motor").unwrap(),
         ));
-        for (key, length, wheelbase, rear_overhang, gap) in [
-            ("car", car_length_m, 2.65, 0.75, 2.5),
-            ("long", 12., 6., 2., 2.5),
-            ("zero-gap", 4.5, 2.65, 0.75, 0.),
-        ] {
-            add(D::VehicleProfile(
-                VehicleProfileInput::try_new(
-                    key,
-                    ParticipantClassReference::local("motor").unwrap(),
-                    IidmVehicleProfileInput::try_new(
-                        length,
-                        speed_limits[1],
-                        gap,
-                        1.2,
-                        2.,
-                        4.5,
-                        9.,
-                    )
-                    .unwrap(),
-                    RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
-                        wheelbase_m: wheelbase,
-                        track_width_m: 1.6,
-                        reference_height_m: 0.55,
-                        rear_overhang_m: rear_overhang,
-                        width_m: 1.9,
-                        bottom_height_m: 0.,
-                        top_height_m: 1.5,
-                        max_steering_angle_rad: 0.65,
-                        max_steering_rate_rad_s: 1.,
-                    }),
-                )
-                .unwrap(),
-            ));
-        }
         compile_road_editing_revision(builder.finish().unwrap())
-    }))
+    }));
+    let rows = [
+        ("car", car_length_m, 2.65, 0.75, 2.5),
+        ("long", 12., 6., 2., 2.5),
+        ("zero-gap", 4.5, 2.65, 0.75, 0.),
+    ]
+    .map(|(key, length, wheelbase, rear_overhang, gap)| {
+        laneflow_compiler::VehicleProfileInput {
+            vehicle_profile_key: key,
+            participant_class: laneflow_compiler::ParticipantClassReference::local("motor"),
+            geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
+                wheelbase_m: wheelbase,
+                track_width_m: 1.6,
+                reference_height_m: 0.55,
+                rear_overhang_m: rear_overhang,
+                width_m: 1.9,
+                bottom_height_m: 0.,
+                top_height_m: 1.5,
+                max_steering_angle_rad: 0.65,
+                max_steering_rate_rad_s: 1.,
+            }),
+            iidm: laneflow_compiler::IidmVehicleProfileInput {
+                length_meters: length,
+                desired_speed_meters_per_second: speed_limits[1],
+                min_gap_meters: gap,
+                time_headway_seconds: 1.2,
+                max_acceleration_meters_per_second_squared: 2.,
+                comfortable_deceleration_meters_per_second_squared: 4.5,
+                emergency_deceleration_meters_per_second_squared: 9.,
+            },
+        }
+    });
+    (
+        revision,
+        laneflow_synth_generator::test_profiles::compile("city/runtime-conflict", &rows),
+    )
 }
 
 pub(super) struct Scene {
@@ -411,7 +418,14 @@ impl Scene {
         (Self::install(1, dt, revision), station, upper)
     }
 
-    fn install(workers: u32, dt: u64, revision: Arc<SharedNetworkRevision>) -> Self {
+    fn install(
+        workers: u32,
+        dt: u64,
+        (revision, profiles): (
+            Arc<SharedNetworkRevision>,
+            laneflow_synth_generator::test_profiles::Profiles,
+        ),
+    ) -> Self {
         let rel = revision.traffic().relations();
         let section = rel.section_lanes(RoadSectionOrdinal::from_raw(0)).unwrap();
         let lanes = std::array::from_fn(|i| rel.authoring_edge_chain(section[i]).unwrap().to_vec());
@@ -425,6 +439,7 @@ impl Scene {
         .unwrap()
         .with_handoff_driving(registration::driving());
         let world = TrafficWorld::install(WorldInstallInput {
+            profiles,
             revision: revision.clone(),
             config,
             execution: ExecutionConfig::new(NonZeroU32::new(workers).unwrap()),
@@ -453,7 +468,11 @@ impl Scene {
         };
         self.world
             .spawn_vehicle(VehicleSpawnInput::new(
-                conflict_profile(&self.revision, "car"),
+                self.world
+                    .profiles()
+                    .profile_set()
+                    .ordinal(crate::profile_id("car"))
+                    .unwrap(),
                 route,
                 index,
                 progress,
@@ -480,7 +499,12 @@ impl Scene {
         speed: u32,
         returns_to_source: bool,
     ) -> Change {
-        let profile = conflict_profile(&self.revision, profile_key);
+        let profile = self
+            .world
+            .profiles()
+            .profile_set()
+            .ordinal(crate::profile_id(profile_key))
+            .unwrap();
         let mut edges = vec![self.lanes[lane][0], self.lanes[lane][1], self.lanes[1][1]];
         let lengths = self.revision.traffic().lane_lengths_millimetres();
         let window_end = (self.cut(lane) + lengths[self.lanes[lane][1].index()])
@@ -574,7 +598,13 @@ impl Scene {
         request: &RouteHandoffRequest,
     ) -> RouteHandoffTrial {
         RouteHandoffTrial {
-            profile: self.revision.identity().stable_id(change.profile).unwrap(),
+            profile: self
+                .world
+                .profiles()
+                .profile_set()
+                .get(change.profile)
+                .unwrap()
+                .id(),
             station_window_mm: request.station_window_mm,
             rear_stations_mm: request.rear_stations_mm,
             speed_m_s: request.speed_m_s,
@@ -630,6 +660,7 @@ pub(super) fn restore(scene: &Scene, workers: NonZeroU32) -> TrafficWorld {
     laneflow_runtime::restore_lfrs(
         &bytes,
         scene.revision.clone(),
+        scene.world.profiles().profile_set().clone(),
         scene.world.committed_source().clone(),
         scene.world.config(),
         ExecutionConfig::new(workers),

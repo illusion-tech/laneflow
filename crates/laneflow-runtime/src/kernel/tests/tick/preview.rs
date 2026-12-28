@@ -14,6 +14,7 @@ fn install_fixture(
 ) -> Result<crate::TrafficWorld, crate::InstallError> {
     let origin = *revision.canonical_origin();
     crate::TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: std::sync::Arc::clone(&revision),
         config,
         execution: crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -334,9 +335,8 @@ fn preview_follower_constraints() {
     .unwrap();
     let route = preview_route(&mut world);
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .unwrap();
     let edge_len =
         world.traffic().lane_lengths_millimetres()[world.route_edges(route).unwrap()[0].index()];
@@ -503,9 +503,8 @@ fn non_finite_motion_after_staging_does_not_commit_earlier_vehicles() {
     let mut world = install_preview_world();
     let route = preview_route(&mut world);
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .unwrap();
     let edge_len =
         world.traffic().lane_lengths_millimetres()[world.route_edges(route).unwrap()[0].index()];
@@ -590,9 +589,8 @@ fn hard_stop_clears_carry_um() {
     let mut world = install_preview_world();
     let route = preview_route(&mut world);
     let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(VehicleProfileOrdinal::from_raw(0))
+        .profiles()
+        .get(VehicleProfileOrdinal::from_raw(0))
         .unwrap();
     let edge_len =
         world.traffic().lane_lengths_millimetres()[world.route_edges(route).unwrap()[0].index()];
@@ -777,11 +775,7 @@ fn signal_chain_skips_gates_beyond_the_reach() {
     state.progress_mm = 0;
     state.speed_mm_s = 0;
     state.carry_um = 0;
-    let profile = world
-        .traffic()
-        .relations()
-        .vehicle_profile(state.profile)
-        .expect("profile");
+    let profile = world.profiles().get(state.profile).expect("profile");
     let gates = world
         .state
         .read_view()

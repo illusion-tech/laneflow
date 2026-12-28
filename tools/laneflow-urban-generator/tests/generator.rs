@@ -72,12 +72,27 @@ fn connected_fixture_delivers_repeatable_installable_artifacts_and_caller_routes
     compare_artifacts(&a, &b).unwrap();
     assert_eq!(first.lir_counts["canonical_frames"], 1);
     assert_eq!(first.lir_counts["participant_classes"], 1);
-    assert_eq!(first.lir_counts["vehicle_profiles"], 3);
+    assert!(!first.lir_counts.contains_key("vehicle_profiles"));
+    let profiles = laneflow_static_network::CheckedParticipantProfileSet::read(
+        &std::fs::read(a.join("profiles.lfps")).unwrap(),
+        laneflow_static_network::FormatLimits::HARD,
+    )
+    .unwrap();
+    assert_eq!(profiles.profiles().len(), 3);
     assert_eq!(first.lir_counts["parking_spaces"], 40);
     assert!(first.parking_capacity_by_tile.values().all(|&n| n >= 750));
     let catalog: Catalog =
         toml::from_str(&std::fs::read_to_string(a.join("routes.toml")).unwrap()).unwrap();
+    assert_eq!(
+        catalog.profile_set_id,
+        format!("{:x}", profiles.id().as_digest())
+    );
     assert!(catalog.routes.iter().any(|r| r.category == "cross-tile"));
+    // 即使清单没变，也必须发现独立配置集中的逐字节差异。
+    let mut drift = std::fs::read(b.join("profiles.lfps")).unwrap();
+    drift[0] ^= 1;
+    std::fs::write(b.join("profiles.lfps"), drift).unwrap();
+    assert!(compare_artifacts(&a, &b).is_err());
     for mode in ["ProtectedGroup", "PermissiveGroup", "Uncontrolled"] {
         assert!(catalog.movements.iter().any(|m| m.control == mode));
     }

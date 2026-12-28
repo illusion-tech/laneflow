@@ -125,6 +125,7 @@ fn source(root: &SharedNetworkRevision) -> CommittedNetworkSource {
 }
 fn world(root: Arc<SharedNetworkRevision>) -> TrafficWorld {
     TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::empty(),
         revision: Arc::clone(&root),
         config: WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
             vehicle_capacity: 4,
@@ -231,6 +232,7 @@ fn cross_revision_preserves_pin_rebinds_ordinal_and_atomically_rebuilds_gap() {
     let restored = restore_lfrs(
         &encode_lfrs(&saved),
         target_root,
+        laneflow_synth_generator::test_profiles::empty(),
         source,
         config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

@@ -119,14 +119,7 @@ impl Scene {
 
     /// 推进一拍。车速的降幅不超过常规制动，行程也不少于以它制动时的行程；只核对末速看不出车辆被截停。
     fn step_gently(&mut self, vehicle: VehicleHandle) {
-        let decel = f64::from(
-            self.world
-                .traffic()
-                .relations()
-                .vehicle_profile(self.car)
-                .unwrap()
-                .comfort_decel(),
-        );
+        let decel = f64::from(self.world.profiles().get(self.car).unwrap().comfort_decel());
         let (from, speed) = (self.travelled(vehicle), self.speed(vehicle));
         self.step(&[]);
         let (to, next) = (self.travelled(vehicle), self.speed(vehicle));
@@ -165,6 +158,7 @@ impl Scene {
         restore_lfrs(
             bytes,
             self.world.revision(),
+            self.world.profiles().profile_set().clone(),
             self.world.committed_source().clone(),
             self.world.config(),
             self.world.execution_config(),

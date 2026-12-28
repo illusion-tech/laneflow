@@ -153,10 +153,7 @@ fn sampled_travel_keeps_body_evidence_and_counts_only_the_selected_route_visit()
         stations_mm: [24_000, 26_000],
     };
     let trial = RouteHandoffTrial {
-        profile: rev
-            .identity()
-            .stable_id(conflict_profile(&rev, "car"))
-            .unwrap(),
+        profile: crate::profile_id("car"),
         station_window_mm: [0, 50_000],
         rear_stations_mm: [10_000, 40_000],
         speed_m_s: 1.,

@@ -37,6 +37,7 @@ fn published_restore_peak_heap_baseline() {
         restore_lfrs(
             &bytes,
             target_revision,
+            laneflow_synth_generator::test_profiles::corridor(),
             target_source,
             target_config,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

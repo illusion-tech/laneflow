@@ -21,12 +21,7 @@ fn a_slow_follower_accumulates_motion_across_ticks_without_losing_its_gap() {
     world.state.invalidate_occupancy_source();
     world.state.rebuild_occupancy_index().unwrap();
     let start = world.vehicle(follower).unwrap();
-    let gap = world
-        .traffic()
-        .relations()
-        .vehicle_profile(start.profile())
-        .unwrap()
-        .min_gap_mm();
+    let gap = world.profiles().get(start.profile()).unwrap().min_gap_mm();
     let mut previous = u64::from(start.progress_mm()) * 1_000;
     for _ in 0..16 {
         world.step(crate::TickInput::new(4)).unwrap();
@@ -118,6 +113,7 @@ fn ordinary_followers_share_before_the_leader_clears_in_a_real_step() {
                 let restored = crate::restore_lfrs(
                     &disk,
                     world.revision(),
+                    world.profiles().profile_set().clone(),
                     world.committed_source().clone(),
                     world.config(),
                     world.execution_config(),
@@ -237,6 +233,7 @@ fn lone_followers_physical_intervals_survive_front_clearance_or_removal_and_rest
         let restored = crate::restore_lfrs(
             &image,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             world.execution_config(),

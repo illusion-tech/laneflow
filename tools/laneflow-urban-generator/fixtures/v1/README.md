@@ -2,20 +2,23 @@
 
 本目录冻结[正式配置](../../../../examples/config/cn-urban.toml)的规范 fixture manifest。
 源码入口与完整重建命令见[生成器说明](../../README.md)。fixture 以固定配置、20-cell
-生成规则和七个载荷的摘要表达；集成测试重建实际 LFRE / LFCA / LFSM / LFSD /
+生成规则和八个载荷的摘要表达。集成测试重建实际 LFRE / LFCA / LFSM / LFSD / LFPS /
 路线文件，逐个核对摘要、长度，并核对共享静态路网的保留逻辑字节，再执行第二次重建的逐字节比较。
 这里不检入生成的大型载荷。
 
 ## 当前基线
 
-2026-12-27 用 Rust 1.100.0 release 和 `laneflow-urban-generator-v2` / `cn-urban-template-v2` 重建了
-[fixture](fixture/manifest.toml)、[10k](10k/manifest.toml) 和 [100k](100k/manifest.toml)。
-三个规模都从 LFRE 11 编制，输出 LFCA 12、LFSM 12 和 LFSD 10。来源声明道路设计车辆和通行段
-保护范围，LFSM 逐项指向决定车道边和机动路径尺寸的声明。三个规模各自从固定配置生成两次，
-每档七个载荷与清单逐字节相同，逐个核对了长度、SHA-256 和路线目录中的路网修订标识。
+[fixture](fixture/manifest.toml)、[10k](10k/manifest.toml) 和 [100k](100k/manifest.toml) 以 LFRE 12 为道路来源，
+输出 LFCA 13、LFSM 13、LFSD 11。三款车型单独编制成 LFPS 1。路线目录第 3 版
+用 `network_revision` 和 `profile_set_id` 分别标明路网修订和配置集。
 当前各档的路网修订标识、制品大小、摘要和共享静态路网保留逻辑字节以对应清单为准。
 
 ## 历史基线
+
+2026-12-27 用 Rust 1.100.0 release 和 `laneflow-urban-generator-v2` / `cn-urban-template-v2` 重建了三个规模。
+三个规模都从 LFRE 11 编制，输出 LFCA 12、LFSM 12 和 LFSD 10。来源声明道路设计车辆和通行段
+保护范围，LFSM 逐项指向决定车道边和机动路径尺寸的声明。三个规模各自从固定配置生成两次，
+每档七个载荷与清单逐字节相同，逐个核对了长度、SHA-256 和路线目录中的路网修订标识。
 
 2026-12-25 的三档重建采用同一生成器和模板。
 三个规模都从 LFRE 10 编制，输出 LFCA 11、LFSM 11 和 LFSD 9。来源、路线拓扑和三个车型的刚性双轴几何

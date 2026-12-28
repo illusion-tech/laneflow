@@ -85,6 +85,7 @@ fn measure_restore(
         restore_lfrs(
             bytes,
             revision,
+            laneflow_synth_generator::test_profiles::corridor(),
             source,
             target_config,
             laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -184,6 +185,7 @@ fn snapshot_side_budget_baseline() {
     let mut oracle = restore_lfrs(
         &save_bytes,
         oracle_revision,
+        laneflow_synth_generator::test_profiles::corridor(),
         oracle_source,
         oracle_config,
         laneflow_runtime::ExecutionConfig::new(std::num::NonZeroU32::MIN),

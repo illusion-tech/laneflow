@@ -606,13 +606,7 @@ impl<'a> StepReadView<'a> {
         let BoundedDistance::Finite(gate_mm) = self.distance_to_gate(state, hop)? else {
             return Ok(true);
         };
-        let profile = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(state.profile)
-            .ok_or(INVARIANT)?;
+        let profile = self.binding.profiles.get(state.profile).ok_or(INVARIANT)?;
         Ok(
             laneflow_motion_kernel::stop_distance_um(state.speed_mm_s, profile.emergency_decel())
                 <= u64::from(gate_mm) * 1_000,

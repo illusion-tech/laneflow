@@ -109,9 +109,16 @@ struct Replay {
 fn step(world: &mut TrafficWorld, controller: &mut CorridorPopulationController) -> StepOutcome {
     let revision = world.revision().network_revision();
     controller
-        .apply_pending(revision, world.policy_selection(), |old, input| {
-            CorridorReplaceAttemptOutcome::from_replace(world.replace_completed_vehicle(old, input))
-        })
+        .apply_pending(
+            revision,
+            world.policy_selection(),
+            world.profile_set_id(),
+            |old, input| {
+                CorridorReplaceAttemptOutcome::from_replace(
+                    world.replace_completed_vehicle(old, input),
+                )
+            },
+        )
         .expect("apply");
     let outcome = world.step(TickInput::new(TICK_MS)).expect("step");
     controller.consume_world(world).expect("consume");

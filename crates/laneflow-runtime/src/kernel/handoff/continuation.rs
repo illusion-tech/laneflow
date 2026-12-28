@@ -74,9 +74,10 @@ impl StepWorkspace<'_> {
                 endpoint.speed_mm_s = 0;
                 endpoint.status = VehicleStatus::Completed;
             } else {
-                let profile = traffic
-                    .relations()
-                    .vehicle_profile(endpoint.profile)
+                let profile = self
+                    .binding
+                    .profiles
+                    .get(endpoint.profile)
                     .ok_or(StepError::HandoffUnproven)?;
                 endpoint.speed_mm_s = endpoint.speed_mm_s.min(barrier_speed_cap(
                     initial_speed,

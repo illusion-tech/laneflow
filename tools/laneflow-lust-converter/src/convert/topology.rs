@@ -193,9 +193,11 @@ fn convert_static_with_plan(
         // 交付前从制品读回车道几何：新增的路幅重叠一律拒绝。
         crate::lane_checks::readback::read_back(network, &revision, &cuts, splice.as_ref())?
             .reject_new_overlaps()?;
+        let profiles = compiled::checked_profiles(&revision, &topology.profiles_lfps)?;
         let (routes, records) = compiled::build(
             network,
             &revision,
+            &profiles,
             &population,
             &arrivals,
             &cuts,
@@ -203,7 +205,8 @@ fn convert_static_with_plan(
         )?;
         let count = routes.len();
         let table = RoutesToml {
-            format_version: "0.3",
+            format_version: crate::output::model::ROUTES_FORMAT_VERSION,
+            profile_set_id: format!("{:x}", profiles.profile_set().id().as_digest()),
             selection: PopulationSelection {
                 arrival_derivation_id: DERIVATION_ID,
                 depart_start_seconds: POPULATION_DEPART_START_SECONDS,
@@ -957,7 +960,7 @@ mod policy_gate_tests {
     fn regenerated_maneuver_preserves_shared_approach_in_lfca_and_route_catalog() {
         use crate::{
             catalog::registration_input,
-            convert::routes::compiled::{Network, checked_revision, edge_ordinal, profile_class},
+            convert::routes::compiled::{Network, checked_revision, edge_ordinal, passenger_class},
             output::emit::junction_regeneration::{JunctionReplacement, JunctionStation},
             sumo::parse_sumo_network_xml,
         };
@@ -1026,8 +1029,11 @@ mod policy_gate_tests {
         let checked =
             Network::new_with_splice(&revision, &source, &LaneCuts::default(), Some(&splice))
                 .expect("preserve all lane identities");
-        let class = profile_class(&revision, "sumo:passenger1").unwrap();
-        let steps = revision.traffic().route_steps(approach, None).unwrap();
+        let class = passenger_class(&revision).unwrap();
+        let steps = revision
+            .traffic()
+            .route_steps(approach, None, None)
+            .unwrap();
         let mut destinations = BTreeSet::new();
         for step in steps {
             let RouteStep::Maneuver { append_edges, .. } = step else {
@@ -1042,7 +1048,7 @@ mod policy_gate_tests {
                     Vec::new(),
                 )
                 .expect("catalog preserves connectors and replay");
-            registration_input(&revision, &route, [class]).expect("register source route");
+            registration_input(&revision, &route, [(class, None)]).expect("register source route");
             let destination = route.edge_ids.last().unwrap().as_str();
             if destination == "sumo:east_0" {
                 let [first, second] = splice.connectors[turn].as_slice() else {
@@ -1816,8 +1822,8 @@ mod policy_gate_tests {
             .unwrap();
         let endpoint = lane.points().last().unwrap();
         assert!((f64::from(endpoint.x) - (10.0 + f64::from(station) / 1_000.0)).abs() < 0.001);
-        let class = compiled::profile_class(&revision, "sumo:passenger1").unwrap();
-        crate::catalog::registration_input(&revision, &catalog[0], [class])
+        let class = compiled::passenger_class(&revision).unwrap();
+        crate::catalog::registration_input(&revision, &catalog[0], [(class, None)])
             .expect("register same revision");
 
         let (vehicle, removed) = demand_at(15_000..17_000);
@@ -1950,7 +1956,11 @@ mod policy_gate_tests {
                 source_vehicle_ordinal: 0,
             };
             routes
-                .expand_record(&record, 12_500)
+                .expand_record(
+                    &compiled::checked_profiles(&revision, &artifact.profiles_lfps).unwrap(),
+                    &record,
+                    12_500,
+                )
                 .expect("a farther next gate provides storage");
         }
     }
@@ -2155,43 +2165,52 @@ mod policy_gate_tests {
             .unwrap();
         let (priority, priority_passages, _) = &paths[1][0];
         let (occupancy, occupancy_passages, _) = &paths[2][0];
-        let class = policy.stream_classes(*occupancy)[0].class();
-        assert_eq!(policy.stream(*occupancy, class).unwrap().priority(), 0);
-        assert!(
-            policy
-                .stream(*occupancy, class)
-                .unwrap()
-                .gap_profile_index()
-                .is_none()
+        let classes = policy.stream_classes(*occupancy);
+        assert_eq!(
+            classes.len(),
+            revision
+                .identity()
+                .entity_count(EntityKind::ParticipantClass) as usize
         );
-        let subject_passages = paths[0]
-            .iter()
-            .flat_map(|(stream, passages, _)| {
-                passages
-                    .iter()
-                    .enumerate()
-                    .map(move |(index, passage)| (*stream, index, passage))
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(subject_passages.len(), 2);
-        for (subject, index, passage) in subject_passages {
-            let (zone, targets) = policy.yield_targets(subject, class, index as u32).unwrap();
-            assert_eq!(zone, passage.conflict_zone());
-            assert_eq!(policy.stream(subject, class).unwrap().priority(), 0);
-            let transition = revision
-                .traffic()
-                .relations()
-                .maneuver_gate(passage.admission_gate())
-                .unwrap()
-                .transition_index();
-            if zone == priority_passages[0].conflict_zone() {
-                assert_eq!(transition, u32::from(staged && !entry_yield));
-                assert_eq!(targets.len(), 1);
-                assert_eq!(targets[0].stream(), *priority);
-            } else {
-                assert_eq!(transition, u32::from(entry_yield));
-                assert_eq!(zone, occupancy_passages[0].conflict_zone());
-                assert!(targets.is_empty());
+        for rule in classes {
+            let class = rule.class();
+            assert_eq!(policy.stream(*occupancy, class).unwrap().priority(), 0);
+            assert!(
+                policy
+                    .stream(*occupancy, class)
+                    .unwrap()
+                    .gap_profile_index()
+                    .is_none()
+            );
+            let subject_passages = paths[0]
+                .iter()
+                .flat_map(|(stream, passages, _)| {
+                    passages
+                        .iter()
+                        .enumerate()
+                        .map(move |(index, passage)| (*stream, index, passage))
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(subject_passages.len(), 2);
+            for (subject, index, passage) in subject_passages {
+                let (zone, targets) = policy.yield_targets(subject, class, index as u32).unwrap();
+                assert_eq!(zone, passage.conflict_zone());
+                assert_eq!(policy.stream(subject, class).unwrap().priority(), 0);
+                let transition = revision
+                    .traffic()
+                    .relations()
+                    .maneuver_gate(passage.admission_gate())
+                    .unwrap()
+                    .transition_index();
+                if zone == priority_passages[0].conflict_zone() {
+                    assert_eq!(transition, u32::from(staged && !entry_yield));
+                    assert_eq!(targets.len(), 1);
+                    assert_eq!(targets[0].stream(), *priority);
+                } else {
+                    assert_eq!(transition, u32::from(entry_yield));
+                    assert_eq!(zone, occupancy_passages[0].conflict_zone());
+                    assert!(targets.is_empty());
+                }
             }
         }
         let scenarios = [
@@ -2205,6 +2224,7 @@ mod policy_gate_tests {
         {
             let mut world = install(
                 &revision,
+                crate::output::emit::test_profiles(&artifact.profiles_lfps),
                 WorldPolicySelection::Pinned(PolicyPin {
                     policy: policy.id(),
                 }),
@@ -2431,7 +2451,7 @@ mod policy_gate_tests {
         let route = |id| {
             use laneflow_static_network::RouteStep;
             let first = compiled::edge_ordinal(&revision, id).unwrap();
-            let mut steps = revision.traffic().route_steps(first, None).unwrap();
+            let mut steps = revision.traffic().route_steps(first, None, None).unwrap();
             let Some(RouteStep::Maneuver { append_edges, .. }) = steps.next() else {
                 panic!("missing fixture maneuver");
             };
@@ -2452,7 +2472,12 @@ mod policy_gate_tests {
             let lane = compiled::edge_ordinal(&revision, id).expect("published connector");
             assert_eq!(limits[lane.index()], 5_000);
         }
-        crate::output::emit::assert_runtime_yield(&revision, &west, &south);
+        crate::output::emit::assert_runtime_yield(
+            &revision,
+            &artifact.profiles_lfps,
+            &west,
+            &south,
+        );
 
         let policy = revision
             .policy()
@@ -2461,6 +2486,7 @@ mod policy_gate_tests {
             .id();
         let mut world = crate::audit::world::install(
             &revision,
+            crate::output::emit::test_profiles(&artifact.profiles_lfps),
             WorldPolicySelection::Pinned(PolicyPin { policy }),
             WorldConfigInput {
                 vehicle_capacity: 2,
@@ -2628,6 +2654,7 @@ mod policy_gate_tests {
                     };
                     crate::output::emit::assert_runtime_yield(
                         &revision,
+                        &artifact.profiles_lfps,
                         &route("sumo:W_0"),
                         &route("sumo:S_0"),
                     );
@@ -2647,7 +2674,11 @@ mod policy_gate_tests {
                         source_file_ordinal: 0,
                         source_vehicle_ordinal: 0,
                     };
-                    let Err(error) = routes.expand_record(&record, position) else {
+                    let Err(error) = routes.expand_record(
+                        &compiled::checked_profiles(&revision, &artifact.profiles_lfps).unwrap(),
+                        &record,
+                        position,
+                    ) else {
                         panic!("a vehicle finishing at its clearance anchor cannot clear the gate");
                     };
                     assert_eq!(
@@ -2655,9 +2686,27 @@ mod policy_gate_tests {
                         Some(crate::CheckFault::ArrivalBeforeClearance),
                         "{error}"
                     );
-                    assert!(routes.expand_record(&record, farther).is_ok());
+                    assert!(
+                        routes
+                            .expand_record(
+                                &compiled::checked_profiles(&revision, &artifact.profiles_lfps)
+                                    .unwrap(),
+                                &record,
+                                farther
+                            )
+                            .is_ok()
+                    );
                     record.road_edge_ids.remove(0);
-                    assert!(routes.expand_record(&record, position).is_ok());
+                    assert!(
+                        routes
+                            .expand_record(
+                                &compiled::checked_profiles(&revision, &artifact.profiles_lfps)
+                                    .unwrap(),
+                                &record,
+                                position
+                            )
+                            .is_ok()
+                    );
                 }
             } else {
                 let error = result
@@ -2957,7 +3006,7 @@ mod policy_gate_tests {
         let route = |lane| {
             use laneflow_static_network::RouteStep;
             let first = compiled::edge_ordinal(&revision, lane).unwrap();
-            let mut steps = traffic.route_steps(first, None).unwrap();
+            let mut steps = traffic.route_steps(first, None, None).unwrap();
             let Some(RouteStep::Maneuver { append_edges, .. }) = steps.next() else {
                 panic!("missing source maneuver");
             };
@@ -2968,7 +3017,12 @@ mod policy_gate_tests {
         let mut yielding = route("sumo:W_0");
         // E 的下游端受 K 控制，真实续行须登记穿过该门的完整机动。
         yielding.extend(route("sumo:E_0").into_iter().skip(1));
-        crate::output::emit::assert_runtime_yield(&revision, &yielding, &route("sumo:S_0"));
+        crate::output::emit::assert_runtime_yield(
+            &revision,
+            &mixed.profiles_lfps,
+            &yielding,
+            &route("sumo:S_0"),
+        );
 
         use laneflow_runtime::{
             PolicyPin, RouteRegisterInput, TickInput, VehicleSpawnInput, WorldConfigInput,
@@ -2981,6 +3035,7 @@ mod policy_gate_tests {
             .unwrap();
         let mut world = crate::audit::world::install(
             &revision,
+            crate::output::emit::test_profiles(&mixed.profiles_lfps),
             WorldPolicySelection::Pinned(PolicyPin { policy }),
             WorldConfigInput {
                 vehicle_capacity: 2,

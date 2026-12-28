@@ -321,15 +321,9 @@ pub(super) fn road_lanes(
     )
 }
 
-pub(super) fn car_trial(
-    revision: &SharedNetworkRevision,
-    rear_stations_mm: [u64; 2],
-) -> RouteHandoffTrial {
+pub(super) fn car_trial(rear_stations_mm: [u64; 2]) -> RouteHandoffTrial {
     RouteHandoffTrial {
-        profile: revision
-            .identity()
-            .stable_id(conflict_profile(revision, "car"))
-            .unwrap(),
+        profile: crate::profile_id("car"),
         station_window_mm: [0, 50_000],
         rear_stations_mm,
         speed_m_s: 1.,
@@ -380,7 +374,7 @@ fn source_stop_line_allows_a_cleared_handoff_and_rejects_an_overlapping_sweep() 
                     },
                 )
                 .unwrap();
-            let trial = car_trial(&revision, [start, start + 30].map(|m| m * 1_000));
+            let trial = car_trial([start, start + 30].map(|m| m * 1_000));
             let result = world.preview_route_handoff(&binding, &trial);
             if start == 4 {
                 let preview = result.unwrap();
@@ -415,7 +409,7 @@ fn upstream_stop_line_uses_only_the_maneuver_present_at_this_occurrence() {
     let world = stop_world(SourceStop::Upstream, RoadEditingLaneDirection::Forward);
     let revision = world.revision();
     let (section, src, dst) = road_lanes(&revision);
-    let trial = car_trial(&revision, [10_000, 40_000]);
+    let trial = car_trial([10_000, 40_000]);
     for (start_index, revisit) in [(0, false), (2, false), (2, true)] {
         let mut edges = src[start_index..=2].to_vec();
         edges.extend_from_slice(&dst[1..]);
@@ -464,7 +458,7 @@ fn upstream_stop_line_uses_only_the_maneuver_present_at_this_occurrence() {
             },
         )
         .unwrap();
-    let trial = car_trial(&revision, [25_000, 45_000]);
+    let trial = car_trial([25_000, 45_000]);
     assert!(matches!(
         world
             .preview_route_handoff(&binding, &trial)

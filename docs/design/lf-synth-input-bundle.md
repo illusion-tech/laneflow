@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-lf-synth-input-bundle"
 kind = "design"
 status = "active"
-revised_date = "2026-11-23"
+revised_date = "2026-12-28"
 summary = "定义正式合成规模、规范输入和受检交付。"
 scope = "定义正式合成规模、规范输入和受检交付。"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1218", "https://github.com/illusion-tech/laneflow/issues/1446"]
@@ -26,21 +26,22 @@ issues = ["https://github.com/illusion-tech/laneflow/issues/1218", "https://gith
 
 ## 2. 文件与精确字节
 
-每个目录恰有四个普通文件：
+每个目录恰有以下五个普通文件。
 
-- `network.lfca`：现行 LFCA，包括完整几何、信号、停车、车辆参数和显式政策。
+- `network.lfca`：LFCA 13，包括完整几何、信号、停车、设计车辆和显式政策。
+- `profiles.lfps` 保存独立的 LFPS 1，包含车型键 `car` 对应的参数及类别引用。
 - `state.json`：身份、稳定引用、路线与初始人口目录。
 - `input-plan.json`：身份、窗口、固定 boundary 操作与事件驱动规则。
-- `manifest.json`：身份、两个来源提交、规范配置摘要、归一化计数和三个文件记录。
+- `manifest.json`：身份、两个来源提交、规范配置摘要、归一化计数、配置集标识和四个文件记录。
 
 JSON 为 UTF-8、无 BOM；对象键按 UTF-8 字节升序，数组保持定义顺序；无空白，末尾
 恰有一个 LF。数字仅使用十进制整数，不含前导零、正号、指数或负零；距离用毫米、
 速度用毫米每秒，时间用毫秒或 tick。字符串使用 JSON 转义规则，不转义 `/` 或
 非 ASCII 字符。每份 JSON 的 `format` 是域分隔和编码版本，分别为
-`lf-synth-state-1`、`lf-synth-input-plan-1`、`lf-synth-manifest-1`；配置摘要原像的
-`format` 为 `lf-synth-config-1`。LFCA 使用自身现行域与版本。
+`lf-synth-state-1`、`lf-synth-input-plan-1`、`lf-synth-manifest-2`；配置摘要原像的
+`format` 为 `lf-synth-config-1`。LFCA 与 LFPS 各用自身现行域与版本。
 
-输入的三个 SHA-256 分别覆盖对应文件的完整字节（含 JSON 尾 LF），输出为 64 位
+输入的四个 SHA-256 分别覆盖对应文件的完整字节（含 JSON 尾 LF），输出为 64 位
 小写十六进制。配置摘要覆盖 `{format, identity}` 的同一规范 JSON 编码。
 这些都是 ADR 0033 的互操作摘要：外部复核者使用通用 SHA-256 工具校验实际交付
 文件。生成模块头沿用 LFCA 家族的 SHA-256；参数摘要使用上述配置摘要，前端选项
@@ -61,7 +62,8 @@ LFCA 发射身份均为 `laneflow-synth-generator-1`。实体键使用
 稳定标识按编译器现行 `derive_canonical_stable_id_v1` 派生，输入目录使用
 现行 `StableId<K>` 文本 `lfid1_<entity-kind>_<32 lowercase hex digits>`。
 文件内顺序与编译器内部 ordinal 顺序分别处理，
-消费方通过稳定标识解析 ordinal，不能把 logical rank 当成静态 ordinal。
+消费方在 LFPS 中按 `vehicle_profile_id` 解析车型，在 LFCA 中按稳定标识解析道路、
+类别与策略。不能把 logical rank 当成静态 ordinal。
 
 按 §4.1 的整数毫米坐标生成 102 个完整中心线顶点，并在 progress 5130000 mm
 插入分割点；entry/exit 各 52 点，合计每 cell 416 个几何点（边界重复）。
@@ -76,7 +78,8 @@ LFCA 发射身份均为 `laneflow-synth-generator-1`。实体键使用
 使用现有 `single_network_1m` 编译资源配置档：`p100` 的静态实体与几何容量不足以
 承载本合同的十万个停车位，不扩大生产全局硬上限。
 
-编译后走 LFCA/LFSM/LFSD 发射及 `check_post_emission_bundle`，只交付已受检 LFCA。
+道路编译后发射 LFCA/LFSM/LFSD，并经 `check_post_emission_bundle` 核对。静态输入
+交付受检 LFCA 和独立编制与检查的 LFPS。
 LFSM/LFSD 为生成时验证材料，不进入本输入包；本工具不产生 LFCP 发布声明。
 
 ## 4. 初始状态目录
@@ -113,26 +116,27 @@ LFSM/LFSD 为生成时验证材料，不进入本输入包；本工具不产生 
 ## 6. manifest 与受检消费
 
 manifest 记录 `format`、`identity`、`source_commit`、`generator_commit`、
-`config_digest`、`counts`、`files`。计数包括 cells、individuals、routes、edges、
+`config_digest`、`profile_set_id`、`counts`、`files`。配置集标识写作 64 位小写十六进制，
+须与 LFPS 读回的标识相同。其取值与文件摘要分开核对。计数包括 cells、individuals、routes、edges、
 controllers、groups、gates、stop_lines、junctions、movements、maneuver_paths、
 facilities、spaces、geometry_points、active、parked。文件记录按名称升序，包含
-`name`、`byte_length`、`digest`，恰有三个输入文件；不做 manifest 自摘要。
+`name`、`byte_length`、`digest`，恰有四个输入文件；不做 manifest 自摘要。
 
 验证入口拒绝非法身份、提交格式、缺失/额外文件、非普通文件、超过上限的文件、
 计数/摘要/字节长度不符、非规范编码以及与同身份重新生成结果不同的任何字节。
-文件上限分别为：manifest 64 KiB、计划 4 MiB、状态 64 MiB、LFCA 256 MiB；
-它们是本工具读取边界，不修改 LFCA 格式硬上限或编译器预算。
+文件上限分别为：manifest 64 KiB、计划 4 MiB、状态 64 MiB、LFCA 256 MiB、LFPS 1 MiB。
+它们是本工具读取边界，不修改 LFCA 或 LFPS 格式硬上限或编译器预算。
 验证会完整重新编译，是离线输入认证，不能放进计时窗口。重新生成与文件 SHA 的
 双重验证能发现重新计算摘要后伪造的人口顺序或计划；不能替代对生成器实现的审阅。
 
 测试必须覆盖固定编码向量、几何边界/长度/分割点、W1–W4 与 L1 计数与顺序、两种步长、
-两个独立进程的逐文件字节比较、篡改拒绝、LFCA 受检加载与 TrafficWorld 安装消费。
-正式规模完整矩阵的证据应保存输入身份、三个摘要与文件长度；不把生成耗时作为
+两个独立进程的逐文件字节比较、篡改拒绝、LFCA 和 LFPS 受检加载与 TrafficWorld 安装消费。
+正式规模完整矩阵的证据应保存输入身份、四个摘要与文件长度；不把生成耗时作为
 Runtime 性能结果。
 
 固定测试向量见
 [`probe-vectors.json`][probe-vectors-json]：
-2 cell、两种步长、W1–W4 各自的三个文件 SHA-256 与精确长度。该小规模只供内部回归，
+2 cell、两种步长、W1–W4 各自的四个文件 SHA-256 与精确长度。该小规模只供内部回归，
 正式命令行与公开生成 API 拒绝它。规范编码基础向量为 ASCII
 `{"a":1,"b":2}` 加一个 LF，SHA-256 为
 `e8d38819d39f705646bfb643368eca78f7db476c16471dbc33b941b27326410d`，已用

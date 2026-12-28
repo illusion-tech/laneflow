@@ -250,6 +250,7 @@ fn a_snapshot_whose_claims_overlap_a_gap_is_refused() {
 
 /// 目标修订及它与来源修订的语义差异。
 pub(in crate::kernel::held_approach::tests) struct Revision {
+    profiles: Vec<Profile>,
     target: Arc<SharedNetworkRevision>,
     diff: Vec<u8>,
     binding: crate::SemanticDiffOriginBinding,
@@ -258,7 +259,7 @@ pub(in crate::kernel::held_approach::tests) struct Revision {
 impl Revision {
     /// 目标修订中各车型的叠放间距，步长 100 ms。
     pub(in crate::kernel::held_approach::tests) fn stack_gaps_mm(&self) -> Vec<u32> {
-        let scene = Scene::install(Arc::clone(&self.target), (), 100, 1);
+        let scene = Scene::install_profiles(Arc::clone(&self.target), (), 100, 1, &self.profiles);
         scene.world.state.binding.stack_gaps_mm.to_vec()
     }
 }
@@ -268,15 +269,17 @@ pub(in crate::kernel::held_approach::tests) fn revise(
     target: Network,
     cars: &[Run],
 ) -> (Bench, Revision) {
+    let profiles = base.profiles.clone();
     let (base, target, diff, binding) =
         compile_conflict_modules("held-approach.lfre", module(base), module(target));
-    let mut scene = Scene::install(base, (), 100, 1);
+    let mut scene = Scene::install_profiles(base, (), 100, 1, &profiles);
     for &car in cars {
         scene.place(car);
     }
     (
         scene,
         Revision {
+            profiles,
             target,
             diff,
             binding,
@@ -602,6 +605,7 @@ fn parked_and_completed_keep_their_route_constraints_without_road_occupancy() {
             module_for_width(shared_exit(width), Some(width)),
         );
         let revision = Revision {
+            profiles: shared_exit(2550).profiles,
             target,
             diff,
             binding,
@@ -618,7 +622,8 @@ fn parked_and_completed_keep_their_route_constraints_without_road_occupancy() {
             }
             result
         };
-        let mut direct = Scene::install(Arc::clone(&revision.target), (), 100, 1);
+        let mut direct =
+            Scene::install_profiles(Arc::clone(&revision.target), (), 100, 1, &revision.profiles);
         let result = park(&mut direct);
         if width < 2550 {
             assert!(matches!(
@@ -631,7 +636,8 @@ fn parked_and_completed_keep_their_route_constraints_without_road_occupancy() {
             result.unwrap();
         }
         for parked in [true, false] {
-            let mut scene = Scene::install(Arc::clone(&base), (), 100, 1);
+            let mut scene =
+                Scene::install_profiles(Arc::clone(&base), (), 100, 1, &revision.profiles);
             if parked {
                 park(&mut scene).unwrap();
             } else {
@@ -699,7 +705,13 @@ fn a_shared_internal_edge_and_an_earlier_cycle_do_not_prove_occurrence_identity(
     network.curves = ["entry-p", "entry-q", "shared", "exit"]
         .map(|key| (key, ring.clone()))
         .to_vec();
-    let mut scene = Scene::install(compile_module(module(network)), (), 100, 1);
+    let mut scene = Scene::install_profiles(
+        compile_module(module(network)),
+        (),
+        100,
+        1,
+        &shared_exit(2550).profiles,
+    );
     // 以实测的出口起点为基准，曲线长度不依赖名义里程。
     let (input, stations) = scene.input_on(P, 0, 1, 0);
     let vehicle = scene
@@ -733,11 +745,12 @@ fn prefix_trim_during_catch_up_preserves_the_occupied_path_and_continuation() {
             module_for_width(shared_exit(2550), Some(2551)),
         );
         let revision = Revision {
+            profiles: shared_exit(2550).profiles,
             target,
             diff,
             binding,
         };
-        let mut scene = Scene::install(base, (), 100, 1);
+        let mut scene = Scene::install_profiles(base, (), 100, 1, &revision.profiles);
         scene.place((PREFIXED_P, 0, 54_499, 0));
         scene.reserve(0, PREFIXED_P, "exit");
         let prepared = (mode != 0).then(|| scene.prepare(&revision).unwrap());
@@ -772,7 +785,13 @@ fn shared_exit_holds_the_approach_until_the_conflict_reservation_is_released() {
         stream("p", "p-path", "joint", ((1, 2.), (2, 5.)), &[]),
         stream("q", "q-path", "joint", ((1, 2.), (2, 5.)), &["p"]),
     ];
-    let mut scene = Scene::install(compile_module(module(network)), (), 100, 1);
+    let mut scene = Scene::install_profiles(
+        compile_module(module(network)),
+        (),
+        100,
+        1,
+        &shared_exit(2550).profiles,
+    );
     scene.place((P, 0, 20_000, 0));
     scene.reserve(0, P, "exit");
     assert!(scene.until(20_000, |s| s.front_mm(0) >= 34_500).is_some());
@@ -824,7 +843,13 @@ fn stopped_before_a_gate_can_change_path_to_the_same_parking_entry() {
         }
         let revision = compile_module(module(network));
         for front in [19_999, 20_000, 20_001] {
-            let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
+            let mut scene = Scene::install_profiles(
+                Arc::clone(&revision),
+                (),
+                100,
+                1,
+                &shared_exit(2550).profiles,
+            );
             scene.place((P, 0, front, 0));
             scene.reserve(0, P, "exit");
             assert!(!scene.holds(0));
@@ -861,7 +886,13 @@ fn entry_end_and_first_internal_zero_retain_the_same_occurrence() {
             (1, 0, false),
             (1, 1, false),
         ] {
-            let mut scene = Scene::install(Arc::clone(&revision), (), 100, 1);
+            let mut scene = Scene::install_profiles(
+                Arc::clone(&revision),
+                (),
+                100,
+                1,
+                &shared_exit(2550).profiles,
+            );
             let (input, stations) = scene.input_on(P, 0, 1, 0);
             let vehicle = scene
                 .world
@@ -895,4 +926,62 @@ fn entry_end_and_first_internal_zero_retain_the_same_occurrence() {
             let _ = reload(&scene, &scene.world.capture_snapshot().unwrap()).unwrap();
         }
     }
+}
+
+// LFPS 中的闲置车型也必须在目标修订中解析。纯祖先没有对应车型，策略仍要给出明确的逐门决定。
+#[test]
+fn a_missing_idle_class_rejects_cutover_without_changing_the_world() {
+    use laneflow_static_contract::{ManeuverGateOrdinal, RightOfWayPolicySetOrdinal};
+    let street = || {
+        Merge {
+            own_m: 10.,
+            side_m: 16.4,
+            later_m: None,
+            exit_m: 60.,
+            side: false,
+        }
+        .network()
+    };
+    let (road, target, diff, binding) = compile_conflict_modules(
+        "held-approach.lfre",
+        module_with_classes(street(), None, &[], true),
+        module(street()),
+    );
+    let policy = road
+        .policy()
+        .policy(RightOfWayPolicySetOrdinal::from_raw(0))
+        .unwrap();
+    assert_eq!(
+        policy.gate_classes(ManeuverGateOrdinal::from_raw(0)).len(),
+        3
+    );
+    let mut scene = Scene::install_set(
+        road,
+        (),
+        100,
+        1,
+        laneflow_synth_generator::test_profiles::compile(
+            NAMESPACE,
+            &[
+                laneflow_synth_generator::test_profiles::car("car", "road-user"),
+                laneflow_synth_generator::test_profiles::car("idle", "idle-class"),
+            ],
+        ),
+    );
+    let revision = Revision {
+        profiles: vec![CAR],
+        target,
+        diff,
+        binding,
+    };
+    let saved = scene.world.capture_snapshot().unwrap();
+    let events = scene.world.latest_transition_events().to_vec();
+    assert!(matches!(
+        scene.prepare(&revision),
+        Err(CutoverError::Profiles(
+            laneflow_static_network::ProfileClassError::UnknownClass { .. }
+        ))
+    ));
+    assert_eq!(saved, scene.world.capture_snapshot().unwrap());
+    assert_eq!(events, scene.world.latest_transition_events());
 }

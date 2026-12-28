@@ -110,8 +110,8 @@ pub struct CutoverCommit {
 ///
 /// 生命周期：`prepare_cross_revision_cutover` 构造 → 宿主在步进间隙反复
 /// [`Self::pump`] → [`Self::commit`] 在固定步进安全边界（旧世界已停表）
-/// 静默提交；任一失败（含泵入途中）都整体放弃。事务绑定构造它的世界
-/// 身份与世代：`pump`/`commit`/`abandon` 传入其它世界按
+/// 静默提交。事务绑定构造它的实例、世界身份、世代和日志开启轮次。
+/// `pump`、`commit`、`abandon` 传入其它实例或轮次时按
 /// [`CutoverError::TransactionWorldMismatch`] 失败关闭，防止误关闭他世界
 /// 的在途日志。事务必须以 `commit` 或 `abandon` 结算——静默丢弃会使其
 /// 来源世界保持在途锁定（`InFlightTransaction`）；不实现 `Drop` 副作用，
@@ -250,6 +250,9 @@ impl TrafficWorld {
         if !target_source.diff_base_corresponds_to(target_origin) {
             return Err(CutoverError::TargetEditableDiffBaseMismatch);
         }
+        self.state
+            .admin
+            .check_binding(&self.state.binding, &self.state.binding.revision)?;
         // 目标信号程序按本世界步长复验（install 路径的对等校验）：候选不经
         // `TrafficWorld::install` 构造，相位与步长的合同约束必须在此显式把关。
         crate::kernel::world::validate_signal_programs(
@@ -355,13 +358,17 @@ impl CutoverTransaction<'_> {
         }
     }
 
-    /// 事务与世界配对校验：身份、世代或日志开启轮次不符即失败关闭，
-    /// 不触及任何一方（轮次比对覆盖世界级恢复后旧事务认领后继日志）。
+    /// 先配对再读写日志。同实例重开日志由轮次区分，冷恢复后即使所有逻辑
+    /// 标识和轮次重合，旧候选仍持有原实例的安装记录。
     fn ensure_origin_world(&self, world: &TrafficWorld) -> Result<(), CutoverError> {
         world.execution.assert_usable();
         if world.state.binding.world_id != self.world_id
             || world.state.binding.world_generation != self.prepare_world_generation
             || world.state.admin.migration_epoch != self.armed_epoch
+            || !self
+                .candidate
+                .as_ref()
+                .is_some_and(|candidate| world.state.admin.same_instance(&candidate.admin))
         {
             return Err(CutoverError::TransactionWorldMismatch {
                 expected_world: self.world_id,
@@ -524,6 +531,19 @@ impl CutoverTransaction<'_> {
 
     fn commit_internal(&mut self, world: &mut TrafficWorld) -> Result<CutoverCommit, CutoverError> {
         self.check_health(world)?;
+        // 准备后两边仍可能独立失真。先复核，再让候选按绑定解释日志尾。
+        world
+            .state
+            .admin
+            .check_binding(&world.state.binding, &world.state.binding.revision)?;
+        let candidate = self
+            .candidate
+            .as_ref()
+            .expect("live transaction owns a candidate");
+        world
+            .state
+            .admin
+            .check_binding(&candidate.binding, &candidate.binding.revision)?;
         // 排空日志尾（静默期不再有新提交；排空量受日志字节上界约束，
         // 不受每泵预算限制——预算只约束后台追赶）。
         self.apply_up_to(world, u64::MAX)?;
@@ -597,18 +617,22 @@ impl CutoverTransaction<'_> {
         std::mem::swap(&mut world.execution.active_plan, &mut candidate.plan);
         // 逐项列出，增加随修订推导的绑定时不会漏换；世界身份、世代与配置不随修订改变。
         let crate::kernel::state::WorldBindingState {
+            profiles,
             revision,
             source,
             policy_binding,
             stack_gaps_mm,
+            profile_bounds,
             world_id: _,
             world_generation: _,
             config: _,
         } = &mut candidate.binding;
         std::mem::swap(&mut world.state.binding.revision, revision);
+        std::mem::swap(&mut world.state.binding.profiles, profiles);
         std::mem::swap(&mut world.state.binding.policy_binding, policy_binding);
         std::mem::swap(&mut world.state.binding.source, source);
         std::mem::swap(&mut world.state.binding.stack_gaps_mm, stack_gaps_mm);
+        std::mem::swap(&mut world.state.binding.profile_bounds, profile_bounds);
         std::mem::swap(
             &mut world.state.committed.conflict,
             &mut candidate.committed.conflict,
@@ -2106,6 +2130,8 @@ fn compile_candidate_route(
 
 #[cfg(test)]
 mod tests {
+    mod profile_binding;
+
     #[test]
     fn execution_plan_prepare_and_commit_fail_closed_then_publish_fresh_workset() {
         use crate::kernel::execution::{
@@ -2443,6 +2469,7 @@ mod tests {
         let revision = revision(bytes);
         let origin = *revision.canonical_origin();
         TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 8,
@@ -2897,6 +2924,7 @@ mod tests {
     ) -> (TrafficWorld, VehicleHandle) {
         let origin = *base.canonical_origin();
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&base),
             revision: std::sync::Arc::clone(&base),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 4,
@@ -3022,6 +3050,7 @@ mod tests {
             let restored = crate::restore_lfrs(
                 &bytes,
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -3293,6 +3322,7 @@ mod tests {
             crate::restore_lfrs(
                 &crate::encode_lfrs(&captured),
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -4013,6 +4043,7 @@ mod tests {
         let network = revision(ORACLE_BASE);
         let origin = *network.canonical_origin();
         let mut cut = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&network),
             revision: std::sync::Arc::clone(&network),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 1,
@@ -4383,6 +4414,7 @@ mod tests {
             let revision = revision(ORACLE_BASE);
             let origin = *revision.canonical_origin();
             TrafficWorld::install(WorldInstallInput {
+                profiles: laneflow_synth_generator::test_profiles::portable(&revision),
                 revision: std::sync::Arc::clone(&revision),
                 config: WorldConfig::try_new(crate::WorldConfigInput {
                     vehicle_capacity: 8,
@@ -4546,6 +4578,7 @@ mod tests {
             let revision = revision(ORACLE_BASE);
             let origin = *revision.canonical_origin();
             TrafficWorld::install(WorldInstallInput {
+                profiles: laneflow_synth_generator::test_profiles::portable(&revision),
                 revision: std::sync::Arc::clone(&revision),
                 config: WorldConfig::try_new(crate::WorldConfigInput {
                     vehicle_capacity: 8,
@@ -4725,6 +4758,7 @@ mod tests {
             let revision = revision(ORACLE_BASE);
             let origin = *revision.canonical_origin();
             TrafficWorld::install(WorldInstallInput {
+                profiles: laneflow_synth_generator::test_profiles::portable(&revision),
                 revision: std::sync::Arc::clone(&revision),
                 config: WorldConfig::try_new(crate::WorldConfigInput {
                     vehicle_capacity: 8,
@@ -4768,6 +4802,7 @@ mod tests {
             let revision = revision(ORACLE_BASE);
             let origin = *revision.canonical_origin();
             TrafficWorld::install(WorldInstallInput {
+                profiles: laneflow_synth_generator::test_profiles::portable(&revision),
                 revision: std::sync::Arc::clone(&revision),
                 config: WorldConfig::try_new(crate::WorldConfigInput {
                     vehicle_capacity: 8,
@@ -5102,6 +5137,7 @@ mod tests {
         let revision = revision(bytes);
         let origin = *revision.canonical_origin();
         TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: std::sync::Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 8,

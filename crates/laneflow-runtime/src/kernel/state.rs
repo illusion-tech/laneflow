@@ -198,6 +198,7 @@ pub(crate) struct WorldState {
 
 /// 同一活动修订、来源、世界身份与配置；步进只读。
 pub(crate) struct WorldBindingState {
+    pub(crate) profiles: laneflow_static_network::ResolvedVehicleProfiles,
     pub(crate) revision: Arc<SharedNetworkRevision>,
     pub(crate) source: CommittedNetworkSource,
     /// 宿主指定的世界身份；切换描述符 `worldBinding` 在事务启动时比对。
@@ -208,6 +209,8 @@ pub(crate) struct WorldBindingState {
     pub(crate) policy_binding: crate::kernel::policy::WorldPolicyBinding,
     /// 各车型的叠放间距（毫米），由车型和固定步长推导，不写入快照（联合设计 §6.11）。
     pub(crate) stack_gaps_mm: Box<[u32]>,
+    /// 按当前路网、全部车型和世界步长建立的保守搜索范围。
+    pub(crate) profile_bounds: super::profile_bounds::ProfileSearchBounds,
 }
 
 /// 登记、资源裁决权、时钟游标及上次成功发布的批次。
@@ -1083,6 +1086,7 @@ impl WorldBindingState {
     /// 测试用：绑定状态持有的逻辑字节数。
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         let Self {
+            profiles,
             revision: _,
             source,
             world_id: _,
@@ -1090,9 +1094,11 @@ impl WorldBindingState {
             config: _,
             policy_binding,
             stack_gaps_mm,
+            profile_bounds: _,
         } = self;
         source.retained_logical_bytes()
             + policy_binding.retained_logical_bytes()
+            + slice_bytes(profiles.classes())
             + slice_bytes(stack_gaps_mm)
     }
 }
@@ -1404,7 +1410,7 @@ mod tests {
         let initial = world.state.retained_memory();
         assert!(initial.shared_network > 0);
         assert!(initial.partitions[..4].iter().all(|bytes| *bytes > 0));
-        assert_eq!(initial.partitions[4], 0);
+        assert!(initial.partitions[4] > 0);
         for _ in 0..3 {
             world
                 .step(crate::TickInput::new(world.config().fixed_delta_time_ms()))
@@ -1425,10 +1431,11 @@ mod tests {
         let armed = world.state.retained_memory();
         assert_eq!(armed.shared_network, warm.shared_network);
         assert_eq!(&armed.partitions[..4], &warm.partitions[..4]);
-        assert!(armed.partitions[4] >= 4_096);
+        assert_eq!(warm.partitions[4], initial.partitions[4]);
+        assert!(armed.partitions[4] >= warm.partitions[4] + 4_096);
         assert_eq!(
             armed.world_owned_bytes() - warm.world_owned_bytes(),
-            armed.partitions[4]
+            armed.partitions[4] - warm.partitions[4]
         );
         eprintln!("runtime-state-memory initial={initial:?} warm={warm:?} armed={armed:?}");
     }

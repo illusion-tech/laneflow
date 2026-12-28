@@ -142,6 +142,7 @@ fn direct_digest_scratch_and_allocation_evidence() {
         let routes = vehicles
             .min(synthetic_network::WorkloadShape::for_stable_entities(tier).synthetic_tiles);
         let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::resource(),
             revision: std::sync::Arc::clone(&root),
             config: WorldConfig::try_new(WorldConfigInput {
                 vehicle_capacity: vehicles,

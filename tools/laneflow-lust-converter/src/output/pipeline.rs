@@ -25,6 +25,7 @@ use crate::{
     source::{PINNED_SOURCE_FILES, VerifiedSourceSet, read_verified, verify_source_dir},
 };
 
+const PROFILES_LFPS_NAME: &str = "profiles.lfps";
 const NETWORK_LFCA_NAME: &str = "network.lfca";
 const ROUTES_NAME: &str = "routes.toml";
 const MANIFEST_NAME: &str = "manifest.toml";
@@ -61,6 +62,7 @@ pub struct ConvertOutputPaths {
     pub output_dir: PathBuf,
     /// fail-fast 路径产出；诊断模式（G1 重划）不交付 network.lfca，为 None。
     pub network_lfca: Option<PathBuf>,
+    pub profiles_lfps: Option<PathBuf>,
     /// fail-fast 路径产出；诊断模式（#253 L1）不产出 routes.toml，为 None。
     pub routes: Option<PathBuf>,
     pub manifest: PathBuf,
@@ -217,6 +219,10 @@ fn convert_verified(
                 contents: static_artifacts.topology.network_lfca.clone(),
             },
             TarMember {
+                path: PROFILES_LFPS_NAME.to_owned(),
+                contents: static_artifacts.topology.profiles_lfps.clone(),
+            },
+            TarMember {
                 path: ROUTES_NAME.to_owned(),
                 contents: static_artifacts
                     .routes_toml
@@ -258,6 +264,8 @@ fn convert_verified(
         static_tar: static_tar.as_deref(),
         network_lfca_bytes: (!diagnostic)
             .then_some(static_artifacts.topology.network_lfca.as_slice()),
+        profiles_lfps_bytes: (!diagnostic)
+            .then_some(static_artifacts.topology.profiles_lfps.as_slice()),
         infeasibility_survey_bytes: survey,
         routes_toml_bytes: static_artifacts.routes_toml.as_deref(),
         manifest_bytes: manifest.as_slice(),
@@ -285,6 +293,8 @@ fn convert_verified(
         raw_output_digests: RawOutputDigests {
             network_lfca: (!diagnostic)
                 .then(|| sha256_digest(&static_artifacts.topology.network_lfca)),
+            profiles_lfps: (!diagnostic)
+                .then(|| sha256_digest(&static_artifacts.topology.profiles_lfps)),
             routes_toml: static_artifacts
                 .routes_toml
                 .as_ref()
@@ -311,10 +321,14 @@ fn convert_verified(
     write_staging_owner_marker(&staging)?;
 
     let stage_outputs = || -> Result<Vec<(&'static str, &'static str)>> {
-        let bytes_by_name: [(&'static str, Option<&[u8]>); 12] = [
+        let bytes_by_name: [(&'static str, Option<&[u8]>); 13] = [
             (
                 NETWORK_LFCA_NAME,
                 (!diagnostic).then_some(static_artifacts.topology.network_lfca.as_slice()),
+            ),
+            (
+                PROFILES_LFPS_NAME,
+                (!diagnostic).then_some(static_artifacts.topology.profiles_lfps.as_slice()),
             ),
             (ROUTES_NAME, static_artifacts.routes_toml.as_deref()),
             (MANIFEST_NAME, Some(manifest.as_slice())),
@@ -384,6 +398,7 @@ fn convert_verified(
     let paths = ConvertOutputPaths {
         output_dir: config.output_dir.clone(),
         network_lfca: (!diagnostic).then(|| config.output_dir.join(NETWORK_LFCA_NAME)),
+        profiles_lfps: (!diagnostic).then(|| config.output_dir.join(PROFILES_LFPS_NAME)),
         routes: static_artifacts
             .routes_toml
             .as_ref()
@@ -586,12 +601,13 @@ fn output_anchor(output_dir: &Path, base: &Path) -> PathBuf {
     base.join(output_dir)
 }
 
-/// 交付文件名（staged 名单的唯一事实来源；诊断模式不交付 network.lfca /
+/// 交付文件名（staged 名单的唯一事实来源；诊断模式不交付 network.lfca / profiles.lfps /
 /// routes.toml / static tar）。中断恢复的早期调用与 stage_outputs 共用。
 fn deliverable_names(diagnostic: bool) -> Vec<&'static str> {
     let mut names = Vec::with_capacity(12);
     if !diagnostic {
         names.push(NETWORK_LFCA_NAME);
+        names.push(PROFILES_LFPS_NAME);
         names.push(ROUTES_NAME);
     }
     names.extend([MANIFEST_NAME, REPORT_NAME]);
@@ -786,7 +802,13 @@ fn swap_outputs(
 /// 受管文件名：交付名 ∪ 排除产物名（M2）。
 fn managed_names(staged: &[(&'static str, &'static str)]) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = staged.iter().map(|(name, _)| *name).collect();
-    for excluded in [NETWORK_LFCA_NAME, STATIC_TAR_NAME, ROUTES_NAME, SURVEY_NAME] {
+    for excluded in [
+        NETWORK_LFCA_NAME,
+        PROFILES_LFPS_NAME,
+        STATIC_TAR_NAME,
+        ROUTES_NAME,
+        SURVEY_NAME,
+    ] {
         if !names.contains(&excluded) {
             names.push(excluded);
         }
@@ -1196,7 +1218,7 @@ fn resolve_converter_commit(config: &LustConverterConfig) -> Result<String> {
     Ok(head)
 }
 
-/// 清单用长度和 SHA-256 标识诊断清单，或配对可执行的 LFCA 和路线目录。
+/// 清单用长度和 SHA-256 标识诊断清单，或配对可执行的 LFCA、LFPS 和路线目录。
 pub(crate) fn build_manifest_toml(
     artifacts: &crate::convert::topology::StaticConversionArtifacts,
     diagnostic: bool,
@@ -1225,6 +1247,7 @@ pub(crate) fn build_manifest_toml(
         );
     } else {
         insert(NETWORK_LFCA_NAME, &artifacts.topology.network_lfca);
+        insert(PROFILES_LFPS_NAME, &artifacts.topology.profiles_lfps);
     }
     if let Some(routes_toml) = &artifacts.routes_toml {
         insert(ROUTES_NAME, routes_toml);
@@ -1283,6 +1306,7 @@ mod tests {
         std::fs::create_dir_all(&staging).expect("staging");
         std::fs::write(output.join("manifest.toml"), b"old-manifest").expect("old");
         std::fs::write(output.join("network.lfca"), b"stale").expect("stale");
+        std::fs::write(output.join(super::PROFILES_LFPS_NAME), b"stale").expect("stale");
         std::fs::write(staging.join("manifest.toml"), b"new-manifest").expect("new");
         std::fs::write(staging.join("issue253-infeasible-survey.md"), b"survey").expect("sv");
 
@@ -1299,20 +1323,28 @@ mod tests {
         );
         assert!(output.join("issue253-infeasible-survey.md").exists());
         assert!(!output.join("network.lfca").exists(), "排除产物已清除");
+        assert!(!output.join(super::PROFILES_LFPS_NAME).exists());
         std::fs::write(staging.join("network.lfca"), b"new network").unwrap();
+        std::fs::write(staging.join(super::PROFILES_LFPS_NAME), b"new profiles").unwrap();
         let executable = &[
             (super::NETWORK_LFCA_NAME, super::NETWORK_LFCA_NAME),
+            (super::PROFILES_LFPS_NAME, super::PROFILES_LFPS_NAME),
             (MANIFEST_NAME, MANIFEST_NAME),
         ];
         assert!(publish_outputs(&staging, &output, executable).is_err());
         assert_eq!(std::fs::read(output.join(SURVEY_NAME)).unwrap(), b"survey");
         std::fs::write(staging.join("network.lfca"), b"new network").unwrap();
+        std::fs::write(staging.join(super::PROFILES_LFPS_NAME), b"new profiles").unwrap();
         std::fs::write(staging.join(MANIFEST_NAME), b"executable").unwrap();
         publish_outputs(&staging, &output, executable).unwrap();
         assert!(!output.join(SURVEY_NAME).exists());
         assert_eq!(
             std::fs::read(output.join(super::NETWORK_LFCA_NAME)).unwrap(),
             b"new network"
+        );
+        assert_eq!(
+            std::fs::read(output.join(super::PROFILES_LFPS_NAME)).unwrap(),
+            b"new profiles"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

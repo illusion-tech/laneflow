@@ -707,8 +707,7 @@ mod tests {
                     &crate::output::emit::id_key(&profile.id),
                 )
                 .expect("canonical source vehicle identity");
-                revision
-                    .identity()
+                crate::output::emit::test_profiles(&artifact.profiles_lfps)
                     .ordinal(VehicleProfileId::from_untyped(stable))
                     .expect("read compiled vehicle profile by source identity")
             })
@@ -740,6 +739,7 @@ mod tests {
                 for &priority in &runtime_profiles {
                     crate::output::emit::assert_runtime_yield_with_profiles(
                         &revision,
+                        &artifact.profiles_lfps,
                         left_route,
                         &priority_route,
                         [subject, priority],

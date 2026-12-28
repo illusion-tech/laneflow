@@ -91,6 +91,7 @@ fn limits() -> CutoverPreflightLimits {
 
 fn install_corridor_world(revision: &Arc<SharedNetworkRevision>) -> TrafficWorld {
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::corridor(),
         revision: Arc::clone(revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,
@@ -107,7 +108,12 @@ fn install_corridor_world(revision: &Arc<SharedNetworkRevision>) -> TrafficWorld
     })
     .expect("install");
     let catalog: CorridorCatalog = toml::from_str(CORRIDOR_CATALOG).expect("catalog TOML");
-    let bound = bind(&catalog, revision).expect("prepare bind");
+    let bound = bind(
+        &catalog,
+        revision,
+        &laneflow_synth_generator::test_profiles::corridor(),
+    )
+    .expect("prepare bind");
     assert_eq!(bound.network_revision, revision.network_revision());
     let routes = bound
         .install_routes(&mut world)

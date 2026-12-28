@@ -489,8 +489,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .ok_or(StepError::WaitingInvariantViolation)?
             .max_occupancy();
         let zone = ledger.zone(occurrence.zone, maximum)?;
-        let profile = relations
-            .vehicle_profile(state.profile)
+        let profile = self
+            .binding
+            .profiles
+            .get(state.profile)
             .ok_or(StepError::WaitingInvariantViolation)?;
         let hold = ledger.hold(
             owner,

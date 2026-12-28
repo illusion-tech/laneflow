@@ -24,7 +24,7 @@ use laneflow_static_contract::{
     ParticipantStreamOrdinal, RoadCorridorId, RoadCorridorOrdinal, RoadSectionId,
     RoadSectionOrdinal, SignalControllerId, SignalControllerOrdinal, SignalGroupId,
     SignalGroupOrdinal, SignalPhaseId, SignalPhaseOrdinal, StopLineId, StopLineOrdinal,
-    VehicleProfileId, VehicleProfileOrdinal, WaitingZoneId, WaitingZoneOrdinal,
+    WaitingZoneId, WaitingZoneOrdinal,
 };
 
 use crate::lir::LirFreezeOutput;
@@ -255,7 +255,6 @@ struct AccessRelationSourceRecord {
 #[derive(Clone, Copy)]
 enum AccessRelationOwnerRecord {
     ParticipantClass(ParticipantClassOrdinal, ParticipantClassId),
-    VehicleProfile(VehicleProfileOrdinal, VehicleProfileId),
     AccessRule(AccessRuleOrdinal, AccessRuleId),
 }
 
@@ -326,8 +325,6 @@ pub struct ValidatedSourceMapInput {
     participant_class_sources: crate::ledger::Frozen<
         StableEntitySourceRecord<ParticipantClassOrdinal, ParticipantClassId>,
     >,
-    vehicle_profile_sources:
-        crate::ledger::Frozen<StableEntitySourceRecord<VehicleProfileOrdinal, VehicleProfileId>>,
     canonical_frame_sources:
         crate::ledger::Frozen<StableEntitySourceRecord<CanonicalFrameOrdinal, CanonicalFrameId>>,
     spatial_relation_sources: crate::ledger::Frozen<SpatialRelationSourceRecord>,
@@ -532,7 +529,6 @@ impl ValidatedSourceMapInput {
             participant_stream_sources,
             parking_facility_sources,
             participant_class_sources,
-            vehicle_profile_sources,
             canonical_frame_sources,
             station_contributing_sources,
             policy_contributing_sources,
@@ -911,18 +907,6 @@ impl ValidatedSourceMapInput {
             })
     }
 
-    /// 按 `VehicleProfileOrdinal` 递增顺序遍历车辆配置来源记录。
-    pub fn vehicle_profile_sources(
-        &self,
-    ) -> impl ExactSizeIterator<Item = VehicleProfileSourceView<'_>> {
-        self.vehicle_profile_sources
-            .iter()
-            .map(|record| VehicleProfileSourceView {
-                source_map: self,
-                record,
-            })
-    }
-
     /// 按 `CanonicalFrameOrdinal` 递增顺序遍历规范坐标框架来源记录。
     pub fn canonical_frame_sources(
         &self,
@@ -1256,11 +1240,6 @@ stable_source_view!(
     ParticipantClassSourceView,
     ParticipantClassOrdinal,
     ParticipantClassId
-);
-stable_source_view!(
-    VehicleProfileSourceView,
-    VehicleProfileOrdinal,
-    VehicleProfileId
 );
 stable_source_view!(
     CanonicalFrameSourceView,
@@ -1723,8 +1702,6 @@ impl<'a> SpatialGeometrySourceRangeView<'a> {
 pub enum AccessRelationOwner {
     /// 参与者类别及其有类型身份。
     ParticipantClass(ParticipantClassOrdinal, ParticipantClassId),
-    /// 当前道路机动车车辆配置及其有类型身份。
-    VehicleProfile(VehicleProfileOrdinal, VehicleProfileId),
     /// 准入规则及其有类型身份。
     AccessRule(AccessRuleOrdinal, AccessRuleId),
 }
@@ -1735,7 +1712,6 @@ impl AccessRelationOwner {
     pub const fn entity_kind(self) -> EntityKind {
         match self {
             Self::ParticipantClass(_, _) => EntityKind::ParticipantClass,
-            Self::VehicleProfile(_, _) => EntityKind::VehicleProfile,
             Self::AccessRule(_, _) => EntityKind::AccessRule,
         }
     }
@@ -1755,9 +1731,6 @@ impl<'a> AccessRelationSourceView<'a> {
         match self.record.owner {
             AccessRelationOwnerRecord::ParticipantClass(ordinal, stable_id) => {
                 AccessRelationOwner::ParticipantClass(ordinal, stable_id)
-            }
-            AccessRelationOwnerRecord::VehicleProfile(ordinal, stable_id) => {
-                AccessRelationOwner::VehicleProfile(ordinal, stable_id)
             }
             AccessRelationOwnerRecord::AccessRule(ordinal, stable_id) => {
                 AccessRelationOwner::AccessRule(ordinal, stable_id)

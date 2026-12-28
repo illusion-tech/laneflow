@@ -72,7 +72,7 @@ fn scene(arrival: Arrival) -> Scene {
             straight_speed_mm_s,
         ))
         .unwrap();
-    let mut trial = stop_line::car_trial(&revision, [10_000, 40_000]);
+    let mut trial = stop_line::car_trial([10_000, 40_000]);
     trial.speed_m_s = f64::from(changer_speed_mm_s) / 1_000.;
     let approaches = world
         .preview_route_handoff_approaches(

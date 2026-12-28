@@ -67,13 +67,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         let Some(compiled) = self.compiled_route(existing.route) else {
             return Ok(None);
         };
-        let Some(profile) = self
-            .binding
-            .revision
-            .traffic()
-            .relations()
-            .vehicle_profile(existing.profile)
-        else {
+        let Some(profile) = self.binding.profiles.get(existing.profile) else {
             return Err(PlacementMotionError::Unprovable);
         };
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;

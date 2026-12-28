@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-integer-geometry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-25"
+revised_date = "2026-12-28"
 summary = "定义整数毫米运动、速度与停止约束。"
 scope = "TrafficWorld 已提交一维几何与速度、WorldConfig 步长、 laneflow-static-network 热列、LFCA 长度/速度字段、compiler Typed AST / HIR / MIR / LIR 交通一维存储、公开 Canonical*View、compiler 边长派生、 Spatial 采样钉死端点"
 applicability = "#applicability"
@@ -89,7 +89,7 @@ IIDM 仍在 `f32` SI 中算出「这一拍最多走多远」；IIDM 输入不含
 共享交通热列（有无 Spatial 都写）：边长 `u32` mm，边限速 `u32` mm/s 且
 `1..=100_000`。
 
-profile：车长 `100..=128_000` mm，期望车速 `1..=100_000` mm/s，`min_gap`
+独立的 LFPS 车辆配置：车长 `100..=128_000` mm，期望车速 `1..=100_000` mm/s，`min_gap`
 `0..=128_000` mm（0 合法，退化为只禁止重叠）；时距与三项加减速为受检 `f32` SI，
 范围见 ADR 0028。停车：入口/出口进度 `u32` mm 且相对 **提交后** `length_mm` 满足
 `1 <= p <= length_mm - 1`；长宽
@@ -466,13 +466,13 @@ z + Φ_{b*}(q) ≤ R,        R = 1000·D − C_eff
 `f64` 留下再在发射 round。公开访问器为 `length_mm` / `speed_limit_mm_s` /
 `progress_mm` / `lateral_offset_mm` / `desired_speed_mm_s` / `min_gap_mm`。
 
-交通一维在 IR 中的量：
+道路编译输入和独立车辆配置中的交通一维量：
 
-| 记录             | 整数毫米 / `mm/s`         | 仍为受检 `f32` SI |
-| ---------------- | ------------------------- | ----------------- |
-| `LaneEdge`       | 边长、限速                | —                 |
-| `VehicleProfile` | 车长、期望车速、`min_gap` | 时距、三项加减速  |
-| 停车锚点 / 矩形  | 进度、横向 `i32` mm、长宽 | 朝向              |
+| 记录            | 整数毫米 / `mm/s`         | 仍为受检 `f32` SI |
+| --------------- | ------------------------- | ----------------- |
+| `LaneEdge`      | 边长、限速                | —                 |
+| LFPS 车辆配置   | 车长、期望车速、`min_gap` | 时距、三项加减速  |
+| 停车锚点 / 矩形 | 进度、横向 `i32` mm、长宽 | 朝向              |
 
 LFCA / Traffic 热列只存 `U32` 毫米边长。headless **不求弧、也不需要弧**。禁止从位姿
 采样或空 Spatial 表反推边长。无 Spatial 时不得走车辆 pose 采样。
@@ -505,21 +505,11 @@ LFCA:     写 IR length_mm（此时已与将写出值同一整数）
 
 限速在准入量化为 `1..=100_000` mm/s 后原样进入 IR 与 LFCA，不再二次 round。
 
-公开 `Canonical*View`（#500）：交通一维只暴露毫米 / `mm/s`（及受检 `f32` 时距 /
-加减速 / 朝向）。**删除** `length_meters()` 等米制访问器，不留只读换算。毫米访问器为
-`length_mm`、`speed_limit_mm_s`、`progress_mm`、`lateral_offset_mm`、
-`desired_speed_mm_s`、`min_gap_mm`。
+路网热列与车辆配置只暴露毫米或 `mm/s` 的长度和速度，时距、加减速及朝向使用受检 `f32`。
+`CheckedVehicleProfile` 提供 `length_mm`、`desired_speed_mm_s` 和 `min_gap_mm`。
 
-制品合同：对象前导 `formatVersion` 与
-`ContractVersions.canonicalFormatVersion` 为 `5`；
-`constraintContractVersion` 为 `3`；`staticExecutionContractVersion` 为 `5`；
-`networkRevisionDerivationVersion` **保持 `1`**（§4.2 组帧与
-`"laneflow.network-revision.v1\0"` 未改；毫米载荷与路线表删除会改变 ID，不必新算法）；
-`identityEncodingVersion` 保持 `1`，`identityRegistryRevision = 4`。
-当前对象版本见[可移植规范制品格式 §1][portable-format-versions]。
-公开 API 不带世代后缀。读取器拒绝 `formatVersion != 5`。
-旧米制表与旧读取器不进当前树。LFSM `sourceMapFormatVersion = 6`，
-`canonicalArtifactFormatVersion` 等于所绑 LFCA。LFSD `semanticDiffFormatVersion = 4`。
+当前对象版本以[可移植规范制品格式 §1][portable-format-versions] 为准。
+道路的 LFCA、LFSM 和 LFSD 分别为 13、13、11。LFPS 1 单独保存车辆配置。
 Genesis 的 target 合同行必须与所绑 LFCA 一致；Artifact 两端合同行仍须相等。走廊按
 Genesis 重生，不做格式迁移 diff。
 
@@ -530,46 +520,38 @@ Genesis 重生，不做格式迁移 diff。
 `fieldType`：`3=u32`、`5=f32`、`13=i32`。Spatial `LaneEdgeGeometry.arcLengthMeters` /
 `segments.lengthMeters` 仍为 `f32` 米，不进本表。
 
-| 表             | tableKind | tag | 历史米制 `name:type:R`                                | 当前毫米制 `name:type:R`                              |
-| -------------- | --------- | --- | ----------------------------------------------------- | ----------------------------------------------------- |
-| LaneEdge       | `0x0004`  | 3   | `lengthMeters:f64:R`                                  | `lengthMillimetres:u32:R`                             |
-| LaneEdge       | `0x0004`  | 4   | `speedLimitMetersPerSecond:f64:R`                     | `speedLimitMillimetresPerSecond:u32:R`                |
-| ParkingSpace   | `0x000f`  | 5   | `entryProgressMeters:f64:R`                           | `entryProgressMillimetres:u32:R`                      |
-| ParkingSpace   | `0x000f`  | 7   | `exitProgressMeters:f64:R`                            | `exitProgressMillimetres:u32:R`                       |
-| ParkingSpace   | `0x000f`  | 8   | `lateralOffsetMeters:f64:R`                           | `lateralOffsetMillimetres:i32:R`                      |
-| ParkingSpace   | `0x000f`  | 9   | `headingOffsetRadians:f64:R`                          | `headingOffsetRadians:f32:R`                          |
-| ParkingSpace   | `0x000f`  | 10  | `lengthMeters:f64:R`                                  | `lengthMillimetres:u32:R`                             |
-| ParkingSpace   | `0x000f`  | 11  | `widthMeters:f64:R`                                   | `widthMillimetres:u32:R`                              |
-| VehicleProfile | `0x0014`  | 4   | `lengthMeters:f64:R`                                  | `lengthMillimetres:u32:R`                             |
-| VehicleProfile | `0x0014`  | 5   | `desiredSpeedMetersPerSecond:f64:R`                   | `desiredSpeedMillimetresPerSecond:u32:R`              |
-| VehicleProfile | `0x0014`  | 6   | `minGapMeters:f64:R`                                  | `minGapMillimetres:u32:R`                             |
-| VehicleProfile | `0x0014`  | 7   | `timeHeadwaySeconds:f64:R`                            | `timeHeadwaySeconds:f32:R`                            |
-| VehicleProfile | `0x0014`  | 8   | `maxAccelerationMetersPerSecondSquared:f64:R`         | `maxAccelerationMetersPerSecondSquared:f32:R`         |
-| VehicleProfile | `0x0014`  | 9   | `comfortableDecelerationMetersPerSecondSquared:f64:R` | `comfortableDecelerationMetersPerSecondSquared:f32:R` |
-| VehicleProfile | `0x0014`  | 10  | `emergencyDecelerationMetersPerSecondSquared:f64:R`   | `emergencyDecelerationMetersPerSecondSquared:f32:R`   |
+| 表           | tableKind | tag | 历史米制 `name:type:R`            | 当前毫米制 `name:type:R`               |
+| ------------ | --------- | --- | --------------------------------- | -------------------------------------- |
+| LaneEdge     | `0x0004`  | 3   | `lengthMeters:f64:R`              | `lengthMillimetres:u32:R`              |
+| LaneEdge     | `0x0004`  | 4   | `speedLimitMetersPerSecond:f64:R` | `speedLimitMillimetresPerSecond:u32:R` |
+| ParkingSpace | `0x000f`  | 5   | `entryProgressMeters:f64:R`       | `entryProgressMillimetres:u32:R`       |
+| ParkingSpace | `0x000f`  | 7   | `exitProgressMeters:f64:R`        | `exitProgressMillimetres:u32:R`        |
+| ParkingSpace | `0x000f`  | 8   | `lateralOffsetMeters:f64:R`       | `lateralOffsetMillimetres:i32:R`       |
+| ParkingSpace | `0x000f`  | 9   | `headingOffsetRadians:f64:R`      | `headingOffsetRadians:f32:R`           |
+| ParkingSpace | `0x000f`  | 10  | `lengthMeters:f64:R`              | `lengthMillimetres:u32:R`              |
+| ParkingSpace | `0x000f`  | 11  | `widthMeters:f64:R`               | `widthMillimetres:u32:R`               |
 
-闭包（准入先量化再检查；停车进度相对 **提交后** 边长比较）：
+下表列出 LFCA 道路字段与 LFPS 车辆配置的量化后约束。后者按 `CheckedVehicleProfile` 的读接口列出。停车进度相对**提交后**边长比较。
 
-| 当前字段                                                       | 闭包                                                                     |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `LaneEdge.lengthMillimetres`                                   | `100..=10_000_000`                                                       |
-| `LaneEdge.speedLimitMillimetresPerSecond`                      | `1..=100_000`                                                            |
-| `ParkingSpace.entryProgressMillimetres`                        | 所引入口边 **提交后** 边长 `L`：`1 <= p <= L - 1`                        |
-| `ParkingSpace.exitProgressMillimetres`                         | 所引出口边 **提交后** 边长 `L`：`1 <= p <= L - 1`                        |
-| `ParkingSpace.lateralOffsetMillimetres`                        | `abs <= 128_000`；路外 `abs >= 1`                                        |
-| `ParkingSpace.headingOffsetRadians`                            | `-π <= x < π`；存着的 `+π`（`0x40490fdb`）非法；编制/准入量化后写成 `-π` |
-| `ParkingSpace.lengthMillimetres` / `widthMillimetres`          | 各自 `100..=128_000`                                                     |
-| `VehicleProfile.lengthMillimetres`                             | `100..=128_000`                                                          |
-| `VehicleProfile.desiredSpeedMillimetresPerSecond`              | `1..=100_000`                                                            |
-| `VehicleProfile.minGapMillimetres`                             | `0..=128_000`                                                            |
-| `VehicleProfile.timeHeadwaySeconds`                            | `0 < x <= 60`                                                            |
-| `VehicleProfile.maxAccelerationMetersPerSecondSquared`         | `0.5..=50`                                                               |
-| `VehicleProfile.comfortableDecelerationMetersPerSecondSquared` | `0.5..=50`                                                               |
-| `VehicleProfile.emergencyDecelerationMetersPerSecondSquared`   | `0.5..=50`，且 `>= comfortableDeceleration`                              |
+| 当前字段                                              | 闭包                                                                     |
+| ----------------------------------------------------- | ------------------------------------------------------------------------ |
+| `LaneEdge.lengthMillimetres`                          | `100..=10_000_000`                                                       |
+| `LaneEdge.speedLimitMillimetresPerSecond`             | `1..=100_000`                                                            |
+| `ParkingSpace.entryProgressMillimetres`               | 所引入口边 **提交后** 边长 `L`：`1 <= p <= L - 1`                        |
+| `ParkingSpace.exitProgressMillimetres`                | 所引出口边 **提交后** 边长 `L`：`1 <= p <= L - 1`                        |
+| `ParkingSpace.lateralOffsetMillimetres`               | `abs <= 128_000`；路外 `abs >= 1`                                        |
+| `ParkingSpace.headingOffsetRadians`                   | `-π <= x < π`；存着的 `+π`（`0x40490fdb`）非法；编制/准入量化后写成 `-π` |
+| `ParkingSpace.lengthMillimetres` / `widthMillimetres` | 各自 `100..=128_000`                                                     |
+| `length_mm()`                                         | `100..=128_000`                                                          |
+| `desired_speed_mm_s()`                                | `1..=100_000`                                                            |
+| `min_gap_mm()`                                        | `0..=128_000`                                                            |
+| `time_headway()`                                      | `0 < x <= 60`                                                            |
+| `max_accel()`                                         | `0.5..=50`                                                               |
+| `comfort_decel()`                                     | `0.5..=50`                                                               |
+| `emergency_decel()`                                   | `0.5..=50`，且 `>= comfort_decel()`                                      |
 
-后发射检查拒绝非当前格式的字节。走廊检入 LFCA 必须按当前 `formatVersion = 5`
-重生并对拍。
-`NetworkRevisionId` 随载荷变化（算法仍是 §4.2 v1）。
+后发射检查拒绝非当前格式的字节。按现行版本重新生成并逐字节核对走廊的 LFCA、LFPS 与目录。
+`NetworkRevisionId` 仅覆盖 LFCA 的语义节。修改车型参数会改变车型内容摘要和配置集标识，路网修订不变。
 
 `laneflow-static-contract` 常量：最短尺寸 `100` mm，端点留白 `1` mm。生产判定使用
 这些整数常量，不再引用米制哨兵。

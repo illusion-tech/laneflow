@@ -92,6 +92,7 @@ fn world_with_id(world_id: u64) -> TrafficWorld {
     };
     let selection = test_policy::selection(&revision);
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision,
         config: config(),
         execution: execution(),
@@ -136,6 +137,7 @@ fn swap_world(world_id: u64, swapped: bool) -> TrafficWorld {
     };
     let selection = test_policy::selection(&revision);
     let mut world = TrafficWorld::install(WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision,
         config: config(),
         execution: execution(),
@@ -236,6 +238,7 @@ fn restore(bytes: &[u8], reject_root: bool) -> Result<TrafficWorld, Failure> {
     restore_lfrs(
         bytes,
         root,
+        laneflow_synth_generator::test_profiles::full(),
         CommittedNetworkSource::Published { reference },
         config(),
         execution(),
@@ -679,6 +682,7 @@ fn distortion_is_detected_independent_of_command_cursor() {
         };
         let selection = test_policy::selection(&revision);
         TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision,
             config: config(),
             execution: execution(),

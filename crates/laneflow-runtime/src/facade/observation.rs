@@ -960,6 +960,7 @@ mod tests {
         let revision = revision(true);
         let origin = *revision.canonical_origin();
         let mut world = TrafficWorld::install(crate::WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
             revision: Arc::clone(&revision),
             config: WorldConfig::try_new(crate::WorldConfigInput {
                 vehicle_capacity: 16,

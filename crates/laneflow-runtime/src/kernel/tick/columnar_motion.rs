@@ -584,6 +584,11 @@ fn compute(
     let mut traced = [None; BLOCK_ROWS];
     #[cfg(test)]
     note_columnar_work(14, n);
+    // 块首可能是空槽。只在本次计算内复用首辆有效车的车型，序号仅对当前绑定有效。
+    let first_profile = (0..n).find_map(|row| {
+        let ordinal = current.row(row)?.profile();
+        Some((ordinal, view.read.binding.profiles.get(ordinal)?))
+    });
     for (row, route) in routes.iter_mut().enumerate().take(n) {
         chunk.reports[row] = MotionRowReport::default();
         let Some(state) = current.row(row) else {
@@ -631,13 +636,11 @@ fn compute(
                 .as_deref_mut()
                 .and_then(|rows| rows.get_mut(row))
                 .and_then(|slot| cursor_row_for(view, slot, state.route(), compiled, position));
-            let profile = view
-                .read
-                .binding
-                .revision
-                .traffic()
-                .relations()
-                .vehicle_profile(state.profile());
+            let ordinal = state.profile();
+            let profile = match first_profile {
+                Some((first, profile)) if ordinal == first => Some(profile),
+                _ => view.read.binding.profiles.get(ordinal),
+            };
             let conflict = view.conflict_stop_at(state, delta_s, compiled, profile, cursor_row)?;
             chunk.reports[row].checkpoint = MotionCheckpoint::Calculation;
             let old_control = state.control();
@@ -723,7 +726,7 @@ fn compute(
                 })
                 .ok_or(StepError::NonFiniteMotion)?;
             *route = Some(compiled);
-            profiles[row] = Some(state.profile());
+            profiles[row] = Some(ordinal);
             batch.complex[row] = speed_drop_may_constrain_at(
                 cursor_row,
                 compiled,
@@ -1599,13 +1602,7 @@ mod tests {
                     if let Some(handle) = complex_vehicle {
                         let state = read.vehicle_state(handle).unwrap();
                         let compiled = read.compiled_route(state.route).unwrap();
-                        let profile = read
-                            .binding
-                            .revision
-                            .traffic()
-                            .relations()
-                            .vehicle_profile(state.profile)
-                            .unwrap();
+                        let profile = read.binding.profiles.get(state.profile).unwrap();
                         let inputs = read
                             .prepare_motion_inputs(
                                 &state,
@@ -1629,12 +1626,7 @@ mod tests {
                         {
                             let state = read.vehicle_state(handle).unwrap();
                             let compiled = read.compiled_route(state.route).unwrap();
-                            let profile = read
-                                .binding
-                                .revision
-                                .traffic()
-                                .relations()
-                                .vehicle_profile(state.profile);
+                            let profile = read.binding.profiles.get(state.profile);
                             let waiting = view.waiting_stop_for(&state, Some(compiled)).unwrap();
                             let conflict = view
                                 .conflict_stop_for(&state, 0.1, compiled, profile)

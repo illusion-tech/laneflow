@@ -117,10 +117,8 @@ fn road_module_with_splits(
         AuthoringLaneReference::owner_scoped(vec!["road".into(), "section".into()], name).unwrap()
     });
     let edge = |name: &str| LaneEdgeReference::local(name).unwrap();
-    let class = ParticipantClassReference::local("car").unwrap();
     let denied = ParticipantClassReference::local("denied").unwrap();
     let swept = ParticipantClassReference::local("swept").unwrap();
-    let fixed = ParticipantClassReference::local("fixed").unwrap();
     builder
         .add_alignment(
             RoadAlignmentInput::try_new(
@@ -281,33 +279,9 @@ fn road_module_with_splits(
             .with_wheel_support(Some(true)),
         ));
     }
-    for (key, reference) in [
-        ("car", class),
-        ("denied", denied.clone()),
-        ("swept", swept.clone()),
-        ("fixed", fixed),
-    ] {
+    for key in ["car", "denied", "swept", "fixed"] {
         add(D::ParticipantClass(
             ParticipantClassInput::try_new(key).unwrap(),
-        ));
-        add(D::VehicleProfile(
-            VehicleProfileInput::try_new(
-                key,
-                reference,
-                IidmVehicleProfileInput::try_new(4.15, 13., 2., 1.2, 2., 3., 7.).unwrap(),
-                RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
-                    wheelbase_m: 2.60,
-                    track_width_m: 1.60,
-                    reference_height_m: 0.55,
-                    rear_overhang_m: 0.75,
-                    width_m: 1.90,
-                    bottom_height_m: 0.,
-                    top_height_m: 1.50,
-                    max_steering_angle_rad: if key == "fixed" { 0. } else { 0.6 },
-                    max_steering_rate_rad_s: 0.6,
-                }),
-            )
-            .unwrap(),
         ));
     }
     for (key, k, class) in [
@@ -379,11 +353,7 @@ fn trial_locates_only_the_named_occurrence_without_committing_a_route() {
         stations_mm: [24_000, 26_000],
     };
     let binding = world.bind_route_handoff(&route, occurrence).unwrap();
-    let profile = |key| {
-        rev.identity()
-            .stable_id(conflict_profile(&rev, key))
-            .unwrap()
-    };
+    let profile = |key| crate::profile_id(key);
     let mut trial = RouteHandoffTrial {
         profile: profile("car"),
         station_window_mm: [0, 50_000],
@@ -585,4 +555,33 @@ fn trial_locates_only_the_named_occurrence_without_committing_a_route() {
     assert_eq!(world.register_route(route), Err(RouteError::Disconnected));
     assert_eq!(world.command_cursor(), cursor);
     assert_eq!(world.live_routes().count(), 0);
+}
+
+pub(crate) fn profiles() -> laneflow_synth_generator::test_profiles::Profiles {
+    let rows =
+        ["car", "denied", "swept", "fixed"].map(|key| laneflow_compiler::VehicleProfileInput {
+            vehicle_profile_key: key,
+            participant_class: laneflow_compiler::ParticipantClassReference::local(key),
+            geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
+                wheelbase_m: 2.60,
+                track_width_m: 1.60,
+                reference_height_m: 0.55,
+                rear_overhang_m: 0.75,
+                width_m: 1.90,
+                bottom_height_m: 0.,
+                top_height_m: 1.50,
+                max_steering_angle_rad: if key == "fixed" { 0. } else { 0.6 },
+                max_steering_rate_rad_s: 0.6,
+            }),
+            iidm: laneflow_compiler::IidmVehicleProfileInput {
+                length_meters: 4.15,
+                desired_speed_meters_per_second: 13.,
+                min_gap_meters: 2.,
+                time_headway_seconds: 1.2,
+                max_acceleration_meters_per_second_squared: 2.,
+                comfortable_deceleration_meters_per_second_squared: 3.,
+                emergency_deceleration_meters_per_second_squared: 7.,
+            },
+        });
+    laneflow_synth_generator::test_profiles::compile("city/runtime-conflict", &rows)
 }

@@ -37,6 +37,7 @@ fn real_v5_bytes_and_forged_version_headers_are_rejected() {
             let error = restore_lfrs(
                 &bytes,
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 crate::ExecutionConfig::new(std::num::NonZeroU32::new(2).unwrap()),
@@ -67,6 +68,7 @@ fn execution_validation_follows_complete_traffic_restore() {
             restore_lfrs(
                 bytes,
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 execution,
@@ -110,6 +112,7 @@ fn execution_validation_follows_complete_traffic_restore() {
         let restored = restore_lfrs(
             &bytes,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             execution,
@@ -121,6 +124,7 @@ fn execution_validation_follows_complete_traffic_restore() {
     let restored = restore_lfrs(
         &bytes,
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         world.execution_config(),
@@ -164,6 +168,7 @@ fn malformed_saved_step_precedes_capacity_and_execution_errors() {
         restore_lfrs(
             &bytes,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             target,
             execution,
@@ -217,10 +222,11 @@ fn world_config_has_only_traffic_fields_and_rejects_an_extra_slot() {
         restore_lfrs(
             &bytes,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             world.execution_config(),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnknownTableFields {
@@ -260,6 +266,7 @@ fn handoff_policy_requires_exact_mode_version_and_ordered_points() {
         restore_lfrs(
             bytes,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             config,
             world.execution_config(),
@@ -355,10 +362,11 @@ fn truncated_vtable_is_rejected_before_field_counting() {
             restore_lfrs(
                 &mutated,
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 world.execution_config(),
-                generous_limits(),
+                generous_limits()
             )
             .unwrap_err(),
             SnapshotRestoreError::TruncatedVtable {
@@ -386,6 +394,7 @@ fn conflict_world_with_route_config(config: WorldConfig) -> (TrafficWorld, Route
     let revision = revision(true);
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: Arc::clone(&revision),
         config,
         execution: crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -544,10 +553,8 @@ pub(crate) fn install_conflict_reservation(
     let follower_gap_mm = world
         .state
         .binding
-        .revision
-        .traffic()
-        .relations()
-        .vehicle_profile(world.state.vehicle_state(vehicle).expect("vehicle").profile)
+        .profiles
+        .get(world.state.vehicle_state(vehicle).expect("vehicle").profile)
         .expect("vehicle profile")
         .min_gap_mm();
     let reservation = crate::kernel::conflict::ConflictWrite::new(
@@ -707,6 +714,7 @@ fn conflict_reservation_and_tick_zero_history_round_trip() {
     let restored = restore_lfrs(
         &bytes,
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -792,10 +800,11 @@ fn conflict_reservation_requires_exact_gate_range_and_crossed_side() {
         restore_lfrs(
             &encode_lfrs(&wrong_range),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidConflictAuthority {
@@ -812,10 +821,11 @@ fn conflict_reservation_requires_exact_gate_range_and_crossed_side() {
         restore_lfrs(
             &encode_lfrs(&upstream),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidConflictAuthority {
@@ -877,6 +887,7 @@ fn conflict_downstream_union_is_rederived_from_reservation_proof() {
             restore_lfrs(
                 &encode_lfrs(&changed),
                 world.revision(),
+                world.profiles().profile_set().clone(),
                 world.committed_source().clone(),
                 world.config(),
                 crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -910,10 +921,11 @@ fn pending_conflict_authority_does_not_hide_an_invalid_endpoint_cursor() {
         restore_lfrs(
             &encode_lfrs(&captured),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::Vehicle {
@@ -938,6 +950,7 @@ fn conflict_nested_tables_fit_exact_small_world_verifier_budget() {
     let restored = restore_lfrs(
         &encode_lfrs(&captured),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -962,6 +975,7 @@ fn conflict_eligibility_preserves_tick_zero_distinct_from_none() {
     let restored = restore_lfrs(
         &encode_lfrs(&captured),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1035,6 +1049,7 @@ fn conflict_eligibility_rejects_gate_policy_deny_at_restored_time() {
         let mut deny = None;
         for policy_raw in 0..policy_count {
             let world = TrafficWorld::install(crate::WorldInstallInput {
+                profiles: laneflow_synth_generator::test_profiles::portable(&revision),
                 revision: Arc::clone(&revision),
                 config: WorldConfig::try_new(crate::WorldConfigInput {
                     vehicle_capacity: 8,
@@ -1063,6 +1078,7 @@ fn conflict_eligibility_rejects_gate_policy_deny_at_restored_time() {
     let (stream, candidate_policy, deny_policy) =
         selection.expect("fixture has Candidate/Deny policy pair for one stream");
     let mut world = TrafficWorld::install(crate::WorldInstallInput {
+        profiles: laneflow_synth_generator::test_profiles::portable(&revision),
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(crate::WorldConfigInput {
             vehicle_capacity: 8,
@@ -1138,10 +1154,11 @@ fn conflict_eligibility_rejects_gate_policy_deny_at_restored_time() {
         restore_lfrs(
             &encode_lfrs(&captured),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidConflictAuthority {
@@ -1168,10 +1185,11 @@ fn dangling_and_wrong_occurrence_conflict_locators_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&dangling),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidConflictAuthority {
@@ -1190,10 +1208,11 @@ fn dangling_and_wrong_occurrence_conflict_locators_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&wrong_occurrence),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidConflictAuthority {
@@ -1277,10 +1296,11 @@ fn duplicate_and_future_conflict_history_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&duplicate),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidConflictHistory
@@ -1291,10 +1311,11 @@ fn duplicate_and_future_conflict_history_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&future),
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidConflictHistory
@@ -1364,6 +1385,7 @@ fn save_load_restores_exact_logical_state_and_local_id_maps() {
     let restored = restore_lfrs(
         &bytes,
         original.revision(),
+        original.profiles().profile_set().clone(),
         original.committed_source().clone(),
         original.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1413,9 +1435,12 @@ fn save_load_restores_exact_logical_state_and_local_id_maps() {
         assert_eq!(state.speed_mm_s(), captured.speed_mm_s);
         assert_eq!(state.status(), captured.status);
         assert_eq!(
-            *identity
-                .stable_id(state.profile())
+            *world
+                .profiles()
+                .profile_set()
+                .get(state.profile())
                 .expect("profile")
+                .id()
                 .as_untyped(),
             captured.profile
         );
@@ -1456,6 +1481,7 @@ fn exhausted_command_cursor_restores_parked_and_reserved_without_new_commands() 
     let restored = restore_lfrs(
         &encode_lfrs(&captured),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1483,10 +1509,11 @@ fn framing_and_wire_limits_fail_before_flatbuffers_lowering() {
         restore_lfrs(
             &bytes,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            SnapshotRestoreLimits::new(1, 4 * 1_024),
+            SnapshotRestoreLimits::new(1, 4 * 1_024)
         )
         .unwrap_err(),
         limit_error(
@@ -1499,10 +1526,11 @@ fn framing_and_wire_limits_fail_before_flatbuffers_lowering() {
         restore_lfrs(
             &bytes[..8],
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::TruncatedFraming
@@ -1513,10 +1541,11 @@ fn framing_and_wire_limits_fail_before_flatbuffers_lowering() {
         restore_lfrs(
             &wrong_prefix,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::SizePrefixMismatch { .. })
     ));
@@ -1526,10 +1555,11 @@ fn framing_and_wire_limits_fail_before_flatbuffers_lowering() {
         restore_lfrs(
             &wrong_identifier,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::FileIdentifierMismatch
@@ -1550,10 +1580,11 @@ fn framing_and_wire_limits_fail_before_flatbuffers_lowering() {
         restore_lfrs(
             &valid,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            SnapshotRestoreLimits::new(u64::try_from(valid.len()).expect("wire length"), 0),
+            SnapshotRestoreLimits::new(u64::try_from(valid.len()).expect("wire length"), 0)
         )
         .unwrap_err(),
         limit_error(SnapshotLimitDimension::AssetKeyBytes, 0, asset_key_len)
@@ -1565,10 +1596,11 @@ fn framing_and_wire_limits_fail_before_flatbuffers_lowering() {
         restore_lfrs(
             &structurally_invalid,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidFlatbuffer
@@ -1588,10 +1620,11 @@ fn clock_capacity_and_duplicate_ids_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&invalid_clock),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidClock
@@ -1609,10 +1642,11 @@ fn clock_capacity_and_duplicate_ids_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&world.capture_snapshot().expect("capture")),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             smaller,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::TargetCapacitySmaller {
             dimension: SnapshotLimitDimension::Vehicles,
@@ -1628,10 +1662,11 @@ fn clock_capacity_and_duplicate_ids_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&duplicate_route),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::DuplicateRouteId { .. })
     ));
@@ -1647,10 +1682,11 @@ fn clock_capacity_and_duplicate_ids_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&duplicate_vehicle),
             revision,
+            world.profiles().profile_set().clone(),
             source,
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::DuplicateVehicleId { .. })
     ));
@@ -1676,10 +1712,11 @@ fn config_axes_and_republished_source_follow_restore_contract() {
         restore_lfrs(
             &bytes,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             different_dt,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::FixedDeltaTimeMismatch {
@@ -1700,10 +1737,11 @@ fn config_axes_and_republished_source_follow_restore_contract() {
         restore_lfrs(
             &bytes,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             smaller_routes,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::TargetCapacitySmaller {
@@ -1725,10 +1763,11 @@ fn config_axes_and_republished_source_follow_restore_contract() {
         restore_lfrs(
             &bytes,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             smaller_occurrences,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::TargetCapacitySmaller {
@@ -1749,6 +1788,7 @@ fn config_axes_and_republished_source_follow_restore_contract() {
     let restored = restore_lfrs(
         &bytes,
         Arc::clone(&revision),
+        world.profiles().profile_set().clone(),
         source.clone(),
         larger,
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1771,6 +1811,7 @@ fn config_axes_and_republished_source_follow_restore_contract() {
     let restored = restore_lfrs(
         &bytes,
         revision,
+        world.profiles().profile_set().clone(),
         republished.clone(),
         config,
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1803,6 +1844,7 @@ fn occurrence_capacity_max_and_max_plus_one_fail_atomically() {
     let restored = restore_lfrs(
         &encode_lfrs(&at_max),
         Arc::clone(&revision),
+        world.profiles().profile_set().clone(),
         source.clone(),
         exact_config,
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -1828,10 +1870,11 @@ fn occurrence_capacity_max_and_max_plus_one_fail_atomically() {
         restore_lfrs(
             &encode_lfrs(&max_plus_one),
             revision,
+            world.profiles().profile_set().clone(),
             source,
             exact_config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         limit_error(
@@ -1868,10 +1911,11 @@ fn parking_and_live_order_invariants_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&parking_mismatch),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::ParkingStatusMismatch { .. })
     ));
@@ -1882,10 +1926,11 @@ fn parking_and_live_order_invariants_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&duplicate_live),
             revision,
+            world.profiles().profile_set().clone(),
             source,
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::DuplicateLiveOrderVehicle { .. })
     ));
@@ -1923,10 +1968,11 @@ fn virtual_parking_corruption_capacity_and_duplicate_resources_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&missing_target),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnknownParkingFacility {
@@ -1957,10 +2003,11 @@ fn virtual_parking_corruption_capacity_and_duplicate_resources_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&wrong_kind),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnknownParkingSpace {
@@ -1986,10 +2033,11 @@ fn virtual_parking_corruption_capacity_and_duplicate_resources_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&moved_anchor),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnknownVirtualParkingEntry {
@@ -2014,10 +2062,11 @@ fn virtual_parking_corruption_capacity_and_duplicate_resources_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&over_capacity),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::Parking {
             error: ParkingError::VirtualCapacityExhausted,
@@ -2057,10 +2106,11 @@ fn virtual_parking_corruption_capacity_and_duplicate_resources_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&duplicate_resource),
             explicit_revision,
+            explicit_world.profiles().profile_set().clone(),
             explicit_source,
             explicit_config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::Parking {
             error: ParkingError::TargetBoundByOther,
@@ -2083,10 +2133,11 @@ fn dangling_references_and_live_order_gaps_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&dangling_route),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::UnknownRouteReference { .. })
     ));
@@ -2098,10 +2149,11 @@ fn dangling_references_and_live_order_gaps_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&unknown_live),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::UnknownLiveOrderVehicle { .. })
     ));
@@ -2113,10 +2165,11 @@ fn dangling_references_and_live_order_gaps_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&incomplete_live),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source,
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::IncompleteLiveOrder)
     ));
@@ -2153,10 +2206,11 @@ fn unknown_parking_space_and_participant_class_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&unknown_space),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::UnknownParkingSpace { .. })
     ));
@@ -2168,10 +2222,11 @@ fn unknown_parking_space_and_participant_class_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&unknown_class),
             revision,
+            world.profiles().profile_set().clone(),
             source,
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::UnknownParticipantClass { .. })
     ));
@@ -2190,12 +2245,13 @@ fn vehicle_identity_value_and_overlap_invariants_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&unknown_profile),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
-        Err(SnapshotRestoreError::UnknownVehicleProfile { .. })
+        Err(SnapshotRestoreError::InvalidUsedProfiles)
     ));
 
     let mut invalid_carry = world.capture_snapshot().expect("capture");
@@ -2204,10 +2260,11 @@ fn vehicle_identity_value_and_overlap_invariants_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&invalid_carry),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::CarryOutOfRange { .. })
     ));
@@ -2218,10 +2275,11 @@ fn vehicle_identity_value_and_overlap_invariants_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&invalid_completed),
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::InvalidCompletedState { .. })
     ));
@@ -2235,10 +2293,11 @@ fn vehicle_identity_value_and_overlap_invariants_fail_closed() {
         restore_lfrs(
             &encode_lfrs(&overlap),
             revision,
+            world.profiles().profile_set().clone(),
             source,
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::Vehicle {
             error: SpawnError::Overlap,
@@ -2266,10 +2325,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &prior_format,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnsupportedFormatVersion { actual: 4 }
@@ -2282,10 +2342,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &unknown_format,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnsupportedFormatVersion {
@@ -2304,10 +2365,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &prior_runtime,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnsupportedRuntimeStateVersion { actual: 4 }
@@ -2320,10 +2382,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &unknown_runtime,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnsupportedRuntimeStateVersion {
@@ -2337,17 +2400,17 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &unknown_fields,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
-        // 发布来源快照不写末尾缺省的 `source_editable` 槽，vtable 比登记字段数少 1。
         SnapshotRestoreError::UnknownTableFields {
             table: "RuntimeSnapshot",
             supported: ROOT_FIELDS,
-            actual: ROOT_FIELDS - 1 + 4,
+            actual: ROOT_FIELDS + 4,
         }
     );
 
@@ -2360,10 +2423,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &missing_published,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::MissingField {
@@ -2380,10 +2444,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &missing_required_routes,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidFlatbuffer
@@ -2400,10 +2465,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &unknown_source,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::UnsupportedSourceKind { actual: 0xff }
@@ -2423,10 +2489,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &unknown_status,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         ),
         Err(SnapshotRestoreError::InvalidVehicleStatus { actual: 0xff, .. })
     ));
@@ -2452,10 +2519,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &unknown_parking_state,
             Arc::clone(&parking_revision),
+            parking_world.profiles().profile_set().clone(),
             parking_source.clone(),
             parking_config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidParkingBindingState {
@@ -2476,10 +2544,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &unknown_parking_kind,
             parking_revision,
+            parking_world.profiles().profile_set().clone(),
             parking_source,
             parking_config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::InvalidParkingTargetKind {
@@ -2499,10 +2568,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &wrong_revision,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::NetworkRevisionMismatch
@@ -2522,10 +2592,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &wrong_contract,
             Arc::clone(&revision),
+            world.profiles().profile_set().clone(),
             source.clone(),
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::StaticContractVersionsMismatch
@@ -2545,10 +2616,11 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
         restore_lfrs(
             &wrong_source_revision,
             revision,
+            world.profiles().profile_set().clone(),
             source,
             config,
             crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            generous_limits(),
+            generous_limits()
         )
         .unwrap_err(),
         SnapshotRestoreError::SnapshotSourceRevisionMismatch
@@ -2560,6 +2632,7 @@ fn closed_versions_bindings_and_enums_reject_unknown_values() {
     let restored = restore_lfrs(
         &encode_lfrs(&event_cursor),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         config,
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
@@ -2656,6 +2729,7 @@ fn restored_routes_still_use_common_admitted_compiler() {
     let restored = restore_lfrs(
         &encode_lfrs(&snapshot),
         world.revision(),
+        world.profiles().profile_set().clone(),
         world.committed_source().clone(),
         world.config(),
         crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),

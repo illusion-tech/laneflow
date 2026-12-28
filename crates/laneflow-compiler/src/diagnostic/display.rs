@@ -626,27 +626,6 @@ impl fmt::Display for Diagnostic {
                 formatter,
                 "参与者类别 {participant_class_key} 所在的单继承链形成循环"
             ),
-            DiagnosticPayload::InvalidVehicleProfileValue {
-                vehicle_profile_key,
-                field,
-                value_bits,
-                violation,
-            } => write!(
-                formatter,
-                "车辆配置 {vehicle_profile_key} 的 {field}={} 非法：{}",
-                f64::from_bits(*value_bits),
-                ScalarViolationDisplay(*violation),
-            ),
-            DiagnosticPayload::InvalidVehicleProfileDecelerationOrder {
-                vehicle_profile_key,
-                comfortable_deceleration_bits,
-                emergency_deceleration_bits,
-            } => write!(
-                formatter,
-                "车辆配置 {vehicle_profile_key} 的 emergencyDeceleration={} 必须不小于 comfortableDeceleration={}",
-                f64::from_bits(*emergency_deceleration_bits),
-                f64::from_bits(*comfortable_deceleration_bits),
-            ),
             DiagnosticPayload::InvalidSpatialGeometry {
                 canonical_frame_key,
                 lane_edge_key,

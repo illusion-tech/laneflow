@@ -269,7 +269,7 @@ fn document_digest_and_length_are_bound_to_the_module() {
         module.descriptor().source_language(),
         SourceLanguage::SyntheticDsl
     );
-    assert_eq!(module.descriptor().frontend_version(), 8);
+    assert_eq!(module.descriptor().frontend_version(), 9);
     let document = module.source_documents().next().unwrap();
     assert_eq!(
         u64::from(document.source_record_byte_len()),
@@ -283,64 +283,6 @@ fn document_digest_and_length_are_bound_to_the_module() {
         module.descriptor().imports().collect::<Vec<_>>(),
         ["city/base"]
     );
-}
-
-#[test]
-fn synthetic_vehicle_geometry_suffix_matches_its_source_length_preflight() {
-    let mut builder = SyntheticModuleBuilder::new(
-        header("city/a", "source.test"),
-        &CompileProfile::single_network_10k_stable_entities(),
-    )
-    .unwrap();
-    builder
-        .add_vehicle_profile(VehicleProfileInput {
-            vehicle_profile_key: "sedan",
-            participant_class: ParticipantClassReference::local("car"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.15,
-                desired_speed_meters_per_second: 13.,
-                min_gap_meters: 2.,
-                time_headway_seconds: 1.2,
-                max_acceleration_meters_per_second_squared: 2.,
-                comfortable_deceleration_meters_per_second_squared: 3.,
-                emergency_deceleration_meters_per_second_squared: 7.,
-            },
-            geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
-                wheelbase_m: 2.60,
-                track_width_m: 1.601,
-                reference_height_m: 0.55,
-                rear_overhang_m: 0.,
-                width_m: 1.90,
-                bottom_height_m: -0.3,
-                top_height_m: 1.5,
-                max_steering_angle_rad: 0.6,
-                max_steering_rate_rad_s: 0.5,
-            }),
-        })
-        .unwrap();
-    let module = builder.finish().unwrap();
-    let declaration = &module.admitted.declarations[0];
-    let mut bytes = Vec::new();
-    synthetic_record::put_declaration(&mut bytes, declaration);
-    assert_eq!(
-        synthetic_record::encoded_declaration_len(declaration),
-        Some(bytes.len() as u64)
-    );
-    let mut suffix = vec![1];
-    for word in [
-        2600_i32,
-        1601,
-        550,
-        0,
-        1900,
-        -300,
-        1500,
-        0x3f19_9999,
-        0x3f00_0000,
-    ] {
-        suffix.extend_from_slice(&word.to_le_bytes());
-    }
-    assert_eq!(bytes[bytes.len() - 37..], suffix);
 }
 
 #[test]
@@ -370,17 +312,17 @@ fn empty_module_source_record_has_a_position_independent_known_vector() {
     assert_eq!(
         *document.source_document_digest(),
         [
-            0x6f, 0x09, 0xc7, 0x02, 0xf4, 0xe6, 0x96, 0x6a, 0x4e, 0xa9, 0x00, 0xbf, 0x59, 0x4f,
-            0xc7, 0xc8, 0xab, 0xdf, 0x8e, 0x2a, 0xa0, 0x04, 0x71, 0xd1, 0x24, 0xb5, 0xba, 0xd1,
-            0x06, 0x7f, 0x5d, 0xf1
+            0x1a, 0x05, 0xe5, 0xe5, 0x9a, 0x19, 0x9d, 0xfb, 0xfc, 0x90, 0x97, 0x2e, 0xb5, 0x38,
+            0x40, 0x92, 0xde, 0x26, 0x58, 0xbd, 0xc0, 0xfc, 0x24, 0x11, 0x97, 0x9a, 0x8b, 0xf2,
+            0x79, 0x81, 0xa0, 0x46
         ]
     );
     assert_eq!(
         *module.descriptor().source_document_set_digest(),
         [
-            0x01, 0x59, 0xc3, 0x39, 0xa5, 0x37, 0x2e, 0x69, 0xf2, 0x66, 0xa3, 0xba, 0xde, 0x0c,
-            0x18, 0xcb, 0x74, 0x92, 0xe1, 0x0f, 0x10, 0xc4, 0xe2, 0xcc, 0x96, 0x41, 0x4a, 0x0f,
-            0xd0, 0x4a, 0x49, 0xeb
+            0x75, 0x62, 0x18, 0xfc, 0x96, 0xcf, 0x49, 0xed, 0xf5, 0x7d, 0x87, 0x0a, 0xd9, 0x85,
+            0x12, 0x9c, 0x89, 0x7c, 0xd2, 0x93, 0x96, 0xe0, 0x89, 0xa7, 0x9d, 0xea, 0x4a, 0xcb,
+            0x34, 0xea, 0x68, 0xd6
         ]
     );
 }
@@ -814,9 +756,9 @@ fn lane_edge_source_record_has_a_known_vector() {
     assert_eq!(
         *document.source_document_digest(),
         [
-            0x45, 0x2b, 0x44, 0xbe, 0x3e, 0xa4, 0x50, 0x29, 0xe7, 0xe6, 0xfb, 0x48, 0xdd, 0x36,
-            0xb1, 0xcb, 0xa6, 0x0a, 0x7c, 0xe7, 0x27, 0x7c, 0x9c, 0x45, 0x78, 0x79, 0xf1, 0xc8,
-            0x84, 0x90, 0xe5, 0xae
+            0x37, 0x67, 0x3e, 0x09, 0x8a, 0x31, 0x43, 0x3d, 0xca, 0x17, 0xe0, 0x13, 0x69, 0x30,
+            0xd4, 0x81, 0xb7, 0x97, 0xf3, 0x7f, 0xdc, 0x49, 0xe7, 0x41, 0x72, 0x20, 0x7a, 0xf8,
+            0x54, 0xe2, 0x5f, 0xe1
         ]
     );
 }

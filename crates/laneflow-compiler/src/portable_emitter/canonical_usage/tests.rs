@@ -16,7 +16,7 @@ fn registry_view(bytes: &[u8]) -> RegistryCheckedObjectView<'_> {
 }
 
 /// 全空间固定样例按角色的期望出现记录数；未列出的计入角色为 0。
-const FULL_SPATIAL_ROLE_COUNTS: [(SourceRelationRole, u64); 29] = [
+const FULL_SPATIAL_ROLE_COUNTS: [(SourceRelationRole, u64); 28] = [
     (SourceRelationRole::RoadCorridorElement, 6),
     (SourceRelationRole::RoadSectionLane, 5),
     (SourceRelationRole::AuthoringLaneEdge, 7),
@@ -40,7 +40,6 @@ const FULL_SPATIAL_ROLE_COUNTS: [(SourceRelationRole, u64); 29] = [
     (SourceRelationRole::ParticipantClassExtends, 1),
     (SourceRelationRole::AccessRuleTarget, 1),
     (SourceRelationRole::AccessRuleParticipantClass, 1),
-    (SourceRelationRole::VehicleProfileParticipantClass, 1),
     (SourceRelationRole::CanonicalFrameLaneEdgeGeometry, 9),
     (SourceRelationRole::CanonicalFrameFacilityBandGeometry, 1),
     (SourceRelationRole::ParticipantStreamManeuverPath, 2),
@@ -69,7 +68,7 @@ fn full_spatial_fixture_statistics_match_expected_values_on_both_sides() {
         }
         assert_eq!(
             statistics.usage(),
-            CanonicalNetworkUsage::new(59, 4, 1, 81, 24, 0)
+            CanonicalNetworkUsage::new(58, 4, 1, 80, 24, 0)
         );
     }
     assert_eq!(output.lir().canonical_network_usage(), lir.usage());
@@ -83,7 +82,7 @@ fn canonical_relation_count_extends_relation_tuples_with_states_and_geometry_rec
     let statistics = lir_statistics(lir);
     let tuples = super::super::relations::canonical_relation_count(lir) as u64;
     let roles = statistics.relation_roles;
-    assert_eq!(tuples, 66);
+    assert_eq!(tuples, 65);
     assert_eq!(
         statistics
             .usage()

@@ -272,9 +272,8 @@ fn middle_member_can_rebind_downstream_after_fulfilling_the_rears_obligation() {
     park_ahead(&mut world, middle);
     // 中车义务点为清空点后两辆车的车长与末车最小间距之和。
     let gap = world
-        .traffic()
-        .relations()
-        .vehicle_profile(world.vehicle(rear).unwrap().profile())
+        .profiles()
+        .get(world.vehicle(rear).unwrap().profile())
         .unwrap()
         .min_gap_mm();
     let required = 500 + 9_000 + gap;
@@ -479,6 +478,7 @@ fn restore_rejects_endpoints_below_clearance_at_a_noncanonical_seam_or_past_the_
         let restored = restore_lfrs(
             &image,
             world.revision(),
+            world.profiles().profile_set().clone(),
             world.committed_source().clone(),
             world.config(),
             world.execution_config(),

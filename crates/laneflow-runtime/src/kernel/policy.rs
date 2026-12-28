@@ -4,14 +4,14 @@ use laneflow_static_contract::{EntityKind, RightOfWayPolicySetId, RightOfWayPoli
 use laneflow_static_network::{PolicyView, SharedNetworkRevision};
 
 /// 宿主明确指定的策略稳定身份；业务时间及版本选用规则由宿主拥有。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct PolicyPin {
     /// 钉定的路权策略集稳定身份。
     pub policy: RightOfWayPolicySetId,
 }
 
 /// 唯一安装入口的必填选择；没有默认策略或安装后 setter。
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum WorldPolicySelection {
     /// 整个共享静态路网没有 Gate、ConflictZone、ParticipantStream 时才合法。
     NotRequired,

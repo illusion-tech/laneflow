@@ -156,12 +156,14 @@ pub fn generate(
     directory: &Path,
     allocator: Option<&StatsAlloc<System>>,
 ) -> Result<Manifest> {
-    config.validate()?;
-    fs::create_dir(directory)?;
+    if directory.try_exists()? {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+    }
     let mut recorder = Recorder::new(allocator);
     let profile = CompileProfile::single_network_1m_stable_entities();
     let generated = generate_source(config, scale, profile)?;
     recorder.finish("source");
+    fs::create_dir(directory)?;
     let mut files = BTreeMap::new();
     write(
         directory,
@@ -240,13 +242,22 @@ pub fn generate(
     )
     .map_err(|e| validation("spatial build", e))?;
     recorder.finish("spatial-build");
-    let catalog = catalog::build(&generated, config, &revision)?;
+    let lfps = &generated.profiles;
+    write(directory, "profiles.lfps", lfps.bytes(), &mut files)?;
+    let profiles = std::sync::Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            lfps.bytes(),
+            FormatLimits::HARD,
+        )
+        .map_err(|e| validation("LFPS", e))?,
+    );
+    let catalog = catalog::build(&generated, config, &revision, &profiles)?;
     recorder.begin();
-    let headless_world = catalog::install(headless, &catalog, scale)?;
+    let headless_world = catalog::install(headless, profiles.clone(), &catalog, scale)?;
     recorder.finish("headless-install");
     drop(headless_world);
     recorder.begin();
-    let mut world = catalog::install(revision.clone(), &catalog, scale)?;
+    let mut world = catalog::install(revision.clone(), profiles, &catalog, scale)?;
     recorder.finish("spatial-install");
     recorder.begin();
     catalog::validate(&generated, &catalog, &mut world)?;
@@ -376,7 +387,7 @@ pub fn generate(
         &mut files,
     )?;
     let manifest = Manifest {
-        manifest_version: 1,
+        manifest_version: 2,
         generator: source::BUILD_ID.into(),
         scale: scale.name().into(),
         cells: generated.layout.cells.len(),
@@ -631,7 +642,6 @@ fn lir_counts(output: &CompilationOutput) -> BTreeMap<String, u64> {
         parking_facilities,
         parking_spaces,
         participant_classes,
-        vehicle_profiles,
         canonical_frames,
         access_rules,
         junction_internal_edges

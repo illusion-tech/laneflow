@@ -527,15 +527,19 @@ impl Converted {
                 .maneuver_gate(passage.admission_gate())
                 .unwrap();
             let policy = policy.unwrap();
-            let class = policy.stream_classes(stream)[0].class();
-            let yields =
+            let rules = policy.stream_classes(stream);
+            assert_eq!(rules.len(), count(EntityKind::ParticipantClass) as usize);
+            let yields_for = |class| {
                 policy
                     .yield_targets(stream, class, row as u32)
                     .is_some_and(|(_, targets)| {
                         targets
                             .iter()
                             .any(|target| target.stream() == streams[1 - side])
-                    });
+                    })
+            };
+            let yields = yields_for(rules.first().unwrap().class());
+            assert!(rules.iter().all(|rule| yields_for(rule.class()) == yields));
             let other = &turns[owners[1 - side]];
             zones.insert(
                 format!("{}-{}", other.from, other.to),
@@ -1312,6 +1316,7 @@ fn drive(converted: &Converted, starts: &[Start<'_>], ticks: usize) -> Vec<Vec<S
     };
     let mut world = crate::audit::world::install(
         &converted.revision,
+        crate::output::emit::test_profiles(&converted.artifacts.profiles_lfps),
         WorldPolicySelection::Pinned(PolicyPin {
             policy: crate::output::emit::published_policy_id(),
         }),

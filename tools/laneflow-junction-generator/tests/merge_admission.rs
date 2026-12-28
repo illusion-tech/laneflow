@@ -36,10 +36,18 @@ fn fixture(corner: &str) -> (TrafficWorld, VehicleProfileOrdinal, [(RouteHandle,
         ),
     )
     .unwrap();
-    let bound = bind(&catalog, &revision).unwrap();
+    let profiles = std::sync::Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            generated.lfps_bytes(),
+            FormatLimits::HARD,
+        )
+        .unwrap(),
+    );
+    let bound = bind(&catalog, &revision, &profiles).unwrap();
     let origin = *revision.canonical_origin();
     let mut world = TrafficWorld::install(WorldInstallInput {
         revision,
+        profiles,
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 24,
             route_capacity: 32,

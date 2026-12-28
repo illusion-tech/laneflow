@@ -69,7 +69,6 @@ pub(crate) struct CrossRevisionRebinding<'e> {
     pub(super) lane_edges: Vec<Option<LaneEdgeOrdinal>>,
     pub(super) parking_facilities: Vec<Option<ParkingFacilityOrdinal>>,
     pub(super) parking_spaces: Vec<Option<ParkingSpaceOrdinal>>,
-    pub(super) vehicle_profiles: Vec<Option<VehicleProfileOrdinal>>,
     pub(super) participant_classes: Vec<Option<ParticipantClassOrdinal>>,
     pub(super) maneuver_paths: Vec<Option<ManeuverPathOrdinal>>,
     pub(super) maneuver_gates: Vec<Option<ManeuverGateOrdinal>>,
@@ -143,27 +142,14 @@ impl CrossRevisionRebinding<'_> {
         }) {
             return false;
         }
-        let gap = |revision: &SharedNetworkRevision, profile| {
-            let profile = revision.traffic().relations().vehicle_profile(profile)?;
-            Some(profile.min_gap_mm())
-        };
-        let Some(source_profile) = target
-            .identity()
-            .stable_id(profile)
-            .and_then(|stable| base.identity().ordinal(stable))
-        else {
-            return false;
-        };
-        let Some(min_gap_mm) = gap(base, source_profile) else {
-            return false;
-        };
-        if gap(target, profile) != Some(min_gap_mm) {
-            return false;
-        }
+        // 同一配置集与步长贯穿整个切换，候选的整张间距表已与源世界核对。
         let source_gap_mm = if plan.stacked() {
-            crate::kernel::tick::stack_gap_mm(base, source_profile, target_binding.config)
+            target_binding.stack_gaps_mm.get(profile.index()).copied()
         } else {
-            Some(min_gap_mm)
+            target_binding
+                .profiles
+                .get(profile)
+                .map(|row| row.min_gap_mm())
         };
         let Some(source_gap_mm) = source_gap_mm else {
             return false;
@@ -247,7 +233,6 @@ impl CrossRevisionRebinding<'_> {
             lane_edges: map_kind(base, target, EntityKind::LaneEdge)?,
             parking_facilities: map_kind(base, target, EntityKind::ParkingFacility)?,
             parking_spaces: map_kind(base, target, EntityKind::ParkingSpace)?,
-            vehicle_profiles: map_kind(base, target, EntityKind::VehicleProfile)?,
             participant_classes: map_kind(base, target, EntityKind::ParticipantClass)?,
             maneuver_paths: map_kind(base, target, EntityKind::ManeuverPath)?,
             maneuver_gates: map_kind(base, target, EntityKind::ManeuverGate)?,
@@ -263,7 +248,6 @@ impl CrossRevisionRebinding<'_> {
         self.lane_edges = Vec::new();
         self.parking_facilities = Vec::new();
         self.parking_spaces = Vec::new();
-        self.vehicle_profiles = Vec::new();
         self.participant_classes = Vec::new();
         self.maneuver_paths = Vec::new();
         self.maneuver_gates = Vec::new();
@@ -291,15 +275,6 @@ impl CrossRevisionRebinding<'_> {
         base: ParkingFacilityOrdinal,
     ) -> Option<ParkingFacilityOrdinal> {
         self.parking_facilities.get(base.index()).copied().flatten()
-    }
-
-    /// 车辆 profile 序数重绑；`None` = 引用不存在。
-    #[must_use]
-    pub(crate) fn vehicle_profile(
-        &self,
-        base: VehicleProfileOrdinal,
-    ) -> Option<VehicleProfileOrdinal> {
-        self.vehicle_profiles.get(base.index()).copied().flatten()
     }
 
     /// 参与者类别序数重绑；`None` = 引用不存在。
@@ -452,11 +427,7 @@ pub(crate) fn vehicle_state_from_delta(
 
     let mut state = VehicleState {
         handle: VehicleHandle::new(delta.slot, delta.generation),
-        profile: rebinding
-            .vehicle_profile(VehicleProfileOrdinal::from_raw(delta.profile))
-            .ok_or(CutoverError::UnmappableVehicleProfile {
-                base_profile: delta.profile,
-            })?,
+        profile: VehicleProfileOrdinal::from_raw(delta.profile),
         class: rebinding
             .participant_class(ParticipantClassOrdinal::from_raw(delta.class))
             .ok_or(CutoverError::UnmappableParticipantClass {

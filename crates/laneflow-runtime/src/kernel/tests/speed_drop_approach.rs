@@ -5,7 +5,7 @@
 use laneflow_motion_kernel::{Backend, Kernel};
 
 use super::placement_admission_tests::{
-    add_edge, candidate, install_with, profile, register_named, shared_revision, spawn,
+    add_edge, candidate, install_with_profiles, profile, register_named, shared_revision, spawn,
 };
 use laneflow_compiler::{IidmVehicleProfileInput, PortableDiffBase, PortablePublicationCandidate};
 use laneflow_format::{FormatLimits, preflight_object_values};
@@ -46,11 +46,7 @@ impl Approach<'_> {
         base: PortableDiffBase<'_>,
         limits: Option<&[f64]>,
     ) -> PortablePublicationCandidate {
-        let profile = IidmVehicleProfileInput {
-            emergency_deceleration_meters_per_second_squared: self.emergency,
-            ..profile()
-        };
-        candidate(NAMESPACE, base, profile, |module| {
+        candidate(NAMESPACE, base, |module| {
             for (index, &(length, limit)) in self.edges.iter().enumerate() {
                 let limit = limits.map_or(limit, |limits| limits[index]);
                 let next = EDGES[..self.edges.len()].get(index + 1).copied();
@@ -111,7 +107,16 @@ impl Approach<'_> {
     fn run(&self, backend: Backend) -> Option<Vec<VehicleState>> {
         let kernel = Kernel::for_backend(backend)?;
         let base = self.network(PortableDiffBase::Genesis, None);
-        let mut world = install_with(shared_revision(&base), self.delta_ms, 32);
+        let mut world = install_with_profiles(
+            shared_revision(&base),
+            self.delta_ms,
+            32,
+            IidmVehicleProfileInput {
+                emergency_deceleration_meters_per_second_squared: self.emergency,
+                ..profile()
+            },
+            &[],
+        );
         let route = register_named(&mut world, NAMESPACE, &EDGES[..self.edges.len()]);
         for &(edge, progress, speed) in self.vehicles {
             spawn(&mut world, route, edge, progress, speed).expect("spawn");

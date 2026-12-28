@@ -1,10 +1,12 @@
 # laneflow-format
 
-LaneFlow 可移植对象的线格式 crate。它检查并编码 `LFCA`、`LFSM`、`LFSD` 和 `LFCP`，不拥有编译器语义或交通运行时。
+LaneFlow 可移植对象的线格式 crate。它检查并编码 `LFCA`、`LFSM`、`LFSD`、`LFCP` 和 `LFPS`，不拥有编译器语义或交通运行时。
 
 ## 职责与边界
 
-当前只承认 LFCA / LFSM / LFSD 组合 `7/8/6`，以及 LFCP 2。`check_canonical_network_input` 对一份已经通过宿主准入的 LFCA 重算 digest、精确长度和 `NetworkRevisionId`，得到 `CheckedCanonicalNetworkInput`。这是 `laneflow-static-network` 的唯一构建输入。
+当前只承认 LFCA / LFSM / LFSD 组合 `13/13/11`，以及 LFCP 2、LFPS 1。`check_canonical_network_input` 对一份已经通过宿主准入的 LFCA 重算 digest、精确长度和 `NetworkRevisionId`，得到 `CheckedCanonicalNetworkInput`。这是共享静态路网修订的唯一构建输入。
+
+`check_profile_set_input` 单独检查 LFPS 的车型身份、行序、参数和配置集标识。受检视图提供原件摘要、长度和逐行内容摘要，供构建可共享的参与者配置集。类别由使用方对照具体路网解析。
 
 检查分层是：对象框架、附录登记形状、不依赖外部对象的直接值域，然后才是上述受检路网输入。更早的视图不证明跨表引用、语义差异完备性或发布真实性。共享修订建成之后不再借用输入字节。
 
@@ -12,7 +14,7 @@ LaneFlow 可移植对象的线格式 crate。它检查并编码 `LFCA`、`LFSM`�
 
 ## 最小使用入口
 
-运行时接入消费的是受检 LFCA，不是原始文件扩展名。无窗口示例的调用顺序见[从源码接入无窗口交通运行时][source-integration]。
+运行时接入分别检查 LFCA 与 LFPS，在世界安装时核对类别引用。无窗口示例的调用顺序见[从源码接入无窗口交通运行时][source-integration]。
 
 只持有最终 LFCA 字节时，调用 `check_canonical_network_input`。同时持有 LFCA / LFSM / LFSD 时，用 `check_post_emission_bundle` 闭合 digest、长度、修订和跨对象绑定，再视需要取出其中的受检 LFCA。
 
@@ -27,7 +29,7 @@ LaneFlow 可移植对象的线格式 crate。它检查并编码 `LFCA`、`LFSM`�
 
 ## 示例与验证
 
-无窗口示例用 `FormatLimits::HARD` 检查检入的走廊 LFCA。线格式自身的向量和拒绝面在本 crate 的测试里。
+无窗口示例用 `FormatLimits::HARD` 检查检入的走廊 LFCA 和 LFPS。线格式自身的向量和拒绝面在本 crate 的测试里。
 
 ```powershell
 cargo test --locked -p laneflow-format

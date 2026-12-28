@@ -341,8 +341,18 @@ pub(crate) fn assert_runtime_consumption(bundle: &Bundle) {
     }
     assert_eq!(point_count, manifest.counts["geometry_points"]);
     let origin = *revision.canonical_origin();
-    let profile = revision
-        .identity()
+    let profiles = std::sync::Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            &bundle.files()["profiles.lfps"],
+            laneflow_format::FormatLimits::HARD,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        bundle.manifest().profile_set_id,
+        format!("{:x}", profiles.id().as_digest())
+    );
+    let profile = profiles
         .ordinal(
             state
                 .vehicle_profile_id
@@ -351,6 +361,7 @@ pub(crate) fn assert_runtime_consumption(bundle: &Bundle) {
         )
         .unwrap();
     let mut world = TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+        profiles,
         revision: revision.clone(),
         config: WorldConfig::try_new(laneflow_runtime::WorldConfigInput {
             vehicle_capacity: manifest.identity.scale,
@@ -464,6 +475,16 @@ fn verifier_rejects_rehashed_state_order_and_preserves_existing_output() {
     bundle.write_new(&dir).unwrap();
     assert!(bundle.write_new(&dir).is_err());
     assert_eq!(verify_directory(&dir).unwrap().files(), bundle.files());
+    let mut drift: Manifest = serde_json::from_slice(&bundle.files()["manifest.json"]).unwrap();
+    drift.profile_set_id = "0".repeat(64);
+    fs::write(dir.join("manifest.json"), canonical_json(&drift).unwrap()).unwrap();
+    assert!(
+        verify_directory(&dir)
+            .unwrap_err()
+            .to_string()
+            .contains("配置集标识不符")
+    );
+    fs::write(dir.join("manifest.json"), &bundle.files()["manifest.json"]).unwrap();
     let mut state: Value = serde_json::from_slice(&bundle.files()["state.json"]).unwrap();
     state["vehicles"].as_array_mut().unwrap().swap(0, 1);
     let altered = canonical_json(&state).unwrap();
@@ -498,7 +519,7 @@ fn verifier_rejects_rehashed_state_order_and_preserves_existing_output() {
         verify_directory(&dir)
             .unwrap_err()
             .to_string()
-            .contains("恰有四个")
+            .contains("恰有五个")
     );
 }
 
@@ -592,8 +613,18 @@ fn lane_change_lifecycle_probe_freezes_window_pinning() {
         let state: InitialState = serde_json::from_slice(&bundle.files()["state.json"]).unwrap();
         let edge_occurrences: u64 = state.routes.iter().map(|r| r.edge_ids.len() as u64).sum();
         let origin = *revision.canonical_origin();
-        let profile = revision
-            .identity()
+        let profiles = std::sync::Arc::new(
+            laneflow_static_network::CheckedParticipantProfileSet::read(
+                &bundle.files()["profiles.lfps"],
+                laneflow_format::FormatLimits::HARD,
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            bundle.manifest().profile_set_id,
+            format!("{:x}", profiles.id().as_digest())
+        );
+        let profile = profiles
             .ordinal(
                 state
                     .vehicle_profile_id
@@ -602,6 +633,7 @@ fn lane_change_lifecycle_probe_freezes_window_pinning() {
             )
             .unwrap();
         let mut world = TrafficWorld::install(laneflow_runtime::WorldInstallInput {
+            profiles,
             revision: revision.clone(),
             config: handoff::configure_world(
                 &state,

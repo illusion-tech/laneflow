@@ -300,7 +300,14 @@ impl JunctionConfig {
         if self.output.directory.trim().is_empty() {
             return Err(config_error("output.directory must not be empty"));
         }
-        let names = [&self.output.catalog_file_name, &self.output.lfca_file_name];
+        let profile_name = Path::new(&self.output.lfca_file_name).with_extension("lfps");
+        let names = [
+            self.output.catalog_file_name.as_str(),
+            self.output.lfca_file_name.as_str(),
+            profile_name
+                .to_str()
+                .expect("derived from a UTF-8 output name"),
+        ];
         let mut unique = HashSet::new();
         for name in names {
             if !is_single_file_name(name) {

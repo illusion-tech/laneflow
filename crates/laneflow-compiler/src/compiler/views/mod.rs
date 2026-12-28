@@ -16,7 +16,7 @@ mod spatial;
 
 pub use access::{
     CanonicalAccessRegulationView, CanonicalAccessRuleView, CanonicalAccessTarget,
-    CanonicalParticipantClassView, CanonicalVehicleProfileView,
+    CanonicalParticipantClassView,
 };
 pub use cross_section::{
     CanonicalAuthoringLaneView, CanonicalCorridorElement, CanonicalFacilityBandView,

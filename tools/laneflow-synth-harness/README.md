@@ -1,6 +1,6 @@
 # LF-SYNTH 执行核验
 
-消费 [`laneflow-synth-generator`][laneflow-synth-generator-readme] 的正式四文件
+消费 [`laneflow-synth-generator`][laneflow-synth-generator-readme] 的正式五文件
 输入。交通合同来自 [性能基线 §4][performance-baseline]，
 消费及证据编码见 [执行核验设计][lf-synth-execution]。
 
@@ -37,7 +37,7 @@ laneflow-synth-harness burst-matrix <generator-matrix-root> <implementation-comm
 ```
 
 输入根目录采用生成器矩阵布局，例如 `10000-W1-16-a`、`100000-W2-33-a`。
-每个消费进程都重新验证四文件和重编译结果。按规模、场景、16/33 ms 排队，
+每个消费进程都重新验证五文件和重编译结果。按规模、场景、16/33 ms 排队，
 最多四个 fresh-process 消费进程并发，每行两轮；原始日志分别保存。这只是语义
 对照，不能用并发进程的耗时评价性能。输出目录必须不存在。
 
@@ -413,7 +413,7 @@ laneflow-synth-harness restore-run <input-directory> <implementation-commit> <wo
 
 正式 `restore-matrix` 生成 W1–W4 与 L1 十个完整单 worker 参考与二十个检查点，随后执行
 1/2/4/8/16 worker × 三轮，共 300 次新进程恢复。每次重新读取、验证和构建输入，
-认证共享路网修订后从 LFRS 恢复，重建宿主身份映射，精确比较下一拍起至原终点的
+认证共享路网修订后，提供受检配置集从 LFRS 恢复，重建宿主身份映射，精确比较下一拍起至原终点的
 全部轨迹、事件、命令收据、检查点与末态。最大四个并发进程、配置 worker 合计 32。
 
 环境声明与来源冻结沿用跨 worker 入口，必填 `implementation_commit`、
