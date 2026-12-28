@@ -25,7 +25,8 @@ impl crate::TrafficWorld {
     /// 路网本身按共享修订认证合同单独核对。失败时不得继续使用失真的对象。
     ///
     /// # Errors
-    /// 期望不符、输入损坏或任意一项复算失败均拒绝。
+    /// 期望不符、输入损坏或任意一项复算失败均拒绝。安装记录与世界绑定必须
+    /// 引用同一个驻留配置集，标识相同的另一份副本也会被拒绝。
     ///
     /// # Panics
     /// 世界因执行 panic 失效后调用会 panic。
@@ -46,9 +47,11 @@ impl crate::TrafficWorld {
             .profiles
             .profile_set()
             .attest(bytes, expected, limits)?;
-        self.state
-            .admin
-            .check_installation(fixed_delta_time_ms, fresh.id())?;
+        self.state.admin.check_installation(
+            fixed_delta_time_ms,
+            fresh.id(),
+            binding.profiles.profile_set(),
+        )?;
         binding.check_profiles(revision, Arc::new(fresh), fixed_delta_time_ms)?;
         Ok(())
     }

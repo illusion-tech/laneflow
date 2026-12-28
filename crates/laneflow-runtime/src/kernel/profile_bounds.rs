@@ -9,7 +9,7 @@ use crate::WorldConfig;
 pub(crate) struct ProfileSearchBounds {
     /// 查询可能跟随新车的车辆时，需从新车车尾往上游看的最大距离。
     pub(crate) follower_bumper_mm: u32,
-    /// 静止时所需的最大查询窗或有限叠放间距，另加取整余量。
+    /// 静止时所需的最大查询窗或有限叠放间距，另加取整余量。空配置集为零。
     pub(crate) rest_reach_mm: u32,
     pub(crate) max_speed_mm_s: u32,
     pub(crate) max_accel_m_s2: f32,
@@ -52,11 +52,14 @@ impl ProfileSearchBounds {
                 .max(profile.length_mm().saturating_add(profile.min_gap_mm()))
                 .max(window.and_then(|mm| u32::try_from(mm).ok()).unwrap_or(0));
         }
+        let rest_reach_mm = match rest {
+            None if gaps.is_empty() => 0,
+            None => u32::MAX,
+            Some(mm) => u32::try_from(mm + 2).unwrap_or(u32::MAX),
+        };
         Self {
             follower_bumper_mm,
-            rest_reach_mm: rest
-                .and_then(|mm| u32::try_from(mm + 2).ok())
-                .unwrap_or(u32::MAX),
+            rest_reach_mm,
             max_speed_mm_s,
             max_accel_m_s2,
             chain_body_mm,

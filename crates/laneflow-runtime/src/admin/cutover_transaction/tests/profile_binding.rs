@@ -118,6 +118,33 @@ fn stale_transaction_cannot_adopt_a_cold_restored_instance() {
 }
 
 #[test]
+fn promotion_rejects_a_separate_copy_of_the_installed_profile_set() {
+    let mut world = installed_world(BASE, "fixture://source");
+    let before = world.world_binding();
+    let copy = laneflow_synth_generator::test_profiles::portable(&world.revision());
+    assert_eq!(copy.id(), world.profile_set_id());
+    assert!(!Arc::ptr_eq(&copy, world.profiles().profile_set()));
+    let mut tx = prepare(
+        &mut world,
+        TARGET,
+        LFSD_BYTES,
+        &CutoverTransactionLimits::default(),
+    );
+    let binding = &mut tx.candidate.as_mut().unwrap().binding;
+    binding.profiles =
+        laneflow_static_network::ResolvedVehicleProfiles::bind(&binding.revision, copy).unwrap();
+    assert_eq!(
+        tx.commit(&mut world).err(),
+        Some(CutoverError::ProfileBinding(
+            ProfileBindingError::ProfileSetInstance
+        ))
+    );
+    assert_eq!(world.world_binding(), before);
+    assert!(world.migration_journal_stats().is_none());
+    world.step(TickInput::new(100)).unwrap();
+}
+
+#[test]
 fn promotion_rejects_swapped_profiles_with_identical_derived_tables() {
     let mut world = installed_world(BASE, "fixture://source");
     let before = world.world_binding();

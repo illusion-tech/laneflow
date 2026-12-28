@@ -210,6 +210,14 @@ fn invalid_sources_fail_before_delivery() {
 }
 
 #[test]
+fn oversized_row_buffers_report_capacity_without_allocating() {
+    assert!(matches!(
+        row_buffer::<[Field<'static>; 12]>(usize::MAX),
+        Err(ProfileSetError::Capacity)
+    ));
+}
+
+#[test]
 fn both_directions_honor_caller_limits() {
     let input = [car("car"), car("van")];
     let artifact = compile(&input);
@@ -456,8 +464,14 @@ fn logical_digest_survives_reblocking_and_order_spans_physical_chunks() {
     // 单表超过 16 MiB，实际经过两块，所有键均等长便于在边界处替换整行。
     let keys: Vec<_> = (0..45_000).map(|i| format!("v{i:05}")).collect();
     let input: Vec<_> = keys.iter().map(|key| car(key)).collect();
-    let mut bytes = compile(&input).bytes;
-    let checked = check_profile_set_input(&bytes, LIMITS).unwrap();
+    // 总行数超过单块预算，两个实际分块各自都在预算内。
+    let limits = FormatLimits::try_new(FormatLimitConfig {
+        max_rows_per_chunk: 44_999,
+        ..Default::default()
+    })
+    .unwrap();
+    let mut bytes = compile_profile_set(NS, &input, limits).unwrap().bytes;
+    let checked = check_profile_set_input(&bytes, limits).unwrap();
     let table = checked.vehicles();
     assert_eq!(table.chunk_count(), 2);
     let boundary = table.chunk_first_logical_row(1).unwrap();

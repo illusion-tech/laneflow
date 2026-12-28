@@ -57,6 +57,7 @@ impl AdministrativeState {
         &self,
         expected_step_ms: u64,
         expected_id: ParticipantProfileSetId,
+        bound: &Arc<CheckedParticipantProfileSet>,
     ) -> Result<(), ProfileBindingError> {
         if self.installation.step_ms != expected_step_ms {
             return Err(ProfileBindingError::Step(
@@ -70,6 +71,24 @@ impl AdministrativeState {
                 self.installation.profile_set_id,
             ));
         }
+        self.check_profile_instance(bound)
+    }
+
+    // 只核对同一世界内部的两份引用。来自宿主的独立重建对象只用于逐值认证。
+    fn check_profile_instance(
+        &self,
+        bound: &Arc<CheckedParticipantProfileSet>,
+    ) -> Result<(), ProfileBindingError> {
+        let expected = self.installation.profile_set_id;
+        let installed = &self.installation.profiles;
+        for actual in [installed.id(), bound.id()] {
+            if actual != expected {
+                return Err(ProfileBindingError::ProfileSet(expected, actual));
+            }
+        }
+        if !Arc::ptr_eq(installed, bound) {
+            return Err(ProfileBindingError::ProfileSetInstance);
+        }
         Ok(())
     }
 
@@ -79,13 +98,7 @@ impl AdministrativeState {
         binding: &WorldBindingState,
         revision: &SharedNetworkRevision,
     ) -> Result<(), ProfileBindingError> {
-        let actual = self.installation.profiles.id();
-        if actual != self.installation.profile_set_id {
-            return Err(ProfileBindingError::ProfileSet(
-                self.installation.profile_set_id,
-                actual,
-            ));
-        }
+        self.check_profile_instance(binding.profiles.profile_set())?;
         binding.check_profiles(
             revision,
             Arc::clone(&self.installation.profiles),

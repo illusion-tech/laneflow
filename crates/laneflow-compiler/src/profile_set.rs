@@ -85,7 +85,7 @@ pub enum ProfileSetError {
     Iidm(usize, IidmError),
     /// 车体几何或转向限值非法。
     Geometry(usize, VehicleGeometryInputError),
-    /// 无法容纳输入或发射缓冲区。
+    /// 车型数无法表示，或无法为输入、中间行表或发射缓冲区预留容量。
     Capacity,
     /// 结构、编码、预算或发射后的读回检查失败。
     Format(FormatError),
@@ -116,11 +116,20 @@ struct Vehicle<'a> {
     geometry: RoadVehicleGeometry,
 }
 
+// 每个中间数组每款车型恰好占一项。分块行数预算由格式写入器按实际分块检查。
+fn row_buffer<T>(count: usize) -> Result<Vec<T>, ProfileSetError> {
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(count)
+        .map_err(|_| ProfileSetError::Capacity)?;
+    Ok(rows)
+}
+
 /// 在指定编制命名空间内编制车辆配置，类别可显式引用另一命名空间。
 /// 车型顺序由稳定标识唯一决定。空表合法。
 ///
 /// # Errors
 /// 拒绝非法来源、重复稳定标识、预算超限或最终字节未通过受限读取的对象。
+/// 车型数无法表示或预留行表及发射缓冲区失败时返回 [`ProfileSetError::Capacity`]。
 pub fn compile_profile_set(
     authoring_namespace_id: &str,
     profiles: &[VehicleProfileInput<'_>],
@@ -131,11 +140,8 @@ pub fn compile_profile_set(
     {
         return Err(ProfileSetError::Namespace(error));
     }
-    let mut vehicles = Vec::new();
     u32::try_from(profiles.len()).map_err(|_| ProfileSetError::Capacity)?;
-    vehicles
-        .try_reserve_exact(profiles.len())
-        .map_err(|_| ProfileSetError::Capacity)?;
+    let mut vehicles = row_buffer(profiles.len())?;
     for (index, input) in profiles.iter().enumerate() {
         let derive = |kind, ns, key| {
             derive_canonical_stable_id_v1(kind, ns, key)
@@ -194,39 +200,36 @@ fn encode(
     vehicles: &[Vehicle<'_>],
     limits: FormatLimits,
 ) -> Result<CompiledProfileSet, ProfileSetError> {
-    let geometry: Vec<_> = vehicles
-        .iter()
-        .map(|v| geometry_fields(v.geometry))
-        .collect();
-    let nested: Vec<_> = geometry.iter().map(|fields| Row { fields }).collect();
-    let fields: Vec<_> = vehicles
-        .iter()
-        .zip(&nested)
-        .map(|(v, g)| {
-            let p = v.iidm;
-            [
-                field(1, Value::Utf8(namespace)),
-                field(2, Value::StableId128(v.id.into_bytes())),
-                field(3, Value::StableId128(v.class.into_bytes())),
-                field(4, Value::U32(p.length_mm)),
-                field(5, Value::U32(p.desired_speed_mm_s)),
-                field(6, Value::U32(p.min_gap_mm)),
-                field(7, Value::F32(p.time_headway_seconds)),
-                field(8, Value::F32(p.max_acceleration_meters_per_second_squared)),
-                field(
-                    9,
-                    Value::F32(p.comfortable_deceleration_meters_per_second_squared),
-                ),
-                field(
-                    10,
-                    Value::F32(p.emergency_deceleration_meters_per_second_squared),
-                ),
-                field(11, Value::RecordVector(std::slice::from_ref(g))),
-                field(12, Value::Utf8(v.key)),
-            ]
-        })
-        .collect();
-    let rows: Vec<_> = fields.iter().map(|fields| Row { fields }).collect();
+    let mut geometry = row_buffer(vehicles.len())?;
+    geometry.extend(vehicles.iter().map(|v| geometry_fields(v.geometry)));
+    let mut nested = row_buffer(vehicles.len())?;
+    nested.extend(geometry.iter().map(|fields| Row { fields }));
+    let mut fields = row_buffer(vehicles.len())?;
+    for (v, g) in vehicles.iter().zip(&nested) {
+        let p = v.iidm;
+        fields.push([
+            field(1, Value::Utf8(namespace)),
+            field(2, Value::StableId128(v.id.into_bytes())),
+            field(3, Value::StableId128(v.class.into_bytes())),
+            field(4, Value::U32(p.length_mm)),
+            field(5, Value::U32(p.desired_speed_mm_s)),
+            field(6, Value::U32(p.min_gap_mm)),
+            field(7, Value::F32(p.time_headway_seconds)),
+            field(8, Value::F32(p.max_acceleration_meters_per_second_squared)),
+            field(
+                9,
+                Value::F32(p.comfortable_deceleration_meters_per_second_squared),
+            ),
+            field(
+                10,
+                Value::F32(p.emergency_deceleration_meters_per_second_squared),
+            ),
+            field(11, Value::RecordVector(std::slice::from_ref(g))),
+            field(12, Value::Utf8(v.key)),
+        ]);
+    }
+    let mut rows = row_buffer(vehicles.len())?;
+    rows.extend(fields.iter().map(|fields| Row { fields }));
     // 两次准备共享行表。第一遍只流式计算标识，第二遍写完整头部与分块目录。
     let mut id = [0; 32];
     let mut bytes = Vec::new();
