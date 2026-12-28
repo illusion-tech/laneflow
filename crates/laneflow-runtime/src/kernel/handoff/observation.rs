@@ -17,7 +17,7 @@ pub struct CommittedHandoffGeometry {
     pub tick: u64,
     /// 该车此刻的正式路线。
     pub route: RouteHandle,
-    /// 本车在同一修订上的车型，供宿主读取车身尺寸和轴距。
+    /// 本车在世界绑定的配置集中的车型序号，供宿主读取车身尺寸和轴距。
     pub profile: VehicleProfileOrdinal,
     /// 已登记交接的源出现下标。
     pub source_index: u32,
