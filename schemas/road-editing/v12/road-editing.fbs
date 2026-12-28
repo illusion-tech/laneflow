@@ -1,9 +1,9 @@
 // LaneFlow 道路编辑来源缓冲区 v12。
 //
 // 本 schema 只冻结 portable wire shape。字符串语法、引用闭包、数值范围、所有者
-// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 11`：
+// 唯一性、曲线误差与资源上限由 LaneFlow 语义验证器执行。`format_version = 12`。
 // 根表 field id 连续；`canonical_frames`、`conflict_zones`、`participant_streams` 与
-// `conflict_zone_regions` 分别为 id 25、26、27、28。无 `static_routes` 字段。
+// `conflict_zone_regions` 分别为 id 24、25、26、27。无 `static_routes` 字段。
 // file identifier 仍 `LFRE`。当前 exact version 的 table id / enum / union 判别值固定。
 
 namespace LaneFlow.RoadEditing.V1;

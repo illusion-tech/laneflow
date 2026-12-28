@@ -851,7 +851,8 @@ fn module_with_classes(
         add_road(
             &mut module,
             key,
-            end - start,
+            // 夹具默认一秒走完一条边。长距离搜索用的直路仍须遵守编制限速。
+            (end - start).min(f64::from(laneflow_static_contract::MAX_SPEED_MM_S) / 1_000.0),
             next,
             line(key, start, end),
             section_design,
@@ -889,7 +890,7 @@ fn compile_module(module: lfre::RoadEditingSourceModule) -> Arc<SharedNetworkRev
 fn add_road(
     module: &mut lfre::RoadEditingSourceModuleBuilder<'_>,
     key: &str,
-    length_m: f64,
+    speed_m_s: f64,
     next: Vec<lfre::LaneEdgeReference>,
     geometry: lfre::RoadEditingCurveProgram,
     section_design: Option<lfre::DesignVehicle>,
@@ -953,7 +954,7 @@ fn add_road(
         ))
         .unwrap()
         .add_declaration(D::LaneEdge(
-            lfre::LaneEdgeInput::try_new(key, length_m, next, None).unwrap(),
+            lfre::LaneEdgeInput::try_new(key, speed_m_s, next, None).unwrap(),
         ))
         .unwrap();
 }

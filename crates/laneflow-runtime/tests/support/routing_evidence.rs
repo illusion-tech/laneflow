@@ -497,7 +497,7 @@ impl CandidateAdmissionFixture for LfSynthFixture {
 // ===== LF-SYNTH-v2 正式负载（#1267 候选准入集成验收） =====
 //
 // 与上面的 G2 具名 case 不同，本 fixture 消费 `laneflow-synth-generator`
-// 的正式四文件输入目录（network.lfca/state.json/input-plan.json/manifest.json），
+// 的正式五文件输入目录（network.lfca、profiles.lfps、state.json、input-plan.json、manifest.json），
 // 经 `verify_directory` 重编译逐字节比对绑定输入身份。安装与 spawn 语义
 // 对齐 `tools/laneflow-synth-harness` 的 `install.rs`，裁剪到候选准入证据
 // 所需（不解析信号组、不驱动换道日志）；WorldConfig 在 harness 同式之上

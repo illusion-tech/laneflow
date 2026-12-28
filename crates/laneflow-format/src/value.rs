@@ -2710,6 +2710,77 @@ mod tests {
     }
 
     #[test]
+    fn lfps_requires_one_complete_rigid_geometry_on_independent_readback() {
+        use PortableFieldType as T;
+        let check = |geometry: &[Vec<u8>]| {
+            let id = crate::profile_set::vehicle_id(b"fleet", b"car");
+            let row = row_bytes(&[
+                field_bytes(1, T::Utf8, b"fleet"),
+                field_bytes(2, T::StableId128, &id),
+                field_bytes(3, T::StableId128, &[3; 16]),
+                field_bytes(4, T::U32, &4_150_u32.to_le_bytes()),
+                field_bytes(5, T::U32, &10_000_u32.to_le_bytes()),
+                field_bytes(6, T::U32, &0_u32.to_le_bytes()),
+                field_bytes(7, T::F32, &1_f32.to_le_bytes()),
+                field_bytes(8, T::F32, &1_f32.to_le_bytes()),
+                field_bytes(9, T::F32, &1_f32.to_le_bytes()),
+                field_bytes(10, T::F32, &1_f32.to_le_bytes()),
+                field_bytes(11, T::RecordVector, &record_value(geometry)),
+                field_bytes(12, T::Utf8, b"car"),
+            ]);
+            let bytes = encoded_value_object_with_rows(
+                PortableObjectKind::ParticipantProfileSet,
+                Some((2, 1, vec![row])),
+            );
+            crate::check_profile_set_input(&bytes, FormatLimits::HARD).map(|_| ())
+        };
+        let fields = vec![
+            field_bytes(1, T::U32, &2_600_u32.to_le_bytes()),
+            field_bytes(2, T::U32, &1_601_u32.to_le_bytes()),
+            field_bytes(3, T::I32, &390_i32.to_le_bytes()),
+            field_bytes(4, T::U32, &0_u32.to_le_bytes()),
+            field_bytes(5, T::U32, &1_601_u32.to_le_bytes()),
+            field_bytes(6, T::I32, &(-390_i32).to_le_bytes()),
+            field_bytes(7, T::I32, &1_100_i32.to_le_bytes()),
+            field_bytes(8, T::F32, &0.5_f32.to_le_bytes()),
+            field_bytes(9, T::F32, &1_f32.to_le_bytes()),
+        ];
+        let row = row_bytes(&fields);
+        check(std::slice::from_ref(&row)).unwrap();
+        let reject = |rows: &[Vec<u8>], expected| {
+            assert!(matches!(
+                check(rows),
+                Err(FormatError::VehicleGeometry { profile: Some(0), field, .. }) if field == expected
+            ));
+        };
+        reject(&[], None);
+        reject(&[row.clone(), row], None);
+        for i in 0..fields.len() {
+            let mut missing = fields.clone();
+            missing.remove(i);
+            reject(&[row_bytes(&missing)], Some((i + 1) as u16));
+        }
+        for (tag, bits, expected) in [
+            (1, 0, 1),
+            (2, 0, 2),
+            (2, 1_602, 5),
+            (4, 1_551, 1),
+            (4, u32::MAX, 4),
+            (5, 0, 5),
+            (7, (-390_i32) as u32, 7),
+            (8, 0x3fc9_0fdb, 8),
+            (8, (-0_f32).to_bits(), 8),
+            (8, f32::NAN.to_bits(), 8),
+            (9, (-1_f32).to_bits(), 9),
+            (9, f32::INFINITY.to_bits(), 9),
+        ] {
+            let mut bad = fields.clone();
+            bad[tag - 1][12..].copy_from_slice(&bits.to_le_bytes());
+            reject(&[row_bytes(&bad)], Some(expected));
+        }
+    }
+
+    #[test]
     fn ordinary_paths_reject_borrowing_and_each_present_steering_field() {
         use PortableFieldType as T;
         let check = |borrowed, steering: Option<Vec<u8>>| {
@@ -2964,6 +3035,25 @@ mod tests {
                         .filter(|(s, t, _)| *s == section.kind && *t == table.kind)
                     {
                         rows.clone()
+                    } else if kind == PortableObjectKind::ParticipantProfileSet
+                        && section.kind == 1
+                        && let Some((2, 1, vehicles)) = &replacement
+                    {
+                        // 独立构造的反例也要匹配配置集标识，不能因封装失配提前被拒。
+                        let mut hash = crate::profile_set::profile_set_hash(vehicles.len() as u32);
+                        for row in vehicles {
+                            hash.update(row);
+                        }
+                        use PortableFieldType as T;
+                        vec![row_bytes(&[
+                            field_bytes(
+                                1,
+                                T::U16,
+                                &laneflow_static_contract::IDENTITY_ENCODING_VERSION.to_le_bytes(),
+                            ),
+                            field_bytes(2, T::U16, &IDENTITY_REGISTRY_REVISION.to_le_bytes()),
+                            field_bytes(3, T::Sha256, &hash.finalize()),
+                        ])]
                     } else if table.cardinality == PortableRowCardinality::ExactlyOne {
                         vec![schema_row_bytes(kind, section.kind, table.kind, table.row)]
                     } else if kind == PortableObjectKind::SemanticDiff
@@ -3050,6 +3140,26 @@ mod tests {
         let limits = FormatLimits::try_new(config).unwrap();
         let registry = preflight_object_registry(&bytes, kind, limits).unwrap();
         assert_eq!(registry.limits(), limits);
+    }
+
+    #[test]
+    fn lfca_rejects_a_vehicle_profile_in_the_network_identity_table() {
+        use PortableFieldType as T;
+        let vehicle = row_bytes(&[
+            field_bytes(1, T::U16, &20_u16.to_le_bytes()),
+            field_bytes(2, T::U32, &0_u32.to_le_bytes()),
+            field_bytes(3, T::StableId128, &[1; 16]),
+            field_bytes(4, T::RecordVector, &record_value(&[])),
+        ]);
+        let kind = PortableObjectKind::CanonicalArtifact;
+        let bytes = encoded_value_object_with_rows(kind, Some((2, 1, vec![vehicle])));
+        preflight_object_registry(&bytes, kind, FormatLimits::HARD).unwrap();
+        assert_eq!(
+            preflight_object_values(&bytes, kind, FormatLimits::HARD)
+                .unwrap_err()
+                .class(),
+            FormatErrorClass::UnknownKind
+        );
     }
 
     #[test]
@@ -4533,9 +4643,8 @@ mod tests {
             (35, EntityKind::RightOfWayPolicySet),
             (36, EntityKind::RightOfWayPolicySet),
         ];
-        assert_eq!(owner_kind_for_source_role(0), None);
-        assert_eq!(owner_kind_for_source_role(45), None);
-        for role in [0_u8, 45] {
+        for role in [0_u8, 27, 45] {
+            assert_eq!(owner_kind_for_source_role(role), None);
             let reserved = row_bytes(&[
                 field_bytes(
                     1,

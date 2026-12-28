@@ -9,7 +9,7 @@ use crate::{
     CapturedSnapshot, CapturedVehicle, VehicleStatus,
 };
 
-/// 确定性状态摘要规范化版本（10：在 live 序列之后加入腾让义务）。
+/// 确定性状态摘要版本 11 纳入在用车型的稳定标识和内容摘要，不含整份配置集标识。
 pub const RUNTIME_STATE_DIGEST_VERSION: u16 = 11;
 /// 域分隔前缀；尾随 NUL 属于前缀字节。算法更换由原像内的摘要版本区分，前缀保持 v1。
 pub const RUNTIME_STATE_DIGEST_DOMAIN: &[u8] = b"laneflow:runtime-state-digest:v1\0";

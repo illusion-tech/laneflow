@@ -558,30 +558,32 @@ fn trial_locates_only_the_named_occurrence_without_committing_a_route() {
 }
 
 pub(crate) fn profiles() -> laneflow_synth_generator::test_profiles::Profiles {
-    let rows =
-        ["car", "denied", "swept", "fixed"].map(|key| laneflow_compiler::VehicleProfileInput {
-            vehicle_profile_key: key,
-            participant_class: laneflow_compiler::ParticipantClassReference::local(key),
-            geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
-                wheelbase_m: 2.60,
-                track_width_m: 1.60,
-                reference_height_m: 0.55,
-                rear_overhang_m: 0.75,
-                width_m: 1.90,
-                bottom_height_m: 0.,
-                top_height_m: 1.50,
-                max_steering_angle_rad: if key == "fixed" { 0. } else { 0.6 },
-                max_steering_rate_rad_s: 0.6,
-            }),
-            iidm: laneflow_compiler::IidmVehicleProfileInput {
-                length_meters: 4.15,
-                desired_speed_meters_per_second: 13.,
-                min_gap_meters: 2.,
-                time_headway_seconds: 1.2,
-                max_acceleration_meters_per_second_squared: 2.,
-                comfortable_deceleration_meters_per_second_squared: 3.,
-                emergency_deceleration_meters_per_second_squared: 7.,
-            },
-        });
-    laneflow_synth_generator::test_profiles::compile("city/runtime-conflict", &rows)
+    laneflow_synth_generator::test_profiles::compile("city/runtime-conflict", &profile_inputs())
+}
+
+fn profile_inputs() -> [laneflow_compiler::VehicleProfileInput<'static>; 4] {
+    ["car", "denied", "swept", "fixed"].map(|key| laneflow_compiler::VehicleProfileInput {
+        vehicle_profile_key: key,
+        participant_class: laneflow_compiler::ParticipantClassReference::local(key),
+        geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
+            wheelbase_m: 2.60,
+            track_width_m: 1.60,
+            reference_height_m: 0.55,
+            rear_overhang_m: 0.75,
+            width_m: 1.90,
+            bottom_height_m: 0.,
+            top_height_m: 1.50,
+            max_steering_angle_rad: if key == "fixed" { 0. } else { 0.6 },
+            max_steering_rate_rad_s: 0.6,
+        }),
+        iidm: laneflow_compiler::IidmVehicleProfileInput {
+            length_meters: 4.15,
+            desired_speed_meters_per_second: 13.,
+            min_gap_meters: 2.,
+            time_headway_seconds: 1.2,
+            max_acceleration_meters_per_second_squared: 2.,
+            comfortable_deceleration_meters_per_second_squared: 3.,
+            emergency_deceleration_meters_per_second_squared: 7.,
+        },
+    })
 }

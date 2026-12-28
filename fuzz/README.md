@@ -10,9 +10,9 @@
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `lfre_arbitrary_bytes`     | 任意 LFRE 字节进入受检准入，包含结构/计数/长度拒绝                                                                                                                                               |
 | `lfre_writer_differential` | writer 合法种子及有界变异；未变异来源必须成功准入                                                                                                                                                |
-| `portable_arbitrary_bytes` | LFCA/LFSM/LFSD/LFCP framing、registry 与字段值域；成功视图逐字段安全读取，LFCA 继续修订绑定                                                                                                      |
-| `portable_bundle_mutation` | 两个合法 LFCA/LFSM/LFSD bundle 与 LFCP 变异；保留摘要和重算 chunk 摘要两种路径，检查跨对象与 base 绑定                                                                                           |
-| `lfrs_restore`             | LFRS 7 任意字节和 Published/Editable 种子变异；来源错配、容量拒绝、过短 vtable（crash-9303b894 已入种子与回归）；成功恢复重新编码/恢复并比较逻辑摘要                                             |
+| `portable_arbitrary_bytes` | LFCA/LFSM/LFSD/LFCP/LFPS 的结构和字段值域。验证 LFCA 修订绑定、LFPS 读回及车型标识与序号的双向对应                                                                                               |
+| `portable_bundle_mutation` | 两个合法 LFCA/LFSM/LFSD 制品组、LFCP 与独立 LFPS 的变异。覆盖保留和重算分块摘要，检查跨对象与基线绑定                                                                                            |
+| `lfrs_restore`             | LFRS 10 任意字节和 Published/Editable 种子变异；来源错配、容量拒绝、过短 vtable（crash-9303b894 已入种子与回归）；成功恢复重新编码/恢复并比较逻辑摘要                                            |
 | `cutover_inputs`           | 有车辆世界的同修订切换、跨修订 LFSD/描述符变异、追赶；失败比较完整快照、根指针、世代/游标并验证可重新准备事务；合法种子必须提交                                                                  |
 | `vehicle_geometry`         | 有界整数编制的退化道路上的四轮路幅、转向与整车扫过查询；重复查询一致、预算恰满与差一项、全程已证与子段不矛盾、直线候选后轴落在姿态包络内（见下节）                                               |
 | `route_handoff`            | 有界整数编制的两车道上，经 TrafficWorld 路线交接试算与连续扫过进入者检查；重复结果一致、不改已提交状态、工作不超预算、已定位过缝落在出现窗口内、同边占用与跨边零距离接触都报告距离为 0（见下节） |
@@ -137,7 +137,7 @@ cargo +nightly run --manifest-path fuzz/Cargo.toml --locked --example run_campai
 不能宣称原始语料长期可用。语料、日志、二进制、锁文件采用原始文件字节 SHA-256，
 外部重算方是验收时的 PowerShell `Get-FileHash` 与 GitHub 下载制品的通用工具；
 这是 ADR 0033 的互操作摘要，持久化在 `laneflow-security-fuzz-1` 回执中。
-LFCA/LFSM/LFSD chunk 继续采用其既有 wire 字节合同，快照逻辑对照沿用
+LFCA/LFSM/LFSD/LFPS chunk 继续采用其既有 wire 字节合同，快照逻辑对照沿用
 `deterministic_state_digest`，不以文件摘要替代状态比较。
 
 依赖审计：

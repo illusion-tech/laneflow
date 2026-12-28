@@ -5,12 +5,16 @@ use laneflow_format::{
     without_digest_probe, ExpectedSemanticDiffBase, FormatLimitConfig, FormatLimits,
 };
 use laneflow_static_contract::PortableObjectKind;
+use laneflow_static_network::CheckedParticipantProfileSet;
 use sha2::{Digest, Sha256};
 
 use crate::{mutate, MAX_INPUT_BYTES};
 
 pub(crate) const FULL_SPATIAL: &[u8] = include_bytes!(
     "../../crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfca"
+);
+static PROFILES: &[u8] = include_bytes!(
+    "../../crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfps"
 );
 const BUNDLES: [[&[u8]; 3]; 2] = [
     [
@@ -65,10 +69,11 @@ fn validate_seeds() {
             limits(),
         )
         .expect("unmutated publication must admit");
+        CheckedParticipantProfileSet::read(PROFILES, limits()).expect("valid LFPS seed");
     });
 }
 
-/// 探索四种公开容器的 framing、registry、值域与 LFCA 修订绑定。
+/// 探索五种公开容器的 framing、registry、值域、LFCA 修订绑定和 LFPS 读回。
 ///
 /// # Panics
 ///
@@ -81,6 +86,14 @@ pub fn check_portable_bytes(bytes: &[u8]) {
     without_digest_probe(|| {
         for kind in PortableObjectKind::ALL {
             if let Ok(view) = preflight_object_values(bytes, kind, limits()) {
+                if kind == PortableObjectKind::ParticipantProfileSet {
+                    let set = CheckedParticipantProfileSet::read(bytes, limits())
+                        .expect("value-checked LFPS must build");
+                    for profile in set.profiles() {
+                        let ordinal = set.ordinal(profile.id()).expect("checked profile id");
+                        assert_eq!(set.get(ordinal), Some(profile));
+                    }
+                }
                 for section in view.registry_view().sections() {
                     for table in section.tables() {
                         for row in table.rows() {
@@ -106,14 +119,19 @@ pub fn check_portable_mutation(data: &[u8]) {
         return;
     }
     validate_seeds();
-    let selector = data.first().copied().unwrap_or(0);
-    let object = usize::from(selector & 3);
+    // 0..=7 保留两组制品原有的选择位，8、9 变异独立 LFPS，使五种对象机会相近。
+    let selector = data.first().copied().unwrap_or(0) % 10;
+    let object = if selector & 8 != 0 {
+        4
+    } else {
+        usize::from(selector & 3)
+    };
     let bundle = BUNDLES[usize::from((selector >> 2) & 1)];
     let mode = data.get(1).copied().unwrap_or(0);
-    let seed = if object == 3 {
-        publication()
-    } else {
-        bundle[object]
+    let seed = match object {
+        4 => PROFILES,
+        3 => publication(),
+        _ => bundle[object],
     };
     let mut changed = mutate(seed, data.get(2..).unwrap_or_default());
     if mode & 1 != 0 && object != 3 {
@@ -174,8 +192,15 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
         ("portable_arbitrary_bytes", "lfsm", BUNDLES[0][1].to_vec()),
         ("portable_arbitrary_bytes", "lfsd", BUNDLES[0][2].to_vec()),
         ("portable_arbitrary_bytes", "lfcp", publication().to_vec()),
+        ("portable_arbitrary_bytes", "lfps", PROFILES.to_vec()),
     ];
-    for (name, selector) in [("lfca", 0), ("lfsm", 1), ("lfsd", 2), ("lfcp", 3)] {
+    for (name, selector) in [
+        ("lfca", 0),
+        ("lfsm", 1),
+        ("lfsd", 2),
+        ("lfcp", 3),
+        ("lfps", 8),
+    ] {
         seeds.push(("portable_bundle_mutation", name, vec![selector, 1]));
     }
     seeds.push(("portable_bundle_mutation", "other-bundle", vec![4, 1]));
@@ -186,6 +211,23 @@ pub(crate) fn seeds() -> Vec<(&'static str, &'static str, Vec<u8>)> {
 mod tests {
     use super::*;
     use laneflow_format::preflight_object_registry;
+
+    #[test]
+    fn invalid_profile_reaches_value_checks_after_chunk_repair() {
+        let kind = PortableObjectKind::ParticipantProfileSet;
+        let row = laneflow_format::check_profile_set_input(PROFILES, limits())
+            .unwrap()
+            .vehicles()
+            .row(0)
+            .unwrap();
+        let length = row.field_by_tag(4).unwrap().value_bytes();
+        let start = length.as_ptr() as usize - PROFILES.as_ptr() as usize;
+        let mut changed = PROFILES.to_vec();
+        changed[start..start + 4].fill(0);
+        repair_seed_chunk_digests(PROFILES, &mut changed);
+        preflight_object_registry(&changed, kind, limits()).unwrap();
+        assert!(preflight_object_values(&changed, kind, limits()).is_err());
+    }
 
     #[test]
     fn repaired_mutation_reaches_value_validation() {

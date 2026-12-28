@@ -23,6 +23,7 @@ placement-fixtures = ["laneflow-runtime/placement-fixtures"]
 
 [dev-dependencies]
 laneflow-runtime = { version = "0.0.0", path = "../../crates/laneflow-runtime" }
+tempfile = "3.27"
 
 [lints]
 workspace = true

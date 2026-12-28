@@ -1621,6 +1621,7 @@ impl WorldExecution {
             pool_threads: u32::try_from(pool_threads).unwrap_or(u32::MAX),
             worker_stack_requested_bytes: (pool_threads * WORKER_STACK_BYTES) as u64,
             shared_network_bytes: memory.shared_network,
+            shared_profile_set_bytes: memory.shared_profile_set,
             binding_bytes: memory.partitions[0],
             committed_bytes: memory.partitions[1],
             derived_bytes: memory.partitions[2],

@@ -1,4 +1,4 @@
-//! 复杂路口 Bevy 调试示例（#285 阶段二 §4）：检入 catalog 0.1 + LFCA 的四车
+//! 复杂路口 Bevy 调试示例（#285 阶段二 §4）使用检入的目录 0.2、LFCA 和 LFPS，提供四车
 //! 确定性场景 + 默认关闭的 F2 调试 overlay（mesh/文本，无 Gizmos）。
 //!
 //! overlay 全部只读 `LaneFlowSession` 并写独立 ECS 实体，不触碰 Runtime 状态；

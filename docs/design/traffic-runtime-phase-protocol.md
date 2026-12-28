@@ -564,8 +564,9 @@ Waiting/Conflict allocation evidence，以及正式 compiled-network 行为覆�
 提交，同一测试输入在两边执行，不能从待测实现生成期望值。
 
 `state::tests::complete_retained_memory_covers_warm_partitions_and_armed_journal`
-检查五分区的 owner-local 穷尽计账及唯一实例总账；共享静态路网另列，跨世界汇总时
-去重。Conflict 分离 committed/staged 查询后，需要额外的暂存 owner lookup 和
+检查五分区的 owner-local 穷尽计账及唯一实例总账。共享静态路网和共享参与者配置集
+分别列出，跨世界汇总时按各自的共享实例去重。世界绑定的类别序号和步长派生量仍按
+世界计入。Conflict 分离 committed/staged 查询后，需要额外的暂存 owner lookup 和
 downstream 索引容量，Waiting 首尾数组在安装/切换准备时独立分配。既有
 `conflict_budget_evidence`、`waiting_budget_evidence` 继续验证暖机后的分配与重分配；
 不新增领域遍历或 retained 全世界副本。

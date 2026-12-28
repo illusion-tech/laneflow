@@ -157,9 +157,10 @@ fn eligibility_commit_diagnostic() {
         input::end(&case, window, &world, &digest);
         let m = world.state.retained_memory();
         println!(
-            "elig-memory case={case} window={window} world={} shared={} binding={} committed={} derived={} workspace={} admin={}",
+            "elig-memory case={case} window={window} world={} shared={} shared_profile_set={} binding={} committed={} derived={} workspace={} admin={}",
             m.world_owned_bytes(),
             m.shared_network,
+            m.shared_profile_set,
             m.partitions[0],
             m.partitions[1],
             m.partitions[2],

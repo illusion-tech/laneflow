@@ -173,6 +173,30 @@ fn a_handoff_that_entered_on_green_clears_the_target_line_after_the_light_change
 
 #[test]
 fn registered_vehicle_executes_its_handoff_and_releases_only_after_the_tail_clears() {
+    check_handoff_restore(profiles());
+}
+
+#[test]
+fn active_handoff_survives_cold_restore_with_renumbered_profiles() {
+    let car = crate::profile_id("car");
+    let key = (0..256)
+        .map(|i| format!("idle-{i}"))
+        .find(|key| crate::profile_id(key) < car)
+        .unwrap();
+    let mut rows = profile_inputs().to_vec();
+    let mut idle = rows[0];
+    idle.vehicle_profile_key = &key;
+    idle.iidm.min_gap_meters = 30.;
+    rows.push(idle);
+    let expanded = laneflow_synth_generator::test_profiles::compile("city/runtime-conflict", &rows);
+    assert_eq!(
+        expanded.ordinal(car).unwrap().raw(),
+        profiles().ordinal(car).unwrap().raw() + 1
+    );
+    check_handoff_restore(expanded);
+}
+
+fn check_handoff_restore(set: laneflow_synth_generator::test_profiles::Profiles) {
     let (mut world, request, config) = drive_at_interval(3_000, 1_000);
     let vehicle = request.vehicle;
     world
@@ -193,6 +217,10 @@ fn registered_vehicle_executes_its_handoff_and_releases_only_after_the_tail_clea
             let other: &mut TrafficWorld = other;
             other.step(TickInput::new(1_000)).unwrap();
             assert_eq!(
+                world.latest_transition_events(),
+                other.latest_transition_events()
+            );
+            assert_eq!(
                 world.vehicle_route_handoffs(vehicle).next(),
                 other.vehicle_route_handoffs(*owner).next()
             );
@@ -212,7 +240,7 @@ fn registered_vehicle_executes_its_handoff_and_releases_only_after_the_tail_clea
                 let rebuilt = restore_lfrs(
                     &encode_lfrs(&world.capture_snapshot().unwrap()),
                     world.revision(),
-                    world.profiles().profile_set().clone(),
+                    Arc::clone(&set),
                     world.committed_source().clone(),
                     config,
                     world.execution_config(),
@@ -220,6 +248,15 @@ fn registered_vehicle_executes_its_handoff_and_releases_only_after_the_tail_clea
                 )
                 .unwrap();
                 let owner = rebuilt.vehicle_handle(1).unwrap();
+                assert_eq!(
+                    rebuilt.world().vehicle(owner).unwrap().profile(),
+                    set.ordinal(crate::profile_id("car")).unwrap()
+                );
+                assert_eq!(
+                    deterministic_state_digest(&world.capture_snapshot().unwrap()).unwrap(),
+                    deterministic_state_digest(&rebuilt.world().capture_snapshot().unwrap())
+                        .unwrap()
+                );
                 restored = Some((rebuilt.into_world(), owner));
             }
             saw_target_while_held = true;

@@ -75,7 +75,8 @@ pub(super) fn runtime(world: &TrafficWorld) -> Value {
         json!({"method":"execution_evidence_owned_capacity_ledger_not_heap_peak",
             "workers":r.workers,"pool_threads":r.pool_threads,
             "worker_stack_requested_bytes":r.worker_stack_requested_bytes,
-            "shared_network_bytes":r.shared_network_bytes,"binding_bytes":r.binding_bytes,
+            "shared_network_bytes":r.shared_network_bytes,
+            "shared_profile_set_bytes":r.shared_profile_set_bytes,"binding_bytes":r.binding_bytes,
             "committed_bytes":r.committed_bytes,"derived_bytes":r.derived_bytes,
             "workspace_bytes":r.workspace_bytes,"administrative_bytes":r.administrative_bytes,
             "active_plan_bytes":r.active_plan_bytes,"coordinator_scratch_bytes":r.coordinator_scratch_bytes})

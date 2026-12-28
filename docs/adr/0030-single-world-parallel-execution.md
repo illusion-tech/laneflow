@@ -3,13 +3,13 @@ schema_version = 1
 id = "adr-0030"
 kind = "adr"
 status = "accepted"
-revised_date = "2026-10-07"
+revised_date = "2026-12-28"
 summary = "规定单世界精确并行及执行配置分离。"
 scope = "TrafficWorld 首版独立计算并行、执行配置、快照与修订切换边界"
 date = "2026-09-16"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/220"]
-related = ["adr-0003", "adr-0021", "design-traffic-runtime-execution-config", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-phase-protocol"]
+related = ["adr-0003", "adr-0021", "design-traffic-runtime-execution-config", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-phase-protocol", "design-traffic-runtime-snapshot"]
 +++
 
 # 0030 单世界精确并行与执行配置分离
@@ -26,8 +26,8 @@ related = ["adr-0003", "adr-0021", "design-traffic-runtime-execution-config", "d
 
 本文具体化 [ADR 0003][adr-0003] 的同环境确定性合同与
 [ADR 0021][adr-0021] 的单世界并行边界。首版
-并行化独立计算，P4 联合资源裁决保持规范串行。当前配置 API 已拆分、快照采用
-LFRS 7，生产支持 worker 1–16（#705 开放 P2 预览，#706 扩展至 P3 已冻结只读输入上的
+并行化独立计算，P4 联合资源裁决保持规范串行。当前配置 API 已拆分，现行 LFRS
+版本见[运行时快照][runtime-snapshot]。生产支持 worker 1–16（#705 开放 P2 预览，#706 扩展至 P3 已冻结只读输入上的
 候选字段求值与 P5 逐车最终运动的真实分发；协调器保序规范组装，frontier 归约、
 P4 联合裁决、P5 资源转移与 P7 发布仍串行）；接受本设计不表示城市性能认证已完成（#707）。
 
@@ -93,8 +93,8 @@ P7 统一发布且不再有可恢复错误或必要增长，P8 交付既有结�
 
 ### 5. 容器格式单独升级
 
-删除 LFRS worker 字段，容器采用 6；Runtime 状态 5、摘要 7 保持，因为交通
-状态和摘要原像不变。静态契约、切换描述符、观测/Routing 身份版本不变。完整恢复
+删除 LFRS worker 字段时，容器升至 6。该次调整保留了 Runtime 状态 5 和摘要 7，因为
+交通状态和摘要原像不变。静态契约、切换描述符、观测/Routing 身份版本不变。完整恢复
 交通校验后才校验并初始化执行资源；该执行错误位置是明确的新 API 合同。
 
 1.0 前仅保留一套当前 schema、签名和错误，不增加旧格式转换或兼容别名。捎带改变
@@ -137,6 +137,7 @@ P4 串行限制潜在加速，但减少首版每拍图准备、跨组件资源�
 
 [issue-220]: https://github.com/illusion-tech/laneflow/issues/220
 [parallel-execution]: ../design/traffic-runtime-parallel-execution.md
+[runtime-snapshot]: ../design/traffic-runtime-snapshot.md
 [execution-config]: ../design/traffic-runtime-execution-config.md
 [traffic-runtime-phase-protocol]: ../design/traffic-runtime-phase-protocol.md
 [adr-0003]: 0003-runtime-tick-and-determinism.md

@@ -638,13 +638,28 @@ fn parked_and_completed_keep_their_route_constraints_without_road_occupancy() {
         for parked in [true, false] {
             let mut scene =
                 Scene::install_profiles(Arc::clone(&base), (), 100, 1, &revision.profiles);
-            if parked {
-                park(&mut scene).unwrap();
+            let vehicle = if parked {
+                park(&mut scene).unwrap().vehicle
             } else {
                 scene.place((P, 0, 108_000, 0));
                 assert!(scene.finishes());
-            }
+                scene.cars[0].vehicle
+            };
             let before = scene.world.capture_snapshot().unwrap();
+            let profile = &scene.world.profiles().profile_set().profiles()[0];
+            assert_eq!(
+                before.used_profiles(),
+                &[(profile.id(), profile.content_digest())]
+            );
+            scene.world.despawn_vehicle(vehicle).unwrap();
+            assert!(
+                scene
+                    .world
+                    .capture_snapshot()
+                    .unwrap()
+                    .used_profiles()
+                    .is_empty()
+            );
             let mut cold = reload(&scene, &before).unwrap();
             let transaction = cold.prepare(&revision);
             if width < 2550 {

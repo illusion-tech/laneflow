@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use laneflow_format::{FormatLimits, check_canonical_network_input};
-use laneflow_junction_generator::{JunctionConfig, generate_grid};
+use laneflow_junction_generator::{GridCatalog, JunctionConfig, generate_grid};
 use laneflow_runtime::{
     CommittedNetworkSource, PublishedLfcaReference, TickInput, TrafficWorld, VehicleSpawnInput,
     WorldConfig, WorldConfigInput, WorldId, WorldInstallInput,
@@ -14,55 +14,50 @@ use laneflow_static_network::{
 
 #[test]
 fn multiple_cells_share_one_policy_and_keep_distinct_formal_resource_owners() {
-    let config = JunctionConfig::parse(include_str!(
-        "../../../examples/config/v0.1-complex-junction.toml"
-    ))
-    .unwrap();
+    let source = include_str!("../../../examples/config/v0.1-complex-junction.toml");
+    let config = JunctionConfig::parse(source).unwrap();
     let first = generate_grid(&config, 2).unwrap();
     let second = generate_grid(&config, 2).unwrap();
     assert_eq!(first.lfca, second.lfca);
+    assert_eq!(first.lfps, second.lfps);
     assert_eq!(
         toml::to_string(&first.catalog).unwrap(),
         toml::to_string(&second.catalog).unwrap()
     );
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("grid");
+    first.write_new(&output, source).unwrap();
+    assert!(first.write_new(&output, source).is_err());
+    let read = |name: &str| std::fs::read(output.join(name)).unwrap();
+    assert_eq!(read("source-config.toml"), source.as_bytes());
+    let catalog: GridCatalog =
+        toml::from_str(&String::from_utf8(read("grid.catalog.toml")).unwrap()).unwrap();
+    let profiles = Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            &read("profiles.lfps"),
+            FormatLimits::HARD,
+        )
+        .unwrap(),
+    );
+    let lfca = read("network.lfca");
     let revision = build_shared_network_revision(
-        check_canonical_network_input(first.lfca.as_slice(), FormatLimits::HARD).unwrap(),
+        check_canonical_network_input(lfca.as_slice(), FormatLimits::HARD).unwrap(),
         SharedNetworkBuildOptions::new(
             SpatialBuildOption::RetainAvailable,
             SharedNetworkBuildLimits::new(64 * 1024 * 1024, 16 * 1024 * 1024),
         ),
     )
     .unwrap();
-    let bound: Vec<_> = first
-        .catalog
+    let bound: Vec<_> = catalog
         .cells
         .iter()
-        .map(|catalog| {
-            bind(
-                catalog,
-                &revision,
-                &std::sync::Arc::new(
-                    laneflow_static_network::CheckedParticipantProfileSet::read(
-                        &first.lfps,
-                        laneflow_format::FormatLimits::HARD,
-                    )
-                    .unwrap(),
-                ),
-            )
-            .unwrap()
-        })
+        .map(|cell| bind(cell, &revision, &profiles).unwrap())
         .collect();
     assert_eq!(bound[0].policy_selection, bound[1].policy_selection);
     assert_ne!(bound[0].route_exits[0].edges, bound[1].route_exits[0].edges);
     let origin = revision.canonical_origin();
     let mut world = TrafficWorld::install(WorldInstallInput {
-        profiles: std::sync::Arc::new(
-            laneflow_static_network::CheckedParticipantProfileSet::read(
-                &first.lfps,
-                laneflow_format::FormatLimits::HARD,
-            )
-            .unwrap(),
-        ),
+        profiles,
         revision: Arc::clone(&revision),
         config: WorldConfig::try_new(WorldConfigInput {
             vehicle_capacity: 8,

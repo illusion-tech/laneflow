@@ -13,6 +13,10 @@
 用 `network_revision` 和 `profile_set_id` 分别标明路网修订和配置集。
 当前各档的路网修订标识、制品大小、摘要和共享静态路网保留逻辑字节以对应清单为准。
 
+2026-12-28 使用仓库固定的 Rust 1.100.0 和 `laneflow-urban-generator-v2` 的 release
+构建，从同一份正式配置为每档生成两份制品。每档两份清单均与入仓清单逐字节一致。
+每档的八个载荷也分别逐字节一致，长度和 SHA-256 均与清单相符。过程计时不参与字节比较。
+
 ## 历史基线
 
 2026-12-27 用 Rust 1.100.0 release 和 `laneflow-urban-generator-v2` / `cn-urban-template-v2` 重建了三个规模。

@@ -1310,21 +1310,8 @@ fn runtime_fixture_policy() -> SyntheticModule {
     builder.finish().unwrap()
 }
 
-#[test]
-fn runtime_full_spatial_policy_fixture_is_reproducible() {
-    let output = Compiler::new()
-        .compile(full_spatial_portable_fixture_unit_with_policy(true))
-        .unwrap();
-    let candidate = crate::emit_portable_candidate(
-        &output,
-        &crate::PortableEmissionProvenance::try_new("runtime-full-spatial-policy-1").unwrap(),
-        laneflow_format::FormatLimits::HARD,
-        crate::PortableDiffBase::Genesis,
-    )
-    .unwrap();
-    let bytes = candidate.canonical_artifact().bytes();
-    let path = format_derived_fixture_directory("lfca-world-policies").join("full-spatial.lfca");
-    let profiles = crate::profile_set::compile_profile_set(
+fn full_spatial_profiles() -> crate::profile_set::CompiledProfileSet {
+    crate::profile_set::compile_profile_set(
         "city/portable-full-spatial",
         &[VehicleProfileInput {
             vehicle_profile_key: "standard-car",
@@ -1342,7 +1329,24 @@ fn runtime_full_spatial_policy_fixture_is_reproducible() {
         }],
         laneflow_format::FormatLimits::HARD,
     )
+    .unwrap()
+}
+
+#[test]
+fn runtime_full_spatial_policy_fixture_is_reproducible() {
+    let output = Compiler::new()
+        .compile(full_spatial_portable_fixture_unit_with_policy(true))
+        .unwrap();
+    let candidate = crate::emit_portable_candidate(
+        &output,
+        &crate::PortableEmissionProvenance::try_new("runtime-full-spatial-policy-1").unwrap(),
+        laneflow_format::FormatLimits::HARD,
+        crate::PortableDiffBase::Genesis,
+    )
     .unwrap();
+    let bytes = candidate.canonical_artifact().bytes();
+    let path = format_derived_fixture_directory("lfca-world-policies").join("full-spatial.lfca");
+    let profiles = full_spatial_profiles();
     if std::env::var_os("LANEFLOW_DUMP_FORMAT_DERIVED").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
