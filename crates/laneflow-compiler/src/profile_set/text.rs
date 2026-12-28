@@ -2,7 +2,7 @@
 use laneflow_format::FormatLimits;
 use serde::Deserialize;
 
-use super::{CompiledProfileSet, ProfileSetError, compile_profile_set};
+use super::{CompiledProfileSet, ProfileSetError, compile_profile_set, row_buffer};
 use crate::{
     IidmVehicleProfileInput, ParticipantClassReference, RoadVehicleGeometryConfig,
     VehicleProfileInput,
@@ -91,11 +91,9 @@ pub fn compile_profile_set_toml(
     limits: FormatLimits,
 ) -> Result<CompiledProfileSet, ProfileSetError> {
     let source: Source = toml::from_str(input).map_err(ProfileSetError::Text)?;
-    let profiles = source
-        .vehicle_profiles
-        .iter()
-        .enumerate()
-        .map(|(index, p)| p.input(index))
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut profiles = row_buffer(source.vehicle_profiles.len())?;
+    for (index, profile) in source.vehicle_profiles.iter().enumerate() {
+        profiles.push(profile.input(index)?);
+    }
     compile_profile_set(&source.authoring_namespace_id, &profiles, limits)
 }

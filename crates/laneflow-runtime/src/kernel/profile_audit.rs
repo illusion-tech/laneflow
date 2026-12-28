@@ -20,6 +20,9 @@ pub enum ProfileBindingError {
     /// 绑定的配置集与宿主安装或恢复时提供的配置集不一致。
     #[error("配置集标识不符 {0:?} / {1:?}")]
     ProfileSet(ParticipantProfileSetId, ParticipantProfileSetId),
+    /// 配置集标识相同，但世界绑定和安装记录引用了不同的驻留对象。
+    #[error("世界绑定与安装记录未共享同一配置集实例")]
+    ProfileSetInstance,
     /// 不能在来源路网解析车型的类别。
     #[error(transparent)]
     Class(#[from] ProfileClassError),

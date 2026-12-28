@@ -113,6 +113,29 @@ fn retained_binding_counts_private_classes_and_gaps_once_per_world() {
 }
 
 #[test]
+fn empty_profiles_clear_the_rest_search_bound_and_reused_gaps() {
+    let road = revision();
+    let car = read(&[input("car")]);
+    let scene = Scene::install_set(Arc::clone(&road), (), 4, 1, car);
+    let binding = &scene.world.state.binding;
+    assert_eq!(binding.profile_bounds.rest_reach_mm, 2_192);
+    let mut gaps = binding.stack_gaps_mm.to_vec();
+    let empty = ProfileSearchBounds::from_profiles(
+        road.traffic(),
+        binding.config,
+        std::iter::empty(),
+        &mut gaps,
+    );
+    assert!(gaps.is_empty());
+    assert_eq!(empty.rest_reach_mm, 0);
+    assert_eq!(empty.follower_bumper_mm, 0);
+    assert_eq!(empty.chain_reach_mm(1_000), 0);
+    drop(scene);
+    let installed = Scene::install_set(road, (), 4, 1, read(&[]));
+    assert_eq!(installed.world.state.binding.profile_bounds, empty);
+}
+
+#[test]
 fn step_specific_gaps_match_the_world_and_only_the_idle_profile_expands_search() {
     let revision = revision();
     let traffic = revision.traffic();
@@ -232,6 +255,20 @@ fn audit_checks_each_world_including_its_idle_rows_and_independent_time_step() {
     };
     audit(&first, 4).unwrap();
     audit(&other, 16).unwrap();
+    // 只替换管理侧留存的对象。两份 LFPS 的标识、内容和派生表均相同。
+    let copy = read(&rows);
+    assert_eq!(copy.id(), set.id());
+    assert!(!Arc::ptr_eq(&copy, &set));
+    let original = std::mem::replace(
+        &mut first.state.admin,
+        crate::admin::state::AdministrativeState::new(4, &copy),
+    );
+    assert!(matches!(
+        audit(&first, 4),
+        Err(Audit::Binding(Error::ProfileSetInstance))
+    ));
+    first.state.admin = original;
+    audit(&first, 4).unwrap();
     assert!(matches!(
         audit(&first, 16),
         Err(Audit::Binding(Error::Step(16, 4)))
