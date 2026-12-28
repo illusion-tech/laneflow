@@ -143,10 +143,11 @@ fn sparse_cost_diagnostic() {
             ITEMS.get()[1]
         );
         println!(
-            "sparse-memory case={} world={} shared={} binding={} committed={} derived={} workspace={} admin={} vehicle_slot_size={} vehicle_state_size={} slots_len={} slots_capacity={}",
+            "sparse-memory case={} world={} shared={} shared_profile_set={} binding={} committed={} derived={} workspace={} admin={} vehicle_slot_size={} vehicle_state_size={} slots_len={} slots_capacity={}",
             case.name,
             memory.world_owned_bytes(),
             memory.shared_network,
+            memory.shared_profile_set,
             memory.partitions[0],
             memory.partitions[1],
             memory.partitions[2],

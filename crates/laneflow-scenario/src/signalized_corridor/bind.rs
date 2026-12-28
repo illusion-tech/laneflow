@@ -14,7 +14,7 @@ use super::{
     SHUTTLE_BUS_PROFILE_KEY, SpawnSlotCatalogEntry, validate,
 };
 
-/// prepare 阶段把 catalog 0.4 字符串绑到本共享路网修订的类型化序号。
+/// 准备阶段将走廊目录 0.5 的边键绑定到共享路网修订，将车型键绑定到参与者配置集。
 #[derive(Clone, Debug, PartialEq)]
 pub struct BoundCorridorCatalog {
     /// 绑定所用共享路网修订的身份；`install_routes` 据此校验世界修订一致。
@@ -98,7 +98,7 @@ pub struct BoundSpawnSlot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// `bind` 与 `BoundCorridorCatalog::install_routes` 失败。
 pub enum BindError {
-    /// catalog 0.4 静态校验失败，包装 `validate` 的全部 [`CatalogError`]（`bind` 首步）。
+    /// 走廊目录 0.5 静态校验失败，包装 `validate` 的全部 [`CatalogError`]（`bind` 首步）。
     Catalog(CatalogError),
     /// catalog 声明策略不必要，但共享路网修订含机动门、冲突区或参与者流，必须显式固定路权策略（`bind`）。
     PolicyRequired,

@@ -476,6 +476,8 @@ pub struct ResourceEvidence {
     pub worker_stack_requested_bytes: u64,
     /// 共享静态路网（跨世界共享，相加时去重）。
     pub shared_network_bytes: u64,
+    /// 共享配置集中的车型数组。汇总时按配置集实例去重，与路网分别统计。
+    pub shared_profile_set_bytes: u64,
     /// 世界绑定（来源、策略、编译表）。
     pub binding_bytes: u64,
     /// 已提交状态。

@@ -36,6 +36,53 @@ pub struct CheckedVehicleProfile {
 }
 
 impl CheckedVehicleProfile {
+    // 逐项列出驻留字段。浮点按位认证，尤其要区分合法的正零与失真后的负零。
+    fn matches_for_attestation(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            class_id,
+            content_digest,
+            length_mm,
+            desired_speed_mm_s,
+            min_gap_mm,
+            time_headway,
+            max_accel,
+            comfort_decel,
+            emergency_decel,
+            geometry:
+                RoadVehicleGeometry {
+                    wheelbase_mm,
+                    track_width_mm,
+                    reference_height_mm,
+                    rear_overhang_mm,
+                    width_mm,
+                    bottom_height_mm,
+                    top_height_mm,
+                    max_steering_angle_rad,
+                    max_steering_rate_rad_s,
+                },
+        } = *self;
+        id == other.id
+            && class_id == other.class_id
+            && content_digest == other.content_digest
+            && length_mm == other.length_mm
+            && desired_speed_mm_s == other.desired_speed_mm_s
+            && min_gap_mm == other.min_gap_mm
+            && wheelbase_mm == other.geometry.wheelbase_mm
+            && track_width_mm == other.geometry.track_width_mm
+            && reference_height_mm == other.geometry.reference_height_mm
+            && rear_overhang_mm == other.geometry.rear_overhang_mm
+            && width_mm == other.geometry.width_mm
+            && bottom_height_mm == other.geometry.bottom_height_mm
+            && top_height_mm == other.geometry.top_height_mm
+            && time_headway.to_bits() == other.time_headway.to_bits()
+            && max_accel.to_bits() == other.max_accel.to_bits()
+            && comfort_decel.to_bits() == other.comfort_decel.to_bits()
+            && emergency_decel.to_bits() == other.emergency_decel.to_bits()
+            && max_steering_angle_rad.to_bits() == other.geometry.max_steering_angle_rad.to_bits()
+            && max_steering_rate_rad_s.to_bits() == other.geometry.max_steering_rate_rad_s.to_bits()
+    }
+
     /// 车型稳定标识。
     #[must_use]
     pub const fn id(&self) -> VehicleProfileId {
@@ -228,6 +275,12 @@ impl CheckedParticipantProfileSet {
         &self.profiles
     }
 
+    /// 共享车型数组保留的逻辑字节。多个世界共用同一份配置集时只计一次。
+    #[must_use]
+    pub fn retained_logical_bytes(&self) -> u64 {
+        std::mem::size_of_val(self.profiles()) as u64
+    }
+
     /// 按当前配置集的局部序号直接取车型。
     #[must_use]
     pub fn get(&self, ordinal: VehicleProfileOrdinal) -> Option<&CheckedVehicleProfile> {
@@ -280,7 +333,7 @@ impl CheckedParticipantProfileSet {
             ));
         }
         for (index, (expected, actual)) in fresh.profiles.iter().zip(&self.profiles).enumerate() {
-            if actual != expected {
+            if !actual.matches_for_attestation(expected) {
                 return Err(Error::ResidentVehicle(
                     VehicleProfileOrdinal::from_raw(index as u32),
                     expected.id,
@@ -317,8 +370,8 @@ rear_overhang_m = 0.9
 width_m = 1.8
 bottom_height_m = -0.2
 top_height_m = 1.2
-max_steering_angle_rad = 0.5
-max_steering_rate_rad_s = 1.0
+max_steering_angle_rad = 0.0
+max_steering_rate_rad_s = 0.0
 "#;
         let text = format!(
             "authoring_namespace_id = 'fleet'\n{profile}\n{}",
@@ -337,6 +390,17 @@ max_steering_rate_rad_s = 1.0
         let audit =
             |set: &CheckedParticipantProfileSet| set.attest(source.bytes(), expected, limits);
         let id = resident.profiles[1].id();
+        for (angle, rate) in [(-0.0, 0.0), (0.0, -0.0), (-0.0, -0.0)] {
+            let mut changed = build();
+            let geometry = &mut changed.profiles[1].geometry;
+            geometry.max_steering_angle_rad = angle;
+            geometry.max_steering_rate_rad_s = rate;
+            assert!(matches!(
+                audit(&changed),
+                Err(ProfileSetCheckError::ResidentVehicle(index, profile))
+                    if index.raw() == 1 && profile == id
+            ));
+        }
         resident.profiles[1].geometry.width_mm += 1;
         assert!(
             matches!(audit(&resident), Err(ProfileSetCheckError::ResidentVehicle(index, profile)) if index.raw() == 1 && profile == id)

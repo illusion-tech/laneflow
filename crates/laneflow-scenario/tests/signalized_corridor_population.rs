@@ -1353,21 +1353,41 @@ fn profile_set_shift_rejects_stale_plans_but_rebuilt_plans_have_the_same_trace()
                 .unwrap()
         };
         let initial = digest(&world);
-        let steps: Vec<_> = (0..512)
-            .map(|_| {
-                let failed = world.step(TickInput::new(TICK_MS + 1)).unwrap_err();
-                let step = world.step(TickInput::new(TICK_MS)).unwrap();
-                let finished = controller.consume_world(&world).unwrap();
-                (
-                    failed,
-                    step,
-                    finished,
-                    controller.counts(),
-                    world.latest_transition_events().to_vec(),
-                    digest(&world),
+        // 至少保留原有的 512 拍，并跑过第一次实际替换。记录每次尝试，避免汇总计数掩盖不同的拒绝原因。
+        let mut steps = Vec::new();
+        let mut replacements = 0;
+        let mut attempts = Vec::new();
+        for tick in 0..8_000 {
+            let report = controller
+                .apply_pending(
+                    world.revision().network_revision(),
+                    world.policy_selection(),
+                    world.profile_set_id(),
+                    |old, input| {
+                        let result = world.replace_completed_vehicle(old, input);
+                        attempts.push((tick, old, result));
+                        CorridorReplaceAttemptOutcome::from_replace(result)
+                    },
                 )
-            })
-            .collect();
+                .unwrap();
+            replacements += report.replaced;
+            let failed = world.step(TickInput::new(TICK_MS + 1)).unwrap_err();
+            let step = world.step(TickInput::new(TICK_MS)).unwrap();
+            let finished = controller.consume_world(&world).unwrap();
+            steps.push((
+                failed,
+                step,
+                finished,
+                controller.counts(),
+                world.latest_transition_events().to_vec(),
+                digest(&world),
+                report,
+            ));
+            if steps.len() >= 512 && replacements > 0 {
+                break;
+            }
+        }
+        assert!(replacements > 0);
         assert!(steps.iter().any(|s| !s.4.is_empty()));
         // 释放原世界后再用相同身份验证错配，只改变配置集。
         drop(world);
@@ -1386,11 +1406,13 @@ fn profile_set_shift_rejects_stale_plans_but_rebuilt_plans_have_the_same_trace()
         ));
         assert_eq!(before, controller.counts());
         drop(wrong);
-        (routes, vehicles, initial, steps)
+        (routes, vehicles, initial, steps, attempts)
     };
-    let (ra, va, first, left) = trace(Arc::clone(&ordinary), Arc::clone(&expanded));
-    let (rb, vb, second, right) = trace(expanded, ordinary);
+    let (ra, va, first, left, attempts_a) = trace(Arc::clone(&ordinary), Arc::clone(&expanded));
+    let (rb, vb, second, right, attempts_b) = trace(expanded, ordinary);
     assert_eq!((ra, va, first), (rb, vb, second));
+    assert_eq!(attempts_a, attempts_b);
+    assert_eq!(left.len(), right.len());
     for (tick, (a, b)) in left.iter().zip(&right).enumerate() {
         assert_eq!(a, b, "tick {tick}");
     }

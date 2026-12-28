@@ -617,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_in_catalog_is_closed_0_4() {
+    fn checked_in_catalog_is_closed_0_5() {
         validate(&golden_catalog()).expect("checked-in catalog 0.5");
     }
 

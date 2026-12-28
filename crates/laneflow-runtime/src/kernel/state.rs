@@ -1322,18 +1322,19 @@ pub(crate) fn slice_bytes<T>(values: &[T]) -> u64 {
     core::mem::size_of_val(values) as u64
 }
 
-/// 实例自有 backing 的唯一总账；共享静态路网另列，跨世界相加时按 Arc 去重。
+/// 实例自有 backing 的唯一总账。路网与车型数组分别列出，跨世界相加时各按自己的 Arc 去重。
 /// `Vec` 与切片按元素 `capacity` 或长度计字节，不把分配器开销冒充逻辑存储。
 #[cfg(any(test, feature = "execution-evidence"))]
 #[derive(Debug)]
 pub(crate) struct WorldMemoryLedger {
     pub(crate) shared_network: u64,
+    pub(crate) shared_profile_set: u64,
     pub(crate) partitions: [u64; 5],
 }
 
 #[cfg(test)]
 impl WorldMemoryLedger {
-    /// 五个分区自有字节合计（不含共享静态路网）。
+    /// 五个分区自有字节合计（不含共享静态路网与配置集）。
     pub(crate) fn world_owned_bytes(&self) -> u64 {
         self.partitions.iter().sum()
     }
@@ -1341,7 +1342,7 @@ impl WorldMemoryLedger {
 
 #[cfg(any(test, feature = "execution-evidence"))]
 impl crate::kernel::state::WorldState {
-    /// 汇总世界五类私有状态与共享静态路网的存续内存总账。
+    /// 汇总世界五类私有状态与共享静态路网、配置集的存续内存总账。
     pub(crate) fn retained_memory(&self) -> WorldMemoryLedger {
         let Self {
             binding,
@@ -1352,6 +1353,7 @@ impl crate::kernel::state::WorldState {
         } = self;
         WorldMemoryLedger {
             shared_network: binding.revision.retained_logical_bytes(),
+            shared_profile_set: binding.profiles.profile_set().retained_logical_bytes(),
             partitions: [
                 binding.retained_logical_bytes(),
                 committed.retained_logical_bytes(),

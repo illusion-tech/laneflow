@@ -1,6 +1,6 @@
 //! `junction_debug` 示例与无窗口 smoke 共用的复杂路口场景装配（#285 阶段二）。
 //!
-//! 从检入的 catalog 0.1 + LFCA 建立 Session：Identity v1 绑定 → 安装世界 →
+//! 从检入的目录 0.2、LFCA 和 LFPS 建立 Session，按 Identity v1 绑定 → 安装世界 →
 //! 注册全部 catalog 路线 → 固定四车 spawn 计划。无 PRNG，两次装配逐状态一致。
 
 use std::{error::Error, num::NonZeroU32};

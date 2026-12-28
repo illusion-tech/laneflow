@@ -185,7 +185,7 @@ consumers = ["laneflow-bevy", "laneflow-compiler", "laneflow-runtime", "laneflow
 
 [[embed]]
 path = "crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfps"
-consumers = ["laneflow-bevy"]
+consumers = ["laneflow-bevy", "laneflow-compiler"]
 
 [[embed]]
 path = "crates/laneflow-compiler/tests/fixtures/portable/lfca-world-policies/full-spatial.lfsd"

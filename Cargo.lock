@@ -3235,6 +3235,7 @@ dependencies = [
  "laneflow-static-network",
  "serde",
  "sha2",
+ "tempfile",
  "thiserror 2.0.21",
  "toml",
 ]

@@ -84,6 +84,7 @@ fn resources(resources: &ResourceEvidence) -> Value {
         "worker_stack_reserved_bytes": null,
         "worker_stack_committed_bytes": null,
         "shared_network_bytes": resources.shared_network_bytes,
+        "shared_profile_set_bytes": resources.shared_profile_set_bytes,
         "binding_bytes": resources.binding_bytes,
         "committed_bytes": resources.committed_bytes,
         "derived_bytes": resources.derived_bytes,

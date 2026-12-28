@@ -1,12 +1,14 @@
 //! 同一正式路网中的参考路口实例；复用单路口编制与 catalog 合同。
 
+use std::path::Path;
+
 use laneflow_scenario::complex_junction::JunctionCatalog;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{build_catalog, drop_uncleared_slots, validate_catalog};
 use crate::compile::{compile_cells, emit_lfca};
 use crate::topology::{Point, Segment, TopologyBuild, build_topology};
-use crate::{Error, JunctionConfig};
+use crate::{Error, IoResultExt, JunctionConfig, write};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +24,24 @@ pub struct GeneratedGrid {
     pub catalog: GridCatalog,
     pub lfca: Vec<u8>,
     pub lfps: Vec<u8>,
+}
+
+impl GeneratedGrid {
+    /// 将网格、配套配置集、目录及生成时使用的来源文本写入新目录。
+    ///
+    /// # Errors
+    /// 目录已经存在、目录序列化或文件写入失败时返回错误。
+    pub fn write_new(&self, output: &Path, source: &str) -> Result<(), Error> {
+        let catalog = toml::to_string(&self.catalog)?;
+        if let Some(parent) = output.parent() {
+            std::fs::create_dir_all(parent).at(parent)?;
+        }
+        std::fs::create_dir(output).at(output)?;
+        write(&output.join("network.lfca"), &self.lfca)?;
+        write(&output.join("profiles.lfps"), &self.lfps)?;
+        write(&output.join("grid.catalog.toml"), catalog.as_bytes())?;
+        write(&output.join("source-config.toml"), source.as_bytes())
+    }
 }
 
 pub fn generate_grid(config: &JunctionConfig, count: usize) -> Result<GeneratedGrid, Error> {

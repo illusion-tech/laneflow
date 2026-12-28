@@ -88,7 +88,17 @@ fn retained_binding_counts_private_classes_and_gaps_once_per_world() {
         let keys: Vec<_> = (0..n).map(|i| format!("car-{i}")).collect();
         let rows: Vec<_> = keys.iter().map(|key| input(key)).collect();
         let set = read(&rows);
-        let scene = Scene::install_set(Arc::clone(&revision), (), 4, 1, set);
+        let scene = Scene::install_set(Arc::clone(&revision), (), 4, 1, Arc::clone(&set));
+        let other =
+            Scene::install_identified(Arc::clone(&revision), (), 16, 1, set, WorldId::new(1_843));
+        let shared = scene.world.profiles().profile_set();
+        assert!(Arc::ptr_eq(shared, other.world.profiles().profile_set()));
+        let expected = size_of_val(shared.profiles()) as u64;
+        for world in [&scene.world, &other.world] {
+            let ledger = world.state.retained_memory();
+            assert_eq!(ledger.shared_profile_set, expected);
+            assert_eq!(ledger.shared_network, revision.retained_logical_bytes());
+        }
         let binding = &scene.world.state.binding;
         let arrays = std::mem::size_of_val(binding.profiles.classes())
             + std::mem::size_of_val(&*binding.stack_gaps_mm);
@@ -314,6 +324,121 @@ fn with_idle_before_car() -> Arc<CheckedParticipantProfileSet> {
     idle.iidm.min_gap_meters = 30.;
     idle.iidm.max_acceleration_meters_per_second_squared = 8.;
     read(&[input("car"), idle])
+}
+
+#[test]
+fn wider_search_keeps_follower_admission_identical_after_renumbering() {
+    use crate::kernel::placement::{follower_candidates, reset_follower_candidates};
+    use crate::{
+        LeaveParkingTarget, ParkedVehicleSpawnInput, ParkingTarget, VirtualExitAnchorSelector,
+    };
+
+    const LENGTH: u32 = 1_600_000;
+    const EXIT: u32 = 1_400_000;
+    let mut network = street(CLEAR_MM, FAR_MM, &[], &[CAR]);
+    network.roads.push(("plain", 0., metres(0, LENGTH)));
+    network.parking.push(("plain", metres(0, EXIT)));
+    let road = compile_module(module(network));
+    let base = read(&[input("car")]);
+    let expanded = with_idle_before_car();
+    let id = base.profiles()[0].id();
+    assert_ne!(base.ordinal(id), expanded.ordinal(id));
+    let install = |set: &Arc<CheckedParticipantProfileSet>| {
+        Scene::install_set(Arc::clone(&road), (), 100, 1, Arc::clone(set))
+    };
+    let reach = |set| {
+        install(set)
+            .world
+            .state
+            .binding
+            .profile_bounds
+            .follower_bumper_mm
+    };
+    let extra_gap = reach(&base) + 1;
+    assert!(extra_gap < reach(&expanded));
+    let trace = |set: &Arc<CheckedParticipantProfileSet>, gap: u32, candidates: u64| {
+        let mut scene = install(set);
+        let profile = set.ordinal(id).unwrap();
+        let (candidate, _) = scene.input_on(&["plain"], profile.raw(), EXIT, 0);
+        let route = candidate.route();
+        let spawn =
+            |at, speed| VehicleSpawnInput::new(profile, route, 0, at, speed).with_open_entrance();
+        let finished = scene.world.spawn_vehicle(spawn(LENGTH - 1, 4_000)).unwrap();
+        scene
+            .until(10_000, |s| {
+                s.world.vehicle(finished).unwrap().status() == VehicleStatus::Completed
+            })
+            .expect("完成车辆须仍可供替换");
+        let parked = scene
+            .world
+            .spawn_parked_vehicle(
+                ParkedVehicleSpawnInput::new(profile, route, 0, 0),
+                ParkingTarget::VirtualPool(FACILITY),
+            )
+            .unwrap();
+        let follower = scene
+            .world
+            .spawn_vehicle(spawn(EXIT - CAR_MM - gap, 4_000))
+            .unwrap();
+        let before = scene.world.capture_snapshot().unwrap();
+        reset_follower_candidates();
+        let spawned = scene.world.spawn_vehicle(candidate);
+        assert_eq!(follower_candidates(), candidates);
+        if let Ok(vehicle) = spawned {
+            scene.world.despawn_vehicle(vehicle).unwrap();
+        } else {
+            assert_eq!(spawned, Err(SpawnError::UnsafeFollower { follower }));
+            assert_eq!(before, scene.world.capture_snapshot().unwrap());
+        }
+        reset_follower_candidates();
+        let replaced = scene.world.replace_completed_vehicle(finished, candidate);
+        assert_eq!(follower_candidates(), candidates);
+        if let Ok(record) = replaced {
+            scene.world.despawn_vehicle(record.new).unwrap();
+        } else {
+            assert_eq!(replaced, Err(ReplaceError::UnsafeFollower { follower }));
+            assert_eq!(before, scene.world.capture_snapshot().unwrap());
+        }
+        let before_leave = scene.world.capture_snapshot().unwrap();
+        let left = scene.world.leave_parking(
+            parked.vehicle,
+            LeaveParkingTarget::VirtualPool {
+                facility: FACILITY,
+                route,
+                exit_anchor: VirtualExitAnchorSelector::from_raw(0),
+                exit_route_occurrence: 0,
+            },
+        );
+        if left.is_err() {
+            assert_eq!(left, Err(ParkingError::LeaveUnsafeFollower { follower }));
+            assert_eq!(before_leave, scene.world.capture_snapshot().unwrap());
+        }
+        assert_eq!(spawned.is_ok(), replaced.is_ok());
+        let committed = scene.digest();
+        scene.step();
+        (
+            spawned,
+            replaced,
+            left,
+            committed,
+            scene.world.latest_transition_events().to_vec(),
+            scene.digest(),
+        )
+    };
+    // 后车 4 m/s，以 4 m/s² 制动，首拍 100 ms 走 380 mm，刹停共走 2,000 mm。
+    // 两条准入边界还需加 2,000 mm 最小间距和 1 mm 余量。最后一组仅扩大后才搜到后车。
+    for (gap, admit, leave) in [
+        (2_380, false, false),
+        (2_381, true, false),
+        (4_000, true, false),
+        (4_001, true, true),
+        (extra_gap, true, true),
+    ] {
+        let expected = trace(&base, gap, u64::from(gap != extra_gap));
+        assert_eq!(expected.0.is_ok(), admit, "gap={gap}");
+        assert_eq!(expected.2.is_ok(), leave, "gap={gap}");
+        assert_eq!(trace(&expanded, gap, 1), expected, "gap={gap}");
+    }
 }
 
 #[test]

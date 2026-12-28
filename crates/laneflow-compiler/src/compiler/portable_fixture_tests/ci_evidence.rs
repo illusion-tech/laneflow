@@ -58,6 +58,18 @@ fn portable_exact_bytes_ci_evidence() {
         export_workload(&objects_directory, workload);
     }
 
+    // LFPS 与路网发布描述符独立。每个进程重新编制，核对检入向量，并随 objects 目录跨平台逐字节比较。
+    let profiles = super::full_spatial_profiles();
+    assert_eq!(profiles.bytes(), super::full_spatial_profiles().bytes());
+    assert_eq!(
+        profiles.bytes(),
+        include_bytes!("../../../tests/fixtures/portable/lfca-world-policies/full-spatial.lfps")
+    );
+    write_new(
+        &objects_directory.join("full-spatial/actual.lfps"),
+        profiles.bytes(),
+    );
+
     let random_state = RandomState::new();
     let mut hash_canary = random_state.build_hasher();
     hash_canary.write(b"laneflow-portable-exact-bytes-ci-v1");

@@ -579,8 +579,15 @@ fn full_spatial_entity_tables_accept_every_registered_kind() {
         check_canonical_network_input(FULL_SPATIAL, FormatLimits::HARD).expect("checked input");
     let view = input.value_checked_view();
     let entities = view.registry_view().section(2).expect("entities");
+    assert_eq!(EntityKind::from_code(20), Some(EntityKind::VehicleProfile));
+    assert_eq!(EntityKind::VehicleProfile.network_table_index(), None);
     for table in entities.tables() {
-        assert!(EntityKind::from_code(table.kind()).is_some());
+        assert!(
+            EntityKind::from_code(table.kind())
+                .unwrap()
+                .network_table_index()
+                .is_some()
+        );
     }
     let _ = build(FULL_SPATIAL, SpatialBuildOption::Omit);
 }

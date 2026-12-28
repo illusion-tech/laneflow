@@ -6,6 +6,9 @@ LFCA（含 Spatial）和独立的 LFPS。不写出 current JSON。
 
 ## 使用
 
+`generate_grid` 示例在新目录中保存 `network.lfca`、`profiles.lfps`、`grid.catalog.toml`
+和 `source-config.toml`。所有网格单元共用同一份配置集，绑定前须核对各单元的配置集标识。
+
 从仓库根目录生成 checked-in 默认制品：
 
 ```powershell
