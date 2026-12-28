@@ -67,6 +67,7 @@ deny = [
         "bevy_animation",
         "bevy_asset",
         "laneflow-compiler",
+        "laneflow-format", # #1912：LFPS 读取时重算车型稳定标识与单款车型内容摘要
         "laneflow-runtime",
         "laneflow-synth-harness",
         "laneflow-urban-harness",
