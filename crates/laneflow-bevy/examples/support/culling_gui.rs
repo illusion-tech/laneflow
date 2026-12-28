@@ -1,77 +1,81 @@
+//! 窗口部分：搭街景、摆车辆，把提取结果映射成可见性。
 use bevy::{
     camera::{CameraProjection, visibility::VisibilitySystems},
-    input::mouse::{AccumulatedMouseScroll, MouseScrollPixelsPerLine},
-    mesh::Indices,
     prelude::*,
     window::PrimaryWindow,
 };
 
 use super::{
-    corridor_camera::Orbit,
     culling_cli::CameraPreset,
-    culling_host::{Culling, Fleet, Present, Summary, VehicleModel, VehicleSlot, ViewControl},
-    culling_scene::Scene,
+    culling_host::{Culling, Fleet, Present, Summary, VehicleSlot, ViewControl},
     culling_view::ViewVolume,
+    orbit::{FOV, Orbit, Shot},
+    stage::{
+        self,
+        camera::NEAR,
+        caption::Caption,
+        cars::Garage,
+        look::{Look, Palette, Tint},
+    },
+    street::Street,
 };
 
-/// 一格的宽度：生成器的格距减去 100 m 隔离。
-const CELL_SPAN: f32 = 430.0;
-const CELL_DISTANCE: f32 = 260.0;
-const FOV: f32 = std::f32::consts::FRAC_PI_4;
-const NEAR: f32 = 0.5;
+const HINTS: &str = "F freeze view    1 junction    2 district    N light or dark    drag to pan, right-drag to turn, scroll to zoom";
+/// 每隔多少次全量对照写一行日志。
+const AUDITS_PER_LOG: u64 = 5;
 
-#[derive(Component)]
-pub(super) struct Hud;
-
+/// 两个固定机位。
 #[derive(Resource)]
-struct LaneRibbon(Mesh);
-
-#[derive(Resource)]
-struct Bounds {
-    min: Vec3,
-    max: Vec3,
+struct Shots {
+    junction: Shot,
+    district: Shot,
     preset: CameraPreset,
 }
 
-pub(super) fn ribbon_from_scene(scene: &Scene) -> Mesh {
-    let mut positions = Vec::new();
-    let mut indices = Vec::new();
-    for points in &scene.lanes {
-        let first = positions.len() as u32;
-        for (index, point) in points.iter().enumerate() {
-            let before = points[index.saturating_sub(1)];
-            let after = points[(index + 1).min(points.len() - 1)];
-            let side = (after - before).normalize().cross(Vec3::Y) * scene.lane_width * 0.5;
-            positions.extend([(*point - side).to_array(), (*point + side).to_array()]);
-            if index + 1 < points.len() {
-                let base = first + index as u32 * 2;
-                indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
-            }
-        }
-    }
-    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
-    Mesh::new(
-        bevy::mesh::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_indices(Indices::U32(indices))
+/// 冻结时的机位与画面宽高比。
+#[derive(Resource, Default)]
+struct Held(Option<(Transform, f32)>);
+
+/// 离城区中央最近、有信号灯的十字路口。
+fn central_junction(street: &Street) -> Vec3 {
+    let middle = (street.low + street.high) * 0.5;
+    let away = |at: Vec3| Vec2::new(at.x, at.z).distance(middle);
+    let junctions = street.plan.junctions.iter();
+    let is_crossroads = |one: &&super::street::plan::Junction| {
+        one.arms.len() == 4
+            && one
+                .arms
+                .iter()
+                .any(|arm| arm.entries().any(|mouth| !mouth.signals.is_empty()))
+    };
+    junctions
+        .filter(is_crossroads)
+        .map(|one| one.centre)
+        .min_by(|a, b| away(*a).total_cmp(&away(*b)))
+        .unwrap_or(Vec3::new(middle.x, 0.0, middle.y))
 }
 
-pub(super) fn install(app: &mut App, ribbon: Mesh, bounds: (Vec3, Vec3), preset: CameraPreset) {
-    app.insert_resource(ClearColor(Color::srgb(0.055, 0.08, 0.105)))
-        .insert_resource(LaneRibbon(ribbon))
-        .insert_resource(Bounds {
-            min: bounds.0,
-            max: bounds.1,
-            preset,
-        })
-        .add_systems(Startup, setup)
-        .add_systems(Update, (camera_input, update_view).chain())
+pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset, look: Look) {
+    let shots = Shots {
+        junction: Shot::near(central_junction(&street)),
+        district: Shot::over(street.low, street.high),
+        preset,
+    };
+    let shot = match preset {
+        CameraPreset::Junction => shots.junction,
+        CameraPreset::District | CameraPreset::Frozen => shots.district,
+    };
+    let orbit = Orbit::new(shot, street.low, street.high);
+    stage::install(app, street, orbit, look, HINTS);
+    app.insert_resource(shots)
+        .init_resource::<Held>()
+        .add_systems(Startup, setup.after(stage::Built))
+        .add_systems(Update, fly.before(stage::Framed))
+        .add_systems(Update, (update_view, outline).chain().after(stage::Framed))
+        .configure_sets(PostUpdate, stage::Steered.after(Present))
         .add_systems(
             PostUpdate,
-            update_hud
+            (update_hud, log)
                 .after(Present)
                 .before(bevy::ui::UiSystems::Prepare),
         );
@@ -88,27 +92,15 @@ fn install_visibility(app: &mut App) {
     );
 }
 
-fn grid_orbit(bounds: &Bounds) -> Orbit {
-    Orbit::new(bounds.min, bounds.max)
+fn aspect(window: &Window) -> f32 {
+    window.width() / window.height()
 }
 
-/// 对准最小坐标角上的一格，任何格数下都能落在路网内。
-fn cell_orbit(bounds: &Bounds) -> Orbit {
-    let mut orbit = grid_orbit(bounds);
-    orbit.focus = Vec3::new(
-        bounds.min.x + CELL_SPAN * 0.5,
-        0.0,
-        bounds.min.z + CELL_SPAN * 0.5,
-    );
-    orbit.distance = CELL_DISTANCE;
-    orbit
-}
-
-fn view_volume(transform: &Transform, window: &Window) -> ViewVolume {
+fn view_volume(transform: &Transform, aspect_ratio: f32) -> ViewVolume {
     let clip_from_view = PerspectiveProjection {
         fov: FOV,
         near: NEAR,
-        aspect_ratio: window.width() / window.height(),
+        aspect_ratio,
         ..default()
     }
     .get_clip_from_view();
@@ -118,144 +110,54 @@ fn view_volume(transform: &Transform, window: &Window) -> ViewVolume {
 #[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
-    bounds: Res<Bounds>,
     fleet: Res<Fleet>,
-    ribbon: Res<LaneRibbon>,
+    shots: Res<Shots>,
     window: Query<&Window, With<PrimaryWindow>>,
-    models: Query<(Entity, &ChildOf), With<VehicleModel>>,
+    mut palette: ResMut<Palette>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut gizmos: ResMut<GizmoConfigStore>,
     mut view: ResMut<ViewVolume>,
     mut control: ResMut<ViewControl>,
-) {
-    let extent = (bounds.max - bounds.min).max_element();
-    let center = (bounds.min + bounds.max) * 0.5;
-    commands.spawn((
-        Mesh3d(
-            meshes.add(
-                Plane3d::default()
-                    .mesh()
-                    .size(extent + 400.0, extent + 400.0),
-            ),
-        ),
-        MeshMaterial3d(materials.add(Color::srgb(0.12, 0.20, 0.18))),
-        Transform::from_translation(center - Vec3::Y * 0.05),
-    ));
-    commands.spawn((
-        Mesh3d(meshes.add(ribbon.0.clone())),
-        MeshMaterial3d(materials.add(Color::srgb(0.20, 0.23, 0.27))),
-    ));
-    let orbit = match bounds.preset {
-        CameraPreset::Cell => cell_orbit(&bounds),
-        CameraPreset::Grid | CameraPreset::Frozen => grid_orbit(&bounds),
-    };
-    if bounds.preset == CameraPreset::Frozen {
-        let window = window.single().expect("primary window");
-        *view = view_volume(&cell_orbit(&bounds).transform(), window);
-        control.frozen = true;
-    }
-    commands.spawn((
-        Camera3d::default(),
-        // 默认远平面只有 1 km，整张网格会被渲染器裁掉。
-        Projection::Perspective(PerspectiveProjection {
-            fov: FOV,
-            near: NEAR,
-            far: extent * 8.0,
-            ..default()
-        }),
-        orbit.transform(),
-        orbit,
-    ));
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 15_000.0,
-            ..default()
-        },
-        Transform::from_xyz(-100.0, 300.0, 180.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    mut held: ResMut<Held>,
+) -> Result {
+    let garage = Garage::new(
+        fleet.vehicle_length,
+        &mut meshes,
+        &mut materials,
+        &mut palette,
+    )?;
     commands.entity(fleet.root).insert(Visibility::default());
-    let length = fleet.vehicle_length;
-    let body = meshes.add(Cuboid::new(1.8, 1.2, length));
-    let nose = meshes.add(Cuboid::new(1.7, 0.1, 0.18));
-    let headlight = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.95, 0.68),
-        emissive: LinearRgba::rgb(1.4, 1.3, 0.8),
-        ..default()
-    });
-    let palette: Vec<_> = [
-        (0.15, 0.73, 0.97),
-        (0.98, 0.48, 0.16),
-        (0.90, 0.84, 0.38),
-        (0.63, 0.50, 0.96),
-    ]
-    .into_iter()
-    .map(|(r, g, b)| materials.add(Color::srgb(r, g, b)))
-    .collect();
-    for &entity in &fleet.entities {
+    for (slot, &entity) in fleet.entities.iter().enumerate() {
         // 启动时全部隐藏，首次收到位姿才显示，不闪现初始 Transform。
         commands.entity(entity).insert(Visibility::Hidden);
+        garage.dress(&mut commands, entity, slot);
     }
-    for (index, (model, parent)) in models.iter().enumerate() {
-        commands.entity(model).insert((
-            Mesh3d(body.clone()),
-            MeshMaterial3d(palette[index % palette.len()].clone()),
-            Visibility::default(),
-        ));
-        commands.entity(parent.parent()).with_children(|children| {
-            children.spawn((
-                Mesh3d(nose.clone()),
-                MeshMaterial3d(headlight.clone()),
-                Transform::from_xyz(0.0, 0.9, 0.10),
-            ));
-        });
+    commands.insert_resource(garage);
+    let (config, _) = gizmos.config_mut::<DefaultGizmoConfigGroup>();
+    config.line.width = 3.0;
+    // 视域的轮廓不被楼挡住。
+    config.depth_bias = -1.0;
+    if shots.preset == CameraPreset::Frozen {
+        let transform = shots.junction.transform();
+        let aspect = aspect(window.single()?);
+        *view = view_volume(&transform, aspect);
+        control.frozen = true;
+        held.0 = Some((transform, aspect));
     }
-    commands.spawn((
-        Text::new(String::new()),
-        Hud,
-        TextFont {
-            font_size: FontSize::Px(20.0),
-            ..default()
-        },
-        TextColor(Color::srgb(0.88, 0.94, 0.98)),
-        Node {
-            position_type: PositionType::Absolute,
-            // 放在右下角，不遮挡对准最小坐标角的那一格。
-            right: px(18),
-            bottom: px(16),
-            padding: UiRect::all(px(14)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.025, 0.045, 0.065, 0.93)),
-    ));
+    Ok(())
 }
 
-fn camera_input(
-    mut cursor: MessageReader<CursorMoved>,
-    primary: Query<Entity, With<PrimaryWindow>>,
-    scroll: Res<AccumulatedMouseScroll>,
-    conversion: Res<MouseScrollPixelsPerLine>,
-    buttons: Res<ButtonInput<MouseButton>>,
-    mut cameras: Query<(&mut Orbit, &mut Transform)>,
-) {
-    let window = primary.single().ok();
-    let motion: Vec2 = cursor
-        .read()
-        .filter(|event| Some(event.window) == window)
-        .filter_map(|event| event.delta)
-        .sum();
-    for (mut orbit, mut transform) in &mut cameras {
-        let pan = if buttons.pressed(MouseButton::Left) {
-            motion
-        } else {
-            Vec2::ZERO
-        };
-        let rotate = if buttons.pressed(MouseButton::Right) {
-            motion
-        } else {
-            Vec2::ZERO
-        };
-        orbit.apply(pan, rotate, scroll.to_lines(&conversion).delta.y);
-        *transform = orbit.transform();
+fn fly(keys: Res<ButtonInput<KeyCode>>, shots: Res<Shots>, mut cameras: Query<&mut Orbit>) {
+    let shot = if keys.just_pressed(KeyCode::Digit1) {
+        shots.junction
+    } else if keys.just_pressed(KeyCode::Digit2) {
+        shots.district
+    } else {
+        return;
+    };
+    for mut orbit in &mut cameras {
+        orbit.fly_to(shot);
     }
 }
 
@@ -263,18 +165,43 @@ fn update_view(
     keys: Res<ButtonInput<KeyCode>>,
     mut control: ResMut<ViewControl>,
     mut view: ResMut<ViewVolume>,
+    mut held: ResMut<Held>,
     window: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<&Transform, With<Orbit>>,
 ) {
     if keys.just_pressed(KeyCode::KeyF) {
         control.frozen = !control.frozen;
     }
+    let (Ok(window), Ok(transform)) = (window.single(), cameras.single()) else {
+        return;
+    };
     if control.frozen {
+        held.0.get_or_insert((*transform, aspect(window)));
         return;
     }
-    if let (Ok(window), Ok(transform)) = (window.single(), cameras.single()) {
-        *view = view_volume(transform, window);
-    }
+    held.0 = None;
+    *view = view_volume(transform, aspect(window));
+}
+
+/// 冻结后画出选择视域落在地面上的范围。
+fn outline(held: Res<Held>, look: Res<Look>, mut gizmos: Gizmos) {
+    let Some((eye, aspect)) = held.0 else {
+        return;
+    };
+    let half = libm::tanf(FOV * 0.5) * Vec2::new(aspect, 1.0);
+    let corner = |x: f32, y: f32| {
+        let ray = eye.rotation * Vec3::new(x * half.x, y * half.y, -1.0);
+        // 接近水平的视线到不了地面，画到有限远为止。
+        let reach = if ray.y < 0.0 {
+            eye.translation.y / -ray.y
+        } else {
+            f32::MAX
+        };
+        eye.translation + ray * reach.min(4_000.0)
+    };
+    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y));
+    let color = Tint::Accent.color(*look, 0.0);
+    gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
 }
 
 fn apply_visibility(culling: Res<Culling>, mut vehicles: Query<(&VehicleSlot, &mut Visibility)>) {
@@ -288,12 +215,22 @@ fn apply_visibility(culling: Res<Culling>, mut vehicles: Query<(&VehicleSlot, &m
     }
 }
 
-pub(super) fn update_hud(summary: Res<Summary>, mut text: Query<&mut Text, With<Hud>>) {
+pub(super) fn update_hud(summary: Res<Summary>, mut text: Query<&mut Text, With<Caption>>) {
     let Some(summary) = &summary.current else {
         return;
     };
     for mut text in &mut text {
         text.0 = summary.hud();
+    }
+}
+
+fn log(culling: Res<Culling>, summary: Res<Summary>, mut last: Local<u64>) {
+    if culling.audits == *last || !culling.audits.is_multiple_of(AUDITS_PER_LOG) {
+        return;
+    }
+    *last = culling.audits;
+    if let Some(summary) = &summary.current {
+        println!("{}", summary.log());
     }
 }
 
@@ -309,7 +246,10 @@ mod tests {
         transform::TransformPlugin,
     };
 
-    use super::super::culling_scene::{self, SceneConfig};
+    use super::super::{
+        culling_scene::{self, SceneConfig},
+        district,
+    };
     use super::*;
 
     #[test]
@@ -326,12 +266,12 @@ mod tests {
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             16,
         )));
-        let scene = culling_scene::build(SceneConfig {
-            cells: 1,
-            vehicles_per_cell: 16,
-            route_legs: 4,
-        })
-        .unwrap();
+        let district = district::network(district::Size::Small).unwrap();
+        let config = SceneConfig {
+            legs: 4,
+            vehicles: 16,
+        };
+        let scene = culling_scene::build(&district, config).unwrap();
         super::super::culling_host::install(&mut app, scene, ViewVolume::ALL).unwrap();
         install_visibility(&mut app);
         let entities = app.world().resource::<Fleet>().entities.clone();

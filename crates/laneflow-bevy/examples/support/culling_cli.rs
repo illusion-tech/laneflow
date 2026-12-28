@@ -1,20 +1,28 @@
 use std::path::PathBuf;
 
-pub(super) const HELP: &str = "LaneFlow culling_extraction\n  --cells N          1..=32 (default: 9); 312 vehicles per cell\n  --camera PRESET    cell | grid | frozen (default: cell)\n  --screenshot PATH  save a .png at --at-tick and exit\n  --at-tick T        capture tick, requires --screenshot (default: 1500)\n  --help\nMouse: wheel zoom; left drag pan; right drag orbit\nF: freeze the selection volume, then zoom out to see hidden vehicles";
+use super::district::Size;
 
-const DEFAULT_CELLS: usize = 9;
-const MAX_CELLS: usize = 32;
+pub(super) const HELP: &str = "LaneFlow culling_extraction
+  --size SIZE        small | large (default: small); 20 or 100 junctions
+  --camera PRESET    junction | district | frozen (default: junction)
+  --look LOOK        light | dark (default: light)
+  --screenshot PATH  save a .png at --at-tick and exit
+  --at-tick T        capture tick, requires --screenshot (default: 1500)
+  --help
+Mouse: wheel zoom; left drag pan; right drag orbit
+F: freeze the selection view; 1: junction; 2: district; N: light or dark";
+
 const DEFAULT_CAPTURE_TICK: u64 = 1_500;
 const MAX_CAPTURE_TICK: u64 = 50_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum CameraPreset {
-    /// 对准一格。
+    /// 近看一个路口。
     #[default]
-    Cell,
-    /// 整张网格。
-    Grid,
-    /// 选择视域固定在一格，相机看整张网格，隐藏结果直接可见。
+    Junction,
+    /// 整片城区。
+    District,
+    /// 选择视域停在一个路口，镜头看整片城区，隐藏的结果直接可见。
     Frozen,
 }
 
@@ -26,8 +34,9 @@ pub(super) struct CaptureRequest {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct RunConfig {
-    pub cells: usize,
+    pub size: Size,
     pub camera: CameraPreset,
+    pub is_dark: bool,
     pub capture: Option<CaptureRequest>,
 }
 
@@ -40,27 +49,34 @@ pub(super) enum Cli {
 pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, String> {
     let mut args = args.into_iter();
     let mut help = false;
-    let mut cells = None;
+    let mut size = None;
     let mut camera = None;
+    let mut is_dark = None;
     let mut path = None;
     let mut tick = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" if !help => help = true,
-            "--cells" if cells.is_none() => {
-                let value = number(&arg, args.next())?;
-                let value = usize::try_from(value).map_err(|_| "--cells 溢出".to_owned())?;
-                if !(1..=MAX_CELLS).contains(&value) {
-                    return Err(format!("--cells 必须在 1..={MAX_CELLS} 内"));
-                }
-                cells = Some(value);
+            "--size" if size.is_none() => {
+                size = Some(match args.next().as_deref() {
+                    Some("small") => Size::Small,
+                    Some("large") => Size::Large,
+                    _ => return Err("--size 只接受 small 或 large".into()),
+                });
             }
             "--camera" if camera.is_none() => {
                 camera = Some(match args.next().as_deref() {
-                    Some("cell") => CameraPreset::Cell,
-                    Some("grid") => CameraPreset::Grid,
+                    Some("junction") => CameraPreset::Junction,
+                    Some("district") => CameraPreset::District,
                     Some("frozen") => CameraPreset::Frozen,
-                    _ => return Err("--camera 只接受 cell、grid 或 frozen".into()),
+                    _ => return Err("--camera 只接受 junction、district 或 frozen".into()),
+                });
+            }
+            "--look" if is_dark.is_none() => {
+                is_dark = Some(match args.next().as_deref() {
+                    Some("light") => false,
+                    Some("dark") => true,
+                    _ => return Err("--look 只接受 light 或 dark".into()),
                 });
             }
             "--screenshot" if path.is_none() => {
@@ -87,8 +103,9 @@ pub(super) fn parse(args: impl IntoIterator<Item = String>) -> Result<Cli, Strin
         return Ok(Cli::Help);
     }
     Ok(Cli::Run(RunConfig {
-        cells: cells.unwrap_or(DEFAULT_CELLS),
+        size: size.unwrap_or_default(),
         camera: camera.unwrap_or_default(),
+        is_dark: is_dark.unwrap_or_default(),
         capture: path.map(|path| CaptureRequest {
             path,
             tick: tick.unwrap_or(DEFAULT_CAPTURE_TICK),

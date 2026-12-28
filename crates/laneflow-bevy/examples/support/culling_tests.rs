@@ -1,4 +1,8 @@
-use std::{num::NonZeroU32, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroU32,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use bevy_app::App;
 use bevy_math::{Mat4, Vec3};
@@ -19,16 +23,16 @@ use super::{
     culling_host as host,
     culling_scene::{self as scene, SceneConfig},
     culling_view::{LaneChunks, ViewVolume},
+    district::{self, District, Size},
 };
 
 const DELTA: Duration = Duration::from_millis(16);
 
-fn small(cells: usize) -> SceneConfig {
-    SceneConfig {
-        cells,
-        vehicles_per_cell: 16,
-        route_legs: 4,
-    }
+/// 生成一次，各项测试共用；世界各自安装。
+static DISTRICT: LazyLock<District> = LazyLock::new(|| district::network(Size::Small).unwrap());
+
+fn few(vehicles: usize) -> SceneConfig {
+    SceneConfig { legs: 4, vehicles }
 }
 
 fn app(config: SceneConfig, view: ViewVolume) -> App {
@@ -38,7 +42,8 @@ fn app(config: SceneConfig, view: ViewVolume) -> App {
     app.world_mut()
         .resource_mut::<Time<Virtual>>()
         .set_max_delta(Duration::from_secs(60));
-    host::install(&mut app, scene::build(config).unwrap(), view).unwrap();
+    let scene = scene::build(&DISTRICT, config).unwrap();
+    host::install(&mut app, scene, view).unwrap();
     app.update();
     healthy(&app);
     app
@@ -136,12 +141,15 @@ fn e01_cli_accepts_bounds_and_rejects_invalid_arguments() {
     let Cli::Run(default) = parse(&[]).unwrap() else {
         panic!("default must run");
     };
-    assert_eq!(default.cells, 9);
-    assert_eq!(default.camera, CameraPreset::Cell);
+    assert_eq!(default.size, Size::Small);
+    assert_eq!(default.camera, CameraPreset::Junction);
+    assert!(!default.is_dark);
     assert_eq!(default.capture, None);
-    for cells in ["1", "32"] {
-        assert!(parse(&["--cells", cells]).is_ok());
-    }
+    let Cli::Run(large) = parse(&["--size", "large", "--look", "dark"]).unwrap() else {
+        panic!("large must run");
+    };
+    assert_eq!(large.size, Size::Large);
+    assert!(large.is_dark);
     assert_eq!(parse(&["--help"]).unwrap(), Cli::Help);
     assert!(!culling_cli::HELP.is_empty());
     let Cli::Run(capture) = parse(&["--screenshot", "a.png", "--camera", "frozen"]).unwrap() else {
@@ -152,12 +160,11 @@ fn e01_cli_accepts_bounds_and_rejects_invalid_arguments() {
     assert_eq!(request.path.to_str(), Some("a.png"));
     assert_eq!(request.tick, 1_500);
     for bad in [
-        &["--cells", "0"][..],
-        &["--cells", "33"],
-        &["--cells", "x"],
-        &["--cells"],
-        &["--cells", "1", "--cells", "2"],
+        &["--size", "huge"][..],
+        &["--size"],
+        &["--size", "small", "--size", "large"],
         &["--camera", "top"],
+        &["--look", "blue"],
         &["--screenshot", "a.jpg"],
         &["--at-tick", "10"],
         &["--screenshot", "a.png", "--at-tick", "50001"],
@@ -169,8 +176,8 @@ fn e01_cli_accepts_bounds_and_rejects_invalid_arguments() {
 
 #[test]
 fn e01_startup_binds_every_vehicle_and_repeats_the_same_plan() {
-    let first = app(small(2), ViewVolume::ALL);
-    let second = app(small(2), ViewVolume::ALL);
+    let first = app(few(32), ViewVolume::ALL);
+    let second = app(few(32), ViewVolume::ALL);
     assert_eq!(states(&first), states(&second));
     let fleet = first.world().resource::<host::Fleet>();
     assert_eq!(fleet.vehicles.len(), 32);
@@ -182,15 +189,17 @@ fn e01_startup_binds_every_vehicle_and_repeats_the_same_plan() {
 }
 
 #[test]
-fn e01_default_density_fits_the_largest_grid() {
-    let scene = scene::build(SceneConfig::new(32)).unwrap();
-    assert_eq!(scene.vehicles.len(), 32 * 312);
-    assert!(scene.min.x < scene.max.x && scene.min.z < scene.max.z);
+fn e01_default_traffic_fits_both_sizes() {
+    let small = scene::build(&DISTRICT, SceneConfig::default()).unwrap();
+    let large = district::network(Size::Large).unwrap();
+    let large = scene::build(&large, SceneConfig::default()).unwrap();
+    assert!(small.vehicles.len() > 400, "{}", small.vehicles.len());
+    assert!(large.vehicles.len() > small.vehicles.len() * 4);
 }
 
 #[test]
 fn e02_selection_is_conservative_and_a_local_view_selects_fewer() {
-    let mut app = app(small(4), ViewVolume::ALL);
+    let mut app = app(few(64), ViewVolume::ALL);
     run(&mut app, 30);
     let total = app.world().resource::<host::Fleet>().vehicles.len();
     let anchor = position(full_poses(&mut app).batch().records()[0].pose());
@@ -219,7 +228,7 @@ fn e02_selection_is_conservative_and_a_local_view_selects_fewer() {
 
 #[test]
 fn e03_periodic_audit_matches_full_extraction_and_output_keeps_selection_order() {
-    let mut app = app(small(2), ViewVolume::ALL);
+    let mut app = app(few(32), ViewVolume::ALL);
     run(&mut app, 2);
     let anchor = position(full_poses(&mut app).batch().records()[0].pose());
     app.insert_resource(top_down(anchor, 120.0));
@@ -249,24 +258,24 @@ fn e03_periodic_audit_matches_full_extraction_and_output_keeps_selection_order()
     assert!(summary.frame >= 180);
     assert!(summary.steps <= 8);
     assert!(summary.backlog < DELTA);
-    assert!(summary.hud().contains("not performance evidence"));
+    assert!(summary.log().contains("not performance evidence"));
 }
 
 #[test]
 fn hud_reports_whether_the_selection_view_is_frozen_in_the_same_frame() {
-    let mut app = app(small(1), ViewVolume::ALL);
-    assert!(summary(&app).hud().contains("follows camera"));
+    let mut app = app(few(16), ViewVolume::ALL);
+    assert_eq!(summary(&app).hud(), "16 of 16 vehicles extracted");
     app.world_mut().resource_mut::<host::ViewControl>().frozen = true;
     frame(&mut app, Duration::ZERO);
-    assert!(summary(&app).hud().contains("FROZEN"));
+    assert!(summary(&app).hud().ends_with("\nview frozen"));
     app.world_mut().resource_mut::<host::ViewControl>().frozen = false;
     frame(&mut app, Duration::ZERO);
-    assert!(summary(&app).hud().contains("follows camera"));
+    assert!(!summary(&app).hud().contains("frozen"));
 }
 
 #[test]
 fn e04_leaving_and_returning_keeps_identity_and_shows_the_latest_pose() {
-    let mut app = app(small(2), ViewVolume::ALL);
+    let mut app = app(few(32), ViewVolume::ALL);
     run(&mut app, 5);
     let binding: Vec<_> = {
         let world = app.world();
@@ -313,7 +322,7 @@ fn e04_leaving_and_returning_keeps_identity_and_shows_the_latest_pose() {
 
 #[test]
 fn e05_empty_selection_succeeds_hides_everything_and_traffic_continues() {
-    let mut app = app(small(1), nowhere());
+    let mut app = app(few(16), nowhere());
     run(&mut app, 20);
     let summary = summary(&app);
     assert_eq!((summary.selected, summary.output), (0, 0));
@@ -331,9 +340,8 @@ fn e05_empty_selection_succeeds_hides_everything_and_traffic_continues() {
 fn e06_completed_vehicles_hide_keep_binding_and_leave_the_selection() {
     let mut app = app(
         SceneConfig {
-            cells: 2,
-            vehicles_per_cell: 8,
-            route_legs: 1,
+            legs: 1,
+            vehicles: 16,
         },
         ViewVolume::ALL,
     );
@@ -388,7 +396,7 @@ fn committed_view(app: &App) -> (Vec<bool>, Vec<Transform>) {
 
 /// 车辆已隐藏且世界继续推进的基线：此后一旦恢复全量视域，任何部分写入都能被看出来。
 fn rejection_rig() -> (App, (Vec<bool>, Vec<Transform>)) {
-    let mut app = app(small(1), ViewVolume::ALL);
+    let mut app = app(few(16), ViewVolume::ALL);
     run(&mut app, 5);
     app.insert_resource(nowhere());
     run(&mut app, 120);
@@ -516,9 +524,9 @@ fn e07_non_finite_axes_are_rejected_before_any_write() {
 
 #[test]
 fn e08_selection_does_not_change_traffic() {
-    let mut full = app(small(2), ViewVolume::ALL);
-    let mut hidden = app(small(2), nowhere());
-    let mut moving = app(small(2), ViewVolume::ALL);
+    let mut full = app(few(32), ViewVolume::ALL);
+    let mut hidden = app(few(32), nowhere());
+    let mut moving = app(few(32), ViewVolume::ALL);
     let anchor = position(full_poses(&mut moving).batch().records()[0].pose());
     let signals = |app: &App| {
         app.world()

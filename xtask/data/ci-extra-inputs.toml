@@ -233,11 +233,11 @@ consumers = ["xtask"]
 
 [[embed]]
 path = "examples/config/cn-urban.toml"
-consumers = ["laneflow-urban-generator", "laneflow-urban-harness"]
+consumers = ["laneflow-bevy", "laneflow-urban-generator", "laneflow-urban-harness"]
 
 [[embed]]
 path = "examples/config/v0.1-complex-junction.toml"
-consumers = ["laneflow-bevy", "laneflow-junction-generator"]
+consumers = ["laneflow-junction-generator"]
 
 [[embed]]
 path = "examples/config/v0.10-signalized-corridor.toml"
@@ -270,6 +270,10 @@ consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow
 [[embed]]
 path = "rust-toolchain.toml"
 consumers = ["laneflow-urban-harness"]
+
+[[embed]]
+path = "site/src/assets/vehicles.bin"
+consumers = ["laneflow-bevy"]
 
 [[embed]]
 path = "tools/laneflow-os-probe/Cargo.toml"

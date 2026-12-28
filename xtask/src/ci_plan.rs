@@ -2835,8 +2835,16 @@ mod tests {
             ),
             // Urban 的 adapter 配置含 Bevy 可选依赖，两项 Evidence 步骤此时均选中。
             ("crates/laneflow-bevy/src/lib.rs", [true, true, false, true]),
-            // junction-generator 命中 placement 组，经消费者传播也会命中 Bevy 与 Urban。
-            ("tools/laneflow-junction-generator/src/lib.rs", [true; 4]),
+            // junction-generator 只命中 placement 组，没有别的包依赖它。
+            (
+                "tools/laneflow-junction-generator/src/lib.rs",
+                [false, false, true, false],
+            ),
+            // urban-generator 命中证据组，经消费者传播也会命中 Bevy 与 Urban 适配。
+            (
+                "tools/laneflow-urban-generator/src/lib.rs",
+                [true, true, false, true],
+            ),
             // 包外 fixture 经运行时读取登记同样命中 junction-generator。
             ("examples/data/v0.1-complex-junction.lfca", [true; 4]),
             // #1506 的新数值源同时需要业务专项与仓库范围的 Wire 审计。

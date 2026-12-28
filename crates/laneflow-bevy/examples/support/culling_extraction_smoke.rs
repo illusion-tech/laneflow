@@ -6,5 +6,12 @@ mod culling_host;
 mod culling_scene;
 #[path = "culling_view.rs"]
 mod culling_view;
+#[path = "district.rs"]
+mod district;
+#[path = "random.rs"]
+mod random;
+#[path = "scene_loader.rs"]
+#[allow(dead_code)]
+mod scene_loader;
 #[path = "culling_tests.rs"]
 mod tests;

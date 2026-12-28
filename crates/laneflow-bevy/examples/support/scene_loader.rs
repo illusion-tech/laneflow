@@ -19,14 +19,20 @@ use laneflow_static_network::{
 
 /// 检查 LFCA 并构建保留 Spatial component 的共享路网修订。
 pub fn shared_revision(lfca: &[u8]) -> Result<Arc<SharedNetworkRevision>, Box<dyn Error>> {
+    let limits = SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 16 * 1_024 * 1_024);
+    shared_revision_within(lfca, limits)
+}
+
+/// 同上，由调用方按路网规模给出内存上限。
+pub fn shared_revision_within(
+    lfca: &[u8],
+    limits: SharedNetworkBuildLimits,
+) -> Result<Arc<SharedNetworkRevision>, Box<dyn Error>> {
     let input = check_canonical_network_input(lfca, FormatLimits::HARD)
         .map_err(|error| format!("{error:?}"))?;
     let revision = build_shared_network_revision(
         input,
-        SharedNetworkBuildOptions::new(
-            SpatialBuildOption::RetainAvailable,
-            SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 16 * 1_024 * 1_024),
-        ),
+        SharedNetworkBuildOptions::new(SpatialBuildOption::RetainAvailable, limits),
     )
     .map_err(|error| format!("{error:?}"))?;
     Ok(revision)
