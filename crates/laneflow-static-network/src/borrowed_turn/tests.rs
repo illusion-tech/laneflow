@@ -311,6 +311,37 @@ fn same_path_cannot_rely_on_a_reservation_at_either_clearance_or_outlet() {
 }
 
 #[test]
+fn world_speed_margin_covers_the_whole_crossing_tick_before_ratio_rounding() {
+    let (root, mut proof) = sample();
+    let path = proof.turns[0].0;
+    let middle = root.traffic.maneuvers.maneuver_path(path).unwrap().edges()[1];
+    // 进口限速 11000，最早受限位置在下游 1 mm。模拟非零转向条件，
+    // 用同一套隔离签发和重放核对 100 ms 内最多 400 mm/s 的速度变化。
+    proof.turns[0].1 = BorrowedSteering {
+        minimum_rear_radius_m: 100.,
+        maximum_curvature_rate_per_m2: 0.0001,
+        verified_speed_mm_s: 10_000,
+    };
+    proof.binding = proof.replay(&root).unwrap();
+    proof.revalidate(&root).unwrap();
+    assert_eq!(
+        proof.revalidate_with_speed_margin(&root, |_, _| 400),
+        Err(Error::Speed(path, middle, 10_400, 10_000))
+    );
+    proof.turns[0].1.verified_speed_mm_s = 10_400;
+    proof.binding = proof.replay(&root).unwrap();
+    proof
+        .revalidate_with_speed_margin(&root, |_, _| 400)
+        .unwrap();
+    proof.records.geometry[0].progress_ratio_ppm[1] = 1_000_001;
+    proof.binding = proof.replay(&root).unwrap();
+    assert_eq!(
+        proof.revalidate_with_speed_margin(&root, |_, _| 400),
+        Err(Error::Speed(path, middle, 10_401, 10_400))
+    );
+}
+
+#[test]
 fn only_the_tool_bound_and_vehicle_range_determine_which_speed_limits_apply() {
     let (mut root, mut proof) = sample();
     let path = proof.turns[0].0;

@@ -794,38 +794,10 @@ impl crate::kernel::state::WorldState {
                     {
                         return false;
                     }
-                    let Some(gate_edge) = compiled
-                        .edges
-                        .get(range.admission_gate_hop() as usize)
-                        .copied()
-                    else {
-                        return false;
-                    };
-                    let Some(gate_progress_mm) = self
-                        .binding
-                        .revision
-                        .traffic()
-                        .lane_lengths_millimetres()
-                        .get(gate_edge.index())
-                        .copied()
-                    else {
-                        return false;
-                    };
-                    let Some(gate_crossed_side) = crate::DownstreamRoutePoint::new(
-                        range.admission_gate_hop(),
-                        gate_progress_mm,
-                        0,
-                    ) else {
-                        return false;
-                    };
-                    let Some(front) = crate::DownstreamRoutePoint::new(
-                        state.route_edge_index,
-                        state.progress_mm,
-                        state.carry_um,
-                    ) else {
-                        return false;
-                    };
-                    if front < gate_crossed_side {
+                    // 与越门提交使用同一出现下标。停在上游边末端仍未越门。
+                    if state.route_edge_index <= range.admission_gate_hop()
+                        || state.carry_um >= 1_000
+                    {
                         return false;
                     }
                     let Some(end) = range
@@ -1422,7 +1394,7 @@ impl crate::kernel::state::WorldState {
         status: VehicleStatus,
         restored_traversal: Option<Option<crate::ManeuverTraversalState>>,
         admission: RestoreAdmission,
-        check_departure: bool,
+        admit_motion: bool,
     ) -> Result<
         (
             ParticipantClassOrdinal,
@@ -1431,7 +1403,7 @@ impl crate::kernel::state::WorldState {
         ),
         SpawnError,
     > {
-        let declared = check_departure && input.departure().is_some();
+        let declared = admit_motion && input.departure().is_some();
         if !declared {
             let live = u32::try_from(self.committed.live_order.len())
                 .expect("live vehicle count fits u32");
@@ -1527,7 +1499,7 @@ impl crate::kernel::state::WorldState {
                 }
             }
         }
-        if check_departure {
+        if admit_motion {
             self.admit_entrance_body(input, vehicle_length)?;
         }
         if declared {
@@ -1576,13 +1548,21 @@ impl crate::kernel::state::WorldState {
                 }
             }
             if self.binding.has_borrowed_turns() && !admission.defer_overlap {
+                use super::placement::FreshAdmissionFailure;
                 let mut candidate =
                     super::placement::preview_vehicle(input, profile, vehicle_length);
                 candidate.carry_um = carry_um;
                 self.check_borrowed_neighbors(
                     candidate,
                     traversal.map(|m| m.maneuver_occurrence_index()),
-                )?;
+                )
+                .map_err(|error| {
+                    FreshAdmissionFailure::neighbor_error(
+                        error,
+                        admit_motion,
+                        FreshAdmissionFailure::into_spawn,
+                    )
+                })?;
             }
         }
         Ok((class, vehicle_length, traversal))
@@ -1827,8 +1807,16 @@ impl crate::kernel::state::WorldState {
             }
         }
         if self.binding.has_borrowed_turns() {
+            use super::placement::FreshAdmissionFailure;
             let candidate = super::placement::preview_vehicle(input, profile, vehicle_length);
-            self.check_borrowed_neighbors(candidate, None)?;
+            self.check_borrowed_neighbors(candidate, None)
+                .map_err(|error| {
+                    FreshAdmissionFailure::neighbor_error(
+                        error,
+                        admit_motion,
+                        FreshAdmissionFailure::into_replace,
+                    )
+                })?;
         }
         let update_sequence =
             u32::try_from(order_index).map_err(|_| ReplaceError::OccupancyAllocFailed)?;

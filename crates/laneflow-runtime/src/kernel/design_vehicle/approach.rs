@@ -4,9 +4,11 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
 
 use laneflow_static_contract::{LaneEdgeOrdinal as Edge, ManeuverPathOrdinal as Path};
-use laneflow_static_network::ConflictPathAnchor;
 
 use super::{Unresolved, VehicleDesignError, VehicleDesignTarget, WorldBindingState};
+use crate::kernel::tables::{
+    ManeuverOccurrence, RoutePosition, RouteRearPosition, map_conflict_anchor, route_rear_position,
+};
 
 /// rear_mm 以首边起点为零，伸出路线的部分为负。只查首边及其上游，不为路线里已有
 /// 明确前驱的出口另猜来路。通行段止于出口边末端或更早，车尾恰好到达即已清空。
@@ -42,7 +44,7 @@ pub(super) fn check(
                 if exit as usize + 1 != view.edges().len() {
                     return Err(Unresolved);
                 }
-                if still_protected(binding, path, exit, rear)? {
+                if still_protected(binding, path, view.edges(), exit, rear)? {
                     return Err(VehicleDesignError::MissingApproach(
                         VehicleDesignTarget::Edge {
                             index: 0,
@@ -99,6 +101,7 @@ fn enqueue(
 fn still_protected(
     binding: &WorldBindingState,
     path: Path,
+    edges: &[Edge],
     exit: u32,
     rear: i64,
 ) -> Result<bool, VehicleDesignError> {
@@ -107,6 +110,29 @@ fn still_protected(
     }
     let traffic = binding.revision.traffic();
     let conflicts = binding.revision.conflict();
+    // 普通流的保护点可能在出口之前。将车尾和通行段锚点都还原到这一次完整机动，
+    // 复用已登记路线的边界、门和内部点判定，车尾恰到保护点即算清空。
+    let rear = if rear < 0 {
+        route_rear_position(
+            traffic.lane_lengths_millimetres(),
+            edges,
+            exit as usize,
+            0,
+            0,
+            u32::try_from(-rear).map_err(|_| Unresolved)?,
+        )
+        .ok_or(Unresolved)?
+    } else {
+        RouteRearPosition::Position(RoutePosition {
+            route_edge_index: exit,
+            progress_mm: u32::try_from(rear).map_err(|_| Unresolved)?,
+        })
+    };
+    let occurrence = ManeuverOccurrence {
+        path,
+        entry_route_edge_index: 0,
+        exit_route_edge_index: exit,
+    };
     for &stream in conflicts
         .maneuver_path_participant_streams(path)
         .ok_or(Unresolved)?
@@ -122,18 +148,13 @@ fn still_protected(
         }) {
             continue;
         }
-        if view.passages().iter().any(|passage| {
-            rear < 0
-                || match passage.exit() {
-                    ConflictPathAnchor::EdgeBoundary(boundary) => boundary > exit,
-                    ConflictPathAnchor::Interior {
-                        path_edge_index,
-                        progress_millimetres,
-                    } => path_edge_index == exit && rear < i64::from(progress_millimetres),
-                    ConflictPathAnchor::Gate(_) => false,
-                }
-        }) {
-            return Ok(true);
+        for passage in view.passages() {
+            let end =
+                map_conflict_anchor(&binding.revision, edges.len(), occurrence, passage.exit())
+                    .map_err(|_| Unresolved)?;
+            if !matches!(rear, RouteRearPosition::Position(at) if at >= end) {
+                return Ok(true);
+            }
         }
     }
     Ok(false)

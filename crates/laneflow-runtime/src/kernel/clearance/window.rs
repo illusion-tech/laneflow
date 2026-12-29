@@ -41,11 +41,17 @@ impl ClearanceWindows {
             // 控制器可有非整拍偏移。整拍约束属于两段时长，不属于各自的端点。
             let step = i128::from(step_ms);
             let yellow = i128::from(w.yellow_end_ms) - i128::from(w.yellow_start_ms);
-            let red = i128::from(w.deadline_ms) - i128::from(time) - i128::from(w.yellow_end_ms);
+            let deadline = i128::from(w.deadline_ms) - i128::from(time);
+            let red = deadline - i128::from(w.yellow_end_ms);
+            // 授权至全红结束，加上授权前已过的黄灯，至多占用控制器的一个合法周期。
+            // 授权时即使只剩 1 ms 绿灯，控制器也至少要为该相位安排一整拍。
+            let span = deadline - i128::from(w.yellow_start_ms.min(0));
+            let longest_cycle = 9_007_199_254_740_991_i128 / step * step;
             yellow > 0
                 && yellow % step == 0
                 && red >= 0
                 && red % step == 0
+                && span <= longest_cycle
                 && w.yellow_end_ms > 0
                 && time
                     .checked_add(step_ms)
@@ -368,6 +374,13 @@ mod tests {
         assert!(valid(-25, 175, 375));
         assert!(!valid(-24, 175, 375));
         assert!(!valid(-25, 175, 376));
+        // 期限之前的相对量均为 i64/u64。跨零黄灯的两段各自合法，合计仍可能超限。
+        let longest = 9_007_199_254_740_900;
+        assert!(valid(-25, 175, longest - 25));
+        assert!(!valid(-125, 175, longest - 25));
+        assert!(!valid(100, 200, longest + 100));
+        assert!(valid(1, 101, longest - 99));
+        assert!(!valid(1, 101, longest + 1));
         assert!(!valid(i64::MIN, i64::MAX, u64::MAX));
     }
 

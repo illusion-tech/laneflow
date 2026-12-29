@@ -121,27 +121,45 @@ pub(crate) struct HandoffRouteRef<'a> {
 impl<'a> HandoffRouteRef<'a> {
     /// 替换候选按登记顺序逐一重做横移试算，不能借用旧路线上的证明。
     pub(super) fn proves_replacement(
-        revision: &'a SharedNetworkRevision,
+        binding: &'a super::state::WorldBindingState,
         route: &'a super::tables::CompiledRoute,
         profile: laneflow_static_network::VehicleProfileView,
         trials: &[RouteHandoffTrial],
         parking: Option<(u32, u32)>,
     ) -> bool {
-        let candidate = Self::from_compiled(revision, route);
+        let candidate = Self::from_compiled(&binding.revision, route);
         if candidate.windows.len() != trials.len() {
             return false;
         }
         let mut front = (0, 0);
         for (&(source, _), trial) in candidate.windows.iter().zip(trials) {
             // 登记顺序只约束出现下标。上次车尾清空后，前杠还须能到达下次横移起点。
+            let Some(config) = binding.config.handoff_driving() else {
+                return false;
+            };
+            let dt = binding.config.fixed_delta_time_ms();
             let Some(path) = candidate
                 .preview(source, trial, profile, Admission::BoundVehicle)
                 .ok()
-                .and_then(|preview| preview.trajectory)
+                .and_then(|preview| {
+                    let plan = preview
+                        .speed_plan(trial, config, u32::try_from(dt).ok()?)
+                        .ok()?;
+                    // 首拍须有正位移。几何试算的正速度向下量化后仍可能为零。
+                    if plan.admitted_speed_mm_s == 0 {
+                        return None;
+                    }
+                    preview.trajectory
+                })
             else {
                 return false;
             };
-            if !path.entry_reachable(front, trial.limits) {
+            if !path.entry_reachable(front, trial.limits)
+                || execution::clearance_motion_um(&path, trial.limits.tracks).is_none()
+                || path
+                    .initial_protections(route, trial, profile, dt)
+                    .is_none()
+            {
                 return false;
             }
             let Some((_, _, terminal)) = path.terminal_front(trial.limits.sweep) else {

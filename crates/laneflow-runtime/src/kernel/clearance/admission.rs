@@ -2,6 +2,7 @@
 use std::sync::Arc;
 
 use super::{ClearanceError, window};
+use crate::kernel::design_vehicle::BodyBinding;
 use crate::kernel::policy::WorldPolicyBinding;
 use crate::{CommittedNetworkSource, RoadEditingState, VehicleHandle};
 use ClearanceError::{Allocation, Policy, Source, Window};
@@ -193,6 +194,7 @@ impl BorrowedTurnEvidence {
         &'a self,
         revision: &SharedNetworkRevision,
         source: &CommittedNetworkSource,
+        margin: impl Fn(Path, BorrowedSteering) -> u32,
     ) -> Result<&'a [(Path, BorrowedSteering)], ClearanceError> {
         let origin = *revision.canonical_origin();
         if origin != self.origin || self.geometry_binding == [0; 32] {
@@ -217,12 +219,24 @@ impl BorrowedTurnEvidence {
         if proof.origin() != origin || proof.binding() != self.geometry_binding {
             return Err(Source);
         }
-        proof.revalidate(revision).map_err(|_| Source)?;
+        proof
+            .revalidate_with_speed_margin(revision, margin)
+            .map_err(|err| match err {
+                laneflow_static_network::BorrowedProofError::Speed(path, edge, bound, limit) => {
+                    ClearanceError::Speed {
+                        path,
+                        edge,
+                        bound_mm_s: bound,
+                        limit_mm_s: limit,
+                    }
+                }
+                _ => Source,
+            })?;
         Ok(proof.turns())
     }
 }
 
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub(crate) struct TurnBinding {
     pub(super) paths: Vec<(Path, BorrowedSteering)>,
     /// 从路口的通行段推导，不由配时依据指定。
@@ -231,6 +245,7 @@ pub(crate) struct TurnBinding {
     limits: Vec<AcceptedLimit>,
 }
 
+#[derive(PartialEq)]
 struct AcceptedLimit {
     gate: Gate,
     phase: StableId128,
@@ -256,6 +271,26 @@ impl TurnBinding {
         self.paths == other.paths && self.gates == other.gates
     }
 
+    /// 禁止越门的车仍能沿进口驶近。只有静态车体绑定明确排除的车型才可跳过。
+    pub(in crate::kernel) fn speed_margin_mm_s(
+        revision: &SharedNetworkRevision,
+        profiles: &ResolvedVehicleProfiles,
+        step_ms: u64,
+        path: Path,
+        steering: BorrowedSteering,
+    ) -> u32 {
+        let mut rate = 0.0_f32;
+        for vehicle in profiles.vehicles() {
+            let eligible = BodyBinding::new(revision, vehicle)
+                .and_then(|body| body.allows_path(path, vehicle, Some(steering)));
+            if !matches!(eligible, Ok(false)) {
+                rate = rate.max(vehicle.emergency_decel()).max(vehicle.max_accel());
+            }
+        }
+        // m/s² × ms = mm/s。车型值由 LFPS 核对，放宽到 f64 再乘受限的整数步长。
+        (f64::from(rate) * step_ms as f64).ceil() as u32
+    }
+
     pub(crate) fn bind(
         revision: &SharedNetworkRevision,
         source: &CommittedNetworkSource,
@@ -276,15 +311,17 @@ impl TurnBinding {
             (false, Some(proof)) => proof,
             _ => return Err(Source),
         };
-        let paths = evidence.verify(revision, source)?;
         let policy = binding.policy(revision).ok_or(Policy)?;
         if evidence.step_ms != step_ms
             || step_ms == 0
             || policy.id() != evidence.policy
-            || paths != expected
+            || evidence.geometry.turns() != expected
         {
             return Err(Source);
         }
+        let paths = evidence.verify(revision, source, |path, steering| {
+            Self::speed_margin_mm_s(revision, profiles, step_ms, path, steering)
+        })?;
         let mut result = Self::default();
         result
             .paths
@@ -352,12 +389,39 @@ impl TurnBinding {
                 }
             }
         }
+        let mut priorities = Vec::new();
         for junction in junctions {
             let mut borrowed_priority = None;
-            for &stream in network
+            let streams = network
                 .junction_participant_streams(junction)
-                .ok_or(Policy)?
-            {
+                .ok_or(Policy)?;
+            // 仲裁按同一门覆盖的全部通行段取最低优先级。每个可进入类别都必须
+            // 严格高于借道，因此再对类别取小。其他门的通行段不影响本门。
+            priorities.clear();
+            for &stream in streams {
+                let view = network.participant_stream(stream).ok_or(Policy)?;
+                if self.borrowed(view.maneuver_path()) {
+                    continue;
+                }
+                if let Some(minimum) = policy
+                    .stream_classes(stream)
+                    .iter()
+                    .map(|r| r.priority())
+                    .min()
+                {
+                    priorities
+                        .try_reserve(view.passages().len())
+                        .map_err(|_| Allocation)?;
+                    priorities.extend(
+                        view.passages()
+                            .iter()
+                            .map(|p| (p.admission_gate(), minimum)),
+                    );
+                }
+            }
+            priorities.sort_unstable();
+            priorities.dedup_by_key(|entry| entry.0);
+            for &stream in streams {
                 let view = network.participant_stream(stream).ok_or(Policy)?;
                 let borrowed = self.borrowed(view.maneuver_path());
                 if borrowed {
@@ -399,6 +463,7 @@ impl TurnBinding {
                         self.check_priority(
                             revision,
                             policy,
+                            &priorities,
                             stream,
                             u32::try_from(local).map_err(|_| Policy)?,
                         )?;
@@ -454,6 +519,7 @@ impl TurnBinding {
         &self,
         revision: &SharedNetworkRevision,
         policy: PolicyView<'_>,
+        priorities: &[(Gate, i32)],
         stream: Stream,
         local: u32,
     ) -> Result<(), ClearanceError> {
@@ -490,6 +556,15 @@ impl TurnBinding {
                     let yields = targets
                         .iter()
                         .any(|t| t.stream() == other && t.passage_local_index() == position);
+                    if !borrowed && !policy.stream_classes(other).is_empty() {
+                        let gate = other_passage.admission_gate();
+                        let index = priorities
+                            .binary_search_by_key(&gate, |entry| entry.0)
+                            .map_err(|_| Policy)?;
+                        if !yields || priorities[index].1 <= row.priority() {
+                            return Err(Policy);
+                        }
+                    }
                     for peer in policy.stream_classes(other) {
                         let (_, back) = policy
                             .yield_targets(other, peer.class(), position)
@@ -497,11 +572,7 @@ impl TurnBinding {
                         if back
                             .iter()
                             .any(|t| t.stream() == stream && t.passage_local_index() == local)
-                            || if borrowed {
-                                yields || peer.priority() != row.priority()
-                            } else {
-                                !yields || peer.priority() <= row.priority()
-                            }
+                            || (borrowed && (yields || peer.priority() != row.priority()))
                         {
                             return Err(Policy);
                         }
@@ -521,7 +592,29 @@ impl TurnBinding {
     ) -> Result<(), ClearanceError> {
         let relations = revision.traffic().relations();
         let step = evidence.step_ms;
+        let mut entrants = Vec::new();
         for &gate in &self.gates {
+            let path = relations.maneuver_gate(gate).ok_or(Policy)?.path();
+            let proof = self.steering(path);
+            entrants.clear();
+            for (i, vehicle) in profiles.vehicles().enumerate() {
+                let Some(row) = policy.gate(gate, profiles.classes()[i]) else {
+                    continue;
+                };
+                if row.prohibition() == GateProhibition::Always
+                    || !BodyBinding::new(revision, vehicle)?.allows_path(path, vehicle, proof)?
+                {
+                    continue;
+                }
+                entrants.try_reserve(1).map_err(|_| Allocation)?;
+                entrants.push(VehicleProfileOrdinal::from_raw(
+                    u32::try_from(i).map_err(|_| Source)?,
+                ));
+            }
+            // 先确定能越门的车型，避免为永久禁行的门构造不存在的黄灯窗口。
+            if entrants.is_empty() {
+                continue;
+            }
             let group = relations.gate_signal_group(gate).ok_or(Policy)?;
             let controller = relations
                 .signal_controller(relations.signal_group(group).ok_or(Policy)?.controller())
@@ -533,17 +626,21 @@ impl TurnBinding {
                 .into_untyped();
             for (index, &phase) in controller.phases().iter().enumerate() {
                 // 安装已核对所有相位时长都是步长的倍数。最后一个授权拍的拍末可能在下一相位。
-                let duration = relations.phase_duration_ms(phase).ok_or(Window)?;
+                let invalid = ClearanceError::PhaseWindow { gate, phase };
+                let duration = relations.phase_duration_ms(phase).ok_or(invalid)?;
                 let first = controller.offset_ms() % step;
                 let elapsed = duration
                     .checked_sub(step)
                     .and_then(|v| v.checked_add(first))
-                    .ok_or(Window)?;
+                    .ok_or(invalid)?;
+                let window_at = |elapsed| {
+                    window::phase_window(revision, group, index, elapsed).map_err(|_| invalid)
+                };
                 // 早期绿灯的正偏移最大，最晚授权的预算最紧，两个端点都须可编码。
                 if first != elapsed {
-                    window::phase_window(revision, group, index, first)?;
+                    window_at(first)?;
                 }
-                let Some(span) = window::phase_window(revision, group, index, elapsed)? else {
+                let Some(span) = window_at(elapsed)? else {
                     continue;
                 };
                 let phase_id = revision
@@ -551,14 +648,8 @@ impl TurnBinding {
                     .stable_id(phase)
                     .ok_or(Source)?
                     .into_untyped();
-                for (i, vehicle) in profiles.profile_set().profiles().iter().enumerate() {
-                    let class = profiles.classes()[i];
-                    let Some(row) = policy.gate(gate, class) else {
-                        continue;
-                    };
-                    if row.prohibition() == GateProhibition::Always {
-                        continue;
-                    }
+                for &ordinal in &entrants {
+                    let vehicle = profiles.profile_set().get(ordinal).ok_or(Source)?;
                     let profile = vehicle.id();
                     let mut applicable = evidence.bounds.iter().filter(|b| {
                         b.gate == gate_id
@@ -602,9 +693,7 @@ impl TurnBinding {
                     self.limits.push(AcceptedLimit {
                         gate,
                         phase: phase_id,
-                        profile: VehicleProfileOrdinal::from_raw(
-                            u32::try_from(i).map_err(|_| Source)?,
-                        ),
+                        profile: ordinal,
                         clear_ms: b.clear_ms,
                         continuation: Arc::clone(&b.continuation),
                     });

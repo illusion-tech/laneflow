@@ -657,6 +657,13 @@ pub enum CutoverError {
 }
 
 impl CutoverError {
+    pub(super) fn from_clearance_check(error: crate::ClearanceError) -> Self {
+        match error {
+            crate::ClearanceError::Allocation => Self::StagingAllocFailed,
+            _ => Self::ConflictRevalidationFailed,
+        }
+    }
+
     pub(super) fn from_conflict_check(vehicle: u32, error: ConflictCapabilityError) -> Self {
         match error {
             ConflictCapabilityError::DownstreamClearance(error) => {

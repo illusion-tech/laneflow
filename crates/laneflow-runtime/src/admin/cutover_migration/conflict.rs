@@ -359,10 +359,9 @@ pub(crate) fn migrate_conflict_state(
         .conflict_read()
         .persistence_view(&mut source_conflict_index)
         .ok_or(CutoverError::ConflictRevalidationFailed)?;
-    let mut restored_traversals = try_staging_vec(source.committed.live_order.len())?;
     source
         .check_clearance_windows()
-        .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+        .map_err(CutoverError::from_clearance_check)?;
 
     for handle in source.committed.live_order.iter().copied() {
         let source_state = source
@@ -606,25 +605,6 @@ pub(crate) fn migrate_conflict_state(
                 },
             )
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
-        let windows = target
-            .project_clearance(
-                handle,
-                target_range,
-                source_reservation.acquired_tick(),
-                source.clearance_windows(handle),
-            )
-            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
-        restored_traversals.push((
-            handle,
-            windows,
-            ManeuverTraversalState {
-                route: target_state.route,
-                maneuver_occurrence_index: first_static.maneuver_index,
-                phase: ManeuverTraversalPhase::Clearing {
-                    admission_gate_hop: target_range.admission_gate_hop(),
-                },
-            },
-        ));
     }
 
     let retention_ms = source
@@ -705,10 +685,32 @@ pub(crate) fn migrate_conflict_state(
     ) = arbiter.into_parts();
     target.committed.conflict_eligibility = eligibility.into_vec().into();
     target.normalize_conflict_eligibility();
-    for (handle, windows, traversal) in restored_traversals {
+    // 目标预约已含重绑后的机动出现和门。直接按预约恢复，无须为每辆在册车暂存窗口和通行状态。
+    for reservation in source.conflict_read().committed_reservations() {
+        let handle = reservation.owner();
+        let range = target
+            .conflict_read()
+            .reservation(handle)
+            .ok_or(CutoverError::ConflictRevalidationFailed)?
+            .passage_range();
+        let windows = target
+            .project_clearance(
+                handle,
+                range,
+                reservation.acquired_tick(),
+                source.clearance_windows(handle),
+            )
+            .map_err(CutoverError::from_clearance_check)?;
         target
             .restore_clearance_windows(handle, windows)
-            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+            .map_err(CutoverError::from_clearance_check)?;
+        let traversal = ManeuverTraversalState {
+            route: range.route(),
+            maneuver_occurrence_index: range.maneuver_occurrence_index(),
+            phase: ManeuverTraversalPhase::Clearing {
+                admission_gate_hop: range.admission_gate_hop(),
+            },
+        };
         target
             .committed
             .vehicles
@@ -983,7 +985,7 @@ pub(crate) fn project_expected_conflict(
                 source_reservation.acquired_tick(),
                 source.clearance_windows(source_state.handle),
             )
-            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+            .map_err(CutoverError::from_clearance_check)?;
         existing.set_clearance_windows(windows)?;
         existing.maneuver_occurrence_index = first_static.maneuver_index;
         existing.maneuver_entry_route_edge_index = maneuver.entry_route_edge_index;

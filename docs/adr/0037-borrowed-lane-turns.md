@@ -3,7 +3,7 @@ schema_version = 1
 id = "adr-0037"
 kind = "adr"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-29"
 summary = "借道转弯用已验证的机动路径表达。被借路段纳入路口，由停止线处的机动门一次申请冲突保护。"
 scope = "借道转弯的表达、几何证明与车型准入的分工、停止线和冲突预约、让行与选路、首版开放条件及保证的限度"
 date = "2026-12-27"
@@ -18,7 +18,8 @@ related = ["adr-0021", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "de
 <a id="applicability"></a>
 ## 适用边界与依据
 
-本文接受 [#1905][issue] 的 G1 设计，依据是[两轮评审后的裁定][decision]。尚未实现。
+本文接受 [#1905][issue] 的 G1 设计，依据是[两轮评审后的裁定][decision]。第一步的来源、路线、
+世界绑定和预约期限已接入隔离验收。编制工具、实际行驶与导入报告仍待交付。
 [借道转弯设计][design]规定编制、读取、绑定、放行和验收。与 [ADR 0036][profiles-adr]
 共用编制车体、尺寸范围、冲突通行段的证明责任和制品升版安排。
 

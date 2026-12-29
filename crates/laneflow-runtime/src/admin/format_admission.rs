@@ -1370,25 +1370,12 @@ fn restore_conflict_aggregate(
         .ok_or(SnapshotRestoreError::InvalidConflictAuthority {
             snapshot_vehicle_id,
         })?;
-        let gate_edge = compiled.edges.get(admission_hop as usize).copied().ok_or(
-            SnapshotRestoreError::InvalidConflictAuthority {
+        // 门前末端和门后起点里程相等。提交预约要求车头已进入门后的路线出现。
+        if state.route_edge_index <= admission_hop {
+            return Err(SnapshotRestoreError::InvalidConflictAuthority {
                 snapshot_vehicle_id,
-            },
-        )?;
-        let gate_progress_mm = world
-            .binding
-            .revision
-            .traffic()
-            .lane_lengths_millimetres()
-            .get(gate_edge.index())
-            .copied()
-            .ok_or(SnapshotRestoreError::InvalidConflictAuthority {
-                snapshot_vehicle_id,
-            })?;
-        let gate_um = route_position_um(world, state.route, admission_hop, gate_progress_mm, 0)
-            .ok_or(SnapshotRestoreError::InvalidConflictAuthority {
-                snapshot_vehicle_id,
-            })?;
+            });
+        }
         let front_um = route_position_um(
             world,
             state.route,
@@ -1399,11 +1386,6 @@ fn restore_conflict_aggregate(
         .ok_or(SnapshotRestoreError::InvalidConflictAuthority {
             snapshot_vehicle_id,
         })?;
-        if front_um < gate_um {
-            return Err(SnapshotRestoreError::InvalidConflictAuthority {
-                snapshot_vehicle_id,
-            });
-        }
         let tail_um = i128::try_from(front_um).map_err(|_| {
             SnapshotRestoreError::InvalidConflictAuthority {
                 snapshot_vehicle_id,

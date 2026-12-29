@@ -389,18 +389,18 @@ pub enum SpawnError {
     /// 按紧急制动降不到前方更低限速。已提交世界不变。同一初速和路线再试仍会失败，调用方须降低初速或更换输入。
     #[error("新生成降不到前方限速")]
     DownstreamSpeedUnsatisfiable,
-    /// 新车成为已有移动后车的前车，后车按自己的紧急制动仍无法避免重叠。
+    /// 新车使已有后车无法安全制动，或使借道后车无法保留 1 mm 净距。
     /// 已提交世界不变，调用方可稍后重试。
-    #[error("新生成使后车无法安全制动")]
+    #[error("新生成使后车不满足安全跟车条件")]
     UnsafeFollower {
-        /// 无法安全制动的已有后车。
+        /// 不满足安全跟车条件的已有后车。
         follower: VehicleHandle,
     },
-    /// 新车相对最近前车按紧急制动仍无法避免重叠。
+    /// 新车相对前车无法安全制动，或借道新车无法保留 1 mm 净距。
     /// 已提交世界不变，调用方可稍后重试。
-    #[error("新生成相对前车无法安全制动")]
+    #[error("新生成相对前车不满足安全跟车条件")]
     UnsafeLeader {
-        /// 新车前方最近的已有车辆。
+        /// 不满足跟车条件时对应的已有前车。
         leader: VehicleHandle,
     },
     /// 车尾还在某条分支的让开位置之前，路线却没有写明从哪里驶入这条分支。
@@ -495,18 +495,18 @@ pub enum ReplaceError {
     /// 按紧急制动降不到前方更低限速。已提交世界不变。同一初速和路线再试仍会失败，调用方须降低初速或更换输入。
     #[error("新生成降不到前方限速")]
     DownstreamSpeedUnsatisfiable,
-    /// 新车成为已有移动后车的前车，后车按自己的紧急制动仍无法避免重叠。
+    /// 新车使已有后车无法安全制动，或使借道后车无法保留 1 mm 净距。
     /// 已提交世界不变，调用方可稍后重试。
-    #[error("新生成使后车无法安全制动")]
+    #[error("新生成使后车不满足安全跟车条件")]
     UnsafeFollower {
-        /// 无法安全制动的已有后车。
+        /// 不满足安全跟车条件的已有后车。
         follower: VehicleHandle,
     },
-    /// 新车相对最近前车按紧急制动仍无法避免重叠。
+    /// 新车相对前车无法安全制动，或借道新车无法保留 1 mm 净距。
     /// 已提交世界不变，调用方可稍后重试。
-    #[error("新生成相对前车无法安全制动")]
+    #[error("新生成相对前车不满足安全跟车条件")]
     UnsafeLeader {
-        /// 新车前方最近的已有车辆。
+        /// 不满足跟车条件时对应的已有前车。
         leader: VehicleHandle,
     },
     /// 车尾还在某条分支的让开位置之前，路线却没有写明从哪里驶入这条分支。
@@ -621,6 +621,14 @@ pub enum ParkingError {
     /// rebind 的当前出现记录与车辆已提交物理 LaneEdge 不一致（`rebind_parking_route`）。
     #[error("rebind current occurrence 与车辆物理 LaneEdge 不匹配")]
     RebindCurrentOccurrenceMismatch,
+    /// 重绑后，当前出现不能再按原路线的无门接缝规则接受已有车速。
+    #[error("停车重绑后出现 {occurrence} 的车道边 {edge:?} 不允许当前车速")]
+    RebindSpeedExceedsLimit {
+        /// 候选路线的当前出现。
+        occurrence: u32,
+        /// 候选出现的稳定车道边标识。
+        edge: laneflow_static_contract::LaneEdgeId,
+    },
     /// rebind 会改变车辆完整车身占用 footprint，或改变它与旁支车辆的先后关系
     /// （`rebind_parking_route`）。
     #[error("rebind 会改变车辆完整车身占用 footprint")]

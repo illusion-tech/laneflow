@@ -319,6 +319,38 @@ fn conflict_finalization_waits_for_removed_history_at_commit_time() {
 }
 
 #[test]
+fn conflict_migration_needs_no_traversal_staging_without_reservations() {
+    let (source, owner) = world_with_conflict_eligibility();
+    let (mut target, _) = world_with_conflict_eligibility();
+    let rebinding = CrossRevisionRebinding::build(
+        source.state.binding.revision.identity(),
+        target.state.binding.revision.identity(),
+    )
+    .unwrap();
+    assert!(source.conflict_reservation(owner).is_none());
+    // 门前有车但没有预约。只需资格表、来源索引和两张地址表，不能按在册数再预留一张通行表。
+    with_staging_allocation_failure_after(4, || {
+        migrate_conflict_state(
+            &source.state,
+            &mut target.state,
+            &rebinding,
+            source.state.committed.time_ms,
+        )
+    })
+    .unwrap();
+    assert!(target.state.conflict_state_valid());
+    assert_eq!(
+        target
+            .state
+            .committed
+            .conflict
+            .windows
+            .retained_logical_bytes(),
+        0
+    );
+}
+
+#[test]
 fn conflict_migration_routes_every_scratch_reservation_through_staging_axis() {
     let (source, _) = crate::admin::format_admission::tests::world_with_conflict_reservation();
     let target = conflict_revision(true);

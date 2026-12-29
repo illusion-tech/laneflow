@@ -67,6 +67,22 @@ pub enum VehicleDesignError {
         /// 覆盖该段的限速。
         limit_mm_s: u32,
     },
+    /// 绑定后，车尾清空借道机动前的限速下降连紧急制动也来不及满足。
+    #[error(
+        "借道机动 {target:?} 前方第 {index} 条边限速 {limit_mm_s} mm/s，车速 {speed_mm_s} mm/s，剩余 {room_mm} mm 不足以降速"
+    )]
+    BorrowedBraking {
+        /// 仍需保护的借道机动。
+        target: VehicleDesignTarget,
+        /// 首个来不及降速的目标边在路线上的出现下标。
+        index: u32,
+        /// 当前车速。
+        speed_mm_s: u32,
+        /// 目标边限速。
+        limit_mm_s: u32,
+        /// 至限速下降处的整毫米距离。
+        room_mm: u32,
+    },
     /// 给定路线缺少仍可能占用的借道机动或相关冲突通行段的来路。
     #[error("路线从 {0:?} 开始，无法确认已清空上游机动及通行段")]
     MissingApproach(VehicleDesignTarget),
@@ -134,6 +150,23 @@ impl<'a> BodyBinding<'a> {
         traffic
             .lane_design(edge)
             .is_some_and(|design| design.admit(traffic.vehicle_minimums(), self.body).is_ok())
+    }
+
+    /// 配时覆盖只排除通过整次机动时一定会被静态绑定拒绝的车型。
+    pub(crate) fn allows_path(
+        self,
+        path: laneflow_static_contract::ManeuverPathOrdinal,
+        profile: VehicleProfileView,
+        proof: Option<laneflow_static_contract::BorrowedSteering>,
+    ) -> Result<bool, VehicleDesignError> {
+        let traffic = self.revision.traffic();
+        let view = traffic.maneuvers().maneuver_path(path).ok_or(Unresolved)?;
+        let design = traffic.path_design(path).ok_or(Unresolved)?;
+        Ok(design.admit(traffic.vehicle_minimums(), self.body).is_ok()
+            && view.edges().iter().all(|&edge| self.allows_edge(edge))
+            && proof.is_none_or(|p| {
+                steering::check(profile.geometry(), profile.length_mm(), p).is_ok()
+            }))
     }
 
     pub(crate) fn edge(self, index: u32, edge: LaneEdgeOrdinal) -> Result<(), VehicleDesignError> {
@@ -414,7 +447,65 @@ impl WorldState {
             &route.edges,
             &route.maneuvers,
             scope,
-        )
+        )?;
+        if self.binding.has_borrowed_turns() && scope.rear.is_some() && speed_mm_s > 0 {
+            self.check_borrowed_braking(route, profile, scope, cursor, progress)?;
+        }
+        Ok(())
+    }
+
+    fn check_borrowed_braking(
+        &self,
+        route: &CompiledRoute,
+        profile: VehicleProfileView,
+        scope: Scope<'_>,
+        cursor: u32,
+        progress: u32,
+    ) -> Result<(), VehicleDesignError> {
+        let mut borrowed = route
+            .maneuvers
+            .iter()
+            .filter(|m| {
+                scope.checks_speed_for(m) && self.binding.borrowed_steering(m.path).is_some()
+            })
+            .peekable();
+        if borrowed.peek().is_none() {
+            return Ok(());
+        }
+        // 与运动内核按同一紧急档取整到微米。差带内可清除余数，不从整毫米房间再扣 carry。
+        let speed = scope.speed_mm_s;
+        let Some((drop, room_mm)) =
+            self.unreachable_drop(route, cursor as usize, progress, speed, |limit, room| {
+                laneflow_motion_kernel::braking_distance_to_speed_um(
+                    speed,
+                    limit,
+                    profile.emergency_decel(),
+                ) <= u64::from(room) * 1_000
+            })
+        else {
+            return Ok(());
+        };
+        // 证明只延续到车尾清空出口。其后不再干预普通路段在线降速的既有规则。
+        let index = drop
+            .from_route_edge_index
+            .checked_add(1)
+            .ok_or(Unresolved)?;
+        let boundary = route.mileage_mm(index, 0).ok_or(Unresolved)?;
+        for m in borrowed {
+            let exit = route
+                .mileage_mm(m.exit_route_edge_index, 0)
+                .ok_or(Unresolved)?;
+            if boundary <= exit + i64::from(profile.length_mm()) {
+                return Err(VehicleDesignError::BorrowedBraking {
+                    target: target(&self.binding.revision, m).ok_or(Unresolved)?,
+                    index,
+                    speed_mm_s: speed,
+                    limit_mm_s: drop.target_mm_s,
+                    room_mm,
+                });
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn check_state_design(

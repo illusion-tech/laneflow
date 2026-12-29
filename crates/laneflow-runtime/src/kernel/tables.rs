@@ -1070,7 +1070,7 @@ fn checked_conflict_occurrence_total(
     Ok(total)
 }
 
-fn map_conflict_anchor(
+pub(super) fn map_conflict_anchor(
     revision: &SharedNetworkRevision,
     route_edge_count: usize,
     occurrence: ManeuverOccurrence,
