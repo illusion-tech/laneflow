@@ -1517,6 +1517,8 @@ fn rear_on_previous_edge_is_checked_until_the_exact_clearance_point() {
 
 #[test]
 fn direct_turn_is_checked_until_its_rear_exits_even_without_an_internal_edge() {
+    use laneflow_static_network::vehicle_fit::{Target, VehicleFitReport};
+
     let ns = "city/vehicle-turn";
     let revision = revision(ns, |module| {
         add_edge(module, "entry", 20., 10., Some("exit"));
@@ -1546,7 +1548,23 @@ fn direct_turn_is_checked_until_its_rear_exits_even_without_an_internal_edge() {
             )
             .unwrap();
     });
-    let mut world = install(revision);
+    let mut world = install(Arc::clone(&revision));
+    let report = VehicleFitReport::new(world.profiles().profile_set(), &revision);
+    let failures: Vec<_> = report
+        .rows()
+        .filter(|row| row.violations().next().is_some())
+        .collect();
+    let [turn] = failures.as_slice() else {
+        panic!("expected a single failing target");
+    };
+    let Target::ManeuverPath {
+        path: expected,
+        edges_fit: true,
+    } = turn.target
+    else {
+        panic!("only the turn should exceed the width limit");
+    };
+    let first = turn.violations().next().unwrap();
     let route = register_named(&mut world, ns, &["entry", "exit"]);
     for (index, progress) in [(0, 5000), (0, 20000), (1, 0), (1, 4499)] {
         assert!(matches!(
@@ -1556,11 +1574,11 @@ fn direct_turn_is_checked_until_its_rear_exits_even_without_an_internal_edge() {
                     target: crate::VehicleDesignTarget::Path {
                         entry: 0,
                         exit: 1,
-                        ..
+                        path,
                     },
-                    ..
+                    violation,
                 }
-            ))
+            )) if path == expected && violation == first
         ));
     }
     spawn(&mut world, route, 1, 4500, 0).expect("no outstanding conflict");

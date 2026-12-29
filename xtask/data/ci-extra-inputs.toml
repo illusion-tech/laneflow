@@ -290,11 +290,11 @@ consumers = ["xtask"]
 # 嵌入边覆盖，lfca 侧只被运行时读取。
 [[input]]
 path = "examples/data/v0.1-complex-junction.lfca"
-consumers = ["laneflow-junction-generator"]
+consumers = ["laneflow-junction-generator", "laneflow-static-network"]
 
 [[input]]
 path = "examples/data/v0.1-complex-junction.lfps"
-consumers = ["laneflow-junction-generator"]
+consumers = ["laneflow-junction-generator", "laneflow-static-network"]
 
 [[input]]
 path = "examples/data/v0.2-signalized-corridor.lfca"
@@ -302,7 +302,7 @@ consumers = ["laneflow-corridor-generator"]
 
 [[input]]
 path = "examples/data/v0.2-signalized-corridor.lfps"
-consumers = ["laneflow-corridor-generator"]
+consumers = ["laneflow-corridor-generator", "laneflow-static-network"]
 
 # 不是文件读取：首页演示的构建与核对命令写在 xtask 里，改它时 `Web demo checks` 要
 # 重新执行（docs/design/website.md §8.1），而 xtask 自身不在演示 crate 的依赖里。

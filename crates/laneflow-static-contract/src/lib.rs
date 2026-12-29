@@ -15,8 +15,8 @@ pub const SYNTHETIC_FRONTEND_VERSION: u32 = 9;
 
 mod design_vehicle;
 pub use design_vehicle::{
-    DesignVehicle, DimensionError, DimensionField, DimensionLimit, NetworkVehicleDesign,
-    PassageCoverage, PassageOrigin, VehicleDimensions, VehicleMinimums,
+    DesignVehicle, DimensionCheck, DimensionError, DimensionField, DimensionLimit,
+    NetworkVehicleDesign, PassageCoverage, PassageOrigin, VehicleDimensions, VehicleMinimums,
 };
 mod policy;
 mod portable;

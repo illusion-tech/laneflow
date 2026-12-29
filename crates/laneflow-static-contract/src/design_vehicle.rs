@@ -85,7 +85,7 @@ pub enum DimensionLimit {
     Maximum,
 }
 
-/// 首项尺寸错误。两分量之和可能超过 32 位。
+/// 一项尺寸错误。两分量之和可能超过 32 位。
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct DimensionError {
     /// 失败项目。
@@ -96,6 +96,36 @@ pub struct DimensionError {
     pub actual_mm: u64,
     /// 要求的边界，单位毫米。
     pub bound_mm: u64,
+}
+
+/// 编制车体的一项规范毫米值及该处适用的闭区间边界。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DimensionCheck {
+    /// 按绑定顺序核对的尺寸项目。
+    pub field: DimensionField,
+    /// 车型值。
+    pub actual_mm: u32,
+    /// 全网下限。车宽和总长没有独立下限。
+    pub minimum_mm: Option<u32>,
+    /// 该边或机动路径的最终上限。
+    pub maximum_mm: u32,
+}
+
+impl DimensionCheck {
+    /// 取等时符合，超限时给出方向、车型值和越过的边界。
+    #[must_use]
+    pub fn violation(self) -> Option<DimensionError> {
+        self.validate().err()
+    }
+
+    fn validate(self) -> Result<(), DimensionError> {
+        check(
+            self.field,
+            self.actual_mm.into(),
+            self.minimum_mm.unwrap_or(0).into(),
+            self.maximum_mm.into(),
+        )
+    }
 }
 
 fn check(field: DimensionField, actual: u64, low: u64, high: u64) -> Result<(), DimensionError> {
@@ -219,6 +249,17 @@ impl NetworkVehicleDesign {
 }
 
 impl DesignVehicle {
+    /// 指定项目的设计上限，单位毫米。
+    #[must_use]
+    pub const fn maximum_mm(self, field: DimensionField) -> u32 {
+        match field {
+            DimensionField::Width => self.width_mm,
+            DimensionField::Front => self.front_mm,
+            DimensionField::Rear => self.rear_mm,
+            DimensionField::Length => self.length_mm,
+        }
+    }
+
     /// 将来源米数直接换算到整毫米。上限向下，省略的总长从两个已取整的分量求和。
     ///
     /// # Errors
@@ -293,6 +334,16 @@ impl DesignVehicle {
         )
     }
 
+    /// 按 [`Self::admit`] 的顺序列出全部四项，含符合范围的项目。
+    #[must_use]
+    pub fn dimension_checks(
+        self,
+        min: VehicleMinimums,
+        body: VehicleDimensions,
+    ) -> [DimensionCheck; 4] {
+        self.comparisons(min, body.design().default_vehicle)
+    }
+
     /// 在已经验证的范围内检查实际车体，取等通过。
     ///
     /// # Errors
@@ -319,21 +370,29 @@ impl DesignVehicle {
     }
 
     fn contains(self, min: VehicleMinimums, other: Self) -> Result<(), DimensionError> {
+        // 绑定只需首项错误。解构后逐项检查，避免为遍历准备整个数组。
+        let [width, front, rear, length] = self.comparisons(min, other);
+        width.validate()?;
+        front.validate()?;
+        rear.validate()?;
+        length.validate()
+    }
+
+    fn comparisons(self, min: VehicleMinimums, other: Self) -> [DimensionCheck; 4] {
         use DimensionField as F;
-        check(F::Width, other.width_mm.into(), 1, self.width_mm.into())?;
-        check(
-            F::Front,
-            other.front_mm.into(),
-            min.front_mm.into(),
-            self.front_mm.into(),
-        )?;
-        check(
-            F::Rear,
-            other.rear_mm.into(),
-            min.rear_mm.into(),
-            self.rear_mm.into(),
-        )?;
-        check(F::Length, other.length_mm.into(), 0, self.length_mm.into())
+        // 实际车体和候选设计均已核对车宽为正，道路只提供两项纵向下限。
+        let item = |field, minimum_mm| DimensionCheck {
+            field,
+            actual_mm: other.maximum_mm(field),
+            minimum_mm,
+            maximum_mm: self.maximum_mm(field),
+        };
+        [
+            item(F::Width, None),
+            item(F::Front, Some(min.front_mm)),
+            item(F::Rear, Some(min.rear_mm)),
+            item(F::Length, None),
+        ]
     }
 
     /// 对整组矩形作出指定来源的保护承诺。

@@ -2052,3 +2052,5 @@ fn passage_proof_replays_from_lfre_and_rejects_stale_bindings() {
         );
     }
 }
+
+mod vehicle_fit;

@@ -12,6 +12,10 @@ publish = false
 name = "laneflow_static_network"
 path = "src/lib.rs"
 
+[[example]]
+name = "vehicle_fit"
+test = true
+
 [features]
 # 默认关闭。仅供跨包测试替换认证比较视图、在独占修订上声明借道并模拟工具记录。
 attestation-fixtures = []
