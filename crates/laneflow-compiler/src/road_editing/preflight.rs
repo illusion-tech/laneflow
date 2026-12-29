@@ -1583,6 +1583,28 @@ fn validate_movements(
     Ok(())
 }
 
+// LFRE 只接收普通路径。即使字段齐全也不能把编辑器声明当成受信工具的结论。
+fn check_ordinary_path(
+    borrowed: u8,
+    steering: Option<&wire::SteeringConditions>,
+    expected_key: &str,
+) -> Result<(), DiagnosticBundle> {
+    match laneflow_static_contract::BorrowedSteering::decode(
+        borrowed,
+        steering.map(wire::SteeringConditions::minimum_rear_radius_m),
+        steering.map(wire::SteeringConditions::maximum_curvature_rate_per_m2),
+        steering.map(wire::SteeringConditions::verified_speed_mm_s),
+        steering.map(|v| u8::from(v.straight())),
+    ) {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(invalid_combination("maneuverPath.borrowed", expected_key)),
+        Err(_) => Err(invalid_combination(
+            "maneuverPath.borrowedOrSteering",
+            expected_key,
+        )),
+    }
+}
+
 fn validate_maneuver_paths(
     usage: &mut RoadEditingPreflightCounts,
     root: wire::RoadEditingSource<'_>,
@@ -1605,12 +1627,7 @@ fn validate_maneuver_paths(
             "maneuverPath.designVehicle",
             expected_key,
         )?;
-        if value.borrowed() != 0 || value.steering().is_some() {
-            return Err(invalid_combination(
-                "maneuverPath.borrowedOrSteering",
-                expected_key,
-            ));
-        }
+        check_ordinary_path(value.borrowed(), value.steering(), expected_key)?;
         usage.charge_declaration(EntityKind::ManeuverPath);
         usage.charge_token(
             value.maneuver_path_key(),
@@ -2806,6 +2823,16 @@ fn limit_error(dimension: CompileLimitDimension, limit: u64, observed: u64) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn borrowed_input_cannot_be_enabled_by_complete_editing_fields() {
+        let steering = wire::SteeringConditions::new(5.0, 0.1, 10_000, false);
+        check_ordinary_path(0, None, "regular").unwrap();
+        for mark in [0, 1, 2, u8::MAX] {
+            assert!(check_ordinary_path(mark, Some(&steering), "turn").is_err());
+            assert_eq!(check_ordinary_path(mark, None, "turn").is_ok(), mark == 0);
+        }
+    }
 
     #[test]
     fn relation_capacity_is_checked_before_usage_is_mutated() {

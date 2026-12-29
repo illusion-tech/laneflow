@@ -833,6 +833,23 @@ impl TrafficWorld {
         self.state
             .admin
             .check_binding(&self.state.binding, &target_revision)?;
+        let turns = crate::kernel::clearance::TurnBinding::bind(
+            &target_revision,
+            &target_source,
+            &self.state.binding.profiles,
+            &self.state.binding.policy_binding,
+            self.state.binding.config.fixed_delta_time_ms(),
+        )
+        .map_err(crate::InstallError::from)
+        .map_err(CutoverError::PolicyInstall)?;
+        // 同一修订只允许换来源，不得增删路径、改变约束身份或重置已承诺期限。
+        if !turns.same_paths(&self.state.binding.turns) {
+            return Err(CutoverError::ConflictRevalidationFailed);
+        }
+        self.state
+            .check_windows_with(&turns, &target_revision)
+            .map_err(crate::InstallError::from)
+            .map_err(CutoverError::PolicyInstall)?;
         // 同修订不变量：实体集合与规范排序一致，槽位形态保持。
         let space_count = |revision: &Arc<SharedNetworkRevision>| {
             usize::try_from(
@@ -1030,6 +1047,7 @@ impl TrafficWorld {
         // Quiescent Commit：全部可失败步骤已过，剩余为不可失败的原地换绑。
         let retired_plan = std::mem::replace(&mut self.execution.active_plan, target_plan);
         self.state.binding.revision = target_revision;
+        self.state.binding.turns = turns;
         for (index, compiled) in staged {
             if let Some(slot) = self.state.committed.routes.get_mut(index) {
                 slot.compiled = Some(compiled);

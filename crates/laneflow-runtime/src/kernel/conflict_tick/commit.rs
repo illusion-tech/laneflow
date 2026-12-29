@@ -41,13 +41,29 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
             }
             match prepared.reservation {
                 Some((range, target)) => {
-                    crate::kernel::conflict::ConflictWrite::new(
+                    let crossing = crate::kernel::conflict::ConflictWrite::new(
                         &mut self.committed.conflict,
                         &mut self.derived.conflict,
                         &mut self.workspace.conflict,
                     )
                     .commit_gate_crossing_deferred(prepared.grant, range, target)
                     .expect("prevalidated Conflict crossing commit");
+                    if !self.binding.turns.gates.is_empty()
+                        && let Some(record) = self
+                            .binding
+                            .crossing_window(
+                                self.committed,
+                                range,
+                                crossing.reservation.acquired_tick(),
+                                next.profile,
+                            )
+                            .expect("越门拍及窗口已在提交前验证")
+                    {
+                        self.committed
+                            .conflict
+                            .windows
+                            .insert_reserved(prepared.vehicle, record);
+                    }
                 }
                 None => {
                     crate::kernel::conflict::ConflictWrite::new(
@@ -266,6 +282,7 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
             journal.tick_conflict_authority(
                 owner,
                 reservation.acquired_tick(),
+                self.committed.conflict.windows.get(owner),
                 end,
                 cells,
                 self.conflict_read().duties_to(owner),

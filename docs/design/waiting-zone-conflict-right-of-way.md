@@ -34,8 +34,8 @@ related = ["adr-0019", "adr-0036", "design-borrowed-lane-turns", "design-parking
 允许改变来路，也须保留仍受尺寸约束的机动路径出现记录。见[参与者配置集与设计车辆][participant-profile-set]
 §3.4、§4.5、§5.3 和 §5.5。
 
-[借道转弯设计][borrowed-lane-turns] §4 至 §7 规定借道路径的冲突保护、让行和排空条件，尚未实现。
-启用后，同一借道路径在适用本文 §6.11 前还要核对前车车尾与出口的位置。合法跟入仍须满足
+[借道转弯设计][borrowed-lane-turns] §4 至 §7 规定借道路径的冲突保护、让行和排空条件。
+生产仍拒绝借道。隔离验收中，同一借道路径在适用本文 §6.11 前还要核对前车车尾与出口的位置。合法跟入仍须满足
 本文 §6.11 的间隙、叠放和腾让义务。受配时约束的预约还须按该文 §5.4 保留清空窗口，
 期限届满不能替代车尾清空。预约释放后仍须遵守该文 §4.3 的跟车条件。
 
@@ -70,7 +70,7 @@ related = ["adr-0019", "adr-0036", "design-borrowed-lane-turns", "design-parking
 - `ParkingBinding`、reserve/park/leave/rebind/despawn 生命周期已存在；
 - `ConflictPassageOccurrence`、`route_conflict_occurrence_capacity`、路线 conflict
   Gate ranges、正式组合仲裁及 lifecycle/restore/cutover authority 检查已存在；
-- 当前实现使用 LFRS 10、runtime state 8、deterministic digest 11。§6.11 的预约终点
+- 当前实现使用 LFRS 11、runtime state 9、deterministic digest 12。§6.11 的预约终点
   与任意位置换道的登记窗口、已提交横移及组合预约一同入档，字段见 `traffic-runtime-snapshot.md` §2.1；
   腾让义务见同文 §2.2。
 
@@ -1510,9 +1510,9 @@ restore 与 same/cross-revision cutover 则须重建并验证完整 reservation�
 
 | 规范轴                  | 当前版本 |
 | ----------------------- | -------: |
-| LFRS `formatVersion`    |       10 |
-| `runtime_state_version` |        8 |
-| deterministic digest    |       11 |
+| LFRS `formatVersion`    |       11 |
+| `runtime_state_version` |        9 |
+| deterministic digest    |       12 |
 
 只保留当前 writer/reader；旧版本快照明确失败关闭，不保留双读、双写或迁移 shim。
 策略选择随快照恢复。跨修订时验证策略稳定身份、法域和法规版本连续性，按目标修订重建路权间隙。
@@ -1585,7 +1585,7 @@ occurrence 同 tick 笛卡尔积预留常驻内存。
 - 同车同 tick 仅最早一个新 Waiting claim；
 - stable candidate order、post-step admission order、release Gate tie；
 - Parking lifecycle、completion、replace、despawn 同步 release record 与 route guard；
-- 快照 10/8、摘要 11 中的等待状态、restore、journal 与 cutover；
+- 快照 11/9、摘要 12 中的等待状态、restore、journal 与 cutover；
 - 普通生命周期 interior authority 检查与正式组合资源证明共同生效；
 - checked exact-count scratch、失败原子性和 10k/100k 证据。
 

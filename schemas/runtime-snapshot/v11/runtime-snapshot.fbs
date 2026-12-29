@@ -1,9 +1,9 @@
-// LaneFlow 运行时快照容器 v10。联合保存动态路线窗口、横移、组合预约、路口下游授权终点及腾让义务。
+// LaneFlow 运行时快照容器 v11。冲突预约保存越门时的清空窗口和历次修订中更紧的窗口。
 // 保存策略选择、Conflict 资格/reservation/lag history 与 Clearing；派生
 // queue link、occupancy index、frontier、latest decision/event batch 和 tick-local claim 不持久化。
 // 编辑来源只绑定道路编辑状态摘要、精确总长度与模块数，不内嵌 LFRE 字节。
 
-namespace LaneFlow.RuntimeSnapshot.V10;
+namespace LaneFlow.RuntimeSnapshot.V11;
 
 struct Digest256 { bytes:[ubyte:32]; }
 struct StableId128 { bytes:[ubyte:16]; }
@@ -166,6 +166,17 @@ struct ClearingDuty {
   progress_mm:uint;
 }
 
+// 黄灯起止均相对越门拍的拍初，清空期限则是绝对模拟时刻。单位均为毫秒。
+struct ClearanceWindow {
+  revision:Digest256;
+  controller:StableId128;
+  group:StableId128;
+  phase:StableId128;
+  yellow_start_ms:long;
+  yellow_end_ms:long;
+  deadline_ms:ulong;
+}
+
 table ConflictReservationBinding {
   acquired_tick:ulong;
   maneuver_occurrence_index:uint;
@@ -174,6 +185,9 @@ table ConflictReservationBinding {
   passages:[ConflictPassageBinding] (required);
   downstream_end:ConflictDownstreamEnd (required);
   clearing_duties:[ClearingDuty] (required);
+  // 不受配时约束时两项均缺席。后者仅可与原窗口同时出现，且期限必须严格提前。
+  original_window:ClearanceWindow;
+  tightest_window:ClearanceWindow;
 }
 
 // 后轴起止站位按行驶方向保存。浮点速度存为已规范化的 binary64 位型。

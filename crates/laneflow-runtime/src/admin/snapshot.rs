@@ -13,6 +13,7 @@ use thiserror::Error;
 
 pub(crate) mod handoff;
 
+use crate::kernel::clearance::{ClearanceWindow, ClearanceWindows};
 use crate::kernel::conflict::{ClearingDuty, RelativeDownstreamEnd};
 use crate::{
     CommittedNetworkSource, ParkingBinding, ParkingTarget, TrafficWorld, VehicleHandle,
@@ -22,9 +23,9 @@ use crate::{
 use crate::{WorldConfigInput, WorldId, WorldInstallInput};
 
 /// LFRS 容器格式版本（快照合同 §4）。
-pub const SNAPSHOT_FORMAT_VERSION: u32 = 10;
+pub const SNAPSHOT_FORMAT_VERSION: u32 = 11;
 /// Runtime 逻辑状态形状轴（快照合同 §2 版本轴分离）。
-pub const RUNTIME_STATE_VERSION: u16 = 8;
+pub const RUNTIME_STATE_VERSION: u16 = 9;
 
 /// 快照局部标识的起点（1..=N 分配，0 保留为非法）。
 pub(crate) const FIRST_SNAPSHOT_ID: u64 = 1;
@@ -304,7 +305,7 @@ pub struct CapturedClearingDuty {
     pub(crate) progress_mm: u32,
 }
 
-/// 快照中的冲突预约：获得刻度、机动锚点、通行段、授权终点与尚未兑现的腾让义务。
+/// 快照中的冲突预约，含下游授权终点、尚未兑现的腾让义务及受配时约束的清空窗口。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CapturedConflictReservation {
     pub(crate) acquired_tick: u64,
@@ -315,6 +316,41 @@ pub struct CapturedConflictReservation {
     pub(crate) downstream_end: RelativeDownstreamEnd,
     /// 由近及远。
     pub(crate) clearing_duties: Vec<CapturedClearingDuty>,
+    // 只有受配时约束的预约才分配。原窗口在前，历次切换中更紧的窗口在后。
+    clearance: Vec<ClearanceWindow>,
+}
+
+impl CapturedConflictReservation {
+    pub(crate) fn clearance_windows(&self) -> Option<ClearanceWindows> {
+        self.clearance.first().map(|&original| ClearanceWindows {
+            original,
+            tightest: self.clearance.get(1).copied(),
+        })
+    }
+
+    pub(super) fn clearance_rows(&self) -> &[ClearanceWindow] {
+        &self.clearance
+    }
+
+    /// 预留成功后才替换，允许修订切换的源侧投影复用已分配的行。
+    pub(crate) fn set_clearance_windows(
+        &mut self,
+        windows: Option<ClearanceWindows>,
+    ) -> Result<(), SnapshotCaptureError> {
+        if let Some(windows) = windows {
+            let count = 1 + usize::from(windows.tightest.is_some());
+            if count > self.clearance.capacity() {
+                let additional = count - self.clearance.len();
+                capture_try_reserve_exact(&mut self.clearance, additional)?;
+            }
+            self.clearance.clear();
+            self.clearance.push(windows.original);
+            self.clearance.extend(windows.tightest);
+        } else {
+            self.clearance.clear();
+        }
+        Ok(())
+    }
 }
 
 /// 快照中的冲突滞后状态：通行段定位值与滞后基准。
@@ -532,7 +568,7 @@ impl CapturedWaitingZoneState {
     }
 }
 
-/// 把不可变快照点编码为 size-prefixed `LFRS` v7。
+/// 把不可变快照点编码为 size-prefixed `LFRS`。
 ///
 /// 捕获与编码分离：调用方可先在固定步进安全边界调用
 /// [`TrafficWorld::capture_snapshot`]，再把本函数放到后台线程。编码只映射已捕获
@@ -608,7 +644,7 @@ impl CapturedSnapshot {
         self.origin
     }
 
-    /// 已提交路网来源。
+    /// 捕获的路网来源，不含外部借道转弯依据。恢复时由宿主将依据随来源重新提供。
     #[must_use]
     pub const fn source(&self) -> &CommittedNetworkSource {
         &self.source
@@ -677,6 +713,11 @@ impl crate::kernel::state::WorldState {
         {
             return Err(SnapshotCaptureError::HandoffInvariantViolation);
         }
+        self.check_clearance_windows()
+            .map_err(|error| match error {
+                crate::ClearanceError::Allocation => SnapshotCaptureError::ReservationFailed,
+                _ => SnapshotCaptureError::ConflictInvariantViolation,
+            })?;
         match self.conflict_platoons_valid() {
             Ok(true) => Ok(()),
             Err(crate::kernel::conflict::ConflictAcquireError::ScratchAllocFailed) => {
@@ -872,6 +913,12 @@ impl crate::kernel::state::WorldState {
         let mut used_profiles = Vec::new();
         capture_try_reserve_exact(&mut used_profiles, vehicles.len())?;
         self.collect_used_profiles(&mut used_profiles);
+        // 外部依据只在安装与接管时核对，内存快照与 LFRS 都不携带它。
+        let mut source = self.binding.source.try_clone()?;
+        match &mut source {
+            CommittedNetworkSource::Published { reference } => reference.turn_evidence = None,
+            CommittedNetworkSource::Editable { diff_base, .. } => diff_base.turn_evidence = None,
+        }
         Ok(CapturedSnapshot {
             profile_set_id: self.binding.profiles.profile_set().id(),
             used_profiles,
@@ -883,11 +930,7 @@ impl crate::kernel::state::WorldState {
             config: self.binding.config,
             policy_selection: self.policy_selection(),
             origin: *self.binding.revision.canonical_origin(),
-            source: self
-                .binding
-                .source
-                .try_clone()
-                .map_err(|_| SnapshotCaptureError::ReservationFailed)?,
+            source,
             routes,
             vehicles,
             live_order,
@@ -1241,7 +1284,7 @@ impl crate::kernel::state::WorldState {
                 {
                     return Err(SnapshotCaptureError::ConflictInvariantViolation);
                 }
-                Some(CapturedConflictReservation {
+                let mut captured = CapturedConflictReservation {
                     acquired_tick: reservation.acquired_tick(),
                     maneuver_occurrence_index: range.maneuver_occurrence_index(),
                     maneuver_entry_route_edge_index: maneuver.entry_route_edge_index,
@@ -1258,7 +1301,18 @@ impl crate::kernel::state::WorldState {
                     .ok_or(SnapshotCaptureError::ConflictInvariantViolation)?,
                     // 引用其他车辆，由调用方在全部局部标识确定以后填写。
                     clearing_duties: Vec::new(),
-                })
+                    clearance: Vec::new(),
+                };
+                if let Some(windows) = self.clearance_windows(state.handle) {
+                    budget
+                        .charge_bytes_for_reserve(
+                            size_of::<ClearanceWindow>(),
+                            1 + usize::from(windows.tightest.is_some()),
+                        )
+                        .map_err(|_| SnapshotCaptureError::LimitExceeded)?;
+                    captured.set_clearance_windows(Some(windows))?;
+                }
+                Some(captured)
             }
         };
         Ok(Some(CapturedVehicle {
@@ -1319,7 +1373,7 @@ mod tests {
     use super::*;
     use crate::admin::cutover::tests::transaction_tests::world_with_vehicle;
     use crate::{ParkedVehicleSpawnInput, ParkingTarget, RouteRegisterInput, TickInput};
-    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v10 as wire;
+    use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v11 as wire;
 
     #[test]
     fn capture_binds_cursors_config_and_origin() {

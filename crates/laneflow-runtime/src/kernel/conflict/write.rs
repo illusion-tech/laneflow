@@ -1006,7 +1006,8 @@ impl<'world> ConflictWrite<'world> {
         let committed = self.committed_owner_index(slot);
         if let Some(index) = committed {
             self.derived.owner_lookup[slot] = None;
-            self.committed.committed_owners.swap_remove(index);
+            let removed = self.committed.committed_owners.swap_remove(index);
+            self.committed.windows.remove(removed.owner);
             self.derived.owner_indexes.swap_remove(index);
             if let Some(moved) = self.committed.committed_owners.get(index) {
                 self.derived.owner_lookup[moved.owner.index() as usize] =

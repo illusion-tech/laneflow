@@ -13,7 +13,7 @@ name = "laneflow_static_network"
 path = "src/lib.rs"
 
 [features]
-# 默认关闭；跨包测试只替换认证比较视图，不改写在用修订。
+# 默认关闭。仅供跨包测试替换认证比较视图、在独占修订上声明借道并模拟工具记录。
 attestation-fixtures = []
 
 [dependencies]

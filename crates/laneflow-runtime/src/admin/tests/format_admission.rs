@@ -186,7 +186,7 @@ fn malformed_saved_step_precedes_capacity_and_execution_errors() {
 fn world_config_has_only_traffic_fields_and_rejects_an_extra_slot() {
     let (world, _, _) = world_with_vehicle(true);
     let mut bytes = encode_lfrs(&world.capture_snapshot().unwrap());
-    let (table, mut fields) = {
+    let table = {
         let root = wire::size_prefixed_root_as_runtime_snapshot(&bytes).unwrap();
         assert_eq!(root.format_version(), SNAPSHOT_FORMAT_VERSION);
         assert_eq!(root.runtime_state_version(), RUNTIME_STATE_VERSION);
@@ -197,27 +197,12 @@ fn world_config_has_only_traffic_fields_and_rejects_an_extra_slot() {
         );
         assert_eq!(WORLD_CONFIG_FIELDS, 7);
         let table = config._tab.loc();
-        let backwards = i32::from_le_bytes(bytes[table..table + 4].try_into().unwrap());
-        let vtable = table.checked_sub_signed(backwards as isize).unwrap();
-        let length = usize::from(u16::from_le_bytes(
-            bytes[vtable..vtable + 2].try_into().unwrap(),
-        ));
         assert_eq!(config.handoff_mode(), wire::HandoffMode::Disabled);
         assert!(config.handoff_policy().is_none());
-        assert_eq!(length, 4 + 6 * 2);
-        (table, bytes[vtable..vtable + length].to_vec())
+        assert_eq!(config._tab.vtable().num_fields(), 6);
+        table
     };
-    // vtable 可由有符号偏移指向表后方；追加零槽仍属于未知字段，不能被忽略。
-    fields.resize(4 + (WORLD_CONFIG_FIELDS + 1) * 2, 0);
-    let length = u16::try_from(fields.len()).unwrap();
-    fields[..2].copy_from_slice(&length.to_le_bytes());
-    let vtable = bytes.len();
-    bytes.extend_from_slice(&fields);
-    let backwards = i32::try_from(table as i64 - vtable as i64).unwrap();
-    bytes[table..table + 4].copy_from_slice(&backwards.to_le_bytes());
-    let size = u32::try_from(bytes.len() - 4).unwrap();
-    bytes[..4].copy_from_slice(&size.to_le_bytes());
-    wire::size_prefixed_root_as_runtime_snapshot(&bytes).expect("structurally valid extra slot");
+    append_unknown_slot(&mut bytes, table, WORLD_CONFIG_FIELDS);
     assert_eq!(
         restore_lfrs(
             &bytes,
@@ -235,6 +220,30 @@ fn world_config_has_only_traffic_fields_and_rejects_an_extra_slot() {
             actual: WORLD_CONFIG_FIELDS + 1,
         },
     );
+}
+
+fn vtable_location(bytes: &[u8], table: usize) -> usize {
+    let backwards = i32::from_le_bytes(bytes[table..table + 4].try_into().unwrap());
+    table.checked_sub_signed(backwards as isize).unwrap()
+}
+
+fn append_unknown_slot(bytes: &mut Vec<u8>, table: usize, known_fields: usize) {
+    // vtable 可由有符号偏移指向表后方。追加零槽仍属于未知字段，不能被忽略。
+    let vtable = vtable_location(bytes, table);
+    let length = usize::from(u16::from_le_bytes(
+        bytes[vtable..vtable + 2].try_into().unwrap(),
+    ));
+    let mut fields = bytes[vtable..vtable + length].to_vec();
+    fields.resize(4 + (known_fields + 1) * 2, 0);
+    let length = u16::try_from(fields.len()).unwrap();
+    fields[..2].copy_from_slice(&length.to_le_bytes());
+    let vtable = bytes.len();
+    bytes.extend_from_slice(&fields);
+    let backwards = i32::try_from(table as i64 - vtable as i64).unwrap();
+    bytes[table..table + 4].copy_from_slice(&backwards.to_le_bytes());
+    let size = u32::try_from(bytes.len() - 4).unwrap();
+    bytes[..4].copy_from_slice(&size.to_le_bytes());
+    wire::size_prefixed_root_as_runtime_snapshot(bytes).expect("structurally valid extra slot");
 }
 
 #[test]
@@ -747,6 +756,202 @@ fn conflict_reservation_and_tick_zero_history_round_trip() {
         crate::deterministic_state_digest(&captured).expect("source digest"),
         crate::deterministic_state_digest(&recaptured).expect("restored digest")
     );
+}
+
+// 第一拍越门，原黄灯段跨过模拟零点。第二份来自另一修订且预算更紧。
+pub(crate) fn sample_clearance_windows() -> ClearanceWindows {
+    let original = ClearanceWindow {
+        revision: NetworkRevisionId::from_digest(Sha256Digest::from_bytes([1; 32])),
+        controller: StableId128::from_bytes([2; 16]),
+        group: StableId128::from_bytes([3; 16]),
+        phase: StableId128::from_bytes([4; 16]),
+        yellow_start_ms: -100,
+        yellow_end_ms: 300,
+        deadline_ms: 500,
+    };
+    ClearanceWindows {
+        original,
+        tightest: Some(ClearanceWindow {
+            revision: NetworkRevisionId::from_digest(Sha256Digest::from_bytes([5; 32])),
+            controller: StableId128::from_bytes([6; 16]),
+            group: StableId128::from_bytes([7; 16]),
+            phase: StableId128::from_bytes([8; 16]),
+            yellow_start_ms: 100,
+            yellow_end_ms: 200,
+            deadline_ms: 400,
+        }),
+    }
+}
+
+#[test]
+fn clearance_rows_are_bounded_and_failed_projection_preserves_the_original() {
+    use crate::admin::snapshot::{SnapshotCaptureError, with_snapshot_allocation_failure_after};
+    let (world, _) = world_with_conflict_reservation();
+    let mut captured = world.capture_snapshot().unwrap();
+    let reservation = captured.vehicles[0].conflict_reservation.as_mut().unwrap();
+    let both = sample_clearance_windows();
+    let one = ClearanceWindows {
+        tightest: None,
+        ..both
+    };
+    assert_eq!(reservation.clearance_windows(), None);
+    with_snapshot_allocation_failure_after(0, || {
+        reservation.set_clearance_windows(None).unwrap();
+        assert_eq!(
+            reservation.set_clearance_windows(Some(one)),
+            Err(SnapshotCaptureError::ReservationFailed),
+        );
+    });
+    assert!(reservation.clearance_rows().is_empty());
+    reservation.set_clearance_windows(Some(one)).unwrap();
+    assert_eq!(reservation.clearance_rows(), &[one.original]);
+    with_snapshot_allocation_failure_after(0, || {
+        assert_eq!(
+            reservation.set_clearance_windows(Some(both)),
+            Err(SnapshotCaptureError::ReservationFailed),
+        );
+    });
+    assert_eq!(reservation.clearance_windows(), Some(one));
+    reservation.set_clearance_windows(Some(both)).unwrap();
+    with_snapshot_allocation_failure_after(0, || {
+        for windows in [Some(both), Some(one), None] {
+            reservation.set_clearance_windows(windows).unwrap();
+            assert_eq!(reservation.clearance_windows(), windows);
+        }
+    });
+}
+
+#[test]
+fn clearance_window_wire_checks_time_order_presence_and_authority() {
+    let (world, _) = world_with_conflict_reservation();
+    let captured = world.capture_snapshot().unwrap();
+    let owner = captured.vehicles[0].snapshot_vehicle_id;
+    let restore = |bytes: &[u8]| {
+        restore_lfrs(
+            bytes,
+            world.revision(),
+            world.profiles().profile_set().clone(),
+            world.committed_source().clone(),
+            world.config(),
+            world.execution_config(),
+            generous_limits(),
+        )
+    };
+    let invalid = SnapshotRestoreError::InvalidConflictAuthority {
+        snapshot_vehicle_id: owner,
+    };
+    let both = sample_clearance_windows();
+    let one = ClearanceWindows {
+        tightest: None,
+        ..both
+    };
+    let original = both.original;
+    let tightest = both.tightest.unwrap();
+    let encode = |tick: u64, windows| {
+        let mut snapshot = captured.clone();
+        snapshot.tick = tick;
+        snapshot.time_ms = tick.saturating_mul(snapshot.config.fixed_delta_time_ms());
+        let reservation = snapshot.vehicles[0].conflict_reservation.as_mut().unwrap();
+        reservation.acquired_tick = tick;
+        reservation.set_clearance_windows(windows).unwrap();
+        encode_lfrs(&snapshot)
+    };
+    let decode = |bytes: &[u8]| {
+        let root = wire::size_prefixed_root_as_runtime_snapshot(bytes).unwrap();
+        let binding = root.vehicles().get(0).conflict_reservation().unwrap();
+        decode_clearance_windows(binding, owner, root.world_config().fixed_delta_time_ms())
+    };
+    assert_eq!(size_of::<wire::ClearanceWindow>(), 104);
+    assert_eq!(CONFLICT_RESERVATION_FIELDS, 9);
+    // 普通预约可在第一拍获得，但即使窗口在格式上正确也不应多带记录。
+    restore(&encode(1, None)).unwrap();
+    for windows in [None, Some(one), Some(both)] {
+        let bytes = encode(1, windows);
+        assert_eq!(decode(&bytes).unwrap(), windows);
+        if windows.is_some() {
+            assert_eq!(restore(&bytes).unwrap_err(), invalid);
+        }
+    }
+    for (tick, windows) in [
+        (0, both),
+        (
+            1,
+            ClearanceWindows {
+                original: tightest,
+                tightest: Some(original),
+            },
+        ),
+        (
+            1,
+            ClearanceWindows {
+                tightest: Some(ClearanceWindow {
+                    deadline_ms: original.deadline_ms,
+                    ..tightest
+                }),
+                ..both
+            },
+        ),
+        (
+            1,
+            ClearanceWindows {
+                tightest: Some(ClearanceWindow {
+                    revision: original.revision,
+                    ..tightest
+                }),
+                ..both
+            },
+        ),
+        (
+            1,
+            ClearanceWindows {
+                original: ClearanceWindow {
+                    yellow_end_ms: original.yellow_start_ms,
+                    ..original
+                },
+                ..one
+            },
+        ),
+        (
+            1,
+            ClearanceWindows {
+                original: ClearanceWindow {
+                    deadline_ms: 299,
+                    ..original
+                },
+                ..one
+            },
+        ),
+        (u64::MAX, one),
+    ] {
+        let bytes = encode(tick, Some(windows));
+        assert_eq!(decode(&bytes).unwrap_err(), invalid);
+    }
+
+    let mut bytes = encode(1, Some(both));
+    let table = wire::size_prefixed_root_as_runtime_snapshot(&bytes)
+        .unwrap()
+        .vehicles()
+        .get(0)
+        .conflict_reservation()
+        .unwrap()
+        ._tab
+        .loc();
+    let mut extra = bytes.clone();
+    append_unknown_slot(&mut extra, table, CONFLICT_RESERVATION_FIELDS);
+    assert_eq!(
+        restore(&extra).unwrap_err(),
+        SnapshotRestoreError::UnknownTableFields {
+            table: "ConflictReservationBinding",
+            supported: CONFLICT_RESERVATION_FIELDS,
+            actual: CONFLICT_RESERVATION_FIELDS + 1,
+        }
+    );
+    let slot = vtable_location(&bytes, table)
+        + usize::from(wire::ConflictReservationBinding::VT_ORIGINAL_WINDOW);
+    bytes[slot..slot + 2].fill(0);
+    assert_eq!(decode(&bytes).unwrap_err(), invalid);
+    assert_eq!(restore(&bytes).unwrap_err(), invalid);
+    assert_eq!(world.capture_snapshot().unwrap(), captured);
 }
 
 #[test]

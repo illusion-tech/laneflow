@@ -5,6 +5,8 @@
 #[cfg(test)]
 extern crate std;
 
+mod borrowed_turn;
+pub use borrowed_turn::{BorrowedSteering, BorrowedSteeringError};
 mod canonical_capacity;
 /// 道路编辑来源的精确版本。同一常量用于写入、验证及来源映射。
 pub const ROAD_EDITING_FRONTEND_VERSION: u32 = 12;

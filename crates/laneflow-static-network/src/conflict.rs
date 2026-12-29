@@ -609,21 +609,41 @@ fn parse_anchor(
     let kind = checked_u8(row, kind_tag, structure)?;
     let reference = checked_u32(row, reference_tag, structure)?;
     let progress = optional_u32(row, progress_tag, structure)?;
-    match (kind, progress) {
-        (0, None) => {
-            let gate = ManeuverGateOrdinal::from_raw(reference);
-            let position = gate_position(gate, path, traffic, structure)?;
-            Ok((ConflictPathAnchor::Gate(gate), position))
-        }
-        (1, None) if reference <= path_edges.len() as u32 => Ok((
-            ConflictPathAnchor::EdgeBoundary(reference),
-            PathPosition {
-                edge_index: reference,
+    let anchor = match (kind, progress) {
+        (0, None) => ConflictPathAnchor::Gate(ManeuverGateOrdinal::from_raw(reference)),
+        (1, None) => ConflictPathAnchor::EdgeBoundary(reference),
+        (2, Some(progress_millimetres)) => ConflictPathAnchor::Interior {
+            path_edge_index: reference,
+            progress_millimetres,
+        },
+        _ => return Err(BuildError::InputInvariant { structure }),
+    };
+    let position = anchor_position(anchor, path, path_edges, traffic, structure)?;
+    Ok((anchor, position))
+}
+
+fn anchor_position(
+    anchor: ConflictPathAnchor,
+    path: ManeuverPathOrdinal,
+    path_edges: &[laneflow_static_contract::LaneEdgeOrdinal],
+    traffic: &SharedTrafficNetwork,
+    structure: BuildStructure,
+) -> Result<PathPosition, BuildError> {
+    match anchor {
+        ConflictPathAnchor::Gate(gate) => gate_position(gate, path, traffic, structure),
+        ConflictPathAnchor::EdgeBoundary(edge_index) if edge_index as usize <= path_edges.len() => {
+            Ok(PathPosition {
+                edge_index,
                 progress_mm: 0,
-            },
-        )),
-        (2, Some(progress_mm)) if reference < path_edges.len() as u32 => {
-            let edge = path_edges[reference as usize];
+            })
+        }
+        ConflictPathAnchor::Interior {
+            path_edge_index: edge_index,
+            progress_millimetres: progress_mm,
+        } => {
+            let edge = path_edges
+                .get(edge_index as usize)
+                .ok_or(BuildError::InputInvariant { structure })?;
             let length = traffic
                 .lane_lengths_millimetres()
                 .get(edge.index())
@@ -632,19 +652,52 @@ fn parse_anchor(
             if progress_mm == 0 || progress_mm >= length {
                 return Err(BuildError::InputInvariant { structure });
             }
-            Ok((
-                ConflictPathAnchor::Interior {
-                    path_edge_index: reference,
-                    progress_millimetres: progress_mm,
-                },
-                PathPosition {
-                    edge_index: reference,
-                    progress_mm,
-                },
-            ))
+            Ok(PathPosition {
+                edge_index,
+                progress_mm,
+            })
         }
         _ => Err(BuildError::InputInvariant { structure }),
     }
+}
+
+/// 用与构建相同的锚点、门序列规则定位通行段，供编制证明按毫米核对。
+pub(crate) fn passage_stations(
+    path: ManeuverPathOrdinal,
+    passage: ConflictPassage,
+    traffic: &SharedTrafficNetwork,
+) -> Option<[u64; 4]> {
+    let structure = BuildStructure::Conflict;
+    let view = traffic.maneuvers().maneuver_path(path)?;
+    let edges = view.edges();
+    let locate = |anchor| anchor_position(anchor, path, edges, traffic, structure).ok();
+    let entry = locate(passage.entry())?;
+    let exit = locate(passage.exit())?;
+    let (gate, next) =
+        derive_admission_gate(path, view.maneuver_gates(), entry, traffic, structure).ok()?;
+    if entry >= exit || gate != passage.admission_gate() || next.is_some_and(|pos| exit > pos) {
+        return None;
+    }
+    let mm = |pos: PathPosition| {
+        edges.get(..pos.edge_index as usize)?.iter().try_fold(
+            u64::from(pos.progress_mm),
+            |sum, e| {
+                sum.checked_add(u64::from(
+                    *traffic.lane_lengths_millimetres().get(e.index())?,
+                ))
+            },
+        )
+    };
+    let outlet = PathPosition {
+        edge_index: u32::try_from(edges.len().checked_sub(1)?).ok()?,
+        progress_mm: 0,
+    };
+    Some([
+        mm(locate(ConflictPathAnchor::Gate(gate))?)?,
+        mm(entry)?,
+        mm(exit)?,
+        mm(outlet)?,
+    ])
 }
 
 fn gate_position(

@@ -4,8 +4,7 @@ use super::rebinding::{CrossRevisionRebinding, try_staging_slice, try_staging_ve
 use crate::kernel::conflict::RelativeDownstreamEnd;
 use crate::kernel::state::WorldState;
 use crate::{
-    CutoverError, ManeuverTraversalPhase, ManeuverTraversalState, RouteHandle, VehicleHandle,
-    VehicleStatus,
+    CutoverError, ManeuverTraversalPhase, ManeuverTraversalState, RouteHandle, VehicleStatus,
 };
 use laneflow_static_contract::ManeuverPathOrdinal;
 use laneflow_static_network::{ConflictPathAnchor, SharedNetworkRevision};
@@ -360,8 +359,10 @@ pub(crate) fn migrate_conflict_state(
         .conflict_read()
         .persistence_view(&mut source_conflict_index)
         .ok_or(CutoverError::ConflictRevalidationFailed)?;
-    let mut restored_traversals: Vec<(VehicleHandle, ManeuverTraversalState)> =
-        try_staging_vec(source.committed.live_order.len())?;
+    let mut restored_traversals = try_staging_vec(source.committed.live_order.len())?;
+    source
+        .check_clearance_windows()
+        .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
 
     for handle in source.committed.live_order.iter().copied() {
         let source_state = source
@@ -605,8 +606,17 @@ pub(crate) fn migrate_conflict_state(
                 },
             )
             .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+        let windows = target
+            .project_clearance(
+                handle,
+                target_range,
+                source_reservation.acquired_tick(),
+                source.clearance_windows(handle),
+            )
+            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         restored_traversals.push((
             handle,
+            windows,
             ManeuverTraversalState {
                 route: target_state.route,
                 maneuver_occurrence_index: first_static.maneuver_index,
@@ -695,7 +705,10 @@ pub(crate) fn migrate_conflict_state(
     ) = arbiter.into_parts();
     target.committed.conflict_eligibility = eligibility.into_vec().into();
     target.normalize_conflict_eligibility();
-    for (handle, traversal) in restored_traversals {
+    for (handle, windows, traversal) in restored_traversals {
+        target
+            .restore_clearance_windows(handle, windows)
+            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         target
             .committed
             .vehicles
@@ -963,6 +976,15 @@ pub(crate) fn project_expected_conflict(
         ) {
             return Err(CutoverError::ConflictRevalidationFailed);
         }
+        let windows = target
+            .project_clearance(
+                source_state.handle,
+                target_range,
+                source_reservation.acquired_tick(),
+                source.clearance_windows(source_state.handle),
+            )
+            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+        existing.set_clearance_windows(windows)?;
         existing.maneuver_occurrence_index = first_static.maneuver_index;
         existing.maneuver_entry_route_edge_index = maneuver.entry_route_edge_index;
         existing.admission_gate = gate_stable;

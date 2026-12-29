@@ -6,6 +6,7 @@ pub(in crate::kernel) enum StepFailpoint {
     AfterGrants,
     AfterTransitions,
     AllocationAfterGrants,
+    InvalidWaitingStop(usize),
 }
 
 #[cfg(test)]

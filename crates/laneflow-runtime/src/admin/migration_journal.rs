@@ -18,6 +18,7 @@ use laneflow_static_contract::{
 };
 use thiserror::Error;
 
+use crate::kernel::clearance::{ClearanceWindow, ClearanceWindows};
 use crate::kernel::conflict::{ClearingDuty, RelativeDownstreamEnd};
 use crate::kernel::tables::CompiledRoute;
 use crate::{
@@ -95,6 +96,39 @@ pub(crate) const CONFLICT_ELIGIBILITY_DELTA_BYTES: usize =
     4 + 4 + 1 + CONFLICT_OCCURRENCE_JOURNAL_BYTES + 8;
 /// 单条 Conflict authority 增量记录头的固定字节宽度。
 pub(crate) const CONFLICT_AUTHORITY_HEADER_BYTES: usize = 4 + 4 + 1 + 8 + 4 + 4 + 4 + 4;
+/// 已有存在标志扩为 0 无预约，1 普通，2 原窗口，3 原窗口及最紧窗口。
+const WINDOW_BYTES: usize = 32 + 3 * 16 + 3 * 8;
+
+fn window_bytes(tag: u8) -> usize {
+    usize::from(tag.saturating_sub(1)) * WINDOW_BYTES
+}
+
+fn encode_window(bytes: &mut Vec<u8>, record: ClearanceWindow) {
+    bytes.extend_from_slice(record.revision.as_digest().as_bytes());
+    for id in [record.controller, record.group, record.phase] {
+        bytes.extend_from_slice(id.as_bytes());
+    }
+    bytes.extend_from_slice(&record.yellow_start_ms.to_le_bytes());
+    bytes.extend_from_slice(&record.yellow_end_ms.to_le_bytes());
+    put_u64(bytes, record.deadline_ms);
+}
+
+/// 日志由本进程单写者构造，定长段边界与同一条增量的其他字段共用预检。
+fn decode_window(bytes: &[u8]) -> ClearanceWindow {
+    use laneflow_static_contract::{NetworkRevisionId, Sha256Digest, StableId128};
+    let id = |at: usize| StableId128::from_bytes(bytes[at..at + 16].try_into().expect("window id"));
+    ClearanceWindow {
+        revision: NetworkRevisionId::from_digest(Sha256Digest::from_bytes(
+            bytes[..32].try_into().expect("revision"),
+        )),
+        controller: id(32),
+        group: id(48),
+        phase: id(64),
+        yellow_start_ms: i64::from_le_bytes(bytes[80..88].try_into().expect("yellow start")),
+        yellow_end_ms: i64::from_le_bytes(bytes[88..96].try_into().expect("yellow end")),
+        deadline_ms: read_u64(bytes, 96),
+    }
+}
 /// 记录头中腾让义务项数的偏移。
 const CONFLICT_AUTHORITY_DUTY_COUNT_AT: usize = CONFLICT_AUTHORITY_HEADER_BYTES - 4;
 /// 单项腾让义务的固定字节宽度：车辆句柄和它自己路线上的所需位置。
@@ -130,6 +164,7 @@ pub(crate) struct ConflictEligibilityJournalDelta {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ConflictAuthorityJournalDelta<'a> {
     pub(crate) owner: VehicleHandle,
+    pub(crate) windows: Option<ClearanceWindows>,
     pub(crate) acquired_tick: Option<u64>,
     pub(crate) downstream_end: Option<RelativeDownstreamEnd>,
     pub(crate) cells: &'a [u8],
@@ -990,6 +1025,7 @@ impl MigrationDeltaJournal {
         &mut self,
         owner: VehicleHandle,
         acquired_tick: u64,
+        windows: Option<ClearanceWindows>,
         downstream_end: RelativeDownstreamEnd,
         cells: I,
         duties: &[ClearingDuty],
@@ -997,12 +1033,14 @@ impl MigrationDeltaJournal {
         I: ExactSizeIterator<Item = (ConflictOccurrenceJournalLocator, u8)>,
     {
         let cell_count = cells.len();
+        let tag = windows.map_or(1, |record| 2 + u8::from(record.tightest.is_some()));
         let Some(needed) = duties
             .len()
             .checked_mul(CLEARING_DUTY_BYTES)
             .zip(cell_count.checked_mul(CONFLICT_AUTHORITY_CELL_BYTES))
             .and_then(|(duties, cells)| duties.checked_add(cells))
             .and_then(|bytes| bytes.checked_add(CONFLICT_AUTHORITY_HEADER_BYTES))
+            .and_then(|bytes| bytes.checked_add(window_bytes(tag)))
         else {
             self.overflowed = true;
             return;
@@ -1012,7 +1050,7 @@ impl MigrationDeltaJournal {
         }
         put_u32(&mut self.bytes, owner.index());
         put_u32(&mut self.bytes, owner.generation());
-        put_u8(&mut self.bytes, 1);
+        put_u8(&mut self.bytes, tag);
         put_u64(&mut self.bytes, acquired_tick);
         put_u32(
             &mut self.bytes,
@@ -1024,6 +1062,12 @@ impl MigrationDeltaJournal {
             &mut self.bytes,
             u32::try_from(duties.len()).unwrap_or(u32::MAX),
         );
+        if let Some(record) = windows {
+            encode_window(&mut self.bytes, record.original);
+            if let Some(tightest) = record.tightest {
+                encode_window(&mut self.bytes, tightest);
+            }
+        }
         for (locator, stage) in cells {
             locator.encode(&mut self.bytes);
             put_u8(&mut self.bytes, stage);
@@ -1339,7 +1383,8 @@ impl<'a> Iterator for ConflictAuthorityJournalIter<'a> {
             .get(self.at..self.at + CONFLICT_AUTHORITY_HEADER_BYTES)
             .expect("Conflict authority header within journal");
         let owner = VehicleHandle::new(read_u32(header, 0), read_u32(header, 4));
-        let present = header[8] == 1;
+        let tag = header[8];
+        let present = tag != 0;
         let acquired_tick = read_u64(header, 9);
         let cell_count = read_u32(header, 17) as usize;
         let cells_len = cell_count
@@ -1348,7 +1393,13 @@ impl<'a> Iterator for ConflictAuthorityJournalIter<'a> {
         let duties_len = (read_u32(header, CONFLICT_AUTHORITY_DUTY_COUNT_AT) as usize)
             .checked_mul(CLEARING_DUTY_BYTES)
             .expect("clearing duty length");
-        let cells_start = self.at + CONFLICT_AUTHORITY_HEADER_BYTES;
+        let start = self.at + CONFLICT_AUTHORITY_HEADER_BYTES;
+        let cells_start = start + window_bytes(tag);
+        let windows = (tag >= 2).then(|| ClearanceWindows {
+            original: decode_window(&self.bytes[start..cells_start]),
+            tightest: (tag == 3)
+                .then(|| decode_window(&self.bytes[start + WINDOW_BYTES..cells_start])),
+        });
         let duties_start = cells_start + cells_len;
         let cells = self
             .bytes
@@ -1362,6 +1413,7 @@ impl<'a> Iterator for ConflictAuthorityJournalIter<'a> {
         debug_assert!(present || (cell_count == 0 && duties.is_empty()));
         Some(ConflictAuthorityJournalDelta {
             owner,
+            windows,
             acquired_tick: present.then_some(acquired_tick),
             downstream_end: present.then(|| RelativeDownstreamEnd {
                 relative_hop_offset: read_u32(header, 21),
@@ -1515,6 +1567,7 @@ impl<'a> Iterator for RecordIter<'a> {
                     let cell_count = read_u32(rest, at + 4 + 4 + 1 + 8) as usize;
                     let duty_count = read_u32(rest, at + CONFLICT_AUTHORITY_DUTY_COUNT_AT) as usize;
                     at += CONFLICT_AUTHORITY_HEADER_BYTES
+                        + window_bytes(rest[at + 8])
                         + cell_count * CONFLICT_AUTHORITY_CELL_BYTES
                         + duty_count * CLEARING_DUTY_BYTES;
                 }
@@ -2406,6 +2459,60 @@ mod tests {
                 assert!(!armed.state.migration_journal().unwrap().overflowed());
             }
             assert!(saw_resource, "fixture must exercise the resource path");
+        }
+    }
+
+    #[test]
+    fn clearance_journal_roundtrip_charges_only_actual_windows_and_refuses_one_byte_short() {
+        use laneflow_static_contract::{NetworkRevisionId, Sha256Digest, StableId128};
+        let window = |value: u8, deadline_ms| ClearanceWindow {
+            revision: NetworkRevisionId::from_digest(Sha256Digest::from_bytes([value; 32])),
+            controller: StableId128::from_bytes([1; 16]),
+            group: StableId128::from_bytes([2; 16]),
+            phase: StableId128::from_bytes([3; 16]),
+            yellow_start_ms: -400,
+            yellow_end_ms: 100,
+            deadline_ms,
+        };
+        let owner = VehicleHandle::new(5, 3);
+        let end = RelativeDownstreamEnd {
+            relative_hop_offset: 2,
+            progress_mm: 17,
+        };
+        for count in 0..=2 {
+            let windows = (count > 0).then_some(ClearanceWindows {
+                original: window(6, 500),
+                tightest: (count == 2).then_some(window(7, 300)),
+            });
+            let bytes = (TICK_HEADER_BYTES + CONFLICT_AUTHORITY_HEADER_BYTES + 104 * count) as u64;
+            for bound in [bytes - 1, bytes] {
+                let mut journal = MigrationDeltaJournal::arm(bound, 0).unwrap();
+                journal.begin_tick(1, 100);
+                journal.tick_conflict_authority(owner, 1, windows, end, std::iter::empty(), &[]);
+                journal.finish_tick();
+                if bound < bytes {
+                    assert!(journal.overflowed());
+                    continue;
+                }
+                assert!(!journal.overflowed());
+                assert_eq!(journal.written_bytes(), bytes);
+                let mut records = journal.records_from(0);
+                let Some(JournalRecord::Tick {
+                    conflict_authorities,
+                    ..
+                }) = records.next()
+                else {
+                    panic!("no tick")
+                };
+                assert!(records.next().is_none());
+                let mut rows = conflict_authority_delta_stream(conflict_authorities);
+                let row = rows.next().unwrap();
+                assert_eq!(row.owner, owner);
+                assert_eq!(row.windows, windows);
+                assert_eq!(row.acquired_tick, Some(1));
+                assert_eq!(row.downstream_end, Some(end));
+                assert!(rows.next().is_none());
+            }
         }
     }
 

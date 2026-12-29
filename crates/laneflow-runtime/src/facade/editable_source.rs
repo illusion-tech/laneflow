@@ -251,6 +251,7 @@ struct EditableDiffBaseInner {
 /// 克隆只增加引用计数；不进入快照，恢复时由重编译重新取得。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditableDiffBase {
+    pub(crate) turn_evidence: Option<Arc<crate::BorrowedTurnEvidence>>,
     inner: Arc<EditableDiffBaseInner>,
 }
 
@@ -275,6 +276,7 @@ impl EditableDiffBase {
             lfca_bytes,
         };
         let base = Self {
+            turn_evidence: None,
             inner: Arc::new(inner),
         };
         if !base.corresponds_to(origin) {

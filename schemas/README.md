@@ -12,12 +12,12 @@ Traffic v0.10、Spatial v0.1 与 Scenario Manifest v0.1 JSON Schema 已随 #301 
 | Family           | Current source                                                      | 状态                                      |
 | ---------------- | ------------------------------------------------------------------- | ----------------------------------------- |
 | Road Editing     | [`road-editing/v12/road-editing.fbs`][road-editing-fbs]             | 生产 compiler 来源；`format_version = 12` |
-| Runtime Snapshot | [`runtime-snapshot/v10/runtime-snapshot.fbs`][runtime-snapshot-fbs] | 生产快照容器；`format_version = 10`       |
+| Runtime Snapshot | [`runtime-snapshot/v11/runtime-snapshot.fbs`][runtime-snapshot-fbs] | 生产快照容器；`format_version = 11`       |
 
 字段级领域语义见各家族 README。两个家族都使用 size-prefixed FlatBuffers，不是
 JSON Schema。Road Editing 用 `LFRE` file identifier，现行 `format_version = 12`；
 其它版本的 LFRE buffer 由读取器失败关闭，历史 schema 以 git 为准，不作为
-生产入口。Runtime Snapshot 用 `LFRS` file identifier，现行 `format_version = 10`。
+生产入口。Runtime Snapshot 用 `LFRS` file identifier，现行 `format_version = 11`。
 
 [参与者配置集 LFPS][profile-set] 使用可移植规范制品的分块节格式。车型在世界安装时与道路绑定，LFRE 中只保存道路的设计车辆约束。
 
@@ -32,4 +32,4 @@ JSON 不再安装可运行交通世界，也不再作为仓库内部 schema sour
 [profile-set]: ../docs/design/participant-profile-set.md
 [adr-0026]: ../docs/adr/0026-merge-governance-rebuild.md
 [road-editing-fbs]: road-editing/v12/road-editing.fbs
-[runtime-snapshot-fbs]: runtime-snapshot/v10/runtime-snapshot.fbs
+[runtime-snapshot-fbs]: runtime-snapshot/v11/runtime-snapshot.fbs

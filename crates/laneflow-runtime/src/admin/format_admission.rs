@@ -4,13 +4,14 @@
 //! 保持原有校验先后、共同运行时不变量和分配行为；不建立额外的全量解码副本。
 //! 只有所有检查成功才返回完整恢复结果，kernel 不接收 wire view。
 
+use crate::kernel::clearance::{ClearanceWindow, ClearanceWindows};
 use crate::kernel::conflict::{ClearingDuty, RelativeDownstreamEnd};
 use crate::kernel::state::WorldState;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v10 as wire;
+use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v11 as wire;
 use laneflow_runtime_snapshot_wire::runtime::VerifierOptions;
 use laneflow_static_contract::{
     ConflictZoneId, LaneEdgeId, ManeuverGateId, ManeuverPathId, ParkingFacilityId, ParkingSpaceId,
@@ -71,7 +72,7 @@ const CONFLICT_ELIGIBILITY_FIELDS: usize =
 const CONFLICT_PASSAGE_FIELDS: usize =
     vtable_field_count(wire::ConflictPassageBinding::VT_CLEARANCE_PROGRESS_MM);
 const CONFLICT_RESERVATION_FIELDS: usize =
-    vtable_field_count(wire::ConflictReservationBinding::VT_CLEARING_DUTIES);
+    vtable_field_count(wire::ConflictReservationBinding::VT_TIGHTEST_WINDOW);
 const CONFLICT_LAG_STATE_FIELDS: usize =
     vtable_field_count(wire::ConflictLagState::VT_REFERENCE_TIME_MS);
 
@@ -167,7 +168,19 @@ pub(super) fn verify_semantic_diff(
     Ok(())
 }
 
-/// 把不可变快照点编码为 size-prefixed `LFRS` v7。
+fn encode_window(window: &ClearanceWindow) -> wire::ClearanceWindow {
+    wire::ClearanceWindow::new(
+        &wire::Digest256::new(window.revision.as_digest().as_bytes()),
+        &wire::StableId128::new(window.controller.as_bytes()),
+        &wire::StableId128::new(window.group.as_bytes()),
+        &wire::StableId128::new(window.phase.as_bytes()),
+        window.yellow_start_ms,
+        window.yellow_end_ms,
+        window.deadline_ms,
+    )
+}
+
+/// 把不可变快照点编码为 size-prefixed `LFRS`。
 ///
 /// 捕获与编码分离：调用方可先在固定步进安全边界调用
 /// [`crate::TrafficWorld::capture_snapshot`]，再把本函数放到后台线程。编码只映射已捕获
@@ -426,6 +439,9 @@ pub(super) fn encode_lfrs(snapshot: &CapturedSnapshot) -> Vec<u8> {
                     .collect();
                 let clearing_duties = fbb.create_vector(&duties);
                 let admission_gate = wire::StableId128::new(reservation.admission_gate.as_bytes());
+                let windows = reservation.clearance_rows();
+                let original = windows.first().map(encode_window);
+                let tightest = windows.get(1).map(encode_window);
                 wire::ConflictReservationBinding::create(
                     &mut fbb,
                     &wire::ConflictReservationBindingArgs {
@@ -437,6 +453,8 @@ pub(super) fn encode_lfrs(snapshot: &CapturedSnapshot) -> Vec<u8> {
                         passages: Some(passages),
                         downstream_end: Some(&downstream_end),
                         clearing_duties: Some(clearing_duties),
+                        original_window: original.as_ref(),
+                        tightest_window: tightest.as_ref(),
                     },
                 )
             });
@@ -889,6 +907,10 @@ pub(super) fn restore_lfrs(
     if world.conflict_platoons_valid() != Ok(true) {
         return Err(SnapshotRestoreError::InvalidConflictPlatoon);
     }
+    world
+        .check_windows_with(&world.binding.turns, &world.binding.revision)
+        .map_err(crate::InstallError::from)
+        .map_err(SnapshotRestoreError::Install)?;
     let execution =
         crate::kernel::execution::WorldExecution::prepare(execution, &world).map_err(|error| {
             match error {
@@ -1099,6 +1121,43 @@ fn restore_handoffs(
     Ok(())
 }
 
+fn decode_window(window: &wire::ClearanceWindow) -> ClearanceWindow {
+    ClearanceWindow {
+        revision: NetworkRevisionId::from_digest(Sha256Digest::from_bytes(window.revision().0)),
+        controller: StableId128::from_bytes(window.controller().0),
+        group: StableId128::from_bytes(window.group().0),
+        phase: StableId128::from_bytes(window.phase().0),
+        yellow_start_ms: window.yellow_start_ms(),
+        yellow_end_ms: window.yellow_end_ms(),
+        deadline_ms: window.deadline_ms(),
+    }
+}
+
+fn decode_clearance_windows(
+    binding: wire::ConflictReservationBinding<'_>,
+    snapshot_vehicle_id: u64,
+    step_ms: u64,
+) -> Result<Option<ClearanceWindows>, SnapshotRestoreError> {
+    let invalid = SnapshotRestoreError::InvalidConflictAuthority {
+        snapshot_vehicle_id,
+    };
+    let Some(original) = binding.original_window() else {
+        return if binding.tightest_window().is_none() {
+            Ok(None)
+        } else {
+            Err(invalid)
+        };
+    };
+    let windows = ClearanceWindows {
+        original: decode_window(original),
+        tightest: binding.tightest_window().map(decode_window),
+    };
+    if !windows.validate(binding.acquired_tick(), step_ms) {
+        return Err(invalid);
+    }
+    Ok(Some(windows))
+}
+
 fn restore_conflict_aggregate(
     world: &mut WorldState,
     root: wire::RuntimeSnapshot<'_>,
@@ -1204,6 +1263,11 @@ fn restore_conflict_aggregate(
         let Some(binding) = vehicle.conflict_reservation() else {
             continue;
         };
+        let windows = decode_clearance_windows(
+            binding,
+            snapshot_vehicle_id,
+            world.binding.config.fixed_delta_time_ms(),
+        )?;
         let state =
             world
                 .vehicle_state(handle)
@@ -1505,6 +1569,16 @@ fn restore_conflict_aggregate(
                 admission_gate_hop: admission_hop,
             },
         });
+        world
+            .restore_clearance_windows(handle, windows)
+            .map_err(|error| match error {
+                crate::ClearanceError::Allocation => {
+                    SnapshotRestoreError::Install(InstallError::Clearance(error))
+                }
+                _ => SnapshotRestoreError::InvalidConflictAuthority {
+                    snapshot_vehicle_id,
+                },
+            })?;
     }
 
     let mut previous_locator = None;

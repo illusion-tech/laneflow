@@ -717,6 +717,32 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             }
         }
 
+        if !self.binding.turns.gates.is_empty() {
+            self.committed
+                .reserve_clearance(self.workspace.conflict_grants.len())?;
+            for (owner, windows) in self.committed.conflict.windows.iter() {
+                let state = self
+                    .workspace
+                    .next_state_by_vehicle
+                    .get(owner.index() as usize)
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| updates.try_get(i as usize, &self.committed.vehicles))
+                    .filter(|(_, state)| state.handle == owner);
+                // 不在运动集合中的预约仍在清空。到期必须有实际释放的提交计划。
+                let cleared = state.is_some_and(|(_, state)| {
+                    !matches!(
+                        state.maneuver_traversal.map(|m| m.phase()),
+                        Some(ManeuverTraversalPhase::Clearing { .. })
+                    )
+                });
+                let end = self
+                    .committed
+                    .time_ms
+                    .checked_add(self.binding.config.fixed_delta_time_ms())
+                    .ok_or(crate::ClearanceError::Window)?;
+                windows.check_step(owner, end, cleared)?;
+            }
+        }
         for prepared in &self.workspace.conflict_grants {
             #[cfg(test)]
             crate::kernel::conflict::count_conflict_work(|counts| counts.grant_update_lookups += 1);
@@ -730,6 +756,31 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 .ok_or(StepError::ConflictInvariantViolation)?;
             if next.route_edge_index <= prepared.gate_hop {
                 continue;
+            }
+            if !self.binding.turns.gates.is_empty()
+                && let Some((range, _)) = prepared.reservation
+            {
+                let tick = self
+                    .committed
+                    .tick_index
+                    .checked_add(1)
+                    .ok_or(crate::ClearanceError::Window)?;
+                if let Some(record) =
+                    self.binding
+                        .crossing_window(&self.committed, range, tick, next.profile)?
+                {
+                    let end = tick
+                        .checked_mul(self.binding.config.fixed_delta_time_ms())
+                        .ok_or(crate::ClearanceError::Window)?;
+                    record.check_step(
+                        prepared.vehicle,
+                        end,
+                        !matches!(
+                            next.maneuver_traversal.map(|m| m.phase()),
+                            Some(ManeuverTraversalPhase::Clearing { .. })
+                        ),
+                    )?;
+                }
             }
             match prepared.reservation {
                 Some((range, target)) => self

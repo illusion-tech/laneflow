@@ -81,7 +81,7 @@ use laneflow_static_network::{
     SpatialBuildOption, build_shared_network_revision,
 };
 
-use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v10 as snapshot_wire;
+use laneflow_runtime_snapshot_wire::generated::lane_flow::runtime_snapshot::v11 as snapshot_wire;
 
 fn compiled_profiles(
     revision: &SharedNetworkRevision,
@@ -9725,7 +9725,7 @@ fn virtual_arrival_is_observed_once_then_park_is_pose_less_and_narrowly_idempote
 }
 
 #[test]
-fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v10() {
+fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v11() {
     let revision = compile_virtual_parking_revision(2);
     let mut world = install_fixture(
         Arc::clone(&revision),
@@ -9763,9 +9763,9 @@ fn virtual_reserved_and_occupied_bindings_round_trip_in_snapshot_v10() {
         .expect("spawn occupied virtual")
         .vehicle;
 
-    assert_eq!(laneflow_runtime::SNAPSHOT_FORMAT_VERSION, 10);
-    assert_eq!(laneflow_runtime::RUNTIME_STATE_VERSION, 8);
-    assert_eq!(laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION, 11);
+    assert_eq!(laneflow_runtime::SNAPSHOT_FORMAT_VERSION, 11);
+    assert_eq!(laneflow_runtime::RUNTIME_STATE_VERSION, 9);
+    assert_eq!(laneflow_runtime::RUNTIME_STATE_DIGEST_VERSION, 12);
     let snapshot = world.capture_snapshot().expect("capture");
     let digest = deterministic_state_digest(&snapshot).expect("snapshot digest");
     let reserved_id = snapshot

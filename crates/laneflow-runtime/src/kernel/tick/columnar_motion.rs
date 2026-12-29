@@ -16,7 +16,9 @@ use super::{
     MotionWorkChunkRecord, aggregate_motion_tls, count_motion_path, motion_dispatch_forced,
     motion_injection, motion_tls_snapshot, note_columnar_work, note_motion_cache_use,
 };
-use crate::kernel::motion_updates::{MotionCheckpoint, MotionRowReport, MotionUpdates};
+use crate::kernel::motion_updates::{
+    MotionCheckpoint, MotionRowError, MotionRowReport, MotionUpdates,
+};
 use crate::kernel::tables::CompiledRoute;
 use crate::kernel::vehicle_store::BLOCK_ROWS;
 use crate::kernel::vehicle_store::MotionPosition;
@@ -215,14 +217,14 @@ fn arrival(
     view: MotionTaskView<'_>,
     old: VehicleState,
     next: VehicleState,
-) -> Result<bool, StepError> {
+) -> Result<bool, MotionRowError> {
     let Some(ParkingBinding::Reserved(reservation)) =
         view.read.committed.parking.binding(old.handle)
     else {
         return Ok(false);
     };
     if next.status != VehicleStatus::Active {
-        return Err(StepError::ParkingInvariantViolation);
+        return Err(MotionRowError::ParkingInvariantViolation);
     }
     Ok(!view.read.parking_arrived_for(old, reservation)
         && view.read.parking_arrived_for(next, reservation))
@@ -528,7 +530,7 @@ fn apply_speed_limits(
                 None => {
                     batch.drop_active[row] = false;
                     batch.enabled[row] = false;
-                    chunk.reports[row].error = Some(StepError::NonFiniteMotion);
+                    chunk.reports[row].error = Some(MotionRowError::NonFiniteMotion);
                 }
             }
         }
@@ -611,7 +613,7 @@ fn compute(
         let prepared = (|| {
             #[cfg(test)]
             if motion_injection::nonfinite_injected(view.read.binding.world_id, active_index) {
-                return Err(StepError::NonFiniteMotion);
+                return Err(MotionRowError::NonFiniteMotion);
             }
             chunk.reports[row].checkpoint = MotionCheckpoint::Parking;
             let parking_binding = view.read.committed.parking.binding(handle);
@@ -623,15 +625,17 @@ fn compute(
                     parking_binding,
                 ) || matches!(parking_binding, Some(ParkingBinding::Occupied(_))))
             {
-                return Err(StepError::ParkingInvariantViolation);
+                return Err(MotionRowError::ParkingInvariantViolation);
             }
             batch.reserved_parking[row] =
                 matches!(parking_binding, Some(ParkingBinding::Reserved(_)));
             chunk.reports[row].checkpoint = MotionCheckpoint::Waiting;
             let compiled = view.read.compiled_route(state.route());
-            let waiting = view.waiting_stop_for(state, compiled)?;
+            let waiting = view.waiting_stop_for(state, compiled).map_err(
+                |super::motion::WaitingStopError| MotionRowError::WaitingInvariantViolation,
+            )?;
             chunk.reports[row].checkpoint = MotionCheckpoint::Conflict;
-            let compiled = compiled.ok_or(StepError::ConflictInvariantViolation)?;
+            let compiled = compiled.ok_or(MotionRowError::ConflictInvariantViolation)?;
             let cursor_row = cursor_rows
                 .as_deref_mut()
                 .and_then(|rows| rows.get_mut(row))
@@ -641,7 +645,13 @@ fn compute(
                 Some((first, profile)) if ordinal == first => Some(profile),
                 _ => view.read.binding.profiles.get(ordinal),
             };
-            let conflict = view.conflict_stop_at(state, delta_s, compiled, profile, cursor_row)?;
+            let conflict = view
+                .conflict_stop_at(state, delta_s, compiled, profile, cursor_row)
+                .map_err(|error| {
+                    // 只读屏障查询只会因路线距离或下游空间的不变量破坏而失败。
+                    debug_assert_eq!(error, StepError::ConflictInvariantViolation);
+                    MotionRowError::ConflictInvariantViolation
+                })?;
             chunk.reports[row].checkpoint = MotionCheckpoint::Calculation;
             let old_control = state.control();
             let slot = handle.index() as usize;
@@ -724,7 +734,7 @@ fn compute(
                         cursor_row,
                     )
                 })
-                .ok_or(StepError::NonFiniteMotion)?;
+                .ok_or(MotionRowError::NonFiniteMotion)?;
             *route = Some(compiled);
             profiles[row] = Some(ordinal);
             batch.complex[row] = speed_drop_may_constrain_at(
@@ -792,7 +802,7 @@ fn compute(
             );
             for row in range.clone() {
                 if batch.enabled[row] && !batch.valid[row] {
-                    chunk.reports[row].error = Some(StepError::NonFiniteMotion);
+                    chunk.reports[row].error = Some(MotionRowError::NonFiniteMotion);
                     batch.enabled[row] = false;
                 }
             }
@@ -910,7 +920,7 @@ fn compute(
             })();
             if gathered.is_none() {
                 batch.walk_active[row] = false;
-                chunk.reports[row].error = Some(StepError::NonFiniteMotion);
+                chunk.reports[row].error = Some(MotionRowError::NonFiniteMotion);
             }
         }
         let edge = laneflow_motion_kernel::EdgeInput {
@@ -940,9 +950,9 @@ fn compute(
         }
         let completed = (|| {
             if !batch.valid[row] {
-                return Err(StepError::NonFiniteMotion);
+                return Err(MotionRowError::NonFiniteMotion);
             }
-            let compiled = route.ok_or(StepError::NonFiniteMotion)?;
+            let compiled = route.ok_or(MotionRowError::NonFiniteMotion)?;
             let cursor = chunk.cursor[row];
             let progress = chunk.progress[row];
             let traffic = view.read.binding.revision.traffic();
@@ -962,7 +972,7 @@ fn compute(
                     traffic.lane_lengths_millimetres(),
                     traffic.lane_speed_limits_millimetres_per_second(),
                 )
-                .ok_or(StepError::NonFiniteMotion)?,
+                .ok_or(MotionRowError::NonFiniteMotion)?,
             };
             let limit = if cursor == source.route_cursor[offset + row] {
                 batch.limit[row]
@@ -973,11 +983,12 @@ fn compute(
                     source.route_cursor[offset + row] as usize,
                     cursor as usize,
                 )
-                .ok_or(StepError::NonFiniteMotion)?
+                .ok_or(MotionRowError::NonFiniteMotion)?
             };
             chunk.speed[row] = chunk.speed[row].min(limit);
             let remaining = remaining_to_route_end(
-                hop.remaining_to_end.ok_or(StepError::NonFiniteMotion)?,
+                hop.remaining_to_end
+                    .ok_or(MotionRowError::NonFiniteMotion)?,
                 progress,
             );
             let mut route_completed = matches!(remaining, BoundedDistance::Finite(0));
@@ -1162,6 +1173,14 @@ pub(super) fn prepare(
 ) -> Result<(), StepError> {
     let workload = read.derived.active_order.len();
     let extent = read.committed.vehicles.active_extent();
+    // P4 也读取停车约束，等它完成后再破坏计划，确保测试走到 P5 的逐车错误转换。
+    #[cfg(test)]
+    if let Some(super::StepFailpoint::InvalidWaitingStop(rank)) = super::STEP_FAILPOINT.get() {
+        super::STEP_FAILPOINT.set(None);
+        let vehicle = read.derived.active_order[rank];
+        let plan = workspace.waiting_plan_by_vehicle[vehicle.index() as usize].unwrap();
+        workspace.waiting_plans[plan.get() as usize - 1].stop_hop = Some(u32::MAX);
+    }
     updates.try_prepare_rows(extent, workload)?;
     workspace.next_state_by_vehicle.fill(0);
     for (rank, handle) in read.derived.active_order.iter().enumerate() {
@@ -1344,15 +1363,7 @@ pub(super) fn prepare(
             .active_row(handle)
             .ok_or(StepError::ConflictInvariantViolation)?;
         let report = updates.reports[physical];
-        if !report.done || report.canonical_rank as usize != canonical_rank + 1 {
-            return Err(StepError::ConflictInvariantViolation);
-        }
-        if let Some(error) = report.error {
-            return Err(error);
-        }
-        if report.checkpoint != MotionCheckpoint::Complete {
-            return Err(StepError::ConflictInvariantViolation);
-        }
+        report.validate(canonical_rank)?;
         if report.arrival {
             let Some(ParkingBinding::Reserved(reservation)) =
                 read.committed.parking.binding(handle)
@@ -1382,6 +1393,97 @@ pub(super) fn prepare(
 mod tests {
     use super::*;
     use laneflow_motion_kernel::{Backend, Kernel};
+
+    fn task_view<'a>(
+        read: crate::kernel::phase::StepReadView<'a>,
+        workspace: &'a crate::kernel::state::TickWorkspace,
+    ) -> MotionTaskView<'a> {
+        MotionTaskView {
+            read,
+            waiting_plans: &workspace.waiting_plans,
+            waiting_plan_by_vehicle: &workspace.waiting_plan_by_vehicle,
+            conflict_motion_by_vehicle: &workspace.conflict_motion_by_vehicle,
+            conflict_staged: &workspace.conflict,
+            conflict_grants: &workspace.conflict_grants,
+            conflict_next_eligibility: &workspace.conflict_next_eligibility,
+            motion_cache: &workspace.motion_cache,
+            motion_previews: &workspace.motion_previews,
+            motion_bases: &workspace.motion_bases,
+        }
+    }
+
+    #[test]
+    fn waiting_stop_matches_the_workspace_and_only_requires_a_route_for_a_stop() {
+        use super::super::motion::WaitingStopError;
+        use crate::kernel::waiting::tests::multi_gate_world;
+
+        let mut world = multi_gate_world(1);
+        world.state.rebuild_occupancy_index().unwrap();
+        world.state.prepare_waiting_step(0.1).unwrap();
+        let vehicle = world.state.workspace.waiting_plans[0].vehicle;
+        let state = world.vehicle(vehicle).unwrap();
+        let entry = world.state.workspace.waiting_plans[0].entry_hop;
+        for hop in [None, Some(entry)] {
+            world.state.workspace.waiting_plans[0].stop_hop = hop;
+            let step = world.state.step_workspace();
+            let view = task_view(step.read_view(), step.workspace);
+            let compiled = view.read.compiled_route(state.route).unwrap();
+            let result: Result<_, WaitingStopError> = view.waiting_stop_for(&state, Some(compiled));
+            let stop = result.unwrap();
+            assert_eq!(stop.map(|constraint| constraint.hop), hop);
+            assert_eq!(stop, step.waiting_stop_for(&state).unwrap());
+            if hop.is_none() {
+                assert!(matches!(view.waiting_stop_for(&state, None), Ok(None)));
+            } else {
+                assert!(matches!(
+                    view.waiting_stop_for(&state, None),
+                    Err(WaitingStopError)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_waiting_stop_fails_at_the_motion_checkpoint_and_allows_retry() {
+        use super::super::{STEP_FAILPOINT, StepFailpoint};
+        use crate::kernel::waiting::tests::multi_gate_world;
+
+        let mut world = multi_gate_world(1);
+        let before = world.capture_snapshot().unwrap();
+        STEP_FAILPOINT.set(Some(StepFailpoint::InvalidWaitingStop(0)));
+        let result = world.step(crate::TickInput::new(100));
+        assert_eq!(result, Err(StepError::WaitingInvariantViolation));
+        let report = world.state.workspace.motion_next.reports[0];
+        assert_eq!(report.checkpoint, MotionCheckpoint::Waiting);
+        assert_eq!(
+            report.error,
+            Some(MotionRowError::WaitingInvariantViolation)
+        );
+        assert_eq!(world.capture_snapshot().unwrap(), before);
+        assert!(world.latest_transition_events().is_empty());
+        assert!(world.latest_waiting_decisions().is_empty());
+        assert!(world.latest_conflict_decisions().is_empty());
+        let mut reference = multi_gate_world(1);
+        for current in [&mut world, &mut reference] {
+            current.step(crate::TickInput::new(100)).unwrap();
+        }
+        assert_eq!(
+            world.capture_snapshot().unwrap(),
+            reference.capture_snapshot().unwrap()
+        );
+        assert_eq!(
+            world.latest_transition_events(),
+            reference.latest_transition_events()
+        );
+        assert_eq!(
+            world.latest_waiting_decisions(),
+            reference.latest_waiting_decisions()
+        );
+        assert_eq!(
+            world.latest_conflict_decisions(),
+            reference.latest_conflict_decisions()
+        );
+    }
 
     #[test]
     #[ignore = "manual single-process work counters; global diagnostic session excludes parallel tests"]
@@ -1584,21 +1686,7 @@ mod tests {
                         contender_frontier: None,
                         new_vehicle: None,
                     };
-                    let view = MotionTaskView {
-                        read,
-                        waiting_plans: &world.state.workspace.waiting_plans,
-                        waiting_plan_by_vehicle: &world.state.workspace.waiting_plan_by_vehicle,
-                        conflict_motion_by_vehicle: &world
-                            .state
-                            .workspace
-                            .conflict_motion_by_vehicle,
-                        conflict_staged: &world.state.workspace.conflict,
-                        conflict_grants: &world.state.workspace.conflict_grants,
-                        conflict_next_eligibility: &world.state.workspace.conflict_next_eligibility,
-                        motion_cache: &world.state.workspace.motion_cache,
-                        motion_previews: &world.state.workspace.motion_previews,
-                        motion_bases: &world.state.workspace.motion_bases,
-                    };
+                    let view = task_view(read, &world.state.workspace);
                     if let Some(handle) = complex_vehicle {
                         let state = read.vehicle_state(handle).unwrap();
                         let compiled = read.compiled_route(state.route).unwrap();

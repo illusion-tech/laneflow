@@ -7,6 +7,8 @@ use crate::kernel::handoff::execution::{ActiveRouteHandoff, HandoffProtection};
 use crate::{DownstreamInterval, DownstreamRoutePoint};
 use laneflow_static_contract::LaneEdgeOrdinal;
 
+#[path = "cross_edge_gap/borrowed.rs"]
+mod borrowed;
 #[path = "cross_edge_gap/lifecycle.rs"]
 pub(super) mod lifecycle;
 #[path = "cross_edge_gap/stacking.rs"]

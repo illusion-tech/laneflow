@@ -102,6 +102,7 @@ impl ConflictArbiter {
         let staged_grants = Vec::new();
         Ok(Self {
             committed: ConflictCommittedState {
+                windows: Default::default(),
                 cells,
                 committed_cells,
                 committed_downstream,

@@ -22,7 +22,9 @@ related = ["adr-0036", "design-borrowed-lane-turns", "design-participant-profile
 §3.2 按 [#1904][issue-1904] 与 [ADR 0036][adr-0036] 覆盖路网声明的全部参与者类别。
 世界安装时建立车型到类别的对应表的设计见[参与者配置集与设计车辆][participant-profile-set] §3.6。
 
-[借道转弯设计][borrowed-lane-turns] §6 规定首版借道路径的门规则、让行目标与间隙参数，尚未实现。
+[借道转弯设计][borrowed-lane-turns] §6 的门规则、让行目标与间隙参数已接入隔离验收。
+世界绑定复核借道路径每道门和每个通行段对应的全部有效类别。借道流向同区所有普通流让行，
+优先级严格较低。共用冲突区的借道流同级，互不设置让行边。生产入口仍拒绝借道输入。
 
 设计依据： ADR 0009、0019、0025、0028、0029；
 [`waiting-zone-conflict-right-of-way.md`][waiting-zone] §6
@@ -751,7 +753,7 @@ grant 未发生 crossing 时不提交任何成员或 reservation；whole-vehicle
 
 ### 6.1 快照分类
 
-| 类别     | LFRS 10 / runtime state 8 合同                                                                                              |
+| 类别     | LFRS 11 / runtime state 9 合同                                                                                              |
 | -------- | --------------------------------------------------------------------------------------------------------------------------- |
 | 策略绑定 | selection tag；Pinned 保存 policy StableId；exact 内容仍由快照的 LFCA origin 绑定                                           |
 | 排序历史 | 每车当前 Gate occurrence 的 firstEligibleTick；None 与 tick 0 明确区分                                                      |
@@ -780,7 +782,7 @@ restore 拒绝 future timestamp，并保留 CutoverFloor，不能把它降级为
 reservation passages 必须精确覆盖重编译所得 Gate range，vehicle front 必须已在 Gate
 crossed side。已清 cell 必须同时有 `ActualClear` 且时间不早于
 `acquiredTick × fixedDeltaTimeMs`；缺行、过早时间或 `CutoverFloor` 都不能证明真实 tail-clear。
-确定性状态摘要 11 纳入在用车型表，不纳入配置集标识、车型序号或派生内容。
+确定性状态摘要 12 纳入在用车型表，不纳入配置集标识、车型序号或派生内容。
 普通 restore 重建规则/route/ledger，核对每个 owner、时间、full-body footprint 和 wait-for
 graph；存在两 owner 以上的 committed cycle、悬空 owner 或不合法历史即整体失败。
 
@@ -982,7 +984,7 @@ runtime state 5、digest 7 和上表其余轴保持；现行快照字段与拒�
 §6 的冲突预约终点、路线登记的横向交接窗口、已提交横移及其组合预约须能一起写入、
 读回和同修订回放。两项分别验收，联合用例核对联用状态、旧版本拒绝及失败零发布。
 字段、摘要原像与跨修订边界见[快照合同 §2.1][runtime-snapshot]。腾让义务由 9/7/10
-引入（#1898），见同文 §2.2。现行组合为 10/8/11，配置集标识与在用车型表见同文 §2.3。
+引入（#1898），见同文 §2.2。现行组合为 11/9/12，配置集标识与在用车型表见同文 §2.3，清空窗口见同文 §2.4。
 
 #284 沿用了当时的几何语义。#1516 的原生曲线求值使用几何语义版本 2。
 

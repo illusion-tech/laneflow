@@ -173,7 +173,7 @@ crate。见
 
 ### 快照与恢复
 
-LFRS `formatVersion = 10` 绑定 `runtime_state_version = 8` 和确定性状态摘要版本 `11`（BLAKE3-256）。快照保存配置集标识、在用车型表、路线登记窗口、已提交横移、逐车冲突预约终点和腾让义务。恢复须提供受检配置集和执行配置。在用车型的稳定标识与内容均须吻合，精确回放还须核对配置集标识。见
+LFRS `formatVersion = 11` 绑定 `runtime_state_version = 9` 和确定性状态摘要版本 `12`（BLAKE3-256）。快照保存配置集标识、在用车型表、路线登记窗口、已提交横移、逐车冲突预约终点、腾让义务和受配时约束的清空窗口。恢复须提供受检配置集和执行配置。在用车型的稳定标识与内容均须吻合，精确回放还须核对配置集标识。见
 [快照 §2][runtime-snapshot-versions]、
 [快照 §5][runtime-snapshot-restore] 与
 [ADR 0033][adr-0033]。
@@ -246,7 +246,7 @@ Waiting 资格、Conflict 出现记录、显式路权策略和预约由 `Traffic
 
 - 道路机动车 `TrafficWorld`，以及编译器、受检 LFCA、`SharedNetworkRevision`、
   可选 `SpatialSession` 和 Bevy 参考适配器这条生产路径。
-- 安装、固定步进、每世界路线注册、观测导出、快照 v10 / state 8 / digest 11、
+- 安装、固定步进、每世界路线注册、观测导出、快照 v11 / state 9 / digest 12、
   失败关闭的修订切换，以及投入使用前的修订认证。
 - 路口静态身份、横断面静态模型、静态准入、Waiting / Conflict、显式与虚拟停车、
   固定时制信号。

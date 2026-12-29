@@ -864,6 +864,51 @@ fn motion_canonical_first_error_across_chunk_boundaries() {
     }
 }
 
+/// 逐车计算保留两种失败，串行、跨调度块及跨物理块消费都只公开规范序中的首错。
+#[test]
+fn motion_mixed_errors_follow_rank_and_retry_matches_a_clean_tick() {
+    use crate::StepError;
+    use crate::kernel::motion_updates::MotionRowError;
+    use crate::kernel::tick::{STEP_FAILPOINT, StepFailpoint};
+    use crate::kernel::vehicle_store::BLOCK_ROWS;
+
+    const WORLD_ID: u64 = 706_121;
+    let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
+    let _force = force_motion_dispatch();
+    for (count, waiting, nonfinite, first) in [
+        (16, 2, 13, StepError::WaitingInvariantViolation),
+        (16, 13, 2, StepError::NonFiniteMotion),
+        (BLOCK_ROWS + 1, BLOCK_ROWS, 2, StepError::NonFiniteMotion),
+    ] {
+        let pristine = multi_gate_world_with_id(count, WORLD_ID);
+        let mut reference = multi_gate_world_with_id(count, WORLD_ID);
+        let expected = reference.step(TickInput::new(100)).unwrap();
+        for workers in [1, 2, 4] {
+            let mut world = multi_gate_world_with_id(count, WORLD_ID);
+            install_execution(&mut world, workers);
+            let guard = inject_motion_nonfinite(crate::WorldId::new(WORLD_ID), &[nonfinite]);
+            STEP_FAILPOINT.set(Some(StepFailpoint::InvalidWaitingStop(waiting)));
+            let result = world.step(TickInput::new(100));
+            drop(guard);
+            assert_eq!(result, Err(first), "waiting={waiting} workers={workers}");
+            let reports = &world.state.workspace.motion_next.reports;
+            for (rank, error) in [
+                (waiting, MotionRowError::WaitingInvariantViolation),
+                (nonfinite, MotionRowError::NonFiniteMotion),
+            ] {
+                let report = reports
+                    .iter()
+                    .find(|row| row.canonical_rank as usize == rank + 1)
+                    .unwrap();
+                assert_eq!(report.error, Some(error));
+            }
+            assert_public_outputs_match(&world, &pristine);
+            assert_eq!(world.step(TickInput::new(100)).unwrap(), expected);
+            assert_public_outputs_match(&world, &reference);
+        }
+    }
+}
+
 /// 可选暂存回退：结果槽位的首次尝试与容量已建立后的预留注入失败都退回
 /// 融合路径，逐拍输出与 w1 融合参考一致，不新增领域错误；回退计数与
 /// 分发计数互斥。

@@ -252,7 +252,7 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [runtime-snapshot-restore]: ../design/traffic-runtime-snapshot.md#5-保存与恢复
 [runtime-snapshot-replay]: ../design/traffic-runtime-snapshot.md#6-回放与确定性状态摘要
 [route-system]: ../design/route-system.md
-[runtime-snapshot-g2]: ../design/traffic-runtime-snapshot.md#9-runtime-snapshot-v10-的-g2-边界与必测义务
+[runtime-snapshot-g2]: ../design/traffic-runtime-snapshot.md#9-runtime-snapshot-v11-的-g2-边界与必测义务
 [snapshot-rs]: ../../crates/laneflow-runtime/src/admin/snapshot.rs
 [revision-cutover-strategy]: ../design/traffic-runtime-revision-cutover.md#3-迁移策略封闭种类选择器
 [revision-cutover-state-machine]: ../design/traffic-runtime-revision-cutover.md#4-状态机

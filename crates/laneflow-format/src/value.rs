@@ -722,9 +722,28 @@ fn validate_lfca_row(
         }
         (3, 7) => {
             validate_design(row, 7, bindings)?;
-            require_u8_range(row.required(11)?, 0, 0)?;
-            if (12..=15).any(|tag| row.has(tag)) {
-                return Err(row_binding_mismatch());
+            let mark = row.required(11)?;
+            // 发射后读回与外部读取都核对组合。结构完整仍不能开启借道。
+            if laneflow_static_contract::BorrowedSteering::decode(
+                mark.u8()?,
+                row.field(12)
+                    .map(FieldRef::u64)
+                    .transpose()?
+                    .map(f64::from_bits),
+                row.field(13)
+                    .map(FieldRef::u64)
+                    .transpose()?
+                    .map(f64::from_bits),
+                row.field(14).map(FieldRef::u32).transpose()?,
+                row.field(15).map(FieldRef::u8).transpose()?,
+            )
+            .map_err(|error| match error {
+                laneflow_static_contract::BorrowedSteeringError::Presence => row_binding_mismatch(),
+                _ => noncanonical(mark),
+            })?
+            .is_some()
+            {
+                return Err(noncanonical(mark));
             }
         }
         (3, 8) => {
@@ -2783,7 +2802,7 @@ mod tests {
     #[test]
     fn ordinary_paths_reject_borrowing_and_each_present_steering_field() {
         use PortableFieldType as T;
-        let check = |borrowed, steering: Option<Vec<u8>>| {
+        let check = |borrowed, steering: &[Vec<u8>]| {
             let mut fields = vec![
                 field_bytes(4, T::OrdinalVectorU32, &ordinal_value(&[0, 1])),
                 field_bytes(7, T::U32, &2000_u32.to_le_bytes()),
@@ -2792,7 +2811,7 @@ mod tests {
                 field_bytes(10, T::U32, &5000_u32.to_le_bytes()),
                 field_bytes(11, T::U8, &[borrowed]),
             ];
-            fields.extend(steering);
+            fields.extend_from_slice(steering);
             let mut bindings = DirectBindings {
                 minimums: Some(laneflow_static_contract::NetworkVehicleDesign::PASSENGER.minimums),
                 ..DirectBindings::default()
@@ -2805,15 +2824,20 @@ mod tests {
                 &mut bindings,
             )
         };
-        check(0, None).unwrap();
-        assert!(check(1, None).is_err());
-        for extra in [
+        check(0, &[]).unwrap();
+        assert!(check(1, &[]).is_err());
+        let all = [
             field_bytes(12, T::F64, &2_f64.to_le_bytes()),
             field_bytes(13, T::F64, &1_f64.to_le_bytes()),
             field_bytes(14, T::U32, &1000_u32.to_le_bytes()),
             field_bytes(15, T::U8, &[0]),
-        ] {
-            assert!(check(0, Some(extra)).is_err());
+        ];
+        for extra in &all {
+            assert!(check(0, std::slice::from_ref(extra)).is_err());
+            assert!(check(1, std::slice::from_ref(extra)).is_err());
+        }
+        for mark in [0, 1, 2, u8::MAX] {
+            assert!(check(mark, &all).is_err());
         }
     }
 

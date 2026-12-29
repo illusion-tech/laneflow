@@ -22,6 +22,7 @@ pub enum InvalidPublishedLfcaReference {
 /// 判据只要求 `NetworkRevisionId` 与契约版本精确相等（#302 快照合同）。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublishedLfcaReference {
+    pub(crate) turn_evidence: Option<std::sync::Arc<crate::BorrowedTurnEvidence>>,
     asset_key: String,
     canonical_artifact_digest: Sha256Digest,
     canonical_artifact_byte_length: ExactByteLength,
@@ -33,6 +34,7 @@ impl PublishedLfcaReference {
     /// 测试专用：asset key 缓冲实际保留的逻辑字节数。
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         let Self {
+            turn_evidence: _,
             asset_key,
             canonical_artifact_digest: _,
             canonical_artifact_byte_length: _,
@@ -60,6 +62,7 @@ impl PublishedLfcaReference {
             return Err(InvalidPublishedLfcaReference::EmptyAssetKey);
         }
         Ok(Self {
+            turn_evidence: None,
             asset_key,
             canonical_artifact_digest,
             canonical_artifact_byte_length,
@@ -113,6 +116,7 @@ impl PublishedLfcaReference {
         }
         asset_key.push_str(&self.asset_key);
         Ok(Self {
+            turn_evidence: self.turn_evidence.clone(),
             asset_key,
             canonical_artifact_digest: self.canonical_artifact_digest,
             canonical_artifact_byte_length: self.canonical_artifact_byte_length,
@@ -155,6 +159,22 @@ impl CommittedNetworkSource {
                 state.retained_logical_bytes() + diff_base.retained_logical_bytes()
             }
         }
+    }
+}
+
+impl CommittedNetworkSource {
+    /// 交付工具签发的整套几何及配时依据。建立世界时仍会重新核对来源与有效范围。
+    /// 该值不随快照交付，当前生产构建不提供借道制品的签发入口。
+    #[must_use]
+    pub fn with_borrowed_turn_evidence(
+        mut self,
+        evidence: std::sync::Arc<crate::BorrowedTurnEvidence>,
+    ) -> Self {
+        match &mut self {
+            Self::Published { reference } => reference.turn_evidence = Some(evidence),
+            Self::Editable { diff_base, .. } => diff_base.turn_evidence = Some(evidence),
+        }
+        self
     }
 }
 

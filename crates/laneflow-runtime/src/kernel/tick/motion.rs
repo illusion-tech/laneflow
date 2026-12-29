@@ -793,14 +793,24 @@ pub(super) struct MotionTaskView<'a> {
     pub(super) motion_bases: &'a [MotionBasis],
 }
 
+/// 逐车查询只会因等待计划与路线不一致而失败。用局部错误隔离公开诊断的布局，
+/// 在调用方按原检查顺序转换为本拍错误。
+#[derive(Debug)]
+pub(super) struct WaitingStopError;
+
+impl From<WaitingStopError> for StepError {
+    fn from(_: WaitingStopError) -> Self {
+        Self::WaitingInvariantViolation
+    }
+}
+
 impl MotionTaskView<'_> {
-    /// waiting_stop_for 的冻结暂存视图版：读取本拍 Waiting 裁决暂存与编译路线；
-    /// 检查与错误变体与 StepWorkspace::waiting_stop_for 逐行一致。
+    /// 读取本拍已冻结的等待计划。停止约束和失败条件与 StepWorkspace::waiting_stop_for 一致。
     pub(super) fn waiting_stop_for(
         self,
         state: impl crate::kernel::vehicle_store::MotionRead,
         compiled: Option<&CompiledRoute>,
-    ) -> Result<Option<crate::kernel::waiting::WaitingStopConstraint>, StepError> {
+    ) -> Result<Option<crate::kernel::waiting::WaitingStopConstraint>, WaitingStopError> {
         let Some(plan) = self
             .waiting_plan_by_vehicle
             .get(state.handle().index() as usize)
@@ -814,12 +824,12 @@ impl MotionTaskView<'_> {
         let Some(stop_hop) = plan.stop_hop else {
             return Ok(None);
         };
-        let compiled = compiled.ok_or(StepError::WaitingInvariantViolation)?;
+        let compiled = compiled.ok_or(WaitingStopError)?;
         let position = state.position();
         let stop_index = usize::try_from(stop_hop)
             .ok()
             .and_then(|value| value.checked_add(1))
-            .ok_or(StepError::WaitingInvariantViolation)?;
+            .ok_or(WaitingStopError)?;
         let distance = crate::kernel::tables::distance_to_occurrence_start(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
@@ -828,7 +838,7 @@ impl MotionTaskView<'_> {
             position.progress_mm,
             stop_index,
         )
-        .ok_or(StepError::WaitingInvariantViolation)?;
+        .ok_or(WaitingStopError)?;
         Ok(Some(crate::kernel::waiting::WaitingStopConstraint {
             distance,
             hop: stop_hop,

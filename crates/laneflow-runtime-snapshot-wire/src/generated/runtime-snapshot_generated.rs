@@ -10,7 +10,7 @@ pub mod lane_flow {
 pub mod runtime_snapshot {
 
 #[allow(unused_imports, dead_code)]
-pub mod v10 {
+pub mod v11 {
 
 
 #[deprecated(since = "2.0.0", note = "Use associated constants instead. This will no longer be generated in 2021.")]
@@ -1978,6 +1978,225 @@ impl<'a> ClearingDuty {
         &x_le as *const _ as *const u8,
         self.0[12..].as_mut_ptr(),
         ::core::mem::size_of::<<u32 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+}
+
+// struct ClearanceWindow, aligned to 8
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq)]
+pub struct ClearanceWindow(pub [u8; 104]);
+impl Default for ClearanceWindow { 
+  fn default() -> Self { 
+    Self([0; 104])
+  }
+}
+impl ::core::fmt::Debug for ClearanceWindow {
+  fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {
+    f.debug_struct("ClearanceWindow")
+      .field("revision", &self.revision())
+      .field("controller", &self.controller())
+      .field("group", &self.group())
+      .field("phase", &self.phase())
+      .field("yellow_start_ms", &self.yellow_start_ms())
+      .field("yellow_end_ms", &self.yellow_end_ms())
+      .field("deadline_ms", &self.deadline_ms())
+      .finish()
+  }
+}
+
+impl ::flatbuffers::SimpleToVerifyInSlice for ClearanceWindow {}
+impl<'a> ::flatbuffers::Follow<'a> for ClearanceWindow {
+  type Inner = &'a ClearanceWindow;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { <&'a ClearanceWindow>::follow(buf, loc) }
+  }
+}
+impl<'a> ::flatbuffers::Follow<'a> for &'a ClearanceWindow {
+  type Inner = &'a ClearanceWindow;
+  #[inline]
+  unsafe fn follow(buf: &'a [u8], loc: usize) -> Self::Inner {
+    unsafe { ::flatbuffers::follow_cast_ref::<ClearanceWindow>(buf, loc) }
+  }
+}
+impl<'b> ::flatbuffers::Push for ClearanceWindow {
+    type Output = ClearanceWindow;
+    #[inline]
+    unsafe fn push(&self, dst: &mut [u8], _written_len: usize) {
+        let src = unsafe { ::core::slice::from_raw_parts(self as *const ClearanceWindow as *const u8, <Self as ::flatbuffers::Push>::size()) };
+        dst.copy_from_slice(src);
+    }
+    #[inline]
+    fn alignment() -> ::flatbuffers::PushAlignment {
+        ::flatbuffers::PushAlignment::new(8)
+    }
+}
+
+impl<'a> ::flatbuffers::Verifiable for ClearanceWindow {
+  #[inline]
+  fn run_verifier(
+    v: &mut ::flatbuffers::Verifier, pos: usize
+  ) -> Result<(), ::flatbuffers::InvalidFlatbuffer> {
+    v.in_buffer::<Self>(pos)
+  }
+}
+
+impl<'a> ClearanceWindow {
+  #[allow(clippy::too_many_arguments)]
+  pub fn new(
+    revision: &Digest256,
+    controller: &StableId128,
+    group: &StableId128,
+    phase: &StableId128,
+    yellow_start_ms: i64,
+    yellow_end_ms: i64,
+    deadline_ms: u64,
+  ) -> Self {
+    let mut s = Self([0; 104]);
+    s.set_revision(revision);
+    s.set_controller(controller);
+    s.set_group(group);
+    s.set_phase(phase);
+    s.set_yellow_start_ms(yellow_start_ms);
+    s.set_yellow_end_ms(yellow_end_ms);
+    s.set_deadline_ms(deadline_ms);
+    s
+  }
+
+  pub fn revision(&self) -> &Digest256 {
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid struct in this slot
+    unsafe { &*(self.0[0..].as_ptr() as *const Digest256) }
+  }
+
+  #[allow(clippy::identity_op)]
+  pub fn set_revision(&mut self, x: &Digest256) {
+    self.0[0..0 + 32].copy_from_slice(&x.0)
+  }
+
+  pub fn controller(&self) -> &StableId128 {
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid struct in this slot
+    unsafe { &*(self.0[32..].as_ptr() as *const StableId128) }
+  }
+
+  #[allow(clippy::identity_op)]
+  pub fn set_controller(&mut self, x: &StableId128) {
+    self.0[32..32 + 16].copy_from_slice(&x.0)
+  }
+
+  pub fn group(&self) -> &StableId128 {
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid struct in this slot
+    unsafe { &*(self.0[48..].as_ptr() as *const StableId128) }
+  }
+
+  #[allow(clippy::identity_op)]
+  pub fn set_group(&mut self, x: &StableId128) {
+    self.0[48..48 + 16].copy_from_slice(&x.0)
+  }
+
+  pub fn phase(&self) -> &StableId128 {
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid struct in this slot
+    unsafe { &*(self.0[64..].as_ptr() as *const StableId128) }
+  }
+
+  #[allow(clippy::identity_op)]
+  pub fn set_phase(&mut self, x: &StableId128) {
+    self.0[64..64 + 16].copy_from_slice(&x.0)
+  }
+
+  pub fn yellow_start_ms(&self) -> i64 {
+    let mut mem = ::core::mem::MaybeUninit::<<i64 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[80..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<i64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_yellow_start_ms(&mut self, x: i64) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[80..].as_mut_ptr(),
+        ::core::mem::size_of::<<i64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn yellow_end_ms(&self) -> i64 {
+    let mut mem = ::core::mem::MaybeUninit::<<i64 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[88..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<i64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_yellow_end_ms(&mut self, x: i64) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[88..].as_mut_ptr(),
+        ::core::mem::size_of::<<i64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+    }
+  }
+
+  pub fn deadline_ms(&self) -> u64 {
+    let mut mem = ::core::mem::MaybeUninit::<<u64 as ::flatbuffers::EndianScalar>::Scalar>::uninit();
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    ::flatbuffers::EndianScalar::from_little_endian(unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        self.0[96..].as_ptr(),
+        mem.as_mut_ptr() as *mut u8,
+        ::core::mem::size_of::<<u64 as ::flatbuffers::EndianScalar>::Scalar>(),
+      );
+      mem.assume_init()
+    })
+  }
+
+  pub fn set_deadline_ms(&mut self, x: u64) {
+    let x_le = ::flatbuffers::EndianScalar::to_little_endian(x);
+    // Safety:
+    // Created from a valid Table for this object
+    // Which contains a valid value in this slot
+    unsafe {
+      ::core::ptr::copy_nonoverlapping(
+        &x_le as *const _ as *const u8,
+        self.0[96..].as_mut_ptr(),
+        ::core::mem::size_of::<<u64 as ::flatbuffers::EndianScalar>::Scalar>(),
       );
     }
   }
@@ -4466,6 +4685,8 @@ impl<'a> ConflictReservationBinding<'a> {
   pub const VT_PASSAGES: ::flatbuffers::VOffsetT = 12;
   pub const VT_DOWNSTREAM_END: ::flatbuffers::VOffsetT = 14;
   pub const VT_CLEARING_DUTIES: ::flatbuffers::VOffsetT = 16;
+  pub const VT_ORIGINAL_WINDOW: ::flatbuffers::VOffsetT = 18;
+  pub const VT_TIGHTEST_WINDOW: ::flatbuffers::VOffsetT = 20;
 
   #[inline]
   pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -4478,6 +4699,8 @@ impl<'a> ConflictReservationBinding<'a> {
   ) -> ::flatbuffers::WIPOffset<ConflictReservationBinding<'bldr>> {
     let mut builder = ConflictReservationBindingBuilder::new(_fbb);
     builder.add_acquired_tick(args.acquired_tick);
+    if let Some(x) = args.tightest_window { builder.add_tightest_window(x); }
+    if let Some(x) = args.original_window { builder.add_original_window(x); }
     if let Some(x) = args.clearing_duties { builder.add_clearing_duties(x); }
     if let Some(x) = args.downstream_end { builder.add_downstream_end(x); }
     if let Some(x) = args.passages { builder.add_passages(x); }
@@ -4537,6 +4760,20 @@ impl<'a> ConflictReservationBinding<'a> {
     // which contains a valid value in this slot
     unsafe { self._tab.get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, ClearingDuty>>>(ConflictReservationBinding::VT_CLEARING_DUTIES, None).unwrap()}
   }
+  #[inline]
+  pub fn original_window(&self) -> Option<&'a ClearanceWindow> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<ClearanceWindow>(ConflictReservationBinding::VT_ORIGINAL_WINDOW, None)}
+  }
+  #[inline]
+  pub fn tightest_window(&self) -> Option<&'a ClearanceWindow> {
+    // Safety:
+    // Created from valid Table for this object
+    // which contains a valid value in this slot
+    unsafe { self._tab.get::<ClearanceWindow>(ConflictReservationBinding::VT_TIGHTEST_WINDOW, None)}
+  }
 }
 
 impl ::flatbuffers::Verifiable for ConflictReservationBinding<'_> {
@@ -4552,6 +4789,8 @@ impl ::flatbuffers::Verifiable for ConflictReservationBinding<'_> {
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<ConflictPassageBinding>>>>("passages", Self::VT_PASSAGES, true)?
      .visit_field::<ConflictDownstreamEnd>("downstream_end", Self::VT_DOWNSTREAM_END, true)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ClearingDuty>>>("clearing_duties", Self::VT_CLEARING_DUTIES, true)?
+     .visit_field::<ClearanceWindow>("original_window", Self::VT_ORIGINAL_WINDOW, false)?
+     .visit_field::<ClearanceWindow>("tightest_window", Self::VT_TIGHTEST_WINDOW, false)?
      .finish();
     Ok(())
   }
@@ -4564,6 +4803,8 @@ pub struct ConflictReservationBindingArgs<'a> {
     pub passages: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ::flatbuffers::ForwardsUOffset<ConflictPassageBinding<'a>>>>>,
     pub downstream_end: Option<&'a ConflictDownstreamEnd>,
     pub clearing_duties: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, ClearingDuty>>>,
+    pub original_window: Option<&'a ClearanceWindow>,
+    pub tightest_window: Option<&'a ClearanceWindow>,
 }
 impl<'a> Default for ConflictReservationBindingArgs<'a> {
   #[inline]
@@ -4576,6 +4817,8 @@ impl<'a> Default for ConflictReservationBindingArgs<'a> {
       passages: None, // required field
       downstream_end: None, // required field
       clearing_duties: None, // required field
+      original_window: None,
+      tightest_window: None,
     }
   }
 }
@@ -4614,6 +4857,14 @@ impl<'a: 'b, 'b, A: ::flatbuffers::Allocator + 'a> ConflictReservationBindingBui
     self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(ConflictReservationBinding::VT_CLEARING_DUTIES, clearing_duties);
   }
   #[inline]
+  pub fn add_original_window(&mut self, original_window: &ClearanceWindow) {
+    self.fbb_.push_slot_always::<&ClearanceWindow>(ConflictReservationBinding::VT_ORIGINAL_WINDOW, original_window);
+  }
+  #[inline]
+  pub fn add_tightest_window(&mut self, tightest_window: &ClearanceWindow) {
+    self.fbb_.push_slot_always::<&ClearanceWindow>(ConflictReservationBinding::VT_TIGHTEST_WINDOW, tightest_window);
+  }
+  #[inline]
   pub fn new(_fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>) -> ConflictReservationBindingBuilder<'a, 'b, A> {
     let start = _fbb.start_table();
     ConflictReservationBindingBuilder {
@@ -4641,6 +4892,8 @@ impl ::core::fmt::Debug for ConflictReservationBinding<'_> {
       ds.field("passages", &self.passages());
       ds.field("downstream_end", &self.downstream_end());
       ds.field("clearing_duties", &self.clearing_duties());
+      ds.field("original_window", &self.original_window());
+      ds.field("tightest_window", &self.tightest_window());
       ds.finish()
   }
 }
@@ -5918,7 +6171,7 @@ pub fn finish_runtime_snapshot_buffer<'a, 'b, A: ::flatbuffers::Allocator + 'a>(
 pub fn finish_size_prefixed_runtime_snapshot_buffer<'a, 'b, A: ::flatbuffers::Allocator + 'a>(fbb: &'b mut ::flatbuffers::FlatBufferBuilder<'a, A>, root: ::flatbuffers::WIPOffset<RuntimeSnapshot<'a>>) {
   fbb.finish_size_prefixed(root, Some(RUNTIME_SNAPSHOT_IDENTIFIER));
 }
-}  // pub mod V10
+}  // pub mod V11
 }  // pub mod RuntimeSnapshot
 }  // pub mod LaneFlow
 

@@ -953,6 +953,35 @@ fn map_waiting_parking_error(error: crate::kernel::waiting::WaitingBindingError)
 }
 
 impl crate::kernel::state::WorldState {
+    /// 替换机动后，保留停车设施与入口选择，只把出现位置映射到同一条后缀。
+    /// 只核对静态约束，不读取当前泊位占用。
+    pub(super) fn candidate_parking_stop(
+        &self,
+        route: RouteHandle,
+        request: ReserveParkingTarget,
+        occurrence: u32,
+        length_mm: u32,
+    ) -> Option<(u32, u32)> {
+        let anchor = self.resolve_reserve_anchor(request).ok()?;
+        self.validate_anchor_on_route(route, occurrence, anchor.edge)
+            .ok()?;
+        self.validate_waiting_parking_anchor(route, occurrence)
+            .ok()?;
+        let compiled = self.compiled_route(route)?;
+        let stop = compiled.mileage_mm(occurrence, anchor.progress_mm)?;
+        for passage in &compiled.conflicts {
+            let gate = compiled.mileage_mm(passage.admission_hop.checked_add(1)?, 0)?;
+            let clear = compiled.mileage_mm(
+                passage.clearance.route_edge_index,
+                passage.clearance.progress_mm,
+            )?;
+            if gate < stop && clear.checked_add(i64::from(length_mm))? > stop {
+                return None;
+            }
+        }
+        Some((occurrence, anchor.progress_mm))
+    }
+
     fn resolve_reserve_anchor(
         &self,
         input: ReserveParkingTarget,
@@ -1691,6 +1720,7 @@ impl crate::kernel::state::WorldState {
         }
         self.ensure_current_occupancy().map_err(occupancy_error)?;
         self.validate_leave_followers(candidate, &self.derived.occupancy)?;
+        self.check_borrowed_neighbors(candidate, None)?;
         self.admit_branch_relations(&candidate)
             .map_err(|failure| match failure {
                 FreshAdmissionFailure::BranchOriginMissing => ParkingError::BranchOriginMissing,
@@ -1925,6 +1955,7 @@ impl crate::kernel::state::WorldState {
             }
         }
         let branches = self.check_rebound_branches(state, candidate)?;
+        self.check_borrowed_neighbors(candidate, held)?;
         let reservation = ParkingReservation::new(
             anchor.target,
             new_route,
@@ -2101,6 +2132,7 @@ impl crate::kernel::state::WorldState {
             profile,
             input.route_occurrence(),
             input.progress_mm(),
+            0,
             0,
             VehicleStatus::Parked,
             None,

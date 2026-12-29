@@ -9,12 +9,15 @@ use crate::{
     CapturedSnapshot, CapturedVehicle, VehicleStatus,
 };
 
-/// 确定性状态摘要版本 11 纳入在用车型的稳定标识和内容摘要，不含整份配置集标识。
-pub const RUNTIME_STATE_DIGEST_VERSION: u16 = 11;
+/// 确定性状态摘要版本 12 纳入预约的清空窗口，不含宿主的配时依据。
+pub const RUNTIME_STATE_DIGEST_VERSION: u16 = 12;
 /// 域分隔前缀；尾随 NUL 属于前缀字节。算法更换由原像内的摘要版本区分，前缀保持 v1。
 pub const RUNTIME_STATE_DIGEST_DOMAIN: &[u8] = b"laneflow:runtime-state-digest:v1\0";
 
 const DOWNSTREAM_END_PREIMAGE_BYTES: usize = 2 * size_of::<u32>();
+// 修订、控制器、信号组、授权相位、黄灯相对起止和绝对清空期限。
+const CLEARANCE_WINDOW_PREIMAGE_BYTES: usize =
+    32 + 3 * 16 + 2 * size_of::<i64>() + size_of::<u64>();
 /// 一项腾让义务：受益者和负义务车辆在 live 序列中的位置、出现偏移和边内位置。
 const CLEARING_DUTY_PREIMAGE_BYTES: usize = 2 * size_of::<u64>() + 2 * size_of::<u32>();
 
@@ -252,6 +255,8 @@ fn frozen_phase_preimage(
         let mut bytes = canonical_vehicle_record(v)?;
         bytes.truncate(bytes.len() - 8);
         if let Some(reservation) = &v.conflict_reservation {
+            assert!(reservation.clearance_rows().is_empty());
+            assert_eq!(bytes.pop(), Some(0));
             let mut end = Vec::new();
             write_downstream_end(&mut end, reservation.downstream_end);
             let preceding_len = bytes
@@ -645,6 +650,8 @@ fn append_canonical_vehicle_record(
                 + 8
                 + reservation.passages.len() * (4 + 32 + 4 + 4 + 4 + 4)
                 + DOWNSTREAM_END_PREIMAGE_BYTES
+                + 1
+                + reservation.clearance_rows().len() * CLEARANCE_WINDOW_PREIMAGE_BYTES
         });
     let record_len = 4
         + 4
@@ -774,6 +781,17 @@ fn append_canonical_vehicle_record(
                 push_u32(record, passage.clearance_progress_mm);
             }
             write_downstream_end(record, reservation.downstream_end);
+            let windows = reservation.clearance_rows();
+            record.push(u8::try_from(windows.len()).expect("at most two clearance windows"));
+            for window in windows {
+                record.extend_from_slice(window.revision.as_digest().as_bytes());
+                record.extend_from_slice(window.controller.as_bytes());
+                record.extend_from_slice(window.group.as_bytes());
+                record.extend_from_slice(window.phase.as_bytes());
+                record.extend_from_slice(&window.yellow_start_ms.to_le_bytes());
+                record.extend_from_slice(&window.yellow_end_ms.to_le_bytes());
+                push_u64(record, window.deadline_ms);
+            }
         }
     }
     push_u64(record, vehicle.handoffs.len() as u64);
@@ -934,7 +952,7 @@ impl crate::kernel::state::WorldState {
     /// 状态逐记录抽取并立即归一化（完整性设计 §4.3；#960）。
     ///
     /// 字节与现行 `deterministic_state_digest(&CapturedSnapshot)` 逐字节一致
-    ///（digest 11 / runtime state 8）；局部 ID 按 capture 语义由 live 槽位序
+    ///（digest 12 / runtime state 9）；局部 ID 按 capture 语义由 live 槽位序
     /// 分配。归一化 scratch 由 `limits` 约束；预留 / 限额失败无副作用可重试。
     /// 读取真实触达已提交字节，不给结论保留缓存。
     ///
@@ -1533,6 +1551,71 @@ mod tests {
     }
 
     #[test]
+    fn clearance_windows_follow_the_downstream_end_in_reservation_order() {
+        use crate::admin::format_admission::tests::{
+            sample_clearance_windows, world_with_conflict_reservation,
+        };
+        use crate::kernel::clearance::ClearanceWindows;
+        let (world, _) = world_with_conflict_reservation();
+        let mut captured = world.capture_snapshot().unwrap();
+        captured.tick = 1;
+        captured.time_ms = captured.config.fixed_delta_time_ms();
+        captured.vehicles[0]
+            .conflict_reservation
+            .as_mut()
+            .unwrap()
+            .acquired_tick = 1;
+        let bytes = canonical_vehicle_record(&captured.vehicles[0]).unwrap();
+        // 无窗口时一个零，后接横移轨迹数（u64 零）。
+        let prefix = bytes.strip_suffix(&[0; 9]).unwrap();
+        let both = sample_clearance_windows();
+        let one = ClearanceWindows {
+            tightest: None,
+            ..both
+        };
+        let mut previous = deterministic_state_digest(&captured).unwrap();
+        // 固定后缀独立写出两个窗口。原黄灯起点 -100 以有符号小端表示。
+        let mut expected = prefix.to_vec();
+        expected.push(1);
+        for (ordinal, row, intervals) in [
+            (
+                1_u8,
+                one,
+                [
+                    156, 255, 255, 255, 255, 255, 255, 255, 44, 1, 0, 0, 0, 0, 0, 0, 244, 1, 0, 0,
+                    0, 0, 0, 0,
+                ],
+            ),
+            (
+                2_u8,
+                both,
+                [
+                    100, 0, 0, 0, 0, 0, 0, 0, 200, 0, 0, 0, 0, 0, 0, 0, 144, 1, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+        ] {
+            captured.vehicles[0]
+                .conflict_reservation
+                .as_mut()
+                .unwrap()
+                .set_clearance_windows(Some(row))
+                .unwrap();
+            expected[prefix.len()] = ordinal;
+            let revision = 1 + (ordinal - 1) * 4;
+            expected.extend_from_slice(&[revision; 32]);
+            for id in 1..=3 {
+                expected.extend_from_slice(&[revision + id; 16]);
+            }
+            expected.extend_from_slice(&intervals);
+            let record = canonical_vehicle_record(&captured.vehicles[0]).unwrap();
+            assert_eq!(record.strip_suffix(&[0; 8]).unwrap(), expected);
+            let digest = deterministic_state_digest(&captured).unwrap();
+            assert_ne!(digest, previous);
+            previous = digest;
+        }
+    }
+
+    #[test]
     fn joint_digest_encodes_trajectory_and_role_stable_intervals_in_contract_order() {
         use crate::admin::snapshot::handoff::{CapturedHandoff, CapturedHandoffProtection};
         let (world, _, _) = world_with_vehicle(true);
@@ -1676,7 +1759,7 @@ mod tests {
         );
     }
 
-    /// 直接与捕获共享完整摘要 11 原像，老阶段协议仍用独立冻结向量核验。
+    /// 直接与捕获共享完整摘要 12 原像，老阶段协议仍用独立冻结向量核验。
     #[test]
     fn current_and_historical_digests_use_their_registered_preimages() {
         use sha2::{Digest, Sha256};
@@ -2020,6 +2103,67 @@ mod tests {
                 .unwrap(),
             deterministic_state_digest(&snapshot).unwrap(),
         );
+    }
+
+    #[test]
+    fn clearance_row_budget_is_exact_but_unmatched_rows_cannot_issue_a_digest() {
+        use crate::admin::format_admission::tests::{
+            sample_clearance_windows, world_with_conflict_reservation,
+        };
+        use crate::admin::snapshot::SnapshotCaptureError;
+        use crate::kernel::clearance::{ClearanceWindow, ClearanceWindows};
+        let (mut world, owner) = world_with_conflict_reservation();
+        let both = sample_clearance_windows();
+        let one = ClearanceWindows {
+            tightest: None,
+            ..both
+        };
+        let capture_row = |world: &crate::TrafficWorld, limit| {
+            let state = &world.state;
+            let mut index = vec![None; state.binding.config.vehicle_capacity() as usize];
+            let view = state.conflict_read().persistence_view(&mut index).unwrap();
+            let mut budget = NormalizationBudget { remaining: limit };
+            let row = state
+                .captured_vehicle_at(
+                    state.binding.revision.identity(),
+                    &view,
+                    &|_, _| 1,
+                    &mut budget,
+                    owner.index() as usize,
+                    1,
+                )?
+                .unwrap();
+            Ok::<_, SnapshotCaptureError>((
+                limit - budget.remaining,
+                row.conflict_reservation.unwrap(),
+            ))
+        };
+        let base = capture_row(&world, u64::MAX).unwrap().0;
+        for (count, windows) in [(1, one), (2, both)] {
+            // 直接向普通预约注入额外记录，分别核对单行分配与整体验收。
+            let table = &mut world.state.committed.conflict.windows;
+            table.reserve(1).unwrap();
+            table.insert_reserved(owner, windows);
+            let total = base + count * size_of::<ClearanceWindow>() as u64;
+            let (charged, row) = capture_row(&world, total).unwrap();
+            assert_eq!(charged, total);
+            assert_eq!(row.clearance_windows(), Some(windows));
+            assert_eq!(
+                capture_row(&world, total - 1).unwrap_err(),
+                SnapshotCaptureError::LimitExceeded
+            );
+            assert_eq!(
+                world.capture_snapshot().unwrap_err(),
+                SnapshotCaptureError::ConflictInvariantViolation
+            );
+            assert_eq!(
+                world.direct_state_digest(SnapshotDigestLimits::new(1 << 20)),
+                Err(SnapshotDigestError::InvariantViolation(
+                    StateInvariantViolation::ConflictAuthorityMismatch
+                )),
+            );
+            world.state.committed.conflict.windows.remove(owner);
+        }
     }
 
     /// live 顺序清空（保留存活车辆）不得签发摘要：完整性检查拒绝。
