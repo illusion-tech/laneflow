@@ -1847,9 +1847,10 @@ impl crate::kernel::state::WorldState {
             return Err(ParkingError::InvariantViolation);
         }
         let new_route = input.new_route();
-        let new_edges = self
-            .route_edges(new_route)
+        let compiled = self
+            .compiled_route(new_route)
             .ok_or(ParkingError::UnknownRoute)?;
+        let new_edges = &compiled.edges;
         let new_current_index = usize::try_from(input.new_current_route_occurrence())
             .map_err(|_| ParkingError::RouteOccurrenceOutOfRange)?;
         let current_edge = self
@@ -1901,6 +1902,25 @@ impl crate::kernel::state::WorldState {
         };
         let held = conflict.map(|r| r.maneuver_occurrence_index());
         self.preserve_active_paths(state, self, candidate, held)?;
+        // 截去借道后缀可能使无门接缝重新受当前边限速约束。与生成和恢复使用同一判据。
+        if self.binding.exceeds_binding_speed(
+            compiled,
+            candidate.route_edge_index,
+            candidate.progress_mm,
+            candidate.speed_mm_s,
+            candidate.length_mm,
+            candidate.status,
+        ) {
+            return Err(ParkingError::RebindSpeedExceedsLimit {
+                occurrence: candidate.route_edge_index,
+                edge: self
+                    .binding
+                    .revision
+                    .identity()
+                    .stable_id(current_edge)
+                    .ok_or(ParkingError::InvariantViolation)?,
+            });
+        }
         self.check_state_design(candidate, held)?;
         let (maneuver_traversal, waiting_membership) = if let Some(held) = conflict {
             if state.waiting_membership.is_some() {

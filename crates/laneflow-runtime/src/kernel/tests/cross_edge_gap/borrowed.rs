@@ -550,16 +550,30 @@ fn a_borrowed_platoon_waits_for_the_committed_rear_to_reach_its_own_exit() {
     let route = scene.world.vehicle(scene.cars[0].vehicle).unwrap().route();
     mark(&mut scene, route, 0, PROOF);
     let mut granted = false;
+    let mut occupied = false;
     for _ in 0..600 {
         let blocked = scene.holds(0) && scene.front_mm(0) < EXIT_MM + CAR_MM;
         scene.step_gently();
+        if blocked {
+            for decision in scene.world.latest_conflict_decisions() {
+                if decision.vehicle() == scene.cars[1].vehicle {
+                    assert_eq!(
+                        decision.outcome(),
+                        crate::ConflictDecisionOutcome::NoGrant(
+                            crate::ConflictNoGrantReason::ConflictOccupied
+                        )
+                    );
+                    occupied = true;
+                }
+            }
+        }
         if scene.holds(1) {
             assert!(!blocked);
             granted = true;
             break;
         }
     }
-    assert!(granted);
+    assert!(occupied && granted);
     assert!(scene.finishes());
 }
 
@@ -736,6 +750,23 @@ fn ordinary_replacement_must_reach_each_handoff_and_the_parking_entry_in_order()
     let spaced = [trial(5_000), trial(40_000)];
     assert!(hide(&connected, None));
     assert!(hide(&spaced, None));
+    for (speed_m_s, movable) in [(0.000_99, false), (0.001, true)] {
+        let mut slow = [trial(5_000), trial(40_000)];
+        slow[1].speed_m_s = speed_m_s;
+        assert_eq!(hide(&slow, None), movable);
+    }
+    // 第二次横移单独求轨迹可以成立，但清尾后的普通路段不足以容纳整车。
+    let late = trial(42_000);
+    assert!(matches!(
+        scene
+            .world
+            .preview_route_handoff_at(&bound, windows[1].source_index, &late)
+            .unwrap()
+            .report
+            .outcome,
+        HandoffOutcome::Located { .. }
+    ));
+    assert!(!hide(&[trial(5_000), late], None));
 
     // 同一物理边经过两次。第二次清尾后，前杠须仍能停在 70 m 的入口。
     let park = |entry_route_occurrence| {
@@ -748,4 +779,116 @@ fn ordinary_replacement_must_reach_each_handoff_and_the_parking_entry_in_order()
     assert!(!hide(&connected, park(2)));
     assert!(hide(&connected, park(4)));
     assert!(!hide(&spaced, park(4)));
+}
+
+#[test]
+fn ordinary_replacement_must_fit_the_handoff_protection() {
+    use crate::{RouteHandoffOccurrence, RouteHandoffRequest, RouteHandoffTrial};
+    use laneflow_static_network::{BoundaryOwner, vehicle::GeometryWorkLimits};
+    // 整段扫过在目标侧的上界为 73,869 mm。余下 6,131 mm 加上出口长度，
+    // 至少要能容纳车长 4,500 mm 和最小间距 8,000 mm。
+    for (outlet, fits) in [(40., true), (1., false), (6.369, true), (6.368, false)] {
+        let circle = Curve {
+            pivot: 0.,
+            origin: [0., 0.],
+            heading: 0.,
+            arcs: vec![(60., 60. / std::f64::consts::TAU)],
+        };
+        let net = Network {
+            roads: vec![("dual", -80., 0.), ("out", 0., outlet)],
+            links: vec![("dual", "out")],
+            turns: vec![("ring", 0., 60.)],
+            paths: vec![
+                path("ordinary-path", &["dual", "out"], &[]),
+                path("borrowed-path", &["dual", "ring", "out"], &[]),
+            ],
+            streams: vec![],
+            gap_ms: (8_000, 500),
+            profiles: vec![Profile {
+                min_gap_m: 8.,
+                ..CAR
+            }],
+            parking: vec![],
+            curves: vec![("ring", circle)],
+        };
+        let profiles = net.profiles.clone();
+        let module = module_with_options(
+            net,
+            ModuleOptions {
+                adjacent_lane: Some(("dual", "side")),
+                ..ModuleOptions::default()
+            },
+        );
+        let rev = compile_module(module);
+        for use_ordinary in [false, true] {
+            let mut scene = Bench::install_with_handoffs(rev.clone(), (), &profiles);
+            let r = scene.world.revision();
+            let rel = r.traffic().relations();
+            let section = rel
+                .authoring_section(rel.lane_edge_authoring_lane(scene.edge("dual")).unwrap())
+                .unwrap();
+            let window = RouteHandoffOccurrence {
+                revision: r.network_revision(),
+                source_index: 0,
+                owner: BoundaryOwner::Section(section),
+                left_index: 0,
+                stations_mm: [6_000, 74_000],
+            };
+            let [long, short] = [
+                vec!["side", "dual", "ring", "out"],
+                vec!["side", "dual", "out"],
+            ]
+            .map(|path| {
+                let edges = path.iter().map(|s| scene.edge(s)).collect::<Vec<_>>();
+                scene
+                    .world
+                    .register_route(RouteRegisterInput::new(edges).with_handoffs(vec![window]))
+                    .unwrap()
+            });
+            mark(&mut scene, long, 0, PROOF);
+            let trial = RouteHandoffTrial {
+                profile: scene.world.profiles().profile_set().profiles()[0].id(),
+                station_window_mm: [0, 80_000],
+                rear_stations_mm: [40_000, 70_000],
+                speed_m_s: 1.,
+                limits: GeometryWorkLimits::STANDARD,
+            };
+            let profile = VehicleProfileOrdinal::from_raw(0);
+            let preference = RouteDisplayPreference::PreferOrdinary {
+                profile,
+                parking: None,
+                handoffs: &[trial],
+            };
+            let hide = |scene: &Bench| {
+                scene
+                    .world
+                    .can_hide_borrowed_route(long, short, 1, preference)
+            };
+            assert_eq!(hide(&scene), fits, "outlet={outlet}");
+            let route = if use_ordinary { short } else { long };
+            let vehicle = scene
+                .world
+                .spawn_vehicle(VehicleSpawnInput::new(profile, route, 0, 43_750, 1_000))
+                .unwrap();
+            let request = RouteHandoffRequest {
+                vehicle,
+                route,
+                revision: window.revision,
+                source_index: 0,
+                station_window_mm: trial.station_window_mm,
+                rear_stations_mm: trial.rear_stations_mm,
+                speed_m_s: trial.speed_m_s,
+                limits: trial.limits,
+            };
+            scene
+                .world
+                .step_with_route_handoffs(TickInput::new(100), &[request])
+                .unwrap();
+            assert_eq!(
+                scene.world.vehicle_route_handoffs(vehicle).next().is_some(),
+                !use_ordinary || fits
+            );
+            assert_eq!(hide(&scene), fits); // 拍内已有横移保护不改变静态候选。
+        }
+    }
 }

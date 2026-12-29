@@ -31,9 +31,20 @@ impl StepReadView<'_> {
             return Some(false);
         };
         if held.passage_range() != prior
-            || prior.route() != leader.route
             || acquired.is_some_and(|tick| held.acquired_tick() >= tick)
         {
+            return Some(false);
+        }
+        self.borrowed_tail_at_exit(following.path, leader, prior)
+    }
+
+    pub(in crate::kernel) fn borrowed_tail_at_exit(
+        self,
+        path: laneflow_static_contract::ManeuverPathOrdinal,
+        leader: VehicleState,
+        prior: ConflictPassageRange,
+    ) -> Option<bool> {
+        if prior.route() != leader.route {
             return Some(false);
         }
         let route = self.compiled_route(leader.route)?;
@@ -43,7 +54,7 @@ impl StepReadView<'_> {
         let front = route.mileage_mm(leader.route_edge_index, leader.progress_mm)?;
         let exit = route.mileage_mm(leading.exit_route_edge_index, 0)?;
         // 车长和出口位置均为整数毫米，车头余数小于一毫米，不会改变此比较。
-        Some(leading.path == following.path && front - i64::from(leader.length_mm) >= exit)
+        Some(leading.path == path && front - i64::from(leader.length_mm) >= exit)
     }
 }
 

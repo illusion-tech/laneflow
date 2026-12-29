@@ -66,6 +66,8 @@ struct Stream {
     yields: &'static [&'static str],
     gap_profile: &'static str,
     borrowed: bool,
+    priority: Option<i32>,
+    idle_priority: Option<i32>,
 }
 
 const fn stream(
@@ -84,6 +86,8 @@ const fn stream(
         yields,
         gap_profile: "gap",
         borrowed: false,
+        priority: None,
+        idle_priority: None,
     }
 }
 
@@ -894,26 +898,43 @@ fn module_with_options(
                 .collect(),
             streams
                 .iter()
-                .map(|stream| {
-                    lfre::PolicyStreamRuleInput::try_new(
-                        stream.key,
-                        stream_reference(stream.key),
-                        None,
-                        // 东侧直行与左转名次相同，先等候的一方先取得出口。
-                        i32::from(stream.yields.is_empty() && stream.path != "e-thru-path"),
-                        stream
-                            .yields
-                            .iter()
-                            .map(|key| stream_reference(key))
-                            .collect(),
-                        (!stream.yields.is_empty()).then(|| stream.gap_profile.to_owned()),
-                        if stream.borrowed {
-                            vec!["fixture-turn".to_owned()]
-                        } else {
-                            vec![]
-                        },
-                    )
-                    .unwrap()
+                .flat_map(|stream| {
+                    // 东侧直行与左转名次相同，先等候的一方先取得出口。
+                    let priority = stream.priority.unwrap_or_else(|| {
+                        i32::from(stream.yields.is_empty() && stream.path != "e-thru-path")
+                    });
+                    let default = (stream.key.to_owned(), None, priority);
+                    let idle = stream.idle_priority.map(|priority| {
+                        (
+                            format!("{}-idle", stream.key),
+                            Some(vec![
+                                lfre::ParticipantClassReference::local("idle-class").unwrap(),
+                            ]),
+                            priority,
+                        )
+                    });
+                    std::iter::once(default)
+                        .chain(idle)
+                        .map(move |(key, classes, priority)| {
+                            lfre::PolicyStreamRuleInput::try_new(
+                                key,
+                                stream_reference(stream.key),
+                                classes,
+                                priority,
+                                stream
+                                    .yields
+                                    .iter()
+                                    .map(|key| stream_reference(key))
+                                    .collect(),
+                                (!stream.yields.is_empty()).then(|| stream.gap_profile.to_owned()),
+                                if stream.borrowed {
+                                    vec!["fixture-turn".to_owned()]
+                                } else {
+                                    vec![]
+                                },
+                            )
+                            .unwrap()
+                        })
                 })
                 .collect(),
             policy_gates,

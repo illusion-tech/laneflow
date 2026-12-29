@@ -446,14 +446,36 @@ impl StepReadView<'_> {
             .compiled_route(state.route)
             .ok_or(StepError::ConflictInvariantViolation)?;
         let occurrences = covered(route, hop).ok_or(StepError::ConflictInvariantViolation)?;
-        if occurrences.is_empty() {
+        let Some(first) = occurrences.first() else {
             return Ok(None);
-        }
+        };
         let Some(leader) = direct_leader(self, state) else {
             return Ok(None);
         };
         if !conflict.holds_ordinary_occurrences(leader.vehicle, occurrences) {
             return Ok(None);
+        }
+        // 借道 §6.1：车尾未到出口或本拍才获准的直接前车仍独占冲突区。
+        // 先排除这种占用，再判断截断。空间试算仍逐辆核对整条跟入链。
+        if self.binding.has_borrowed_turns() {
+            let invariant = StepError::ConflictInvariantViolation;
+            let path = route
+                .maneuvers
+                .get(first.maneuver_index as usize)
+                .ok_or(invariant)?
+                .path;
+            if self.binding.borrowed_steering(path).is_some() {
+                let Some(held) = conflict.reservation(leader.vehicle) else {
+                    return Ok(None);
+                };
+                let ahead = self.vehicle_state(leader.vehicle).ok_or(invariant)?;
+                if !self
+                    .borrowed_tail_at_exit(path, ahead, held.passage_range())
+                    .ok_or(invariant)?
+                {
+                    return Ok(None);
+                }
+            }
         }
         self.platoon_truncated(state, hop, occurrences).map(Some)
     }

@@ -97,7 +97,12 @@ impl Replay<'_> {
             return Err(missing);
         }
         if let Some(limit) = verified {
-            let bound = (u64::from(ratio) * u64::from(speed)).div_ceil(1_000_000);
+            // 遇到限速下降时拍末已达标，拍初仍可更快。车头在本拍驶离受限
+            // 区间时则要覆盖加速。静态重放的余量为零，世界绑定另按车型和步长核对。
+            let peak = speed
+                .saturating_add(self.speed_margin_mm_s)
+                .min(laneflow_static_contract::MAX_SPEED_MM_S);
+            let bound = (u64::from(ratio) * u64::from(peak)).div_ceil(1_000_000);
             if bound > u64::from(limit) {
                 return Err(Error::Speed(path, edge, bound, limit));
             }

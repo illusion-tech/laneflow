@@ -269,7 +269,7 @@ impl PreparedRouteHandoff {
 /// 提交态的前杠定位和退出候选时的余程按一毫米求界。
 const COMMITTED_TRAVEL_TOLERANCE_MM: u64 = 1;
 
-fn clearance_motion_um(path: &LocatedTrajectory<'_>, work: u32) -> Option<u64> {
+pub(super) fn clearance_motion_um(path: &LocatedTrajectory<'_>, work: u32) -> Option<u64> {
     let (mm, carry) = path
         .revision
         .handoff_travel(
@@ -564,6 +564,26 @@ impl ActiveRouteHandoff {
 }
 
 impl LocatedTrajectory<'_> {
+    /// 展示与授予共用完整扫过范围及清尾后的保护距离。只看本路线的静态空间，
+    /// 不能把终点或下一次横移之外的边计入，也不在这里查询其他车辆。
+    pub(super) fn initial_protections(
+        &self,
+        route: &CompiledRoute,
+        trial: &RouteHandoffTrial,
+        profile: laneflow_static_network::VehicleProfileView,
+        dt_ms: u64,
+    ) -> Option<([Option<StationCandidates>; 2], Vec<HandoffProtection>)> {
+        let sides = swept(self, self.query.rear_range()?, trial.limits.sweep)?;
+        let physical = protections(
+            route,
+            self,
+            &sides,
+            profile,
+            handoff_tick_travel_mm(trial, dt_ms),
+        )?;
+        Some((sides, physical))
+    }
+
     pub(super) fn entry_reachable(&self, from: (u32, u32), limits: GeometryWorkLimits) -> bool {
         let Some((start, _, _)) = position_on(self, 0, limits, false) else {
             return false;
@@ -778,13 +798,12 @@ impl<'a> StepReadView<'a> {
         );
         Some(inside)
     }
+}
 
-    fn handoff_tick_travel_mm(self, trial: &RouteHandoffTrial) -> u64 {
-        let speed = super::clearance_plan::admitted_speed_mm_s(trial.speed_m_s);
-        let travel_um = u64::from(speed) * self.binding.config.fixed_delta_time_ms();
-        // 配置规定步长至多一秒；首尾速度都不超过已证上限。
-        travel_um.div_ceil(1000)
-    }
+fn handoff_tick_travel_mm(trial: &RouteHandoffTrial, dt_ms: u64) -> u64 {
+    let speed = super::clearance_plan::admitted_speed_mm_s(trial.speed_m_s);
+    // 配置规定步长至多一秒，首尾速度都不超过已证上限。
+    (u64::from(speed) * dt_ms).div_ceil(1_000)
 }
 
 fn protections(
@@ -1115,19 +1134,11 @@ impl StepWorkspace<'_> {
             if !matches_entry(vehicle, &sample) {
                 continue;
             }
-            let Some(sides) = path
-                .query
-                .rear_range()
-                .and_then(|rear| swept(&path, rear, trial.limits.sweep))
-            else {
-                continue;
-            };
-            let Some(physical) = protections(
+            let Some((sides, physical)) = path.initial_protections(
                 route,
-                &path,
-                &sides,
+                &trial,
                 profile,
-                world.handoff_tick_travel_mm(&trial),
+                world.binding.config.fixed_delta_time_ms(),
             ) else {
                 continue;
             };
@@ -1401,7 +1412,8 @@ impl StepWorkspace<'_> {
         let Some(full) = remaining_sweep(&path, current.rear, trial.limits.sweep) else {
             return Ok(None);
         };
-        let tick_travel_mm = world.handoff_tick_travel_mm(&trial);
+        let tick_travel_mm =
+            handoff_tick_travel_mm(&trial, world.binding.config.fixed_delta_time_ms());
         if fill_protections(route, &path, &full, profile, tick_travel_mm, physical).is_none() {
             return Ok(None);
         }
@@ -1723,7 +1735,7 @@ impl crate::kernel::state::WorldState {
                         path,
                         &sides,
                         profile,
-                        read.handoff_tick_travel_mm(&trial),
+                        handoff_tick_travel_mm(&trial, read.binding.config.fixed_delta_time_ms()),
                     )?;
                     if required.iter().any(|p| {
                         DownstreamInterval::new(p.edge, p.start_mm, p.end_mm).is_none_or(

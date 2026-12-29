@@ -332,6 +332,21 @@ impl TrafficWorld {
 
 impl CutoverTransaction<'_> {
     #[cfg(test)]
+    pub(crate) fn replace_limits_for_test(&mut self, alternate: &crate::CommittedNetworkSource) {
+        let binding = &mut self.candidate.as_mut().unwrap().binding;
+        let turns = crate::kernel::clearance::TurnBinding::bind(
+            &binding.revision,
+            alternate,
+            &binding.profiles,
+            &binding.policy_binding,
+            binding.config.fixed_delta_time_ms(),
+        )
+        .unwrap();
+        assert!(turns.same_paths(&binding.turns));
+        binding.turns = turns;
+    }
+
+    #[cfg(test)]
     pub(crate) fn forget_tightest_for_test(&mut self, owner: crate::VehicleHandle) {
         let candidate = self.candidate.as_mut().unwrap();
         let mut windows = candidate.clearance_windows(owner).unwrap();
@@ -553,6 +568,21 @@ impl CutoverTransaction<'_> {
             .state
             .admin
             .check_binding(&candidate.binding, &candidate.binding.revision)?;
+        // 源侧投影与候选都会读取目标的派生表。先以最终交付的受信输入独立
+        // 重建它，避免两边同时使用一份与冷恢复不同的清空上界。
+        let binding = &candidate.binding;
+        let verified = crate::kernel::clearance::TurnBinding::bind(
+            &binding.revision,
+            &binding.source,
+            &binding.profiles,
+            &binding.policy_binding,
+            binding.config.fixed_delta_time_ms(),
+        )
+        .map_err(CutoverError::from_clearance_check)?;
+        if verified != binding.turns {
+            return Err(CutoverError::ConflictRevalidationFailed);
+        }
+        drop(verified);
         // 排空日志尾（静默期不再有新提交；排空量受日志字节上界约束，
         // 不受每泵预算限制——预算只约束后台追赶）。
         self.apply_up_to(world, u64::MAX)?;
@@ -1458,10 +1488,10 @@ fn apply_conflict_tick_deltas(
         .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
         let windows = candidate
             .project_clearance(delta.owner, range, acquired_tick, delta.windows)
-            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+            .map_err(CutoverError::from_clearance_check)?;
         candidate
             .restore_clearance_windows(delta.owner, windows)
-            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+            .map_err(CutoverError::from_clearance_check)?;
     }
 
     for delta in conflict_lag_delta_stream(lag_bytes) {

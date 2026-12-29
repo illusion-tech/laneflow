@@ -423,9 +423,9 @@ pub(crate) enum FreshAdmissionFailure {
     StopConstraint,
     /// 前方更低限速按紧急制动降不到。
     DownstreamSpeed,
-    /// 已有移动后车会把候选当成直接前车，且无法安全制动。
+    /// 已有后车无法安全制动或保留借道所需净距。
     UnsafeFollower(VehicleHandle),
-    /// 候选相对最近前车无法安全制动。
+    /// 候选相对已有前车无法安全制动或保留借道所需净距。
     UnsafeLeader(VehicleHandle),
     /// 候选的路线没有写明从哪里驶入当前分支。
     BranchOriginMissing,
@@ -436,6 +436,28 @@ pub(crate) enum FreshAdmissionFailure {
 }
 
 impl FreshAdmissionFailure {
+    /// 新生成和替换时，借道间隙由当前邻车决定，可在邻车离开后重试。
+    /// 仅报告已有邻车，保留恢复及既有状态检查的完整车型诊断。
+    pub(super) fn neighbor_error<E: From<crate::VehicleDesignError>>(
+        error: crate::VehicleDesignError,
+        fresh: bool,
+        reject: fn(Self) -> E,
+    ) -> E {
+        if fresh
+            && let crate::VehicleDesignError::BorrowedGap {
+                leader, follower, ..
+            } = error
+        {
+            if follower == NEW_VEHICLE {
+                return reject(Self::UnsafeLeader(leader));
+            }
+            if leader == NEW_VEHICLE {
+                return reject(Self::UnsafeFollower(follower));
+            }
+        }
+        error.into()
+    }
+
     pub(crate) fn into_spawn(self) -> SpawnError {
         match self {
             Self::StopConstraint => SpawnError::StopConstraintUnsatisfiable,
@@ -545,13 +567,14 @@ impl crate::kernel::state::WorldState {
         {
             return Err(FreshAdmissionFailure::StopConstraint);
         }
-        if self.downstream_speed_infeasible(
-            input.route(),
-            cursor,
-            input.progress_mm(),
-            input.initial_speed_mm_s(),
-            emergency,
-        ) {
+        let route = self.compiled_route(input.route()).expect("validated route");
+        let speed = input.initial_speed_mm_s();
+        if self
+            .unreachable_drop(route, cursor, input.progress_mm(), speed, |target, room| {
+                can_slow_to_before(speed, target, emergency, room)
+            })
+            .is_some()
+        {
             return Err(FreshAdmissionFailure::DownstreamSpeed);
         }
         if self.yield_occupancy_rebuild() {
@@ -2807,24 +2830,18 @@ impl crate::kernel::state::WorldState {
         }
     }
 
-    fn downstream_speed_infeasible(
+    /// 返回首个来不及降速的下游出现和到该接缝的距离。绑定与新车预检共用这次扫描。
+    pub(super) fn unreachable_drop(
         &self,
-        route: crate::RouteHandle,
+        compiled: &super::tables::CompiledRoute,
         cursor: usize,
         progress_mm: u32,
         speed_mm_s: u32,
-        emergency_decel_m_s2: f32,
-    ) -> bool {
-        let Some(compiled) = self.compiled_route(route) else {
-            return false;
-        };
+        reachable: impl Fn(u32, u32) -> bool,
+    ) -> Option<(super::tables::SpeedLimitDrop, u32)> {
         let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
-        let Some(current) = compiled.edges.get(cursor).copied() else {
-            return false;
-        };
-        let Some(current_length) = lengths.get(current.index()).copied() else {
-            return false;
-        };
+        let current = compiled.edges.get(cursor)?;
+        let current_length = lengths.get(current.index())?;
         // 降速点按路线顺序写出。从当前位置向前累加一次，不再为每个点从头重走。
         let mut room = current_length.saturating_sub(progress_mm);
         let mut walked = cursor;
@@ -2845,21 +2862,16 @@ impl crate::kernel::state::WorldState {
             } else {
                 while walked < from {
                     walked = walked.saturating_add(1);
-                    let Some(edge) = compiled.edges.get(walked).copied() else {
-                        return false;
-                    };
-                    let Some(length) = lengths.get(edge.index()).copied() else {
-                        return false;
-                    };
-                    room = room.saturating_add(length);
+                    let edge = compiled.edges.get(walked)?;
+                    room = room.saturating_add(*lengths.get(edge.index())?);
                 }
                 room
             };
-            if !can_slow_to_before(speed_mm_s, drop.target_mm_s, emergency_decel_m_s2, room_mm) {
-                return true;
+            if !reachable(drop.target_mm_s, room_mm) {
+                return Some((*drop, room_mm));
             }
         }
-        false
+        None
     }
 
     /// 没有前车时也预览新车自己的第一拍。红灯、未放行的边末、路的尽头，

@@ -95,6 +95,18 @@ impl FixtureProof {
     pub fn revalidate(&self, revision: &SharedNetworkRevision) -> Result<(), BorrowedProofError> {
         self.0.revalidate(revision)
     }
+
+    /// 以相同的正式重放器核对世界绑定的拍内限速。
+    ///
+    /// # Errors
+    /// 结构、受信绑定、速度上界或预算不成立时拒绝。
+    pub fn revalidate_with_speed_margin(
+        &self,
+        revision: &SharedNetworkRevision,
+        margin: impl Fn(Path, BorrowedSteering) -> u32,
+    ) -> Result<(), BorrowedProofError> {
+        self.0.revalidate_with_speed_margin(revision, margin)
+    }
 }
 
 /// 以编译该修订的原始 LFRE 为来源，模拟零内部边、平面直线路口的工具记录。
@@ -112,6 +124,7 @@ pub fn issue(
     }
     let mut tool = Replay {
         root,
+        speed_margin_mm_s: 0,
         hash: Sha256::new(),
         pairs: [].iter(),
         contacts: [].iter(),

@@ -30,6 +30,20 @@ pub enum ClearanceError {
     /// 有效策略不能覆盖全部可进入类别，或优先级和让行关系不成立。
     #[error("路口的有效策略不满足借道及受影响流的约束")]
     Policy,
+    /// 受限边的拍内后轴速度上界高于转向证明中的限速。
+    #[error(
+        "借道路径 {path:?} 在 {edge:?} 的拍内速度上界 {bound_mm_s} mm/s 超过 {limit_mm_s} mm/s"
+    )]
+    Speed {
+        /// 目标修订内的借道路径。
+        path: laneflow_static_contract::ManeuverPathOrdinal,
+        /// 前杠可能经过的受限边。
+        edge: laneflow_static_contract::LaneEdgeOrdinal,
+        /// 换算后的后轴速度上界。
+        bound_mm_s: u64,
+        /// 受信工具验证的速度。
+        limit_mm_s: u32,
+    },
     /// 指定门、相位和车型没有能覆盖全部合法状态的依据。
     #[error("门 {gate:?} 相位 {phase:?} 车型 {profile:?} 的配时或行驶前提未覆盖")]
     Missing {
@@ -51,6 +65,14 @@ pub enum ClearanceError {
         profile: VehicleProfileId,
         /// 欠缺毫秒数。
         shortfall_ms: u64,
+    },
+    /// 安装时，可授权的门和相位无法推导出唯一的清空窗口。
+    #[error("门 {gate:?} 相位 {phase:?} 缺少可确定的清空窗口")]
+    PhaseWindow {
+        /// 需要窗口的门。
+        gate: ManeuverGateOrdinal,
+        /// 授权相位。
+        phase: SignalPhaseOrdinal,
     },
     /// 无法唯一定位同一次授权，或预约和窗口失配。
     #[error("预约清空窗口缺失、失配或时刻越界")]
@@ -79,6 +101,12 @@ pub(crate) struct ReservationWindows(Vec<(VehicleHandle, ClearanceWindows)>);
 
 impl ReservationWindows {
     pub(crate) fn reserve(&mut self, additional: usize) -> Result<(), ClearanceError> {
+        #[cfg(test)]
+        if additional > self.0.capacity() - self.0.len()
+            && super::conflict::FAIL_WINDOW_GROWTH.replace(false)
+        {
+            return Err(ClearanceError::Allocation);
+        }
         self.0
             .try_reserve(additional)
             .map_err(|_| ClearanceError::Allocation)
@@ -103,8 +131,29 @@ impl ReservationWindows {
         }
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (VehicleHandle, ClearanceWindows)> + '_ {
-        self.0.iter().copied()
+    /// 正常步进只扫稀疏表。出现违约才按在册顺序找首错，不依赖恢复时的槽位分配。
+    pub(crate) fn check_deadlines(
+        &self,
+        live: &[VehicleHandle],
+        now: u64,
+        dt: u64,
+        cleared: impl Fn(VehicleHandle) -> bool,
+    ) -> Result<(), ClearanceError> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let end = now.checked_add(dt).ok_or(ClearanceError::Window)?;
+        let violation = |owner, windows: ClearanceWindows| {
+            if end < windows.deadline() {
+                return None;
+            }
+            windows.check_step(owner, end, cleared(owner)).err()
+        };
+        if self.0.iter().any(|&(h, w)| violation(h, w).is_some()) {
+            let first = live.iter().find_map(|&h| violation(h, self.get(h)?));
+            return Err(first.unwrap_or(ClearanceError::Window));
+        }
+        Ok(())
     }
 
     pub(crate) fn get(&self, owner: VehicleHandle) -> Option<ClearanceWindows> {
@@ -370,6 +419,15 @@ impl WorldState {
                         return Err(ClearanceError::Deadline(owner));
                     }
                     if check != WindowCheck::Inspect {
+                        // 仍持有预约，清空最早只能在下一拍末提交。恰到期限允许释放。
+                        let next_end = self
+                            .committed
+                            .time_ms
+                            .checked_add(dt)
+                            .ok_or(ClearanceError::Deadline(owner))?;
+                        if next_end > record.deadline() {
+                            return Err(ClearanceError::Deadline(owner));
+                        }
                         // 只有按原授权越门，或回到原修订时独立重证了同一承诺，才能沿用原起点。
                         let latest_crossing_ms =
                             time.checked_add(dt).ok_or(ClearanceError::Window)?;
@@ -390,7 +448,7 @@ impl WorldState {
                             self.committed.time_ms,
                             progress,
                         )?;
-                        if latest > record.deadline() {
+                        if latest < next_end || latest > record.deadline() {
                             return Err(ClearanceError::Deadline(owner));
                         }
                     }

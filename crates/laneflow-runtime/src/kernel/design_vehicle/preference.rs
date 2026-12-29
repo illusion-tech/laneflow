@@ -116,7 +116,7 @@ impl TrafficWorld {
         } else {
             None
         };
-        HandoffRouteRef::proves_replacement(&state.binding.revision, new, profile, handoffs, stop)
+        HandoffRouteRef::proves_replacement(&state.binding, new, profile, handoffs, stop)
     }
 }
 

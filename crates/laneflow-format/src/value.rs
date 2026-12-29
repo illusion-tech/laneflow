@@ -737,9 +737,18 @@ fn validate_lfca_row(
                 row.field(14).map(FieldRef::u32).transpose()?,
                 row.field(15).map(FieldRef::u8).transpose()?,
             )
-            .map_err(|error| match error {
-                laneflow_static_contract::BorrowedSteeringError::Presence => row_binding_mismatch(),
-                _ => noncanonical(mark),
+            .map_err(|error| {
+                use laneflow_static_contract::BorrowedSteeringError as Error;
+                let id = match error {
+                    Error::Presence => return row_binding_mismatch(),
+                    Error::Borrowed => 11,
+                    Error::Radius => 12,
+                    Error::CurvatureRate => 13,
+                    Error::Speed => 14,
+                    Error::Straight => 15,
+                };
+                row.field(id)
+                    .map_or_else(row_binding_mismatch, noncanonical)
             })?
             .is_some()
             {
@@ -2816,13 +2825,24 @@ mod tests {
                 minimums: Some(laneflow_static_contract::NetworkVehicleDesign::PASSENGER.minimums),
                 ..DirectBindings::default()
             };
-            validate_lfca_row(
+            let bytes = row_bytes(&fields);
+            let row = parse_test_row(&bytes);
+            let result = validate_lfca_row(
                 3,
                 7,
-                parse_test_row(&row_bytes(&fields)),
+                row,
                 FORMAT_HARD_MAX_IDENTITY_ASCII_BYTES,
                 &mut bindings,
-            )
+            );
+            if let Err(FormatError::NonCanonicalValue { offset, .. }) = result {
+                return Err(row
+                    .fields
+                    .iter()
+                    .flatten()
+                    .find(|f| f.value_offset == offset)
+                    .map(|f| f.tag));
+            }
+            result.map_err(|_| None)
         };
         check(0, &[]).unwrap();
         assert!(check(1, &[]).is_err());
@@ -2838,6 +2858,20 @@ mod tests {
         }
         for mark in [0, 1, 2, u8::MAX] {
             assert!(check(mark, &all).is_err());
+        }
+        assert_eq!(check(1, &all), Err(Some(11)));
+        for (index, field) in [
+            field_bytes(12, T::F64, &(-1_f64).to_le_bytes()),
+            field_bytes(13, T::F64, &(-1_f64).to_le_bytes()),
+            field_bytes(14, T::U32, &0_u32.to_le_bytes()),
+            field_bytes(15, T::U8, &[2]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut bad = all.clone();
+            bad[index] = field;
+            assert_eq!(check(1, &bad), Err(Some(12 + index as u16)));
         }
     }
 

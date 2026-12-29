@@ -5,9 +5,21 @@ use crate::{BorrowedTurnEvidence, ClearanceError, InstallError};
 use laneflow_static_contract::{BorrowedSteering, ManeuverPathOrdinal, PortableObjectKind};
 use laneflow_static_network::borrowed_turn_fixtures::STEERING;
 
+#[path = "clearance_windows/gate_policy.rs"]
+mod gate_policy;
+
+#[path = "clearance_windows/deadline.rs"]
+mod deadline;
+
 const BORROWED: &[&str] = &["loan-in", "loan-out"];
 const ORDINARY: &[&str] = &["main-in", "main-out"];
 const DT: u64 = 100;
+
+#[path = "clearance_windows/route_binding.rs"]
+mod route_binding;
+
+#[path = "clearance_windows/resources.rs"]
+mod resources;
 
 struct Plan {
     revision: Arc<SharedNetworkRevision>,
@@ -23,6 +35,21 @@ impl Plan {
     fn build(
         base: Option<&Self>,
         red: u64,
+        offset: u64,
+        yields: bool,
+        customize: impl FnOnce(&mut Network),
+    ) -> Self {
+        let phases = [
+            ("go", SignalAspect::Green, 5_000),
+            ("amber", SignalAspect::Yellow, 1_000),
+            ("red", SignalAspect::Red, red),
+        ];
+        Self::with_phases(base, &phases, offset, yields, customize)
+    }
+
+    fn with_phases(
+        base: Option<&Self>,
+        phases: &[(&str, SignalAspect, u64)],
         offset: u64,
         yields: bool,
         customize: impl FnOnce(&mut Network),
@@ -63,17 +90,12 @@ impl Plan {
         };
         network.streams[0].borrowed = true;
         customize(&mut network);
-        let phases = [
-            ("go", SignalAspect::Green, 5_000),
-            ("amber", SignalAspect::Yellow, 1_000),
-            ("red", SignalAspect::Red, red),
-        ];
         let module = module_with_options(
             network,
             ModuleOptions {
                 with_idle: true,
                 offset_ms: offset,
-                phases: &phases,
+                phases,
                 proof: Some(lfre::PassageProof::pending("isolated-turn-sweep", 1).unwrap()),
                 ..ModuleOptions::default()
             },
@@ -362,6 +384,7 @@ fn clearance_provisional_grant_creates_a_window_only_on_actual_crossing() {
     let mut updates = [(car.index() as usize, projected)];
     state.finalize_waiting_step(&mut updates).unwrap();
     state.finalize_conflict_step(&mut updates).unwrap();
+    assert_eq!(state.committed.conflict.windows.retained_logical_bytes(), 0);
     let updates = crate::kernel::motion_updates::MotionUpdates::from_states(
         &updates,
         &state.committed.vehicles,
@@ -840,10 +863,15 @@ fn clearance_actual_tick_at_another_occurrence_of_the_phase_is_not_the_first_cyc
     table.remove(car);
     table.insert_reserved(car, history);
     let before = scene.world.capture_snapshot().unwrap();
+    let decisions = scene.world.latest_conflict_decisions().to_vec();
+    let events = scene.world.latest_transition_events().to_vec();
+    assert!(!decisions.is_empty());
     assert!(
         matches!(scene.world.step(TickInput::new(DT)),Err(crate::StepError::ClearanceDeadline(vehicle)) if vehicle==car)
     );
     assert_eq!(scene.world.capture_snapshot().unwrap(), before);
+    assert_eq!(scene.world.latest_conflict_decisions(), decisions);
+    assert_eq!(scene.world.latest_transition_events(), events);
     assert!(scene.holds(0));
 }
 
@@ -1060,7 +1088,7 @@ fn historical_durations_are_whole_ticks_even_with_a_controller_offset() {
         restore(&scene, snap, scene.world.committed_source().clone()).is_ok()
     };
     assert!(can_restore(&snap));
-    for (delta_start, delta_deadline) in [(1, 0), (0, 25)] {
+    for (delta_start, delta_deadline) in [(1, 0), (0, 25), (-9_007_199_254_741_000_i64, 0)] {
         let mut windows = original;
         let tight = windows.tightest.as_mut().unwrap();
         tight.yellow_start_ms += delta_start;

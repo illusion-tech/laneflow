@@ -144,16 +144,38 @@ impl CheckedBorrowedTurns {
     /// # Errors
     /// 身份或受信绑定不匹配、依据不完整、保护不成立或预算用尽时拒绝。
     pub fn revalidate(&self, revision: &SharedNetworkRevision) -> Result<(), BorrowedProofError> {
+        self.revalidate_with_speed_margin(revision, |_, _| 0)
+    }
+
+    /// 世界绑定在静态重放之外，逐路径加上可进入车型单拍内的速度变化上界（毫米每秒）。
+    /// 余量只收紧校验，不改变受信来源。普通的结构重放不能替代这一步。
+    ///
+    /// # Errors
+    /// 静态核对失败，或受限区间内有一处无法证明拍内速度上界时拒绝。
+    pub fn revalidate_with_speed_margin(
+        &self,
+        revision: &SharedNetworkRevision,
+        margin: impl Fn(Path, BorrowedSteering) -> u32,
+    ) -> Result<(), BorrowedProofError> {
         if self.origin != *revision.canonical_origin() {
             return Err(Error::Origin);
         }
-        if self.replay(revision)? != self.binding {
+        if self.replay_with_margin(revision, margin)? != self.binding {
             return Err(Error::Source);
         }
         Ok(())
     }
 
+    #[cfg(any(test, feature = "attestation-fixtures"))]
     fn replay(&self, root: &SharedNetworkRevision) -> Result<[u8; 32], Error> {
+        self.replay_with_margin(root, |_, _| 0)
+    }
+
+    fn replay_with_margin(
+        &self,
+        root: &SharedNetworkRevision,
+        margin: impl Fn(Path, BorrowedSteering) -> u32,
+    ) -> Result<[u8; 32], Error> {
         let records = &self.records;
         if self.turns.is_empty()
             || self.turns.len() != records.geometry.len()
@@ -165,6 +187,7 @@ impl CheckedBorrowedTurns {
         }
         let mut check = Replay {
             root,
+            speed_margin_mm_s: 0,
             hash: Sha256::new(),
             pairs: records.pairs.iter(),
             contacts: records.contacts.iter(),
@@ -204,6 +227,7 @@ impl CheckedBorrowedTurns {
                 return Err(Error::Path(path));
             }
             previous = Some(path.raw());
+            check.speed_margin_mm_s = margin(path, steering);
             let junction = check.path(path, steering, geometry)?;
             check.pairs(path, junction, &self.turns)?;
             check.contacts(path, junction)?;
@@ -217,6 +241,7 @@ impl CheckedBorrowedTurns {
 
 struct Replay<'a> {
     root: &'a SharedNetworkRevision,
+    speed_margin_mm_s: u32,
     hash: Sha256,
     pairs: std::slice::Iter<'a, Pair>,
     contacts: std::slice::Iter<'a, Contact>,

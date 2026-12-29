@@ -1589,6 +1589,18 @@ fn check_ordinary_path(
     steering: Option<&wire::SteeringConditions>,
     expected_key: &str,
 ) -> Result<(), DiagnosticBundle> {
+    // FlatBuffers 的 bool 读取会把所有非零字节都解释成 true。只回写这一位，
+    // 原字节若有变化就不是规范声明，不能把它诊断成合法但尚未开放的路径。
+    if let Some(&raw) = steering {
+        let mut canonical = raw;
+        canonical.set_straight(raw.straight());
+        if canonical != raw {
+            return Err(invalid_combination(
+                "maneuverPath.steering.straight",
+                expected_key,
+            ));
+        }
+    }
     match laneflow_static_contract::BorrowedSteering::decode(
         borrowed,
         steering.map(wire::SteeringConditions::minimum_rear_radius_m),
@@ -2831,6 +2843,15 @@ mod tests {
         for mark in [0, 1, 2, u8::MAX] {
             assert!(check_ordinary_path(mark, Some(&steering), "turn").is_err());
             assert_eq!(check_ordinary_path(mark, None, "turn").is_ok(), mark == 0);
+        }
+        let mut straight = wire::SteeringConditions::new(0., 0., 10_000, true);
+        for value in [2, u8::MAX] {
+            straight.0[20] = value;
+            let rejected = check_ordinary_path(1, Some(&straight), "turn").unwrap_err();
+            assert_eq!(
+                rejected,
+                invalid_combination("maneuverPath.steering.straight", "turn")
+            );
         }
     }
 
