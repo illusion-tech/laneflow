@@ -298,7 +298,7 @@ consumers = ["laneflow-junction-generator", "laneflow-static-network"]
 
 [[input]]
 path = "examples/data/v0.2-signalized-corridor.lfca"
-consumers = ["laneflow-corridor-generator"]
+consumers = ["laneflow-corridor-generator", "laneflow-static-network"]
 
 [[input]]
 path = "examples/data/v0.2-signalized-corridor.lfps"

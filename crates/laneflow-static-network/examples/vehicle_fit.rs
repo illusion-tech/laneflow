@@ -17,12 +17,8 @@ use laneflow_static_network::{
 
 fn main() -> ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let [lfps, lfca] = args.as_slice() else {
-        eprintln!("用法：vehicle_fit <参与者配置集.lfps> <路网.lfca>");
-        return ExitCode::FAILURE;
-    };
     let mut out = BufWriter::new(io::stdout().lock());
-    match run(lfps.as_ref(), lfca.as_ref(), &mut out) {
+    match run(&args, &mut out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
@@ -50,11 +46,15 @@ fn read(kind: &str, path: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn run(lfps: &Path, lfca: &Path, out: &mut impl Write) -> Result<(), String> {
+fn run(args: &[impl AsRef<Path>], out: &mut impl Write) -> Result<(), String> {
+    let [lfps, lfca] = args else {
+        return Err("用法：vehicle_fit <参与者配置集.lfps> <路网.lfca>".into());
+    };
     let (profiles, revision) = without_digest_probe(|| {
-        let profiles = CheckedParticipantProfileSet::read(&read("LFPS", lfps)?, FormatLimits::HARD)
-            .map_err(|e| e.to_string())?;
-        let bytes = read("LFCA", lfca)?;
+        let profiles =
+            CheckedParticipantProfileSet::read(&read("LFPS", lfps.as_ref())?, FormatLimits::HARD)
+                .map_err(|e| e.to_string())?;
+        let bytes = read("LFCA", lfca.as_ref())?;
         let input = check_canonical_network_input(bytes.as_slice(), FormatLimits::HARD)
             .map_err(|e| format!("LFCA 检查失败，{e:?}"))?;
         let options = SharedNetworkBuildOptions::new(
@@ -191,6 +191,16 @@ mod tests {
 
     const DATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/data");
 
+    fn render(fleet: &Path, network: &Path) -> String {
+        let mut bytes = Vec::new();
+        run(&[fleet, network], &mut bytes).unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    fn passage_lines(text: &str) -> impl Iterator<Item = &str> {
+        text.lines().filter_map(|s| s.strip_prefix("冲突通行段 "))
+    }
+
     #[test]
     fn path_only_label_requires_a_violation_and_fitting_edges() {
         let path = StableId::from_untyped(StableId128::from_bytes([1; 16]));
@@ -281,9 +291,7 @@ mod tests {
         let data = Path::new(DATA);
         let fleet = data.join("v0.2-signalized-corridor.lfps");
         let network = data.join("v0.1-complex-junction.lfca");
-        let mut out = Vec::new();
-        run(&fleet, &network, &mut out).unwrap();
-        let text = String::from_utf8(out).unwrap();
+        let text = render(&fleet, &network);
 
         let profiles =
             CheckedParticipantProfileSet::read(&std::fs::read(fleet).unwrap(), FormatLimits::HARD)
@@ -334,32 +342,102 @@ mod tests {
             }
         }
         assert_eq!(pairs.next(), None);
+        assert_passage_order(&text, &revision);
+    }
+
+    fn assert_passage_order(text: &str, revision: &SharedNetworkRevision) {
+        use laneflow_static_contract::{EntityKind, ParticipantStreamOrdinal};
+
+        let ids = revision.identity();
+        let mut expected = Vec::new();
+        for raw in 0..ids.entity_count(EntityKind::ParticipantStream) {
+            let ordinal = ParticipantStreamOrdinal::from_raw(raw);
+            let stream = ids.stable_id(ordinal).unwrap();
+            let view = revision.conflict().participant_stream(ordinal).unwrap();
+            let path = ids.stable_id(view.maneuver_path()).unwrap();
+            for passage in view.passages() {
+                let zone = ids.stable_id(passage.conflict_zone()).unwrap();
+                expected.push((stream, zone, path));
+            }
+        }
+        // 跨流按标识排序，流内保留受检路网中的通行段顺序。
+        expected.sort_by_key(|p| p.0);
+        assert!(expected.windows(2).any(|pair| pair[0].0 == pair[1].0));
+        let mut actual = passage_lines(text).map(|s| s.split_once(" 本侧来源=").unwrap().0);
+        for (stream, zone, path) in expected {
+            let key = format!("流={stream} 冲突区={zone} 机动路径={path}");
+            assert_eq!(actual.next(), Some(key.as_str()));
+        }
+        assert_eq!(actual.next(), None);
     }
 
     #[test]
     fn counts_pairs_and_fields_separately_and_keeps_passages_independent() {
         let data = Path::new(DATA);
         let network = data.join("v0.1-complex-junction.lfca");
-        let render = |fleet: &str| {
-            let mut bytes = Vec::new();
-            run(&data.join(fleet), &network, &mut bytes).unwrap();
-            String::from_utf8(bytes).unwrap()
-        };
-        let mixed = render("v0.2-signalized-corridor.lfps");
-        assert_eq!(mixed, render("v0.2-signalized-corridor.lfps"));
+        let fleet = data.join("v0.2-signalized-corridor.lfps");
+        let mixed = render(&fleet, &network);
+        assert_eq!(mixed, render(&fleet, &network));
         assert!(mixed.contains("车型数=2 车道边数=39 机动路径数=13"));
         assert!(mixed.contains("车道边超限组合=39/78 机动路径超限组合=13/26 超限项=208/416"));
         assert_eq!(mixed.matches("高于上限").count(), 208);
         assert_eq!(mixed.matches("本侧来源=作者声明").count(), 10);
         assert!(mixed.contains("通行段数=10（工具证明=0 作者声明=10）"));
-        let single = render("v0.1-complex-junction.lfps");
+        let single = render(&data.join("v0.1-complex-junction.lfps"), &network);
         assert!(single.contains("车道边超限组合=0/39 机动路径超限组合=0/13 超限项=0/208"));
-        assert!(
-            mixed
-                .lines()
-                .filter(|s| s.starts_with("冲突通行段 "))
-                .eq(single.lines().filter(|s| s.starts_with("冲突通行段 ")))
+        assert!(passage_lines(&mixed).eq(passage_lines(&single)));
+    }
+
+    #[test]
+    fn corridor_without_passages_still_checks_every_pair() {
+        let data = Path::new(DATA);
+        let text = render(
+            &data.join("v0.2-signalized-corridor.lfps"),
+            &data.join("v0.2-signalized-corridor.lfca"),
         );
+        assert!(text.contains("车型数=2 车道边数=66 机动路径数=32"));
+        assert_eq!(text.lines().filter(|s| s.starts_with("车型=")).count(), 196);
+        assert_eq!(passage_lines(&text).count(), 0);
+        assert!(text.ends_with(
+            "汇总 车道边超限组合=0/132 机动路径超限组合=0/64 超限项=0/784 \
+             通行段数=0（工具证明=0 作者声明=0）\n"
+        ));
+    }
+
+    #[test]
+    fn checked_empty_fleet_keeps_the_junction_passages() {
+        let empty = laneflow_compiler::profile_set::compile_profile_set(
+            "vehicle-fit",
+            &[],
+            FormatLimits::HARD,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let fleet = dir.path().join("empty.lfps");
+        std::fs::write(&fleet, empty.bytes()).unwrap();
+        let data = Path::new(DATA);
+        let network = data.join("v0.1-complex-junction.lfca");
+        let text = render(&fleet, &network);
+        assert!(text.contains("车型数=0 车道边数=39 机动路径数=13"));
+        assert!(!text.contains("车型="));
+        let populated = render(&data.join("v0.1-complex-junction.lfps"), &network);
+        assert_eq!(passage_lines(&text).count(), 10);
+        assert!(passage_lines(&text).eq(passage_lines(&populated)));
+        assert!(text.ends_with(
+            "汇总 车道边超限组合=0/0 机动路径超限组合=0/0 超限项=0/0 \
+             通行段数=10（工具证明=0 作者声明=10）\n"
+        ));
+    }
+
+    #[test]
+    fn wrong_argument_count_reports_usage_before_opening_files() {
+        let args = ["missing.lfps", "missing.lfca", "extra"];
+        for count in [0, 1, 3] {
+            let mut out = Vec::new();
+            let error = run(&args[..count], &mut out).unwrap_err();
+            assert!(error.starts_with("用法：vehicle_fit "));
+            assert!(out.is_empty());
+        }
     }
 
     #[test]
@@ -367,16 +445,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let missing = dir.path().join("missing");
         let broken = dir.path().join("truncated");
+        let empty = dir.path().join("zero-bytes");
         std::fs::write(&broken, b"LFPS").unwrap();
+        std::fs::write(&empty, []).unwrap();
         let files = Path::new(DATA);
         let profiles = files.join("v0.1-complex-junction.lfps");
         let network = files.join("v0.1-complex-junction.lfca");
-        for bad in [&missing, &broken] {
+        for bad in [&missing, &broken, &empty] {
             for (fleet, road, kind) in [(bad, &network, "LFPS"), (&profiles, bad, "LFCA")] {
                 let mut out = Vec::new();
-                assert!(run(fleet, road, &mut out).unwrap_err().contains(kind));
+                assert!(run(&[fleet, road], &mut out).unwrap_err().contains(kind));
                 assert!(out.is_empty());
             }
         }
+        let mut out = Vec::new();
+        assert!(
+            run(&[network, profiles], &mut out)
+                .unwrap_err()
+                .contains("LFPS")
+        );
+        assert!(out.is_empty());
     }
 }

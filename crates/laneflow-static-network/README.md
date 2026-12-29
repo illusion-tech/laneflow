@@ -60,7 +60,11 @@ cargo run --locked -p laneflow-static-network --example vehicle_fit -- examples/
   只针对本侧，不重做几何证明。详见[参与者配置集与设计车辆 §5.8][vehicle-fit-design]。
 
 已有两份受检对象时，调用 `vehicle_fit::VehicleFitReport::new(&profiles, &revision)`，
-按需遍历 `rows()` 和 `passages()`。示例用 `FormatLimits::HARD` 读取两份制品，
+按需遍历 `rows()` 和 `passages()`。只需汇总超限项时，可以直接用
+`report.rows().flat_map(|row| row.violations())`。要定位车型和道路目标，请逐行读取
+`row.profile`、`row.target` 和 `row.violations()`。
+
+示例用 `FormatLimits::HARD` 读取两份制品，
 省略 Spatial 保留数据，建网的保留与暂存预算各为 1 GiB。输入缺失、检查或建网失败时，
 示例在输出报告前报错并以非零状态退出。试算发现超限本身不算执行失败。
 
