@@ -101,19 +101,20 @@ footer 使用 `Refs: #<id>`；标题带 `!` 时必须有 `BREAKING CHANGE:`。�
 
 ### 提交前核对身份
 
-只核对身份时，无论遥测开关如何，都可以用 [ART 0.11.0 的离线查询][art-identity]。
-无需初始化、读取日志、启动 Run、克隆 ART 或另行下载目录。下面用 MiniMax Code
-演示。实际提交时将示例替换为已核实的入口和模型。
+只核对身份时，无论遥测开关如何，都可以用 [ART 0.12.0 的离线查询][art-identity]。
+无需初始化、读取日志、启动 Run、克隆 ART 或另行下载目录。以下示例适用于
+T3 Code 桌面端通过 Codex 使用该模型的情形，实际提交时按已核实的身份替换。
 
 ```powershell
-art --json registry lookup --harness "MiniMax Code" --model MiniMax-M4
-art --json registry check --harness minimax/minimax-code/desktop --model minimax/MiniMax-M4
+art --json registry lookup --harness "T3 Code" --model gpt-6.3-astra
+art --json registry check --harness t3tools/t3code/desktop --model openai/gpt-6.3-astra
 ```
 
 1. 按需查执行框架、模型或两者。`lookup` 成功只说明查询完成。分别看 `match` 和
    `candidates`，有 `refine` 时缩小查询范围。即便提示、短名或别名只命中一项，也要
    核对主会话实际入口和提交时的实际模型后才用第二条命令。`Codex` 有多个入口，
-   Desktop 调用终端仍属 Desktop。不能由产品、模型系列、子 Agent 或请求次数推定归属。
+   Codex Desktop 调用终端仍属该桌面入口。T3 Code 桌面端切换引擎后仍用 T3 入口，
+   重新核实提交时的模型和可选 Run。不能由产品、模型系列、子 Agent 或请求次数推定归属。
 2. `check` 只校验各 ID 在本机目录中的精确拼写与登记状态。要求退出码为 `0` 且
    各项 `valid: true`。退出码 `2` 时读标准错误中的校验详情，`1` 表示运行失败。
    它不证明两个 ID 的实际组合、采集能力或提交合规。归属不明时先核实，不代选。
@@ -173,4 +174,4 @@ git config core.hooksPath .githooks
 - PR 合并路径（默认 Merge Queue）与 `H_pr` / `H_mg` 检查
 - 还有哪些必须在 GitHub 上手动完成的设置
 
-[art-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/skills/agent-run-tracker/SKILL.md#check-identity-offline
+[art-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/SKILL.md#check-identity-offline

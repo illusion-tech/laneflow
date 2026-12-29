@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-agent-run-telemetry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-22"
+revised_date = "2026-12-29"
 summary = "定义 AI Agent 运行归因与可信采集的数据契约：实体模型、Agent 运行边界与工作项关联、Agent-Run ID 格式、指标定义、去重不变量与主仓边界。"
 scope = "LaneFlow 提交运行引用（Agent-Run）与仓库外 Agent 运行采集、去重及按工作项/PR 汇总契约；不涉及交通仿真运行时。"
 applicability = "#applicability"
@@ -12,6 +12,7 @@ issues = [
   "https://github.com/illusion-tech/laneflow/issues/1682",
   "https://github.com/illusion-tech/laneflow/issues/1742",
   "https://github.com/illusion-tech/laneflow/issues/1826",
+  "https://github.com/illusion-tech/laneflow/issues/1927",
 ]
 related = [
   "reference-commit-convention",
@@ -113,26 +114,38 @@ flowchart LR
 <a id="run-boundaries"></a>
 ### 2.2 Agent 运行的边界
 
-一个 `Run` 是一个执行框架会话对其工作项的一段连续工作。边界只依据工作项、执行框架
-会话身份，以及续接、分叉、子 Agent 等能从记录核对的事实划定，不依据“开始了新一轮
-工作”这类判断：
+一个 `Run` 记录一个执行框架会话对其工作项的一段连续工作。同一线程可以容纳多个
+`Run`。先确认工作项与执行框架会话，再核对宿主是否切换了主执行者。
 
-| 情形                                                       | 处理                                                                            |
-| :--------------------------------------------------------- | :------------------------------------------------------------------------------ |
-| 同一执行框架会话持续处理同样的工作项                       | 同一个 `Run`；等待回复多久都不切分，工作量看活跃时间而非起止时间差（第 4.2 节） |
-| 执行框架会话改为处理其他工作项                             | 结束当前 `Run`，开始新 `Run`；之后回到原工作项也开始新 `Run`                    |
-| 开工时确定一起处理的一批工作项                             | 一个 `Run` 关联这一批工作项；`Run` 结束前加入这一批的工作项补充关联             |
-| 上下文用尽后，由执行框架记录为接续上一会话的新执行框架会话 | 同一个 `Run`，各执行框架会话的文件按各自的区间导入                              |
-| 人另开新的执行框架会话继续同一工作项                       | 新 `Run`                                                                        |
-| 分叉出的执行框架会话                                       | 新 `Run`                                                                        |
-| 执行框架会话内的子 Agent                                   | 并入主 `Run`                                                                    |
-| 由当前执行框架会话另起、关联其自身工作项的独立执行框架会话 | 独立 `Run`，不记 `parent_run_id`                                                |
-| 同一 `Run` 中从调研转为实现                                | 不切分，`role` 保持开工时的值                                                   |
+| 情形                                                               | 处理                                 |
+| :----------------------------------------------------------------- | :----------------------------------- |
+| 持续处理同样的工作项，仅等待、换模型、调 `effort` 或从调研转为实现 | 沿用 `Run`，保留开工时的 `role`      |
+| 改为处理其他工作项，或在此之后返回                                 | 分别开始新 `Run`                     |
+| 一起处理一批工作项                                                 | 关联同一个 `Run`，结束前补齐新增关联 |
+| 上下文用尽，执行框架明确记录续接，且主执行者连续                   | 沿用 `Run`，各文件按各自区间导入     |
+| 人另开执行框架会话或从原会话分叉                                   | 新 `Run`                             |
+| 执行框架会话内的子 Agent                                           | 并入主 `Run`，单独保留执行者证据     |
+| 另起独立会话处理其自身工作项                                       | 独立 `Run`，不记 `parent_run_id`     |
 
-`Run` 结束后不再续写；之后再处理同一工作项，开始新 `Run`。
+**T3 中的引擎与会话。** 分别识别 T3 Code 线程、单次启动与 ART 的 `Run`。连续处理同一工作项时，
+主执行引擎、提供方实例、原生会话三者都连续，才能把多次启动归入同一 `Run`。任一变化
+都开始新 `Run`，包括宿主把上下文传给新原生会话的情形。Codex → Claude Code → Codex
+对应同一工作项下三个并列的 `Run`。返回原文件也不能接着写第一个 `Run`。仅有模型名或
+线程 ID 不足以证明连续。启动序号缺失或中间来源从未核实时，保留缺口，下一段已核实的
+工作另起 `Run`。后续补齐证据时保留已分配的 ID。
 
-执行框架会话归属以导入记录的 `source_anchor`（执行框架会话锚点的摘要）为准。执行框架
-没有导入器、`Run` 没有导入记录时无法确定所属执行框架会话，按第 5.1 节标注完整度缺口。
+**工作树交接。** 同一工作树只允许一个执行者持有活动指针。须先核实原执行者已交出
+控制权，才能把指针交给新 `Run`。旧日志仍可写完，原段由原 `Run` 收尾。并行工作的
+执行者使用独立工作树。交接本身不产生父子关系，只有可核实的委派才建立该关系。
+
+**收尾与补证。** 已结束的 `Run` 不再承担新工作。原区间的晚到结果、用量与归属证据
+可按原身份幂等补入，保留既有收尾声明。漏登记的历史工作在核实工作项、原生会话和
+来源区间后可单独登记，保持当前活动指针与 Git 历史不变。已知原 `run_id` 时保留原身份。
+登记不产生用量。后续导入必须核实适配器实际选中的会话和区间，不能凭路径推定归属。
+
+直接导入时，`source_anchor` 是执行框架会话锚点的摘要。T3 还须将宿主启动记录与
+原生请求相互核对。同一原生会话可以跨段复用，单凭锚点不能分配整份日志。没有导入器
+或缺少可核实的归属证据时，按第 5.1 节标注缺口。
 
 严禁把执行框架会话的首尾时间戳之差当作工作耗时。恢复已有执行框架会话继续执行时，新
 `Run`（或续接段）必须按第 5.2 节定义的独立计数流身份记录恢复时刻的前序基线快照，后续
@@ -151,6 +164,9 @@ flowchart LR
 - 按工作项汇总时，关联多个工作项的 `Run` 整体列出并标为共享，不按工作项拆分其用量与
   耗时；跨工作项合计时每个 `Run` 只计一次。
 - 尝试次数按工作项计：关联多个工作项的 `Run` 在其每个工作项下各计一次尝试。
+- 工作项关联与具体请求的执行者、阶段和分工分别保留。补充或撤回分工证据不能改写
+  开工角色、复制请求或抹去已有的原生身份。独立验收须有明确结论且能核实审阅者与
+  贡献者身份。参与修复后的自检不能证明独立通过。
 
 ---
 
@@ -248,6 +264,9 @@ trailer 原样保留。由于单个 `Run` 允许产出多个 commit，仅靠 `ru
 取值，同时标注取值层级），允许一个 `Run` 呈现混合配置，不得仅以最后一次请求的配置覆盖
 全程。
 
+模型身份同样区分配置、请求和提供方回报。三个视角下的同一请求只计一次。提供方
+证据缺失或相互冲突时保留未知，不用配置或提交归属代填。
+
 ### 4.2 多维时间指标
 
 禁止使用单一笼统的 `duration` 字段，禁止将可能并行的耗时直接相加后称为“总工作时长”，
@@ -266,6 +285,10 @@ trailer 原样保留。由于单个 `Run` 允许产出多个 commit，仅靠 `ru
 `Run` 以实际结束的时刻为 `ended_at`，`run_wall_time_ms` 因此包含等待结束的时间，不得当作
 工作时长。
 
+区分登记时间、请求与工具的观测时间、已证实的工作区间和交付时间。交接、补登记
+和收尾的管理时间不能代替工作起止。缺时间戳的已观测请求照常计数，耗时保留未知。
+补充元数据或更新计量证据不增加请求数。
+
 人工介入仅记录离散事件（如人工提示发送、审批放行、手工接管提交）；两条对话消息之间的
 静默间隔归为未分类间隔，绝不自动折算为人工工时。
 
@@ -275,12 +298,17 @@ trailer 原样保留。由于单个 `Run` 允许产出多个 commit，仅靠 `ru
 
 1. **逻辑调用（`logical_call`）**：模型单次决策发起的一个工具调用单元，拥有唯一
    `tool_call_id`、标准化工具类别（如 `file_read`、`file_write`、`shell_exec`、
-   `search`、`subagent_spawn`、`mcp_call`）与终态。
+   `search`、`subagent_spawn`、`mcp_call`）与当前可证实的状态。
 2. **执行尝试总次数（`attempt_count`）**：该逻辑调用实际发起的执行尝试总次数，**包含首次
    执行**；执行一次且无重试记 `1`，重试一次后成功记 `2`。
 3. **编排子调用（`parent_tool_call_id`）**：工作流脚本或批处理工具内部派生的子步骤通过
    `parent_tool_call_id` 指向外层编排调用；顶层统计默认只汇总 `parent_tool_call_id`
    为空的逻辑调用，并单独统计子调用总数与等待轮询调用，不把轮询次数当作重跑次数。
+
+发起即记一次尝试。等待结果、已有输出但结局未知、明确成功、失败或取消分别保留。
+文本输出不能证明成功，缺少结果不能证明取消。轮询返回时脚本仍可能在执行。晚到结果
+须匹配原发起记录、执行者和阶段，只更新原尝试的证据。成功率只用已确认的结局计算，
+同时披露待定与未知数量。模型请求重试、工具重试与另一个 `Run` 中的返工分别统计。
 
 ### 4.4 Token 分类与包含关系不变量
 
@@ -371,8 +399,10 @@ $$
   调用已全部采集，才是 `complete`。请求或工具记录不完整，或来源无法证明没有遗漏时，即使收尾
   声明为 `complete`，有效完整度也不是。未采集范围外的辅助调用不构成缺口。
 
-有效完整度是本契约对证据的要求，工具报告的完整度标签不能单独作为依据。例如 ART 0.9.1 在
-没有缺口记录时沿用收尾声明，没有任何导入记录的 `Run` 也可能显示 `complete`。
+逐项报告请求、Token、工具、时间和费用的覆盖情况。区分精确值、下界、未知和
+不适用，只有实测为零才能报零。请求清单未经独立核实时，观测到 37 次请求就报告
+已观测 37 次，实际总数未知。已核实的 Token 总量可以与未知的工具结局并存。
+已观测的失败请求也计入投入，缺失证据不能靠收尾声明补齐。
 
 ### 5.2 四条去重与身份硬性不变量
 
@@ -414,9 +444,9 @@ $$
    下列通则：
 
    - **有稳定的原生 ID**：按来源、记录种类和该 ID 标识。该 ID 可以属于单条事件，也可以属于
-     一次请求或工具调用。属于后者时，须先把同一实体的多条原生记录合并为一条发布记录。例如
-     Claude Code 转录把共享 `message.id` 的多条记录合并为一次请求，把工具的调用与结果合并为
-     一次工具调用。
+     一次请求或工具调用。属于后者时，归并到同一实体后只计一次。例如 Claude Code 转录
+     中共享 `message.id` 的多条记录归并为一次请求。工具发起与结果可分批存证，
+     补证须能追溯到原尝试，不能单独形成一次调用。
    - **没有可用的原生 ID**（如 Codex CLI 的 JSONL）：按来源、`source_anchor`、记录种类和记录
      在来源日志中的逻辑序号标识，不使用文件字节偏移。同一锚点下有多次各自重新编号的执行时，
      还须包含该次执行的稳定标识。
@@ -473,30 +503,20 @@ $$
 <a id="applicability"></a>
 ## 7. 适用与实现边界
 
-本文档是已冻结的 Agent 运行归因与可信采集设计契约（对应 [#1682][issue-1682]，第 2 节由
-[#1742][issue-1742] 修订，第 4、5 节由 [#1826][issue-1826] 修订），各阶段采用
-**拆开验收阶段**的清晰顺序推进，避免出现前置循环：
+[初始契约][issue-1682]、[外部采集验证][issue-1683]与[主仓接入][issue-1684]已完成。
+[工作项关联][issue-1742]与[计量去重][issue-1826]的既有规则继续适用，身份依据见
+[ART 的 Schema 3 说明][art-schema-v3]。
+[本次修订][issue-1927]对齐 ART 0.12.0 的[多引擎采集][art-t3]、
+[交接与补登记][art-handoff]及分指标报告。保留既有身份和已发布记录。按新证据规则
+重算时，历史报告中的精确值可能变为下界或未知。
 
-- **阶段 1 — 数据契约冻结（[#1682][issue-1682]）**：自本文档合入起，实体模型、
-  `run_id` 格式、指标定义、计数流与事件身份去重不变量及仓库边界作为后续实现的唯一规范依据。
-- **阶段 2 — 外部采集原型与隔离验收（[#1683][issue-1683]）**：在 LaneFlow 主仓外实现采集
-  工具、JSONL 存储与 SQLite 归并，并在本地及隔离测试仓库（模拟 Merge Queue Rebase、单
-  Run 多 commit + contributing Run）完成第 5.2 节全部四条不变量与第 3.3 节逐提交 SHA 回填
-  验收。此阶段**不要求**向 LaneFlow 主仓提交写入 `Agent-Run:`。
-- **阶段 3 — 主仓规范接线与真实队列端到端验证（[#1684][issue-1684]）**：待阶段 2 验证通过
-  后，修订[提交规范][commit-convention]第 6 节并接入 `xtask/src/commit_checks/`，随后在真实
-  LaneFlow 主仓 PR 与 Merge Queue 上完成端到端实测。在 [#1684][issue-1684] 合入前，现行
-  主仓提交暂不写入 `Agent-Run:` trailer。
-- **Agent 运行边界与工作项关联（[#1742][issue-1742]）**：第 2.2、2.3 节自本次修订合入起
-  作为规范依据。采集工具实现多工作项关联、补充关联与发布前检查（[agent-run-tracker#60][art-60]）
-  之前，`Run` 只能在开工时声明一个工作项；修订前已发布的记录不追溯改写。
-- **身份键、用量计入范围与延后结束（[#1826][issue-1826]）**：第 4.2、4.4、5.1、5.2 节的
-  相应规定自本次修订合入起作为规范依据，与 ART 0.9.1 的行为一致，其中身份规则见
-  [ART 的 Schema 3 说明][art-schema-v3]；修订前已发布的记录不追溯改写。
-- **检查边界**：即使在 `Agent-Run:` 接入后，该字段仍保持可选；采集覆盖率、`tok/s`、费用或
-  外部数据仓上传均不作为 LaneFlow PR 或合并队列的阻断检查。
+`Agent-Run:` 仍为可选字段。采集覆盖率、`tok/s`、费用或外部数据仓上传均不作为
+LaneFlow PR 或合并队列的阻断检查。
 
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/main/docs/registry.md
+[issue-1927]: https://github.com/illusion-tech/laneflow/issues/1927
+[art-t3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md#collect-a-t3-task-across-engines
+[art-handoff]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md#transfer-control-or-register-missed-work
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/registry.md
 [commit-convention]: ../reference/commit-convention.md
 [documentation-policy]: ../governance/documentation-policy.md
 [glossary]: ../reference/glossary.md
@@ -505,6 +525,5 @@ $$
 [issue-1684]: https://github.com/illusion-tech/laneflow/issues/1684
 [issue-1742]: https://github.com/illusion-tech/laneflow/issues/1742
 [issue-1826]: https://github.com/illusion-tech/laneflow/issues/1826
-[art-60]: https://github.com/illusion-tech/agent-run-tracker/issues/60
-[art-source-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/sources/identity.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.9.1/docs/architecture.md#6-identity-and-write-model-schema-v3
+[art-source-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/sources/identity.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/architecture.md#6-identity-and-write-model-schema-v3

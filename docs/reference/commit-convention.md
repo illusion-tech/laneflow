@@ -3,7 +3,7 @@ schema_version = 1
 id = "reference-commit-convention"
 kind = "reference"
 status = "active"
-revised_date = "2026-12-14"
+revised_date = "2026-12-29"
 summary = "规定提交标题、正文、关联议题和工具归属格式。"
 scope = "LaneFlow 的本地提交、AI Agent 提交说明、PR commit 审查"
 +++
@@ -312,6 +312,11 @@ ID 采用 `<实验室>/<模型标识>`，例如 `anthropic/claude-opus-5-5`；�
 `Harness` / `Model` 对，记录本次提交归属的主会话；跨入口或多工具协作时由提交者核对
 归属，不在单个值中拼接多个 ID。
 
+通过 T3 Code 桌面端处理工作项时，`Harness: t3tools/t3code/desktop` 标明主会话入口。
+即使 T3 先后启动 Codex、Claude Code 或 Antigravity，该入口也保持不变。`Model:` 填写
+提交时核实的主会话实际模型。启用遥测时，原生执行引擎由 ART 单独记录，`Agent-Run:`
+指向本次提交所属的 Run。提交说明不新增 `Runtime:` 字段。
+
 `Codex` 等模糊名称可对应多个入口，校验器列出全部候选，不替提交者选择。
 
 ### 6.3 使用新 ID
@@ -393,6 +398,6 @@ git config core.hooksPath .githooks
 ```
 
 [conventional-commits]: https://www.conventionalcommits.org/zh-hans/v1.0.0/
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.11.0/docs/registry.md
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/registry.md
 [governance-skill]: ../../.agents/skills/laneflow-governance/SKILL.md
 [agent-run-telemetry]: ../design/agent-run-telemetry.md
