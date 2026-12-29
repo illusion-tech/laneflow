@@ -74,7 +74,7 @@ import '../../styles/guide.css';
     <Commands language="zh" label="Cargo 依赖" lang="toml" text={dependencies} />
     <p>
       你的项目需要 Rust {toolchain} 或更新的版本。上面那个无窗口示例
-      <a href={source('headless')}><code>headless.rs</code></a> 是一个完整的程序，照着写就行。它的路网、路线和路权策略都来自演示场景，由仓库里的
+      <a href={source('headless')}><code>headless.rs</code></a> 是一个完整的程序，照着写就行。它的路网、车型、路线和路权策略都来自演示场景，由仓库里的
       <code>laneflow-scenario</code> 读取，你的项目要换成自己的。
     </p>
     <ol>
@@ -87,7 +87,9 @@ import '../../styles/guide.css';
         <code>attest_published_shared_network_revision</code>，通过了才往下走。
       </li>
       <li>
-        <strong>创建世界。</strong>把路网和它的路权策略交给 <code>TrafficWorld::install</code>，同时定好最多放多少车、多少条路线，以及固定步长。
+        <strong>创建世界。</strong>车型不在路网里，单独存一个文件，用
+        <code>CheckedParticipantProfileSet::read</code> 读进来。把路网、车型和路权策略一起交给
+        <code>TrafficWorld::install</code>，同时定好最多放多少车、多少条路线，以及固定步长。
       </li>
       <li>
         <strong>放车。</strong>用 <code>register_route</code> 登记路线，用 <code>spawn_vehicle</code>
@@ -124,6 +126,10 @@ import '../../styles/guide.css';
         <a href={source('crosslangWriters')}>C++ 和 C# 的写入示例</a>可以参考。
       </li>
     </ul>
+    <p>
+      车型另外编译成一个文件，里面是车身尺寸、轴距和跟驰参数。可以写成 TOML，也可以<a
+        href={source('exampleAuthoring')}>像示例那样</a>用 Rust 写。
+    </p>
 
     <h2 id="next">接着读</h2>
     <ul>

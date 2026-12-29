@@ -95,8 +95,8 @@ import '../styles/guide.css';
     <p>
       Your project needs Rust {toolchain} or newer. The headless example,
       <a href={source('headless')}><code>headless.rs</code></a>, is a complete program to follow. Its
-      roads, routes and right-of-way policy come from the demo scene, read by the repository’s
-      <code>laneflow-scenario</code> crate. Your project supplies its own.
+      roads, vehicle types, routes and right-of-way policy come from the demo scene, read by the
+      repository’s <code>laneflow-scenario</code> crate. Your project supplies its own.
     </p>
     <ol>
       <li>
@@ -109,8 +109,10 @@ import '../styles/guide.css';
         same file and options, and go on only if it passes.
       </li>
       <li>
-        <strong>Create a world.</strong> <code>TrafficWorld::install</code> takes the network, its
-        right-of-way policy, room for your cars and routes, and a fixed step length.
+        <strong>Create a world.</strong> Vehicle types come in a file of their own. Read it with
+        <code>CheckedParticipantProfileSet::read</code>, then hand <code>TrafficWorld::install</code> the
+        network, the vehicle types and a right-of-way policy. This is also where you set how many cars
+        and routes to make room for, and the fixed step length.
       </li>
       <li>
         <strong>Add traffic.</strong> Register a route with <code>register_route</code> and put a car on
@@ -151,6 +153,10 @@ import '../styles/guide.css';
         repository has <a href={source('crosslangWriters')}>small writers in C++ and C#</a> to look at.
       </li>
     </ul>
+    <p>
+      Vehicle types compile to a separate file that holds body size, wheelbase and car-following
+      parameters. Write them in TOML, or in Rust <a href={source('exampleAuthoring')}>as the examples do</a>.
+    </p>
 
     <h2 id="next">Go deeper</h2>
     <p>The reference documents are only in Chinese for now:</p>
