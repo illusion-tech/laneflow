@@ -53,12 +53,16 @@ mod tests {
             "openai/codex/ide-extension",
             "anysphere/cursor/ide",
             "deepseek/harness/desktop",
+            "t3tools/t3code/desktop",
         ] {
             assert_eq!(validate_harness_id(id), Ok(()));
         }
         for id in [
             "anthropic/claude-opus-5-5",
+            "inclusionai/ling-3.3-flash",
             "openai/gpt-6.1-sol",
+            "openai/gpt-6.3-astra",
+            "tencent/hy4.1-flash",
             "xiaomi/mimo-v2.6-pro",
             "xiaomi/mimo-v2.6-pro-ultraspeed",
         ] {
