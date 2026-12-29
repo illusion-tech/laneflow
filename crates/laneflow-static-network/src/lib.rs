@@ -32,6 +32,7 @@ pub use station::{
     StationDomain, StationObservation, StationQuery,
 };
 mod traffic;
+pub mod vehicle_fit;
 
 #[cfg(test)]
 mod tests;

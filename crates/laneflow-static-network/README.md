@@ -7,7 +7,7 @@
 `CheckedParticipantProfileSet::read` 独立读取 LFPS，按规范顺序保留连续车型表，与路网修订分别共享。
 宿主通过 `attest` 传入可信字节与独立的长度、摘要及标识，重建配置集并逐行核对，含闲置车型。
 `ResolvedVehicleProfiles::bind` 逐车型解析目标修订中的参与者类别。每次绑定独立持有类别序号表，
-共享同一份车型参数。缺失类别时返回车型和类别的稳定标识。尺寸检查在确定路线后执行。
+共享同一份车型参数。缺失类别时返回车型和类别的稳定标识。绑定时按实际路线核对尺寸，也可以先做[车型尺寸试算][vehicle-fit]。
 
 路网修订的构建输入只有 `CheckedCanonicalNetworkInput`。成功后的修订拥有 Traffic、Identity、Planning Hints、Conflict、Policy，以及按调用选项保留的 Spatial。调用方保存 `Arc<SharedNetworkRevision>`。修订不借用 LFCA 字节。
 
@@ -34,6 +34,36 @@ check_canonical_network_input → build_shared_network_revision → Arc<SharedNe
 - `attestation-fixtures` 默认关闭。`laneflow-runtime` 的 dev-dependencies 为其他测试打开它；普通宿主构建不要启用。该 feature 不改写在用修订。无窗口示例不调用这些测试入口。
 - 构建成功不表示宿主已经信任这份发布，也不代替运行时安装时的来源修订核对。
 
+## 车型尺寸试算
+
+从仓库根目录运行示例。第一条命令用走廊的两款车型试算复杂路口，第二条用路口自带车型核对同一路网。
+
+```powershell
+cargo run --locked -p laneflow-static-network --example vehicle_fit -- examples/data/v0.2-signalized-corridor.lfps examples/data/v0.1-complex-junction.lfca
+cargo run --locked -p laneflow-static-network --example vehicle_fit -- examples/data/v0.1-complex-junction.lfps examples/data/v0.1-complex-junction.lfca
+```
+
+第一份报告的末行如下。
+
+```text
+汇总 车道边超限组合=39/78 机动路径超限组合=13/26 超限项=208/416 通行段数=10（工具证明=0 作者声明=10）
+```
+
+- 两款车型分别核对 39 条车道边和 13 条机动路径。每个组合任一项超限就计一个超限组合。
+  每个组合检查四项，分母为 `2 × (39 + 13) × 4 = 416`。第二份报告只有一款车型，208 项均符合。
+  两份报告都只列一次路网中的 10 条通行段。分母为零时显示 `0/0`，表示没有可比较的组合。
+- 在报告中搜索车型的 `lfid1_vehicle-profile_…`，再按 `lfid1_lane-edge_…` 或 `lfid1_path_…`
+  定位目标。按车型、车道边和机动路径各自的稳定标识排序。每行依次给出车宽、后轴到车头、
+  后悬和总长的车型值、适用上下限及方向，单位均为毫米。取等符合。
+- 试算只回答尺寸问题。例如车型的四项尺寸都符合，但路网没有该车型引用的类别，
+  `ResolvedVehicleProfiles::bind` 仍会返回 `UnknownClass`。每条通行段列出的来源和保护范围
+  只针对本侧，不重做几何证明。详见[参与者配置集与设计车辆 §5.8][vehicle-fit-design]。
+
+已有两份受检对象时，调用 `vehicle_fit::VehicleFitReport::new(&profiles, &revision)`，
+按需遍历 `rows()` 和 `passages()`。示例用 `FormatLimits::HARD` 读取两份制品，
+省略 Spatial 保留数据，建网的保留与暂存预算各为 1 GiB。输入缺失、检查或建网失败时，
+示例在输出报告前报错并以非零状态退出。试算发现超限本身不算执行失败。
+
 ## 示例与验证
 
 走廊无窗口示例会构建这份检入 LFCA 并确认省略 Spatial 后没有 Spatial component。
@@ -51,6 +81,8 @@ cargo test --locked -p laneflow-static-network
 - [当前能力与限制 · 编译与加载][capabilities-compile]
 
 [source-integration]: ../../docs/guides/source-integration.md
+[vehicle-fit]: #车型尺寸试算
+[vehicle-fit-design]: ../../docs/design/participant-profile-set.md#vehicle-fit
 [shared-static-network]: ../../docs/design/shared-static-network.md
 [shared-consumption]: ../../docs/design/traffic-runtime-shared-consumption.md
 [capabilities-compile]: ../../docs/reference/capabilities.md#编译与加载

@@ -138,7 +138,9 @@ impl<'a, K: OrdinalKind> StableIdOrder<'a, K> {
     }
 
     /// 按 `StableId128` 升序遍历 typed ordinal。
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = Ordinal<K>> + ExactSizeIterator + 'a {
+    pub fn iter(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = Ordinal<K>> + ExactSizeIterator + 'a + use<'a, K> {
         self.ordinals.iter().copied().map(Ordinal::from_raw)
     }
 }

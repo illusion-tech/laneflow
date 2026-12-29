@@ -88,6 +88,8 @@ applicability = "#applicability"
 
 道路声明参与者类别和设计车辆，LFPS 单独保存车型。更换车型组合不改变路网修订。
 每个世界安装时须绑定受检配置集，所有车型的类别都须能在路网中解析，含闲置车型。
+安装前可用[车型尺寸试算][vehicle-fit]逐边、逐机动路径查看超限项及冲突通行段的保护依据。
+即使各项尺寸均符合，类别或实际路线条件仍可能阻止车辆上路。
 尺寸在车辆绑定路线时检查。宿主计划和缓存中的车型序号只在路网修订、策略选择和配置集标识都匹配时有效。
 见 [ADR 0036][adr-0036] 和[参与者配置集与设计车辆][participant-profile-set]。
 
@@ -306,3 +308,4 @@ resource 均为未认证，城市 Routing 获授权豁免，LuST 五轴未验证
 [handoff-targets]: ../design/cross-section-stationing-and-lateral-geometry.md#handoff-targets
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: ../design/participant-profile-set.md
+[vehicle-fit]: ../../crates/laneflow-static-network/README.md#车型尺寸试算
