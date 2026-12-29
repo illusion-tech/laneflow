@@ -1,0 +1,655 @@
+//! 依据由受信编制工具封装。宿主只交付，不接受“已核对”开关或从流速反推的清空时间。
+use std::sync::Arc;
+
+use super::{ClearanceError, window};
+use crate::kernel::policy::WorldPolicyBinding;
+use crate::{CommittedNetworkSource, RoadEditingState, VehicleHandle};
+use ClearanceError::{Allocation, Policy, Source, Window};
+use laneflow_static_contract::{
+    BorrowedSteering, EntityKind, GateInterpretation, GateProhibition, ManeuverGateOrdinal as Gate,
+    ManeuverPathOrdinal as Path, ParticipantStreamOrdinal as Stream, RightOfWayPolicySetId,
+    StableId128, VehicleProfileContentDigest, VehicleProfileId, VehicleProfileOrdinal,
+};
+#[cfg(not(test))]
+use laneflow_static_network::CheckedBorrowedTurns as Geometry;
+#[cfg(test)]
+use laneflow_static_network::borrowed_turn_fixtures::FixtureProof as Geometry;
+use laneflow_static_network::{
+    CanonicalNetworkOrigin, PolicyView, ResolvedVehicleProfiles, SharedNetworkRevision,
+};
+
+/// 与受信几何、最终制品和编制来源绑定的配时依据。
+///
+/// 只允许宿主转交工具结果。生产版本尚不签发借道依据，也不提供反序列化或字段构造入口。
+#[derive(Debug)]
+pub struct BorrowedTurnEvidence {
+    geometry: Geometry,
+    geometry_binding: [u8; 32],
+    origin: CanonicalNetworkOrigin,
+    // 可编辑来源保留可逐模块重放的不可变状态，发布来源保留查找此受信记录的键。
+    editable: Option<RoadEditingState>,
+    asset_key: Option<Box<str>>,
+    policy: RightOfWayPolicySetId,
+    step_ms: u64,
+    bounds: Box<[Bound]>,
+}
+
+// 相等只用于输入来源的值比较。规范状态不包含依据的选取或推导。
+impl PartialEq for BorrowedTurnEvidence {
+    fn eq(&self, other: &Self) -> bool {
+        self.origin == other.origin
+            && self.geometry_binding == other.geometry_binding
+            && self.editable == other.editable
+            && self.asset_key == other.asset_key
+            && self.step_ms == other.step_ms
+            && self.policy == other.policy
+            && self.bounds == other.bounds
+    }
+}
+impl Eq for BorrowedTurnEvidence {}
+
+/// 精确的车型内容也是一个受支持的参数范围。仅断言出口此刻空闲不能覆盖合法后继。
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Bound {
+    gate: StableId128,
+    phase: StableId128,
+    profile: VehicleProfileId,
+    content: VehicleProfileContentDigest,
+    latest_entry_ms: i64,
+    clear_ms: u64,
+    /// 换用其他方案时，须另证目标规则下已越门的状态。不能沿用从进口起算的上界。
+    continuation: Arc<[Continuation]>,
+    /// 已由编制工具验证的前提集合。每类均须覆盖，包括后续允许的命令。
+    covered: u8,
+}
+const MOTION_AND_BRAKING: u8 = 1;
+const OCCUPIED_DOWNSTREAM: u8 = 2;
+const CLEARING_DUTIES: u8 = 4;
+const LEGAL_COMMANDS: u8 = 8;
+const ALL_STATES: u8 = MOTION_AND_BRAKING | OCCUPIED_DOWNSTREAM | CLEARING_DUTIES | LEGAL_COMMANDS;
+
+/// 覆盖至多还需前行此距离的所有合法状态，包括未了的下游腾让义务。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Continuation {
+    through_mm: u64,
+    remaining_ms: u64,
+}
+
+pub(super) enum ClearanceProgress {
+    /// 同一授权窗口、同一套规则，原承诺从越门拍末起算。
+    Original { latest_crossing_ms: u64 },
+    /// 目标规则不保证此前的进度，只可使用实际剩余路程对应的证明。
+    Rebound {
+        remaining_mm: u64,
+        /// 回到原方案、且未留下更紧窗口时，必须重新确立原方案的清空保证。
+        original_crossing_ms: Option<u64>,
+    },
+}
+
+#[cfg(test)]
+impl BorrowedTurnEvidence {
+    /// 测试专用签发器。提供的上界只对应本夹具，不从限速或当前空闲状态推导。
+    pub(crate) fn fixture(input: &crate::WorldInstallInput, source: &[u8], clear_ms: u64) -> Self {
+        Self::fixture_for(input, source, clear_ms, input.revision.borrowed_turns())
+    }
+
+    pub(crate) fn fixture_for(
+        input: &crate::WorldInstallInput,
+        source: &[u8],
+        clear_ms: u64,
+        turns: &[(Path, BorrowedSteering)],
+    ) -> Self {
+        let revision = &input.revision;
+        let step = input.config.fixed_delta_time_ms();
+        let policy = WorldPolicyBinding::install(revision, input.policy_selection, step).unwrap();
+        let geometry =
+            laneflow_static_network::borrowed_turn_fixtures::issue(revision, source, turns)
+                .expect("工具通行段与隔离路口应通过共享路网证明重放");
+        let mut bounds = Vec::new();
+        let relations = revision.traffic().relations();
+        for raw in 0..revision
+            .traffic()
+            .entity_counts()
+            .count(laneflow_static_contract::EntityKind::ManeuverGate)
+        {
+            let gate = Gate::from_raw(raw);
+            let Some(group) = relations.gate_signal_group(gate) else {
+                continue;
+            };
+            let controller = relations
+                .signal_controller(relations.signal_group(group).unwrap().controller())
+                .unwrap();
+            for (index, &phase) in controller.phases().iter().enumerate() {
+                let elapsed = relations.phase_duration_ms(phase).unwrap() - step
+                    + controller.offset_ms() % step;
+                let Ok(Some(w)) = window::phase_window(revision, group, index, elapsed) else {
+                    continue;
+                };
+                for p in input.profiles.profiles() {
+                    bounds.push(Bound {
+                        gate: revision.identity().stable_id(gate).unwrap().into_untyped(),
+                        phase: revision.identity().stable_id(phase).unwrap().into_untyped(),
+                        profile: p.id(),
+                        content: p.content_digest(),
+                        latest_entry_ms: i64::try_from(step).unwrap() - w.start,
+                        clear_ms,
+                        continuation: Arc::new([Continuation {
+                            through_mm: u64::MAX,
+                            remaining_ms: clear_ms,
+                        }]),
+                        covered: ALL_STATES,
+                    });
+                }
+            }
+        }
+        let (editable, asset_key) = match &input.source {
+            CommittedNetworkSource::Published { reference } => {
+                (None, Some(reference.asset_key().into()))
+            }
+            CommittedNetworkSource::Editable { state, .. } => (Some(state.clone()), None),
+        };
+        Self {
+            geometry_binding: geometry.binding(),
+            geometry,
+            origin: *revision.canonical_origin(),
+            editable,
+            asset_key,
+            policy: policy.policy(revision).unwrap().id(),
+            step_ms: step,
+            bounds: bounds.into_boxed_slice(),
+        }
+    }
+
+    pub(crate) fn omit_ordinary_gate(&mut self, gate: StableId128) {
+        self.bounds = self
+            .bounds
+            .iter()
+            .filter(|b| b.gate != gate)
+            .cloned()
+            .collect();
+    }
+
+    pub(crate) fn assume_empty_exit(&mut self) {
+        self.bounds[0].covered &= !OCCUPIED_DOWNSTREAM;
+    }
+    pub(crate) fn certify_continuation(&mut self, ranges: &[(u64, u64)]) {
+        for bound in &mut self.bounds {
+            bound.continuation = ranges
+                .iter()
+                .map(|&(through_mm, remaining_ms)| Continuation {
+                    through_mm,
+                    remaining_ms,
+                })
+                .collect();
+        }
+    }
+    pub(crate) fn change_geometry_binding(&mut self) {
+        self.geometry_binding[0] ^= 1;
+    }
+}
+
+impl BorrowedTurnEvidence {
+    fn verify<'a>(
+        &'a self,
+        revision: &SharedNetworkRevision,
+        source: &CommittedNetworkSource,
+    ) -> Result<&'a [(Path, BorrowedSteering)], ClearanceError> {
+        let origin = *revision.canonical_origin();
+        if origin != self.origin || self.geometry_binding == [0; 32] {
+            return Err(Source);
+        }
+        match source {
+            CommittedNetworkSource::Published { reference }
+                if self.asset_key.as_deref() == Some(reference.asset_key())
+                    && self.editable.is_none()
+                    && reference.canonical_artifact_digest()
+                        == origin.canonical_artifact_digest()
+                    && reference.canonical_artifact_byte_length()
+                        == origin.canonical_artifact_byte_length()
+                    && reference.network_revision() == origin.network_revision() => {}
+            CommittedNetworkSource::Editable { state, diff_base }
+                if self.asset_key.is_none()
+                    && self.editable.as_ref() == Some(state)
+                    && diff_base.corresponds_to(origin) => {}
+            _ => return Err(Source),
+        }
+        let proof = &self.geometry;
+        if proof.origin() != origin || proof.binding() != self.geometry_binding {
+            return Err(Source);
+        }
+        proof.revalidate(revision).map_err(|_| Source)?;
+        Ok(proof.turns())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct TurnBinding {
+    pub(super) paths: Vec<(Path, BorrowedSteering)>,
+    /// 从路口的通行段推导，不由配时依据指定。
+    pub(crate) gates: Vec<Gate>,
+    /// 只供恢复与切换检查。逐拍放行不得读取此表。
+    limits: Vec<AcceptedLimit>,
+}
+
+struct AcceptedLimit {
+    gate: Gate,
+    phase: StableId128,
+    profile: VehicleProfileOrdinal,
+    clear_ms: u64,
+    continuation: Arc<[Continuation]>,
+}
+
+impl TurnBinding {
+    #[cfg(any(test, feature = "execution-evidence"))]
+    pub(crate) fn retained_logical_bytes(&self) -> u64 {
+        (self.paths.capacity() * size_of::<(Path, BorrowedSteering)>()
+            + self.gates.capacity() * size_of::<Gate>()
+            + self.limits.capacity() * size_of::<AcceptedLimit>()
+            + self
+                .limits
+                .iter()
+                .map(|limit| size_of_val(limit.continuation.as_ref()))
+                .sum::<usize>()) as u64
+    }
+
+    pub(crate) fn same_paths(&self, other: &Self) -> bool {
+        self.paths == other.paths && self.gates == other.gates
+    }
+
+    pub(crate) fn bind(
+        revision: &SharedNetworkRevision,
+        source: &CommittedNetworkSource,
+        profiles: &ResolvedVehicleProfiles,
+        binding: &WorldPolicyBinding,
+        step_ms: u64,
+    ) -> Result<Self, ClearanceError> {
+        let evidence = match source {
+            CommittedNetworkSource::Published { reference } => reference.turn_evidence.as_deref(),
+            CommittedNetworkSource::Editable { diff_base, .. } => {
+                diff_base.turn_evidence.as_deref()
+            }
+        };
+        // 先从不可变路网确定义务。宿主漏交依据不能把带标记的路口降为普通路口。
+        let expected = revision.borrowed_turns();
+        let evidence = match (expected.is_empty(), evidence) {
+            (true, None) => return Ok(Self::default()),
+            (false, Some(proof)) => proof,
+            _ => return Err(Source),
+        };
+        let paths = evidence.verify(revision, source)?;
+        let policy = binding.policy(revision).ok_or(Policy)?;
+        if evidence.step_ms != step_ms
+            || step_ms == 0
+            || policy.id() != evidence.policy
+            || paths != expected
+        {
+            return Err(Source);
+        }
+        let mut result = Self::default();
+        result
+            .paths
+            .try_reserve_exact(paths.len())
+            .map_err(|_| Allocation)?;
+        // 绑定和逐项规范校验都以路网声明为准，浮点数值相等不能掩盖声明中的负零。
+        result.paths.extend_from_slice(expected);
+        result.resolve_gates(revision, policy)?;
+        result.check_timing(revision, profiles, policy, evidence)?;
+        // 所有生产入口继续关闭。正例必须来自本 crate 隔离的测试签发器。
+        #[cfg(test)]
+        return Ok(result);
+        #[cfg(not(test))]
+        Err(ClearanceError::Unsupported)
+    }
+
+    pub(super) fn steering(&self, path: Path) -> Option<BorrowedSteering> {
+        // 已重放的证明与声明逐项相同，路径序号严格递增。
+        self.paths
+            .binary_search_by_key(&path, |&(id, _)| id)
+            .ok()
+            .map(|index| self.paths[index].1)
+    }
+
+    fn borrowed(&self, path: Path) -> bool {
+        self.steering(path).is_some()
+    }
+
+    fn resolve_gates(
+        &mut self,
+        revision: &SharedNetworkRevision,
+        policy: PolicyView<'_>,
+    ) -> Result<(), ClearanceError> {
+        let relations = revision.traffic().relations();
+        let network = revision.conflict();
+        let mut junctions = Vec::new();
+        junctions
+            .try_reserve(self.paths.len())
+            .map_err(|_| Allocation)?;
+        for &(path, steering) in &self.paths {
+            steering.validate().map_err(|_| Source)?;
+            let view = revision
+                .traffic()
+                .maneuvers()
+                .maneuver_path(path)
+                .ok_or(Source)?;
+            let junction = relations.movement_junction(view.movement()).ok_or(Source)?;
+            if !junctions.contains(&junction) {
+                junctions.push(junction);
+            }
+            // 不保护通行段的门也须逐类核对解释，但不为它构造预约。
+            for &gate in view.maneuver_gates() {
+                for row in policy.gate_classes(gate) {
+                    if !matches!(
+                        (relations.gate_signal_group(gate), row.interpretation()),
+                        (None, GateInterpretation::Uncontrolled)
+                            | (
+                                Some(_),
+                                GateInterpretation::PermissiveGroup
+                                    | GateInterpretation::DirectionalRightPermissive
+                            )
+                    ) {
+                        return Err(Policy);
+                    }
+                }
+            }
+        }
+        for junction in junctions {
+            let mut borrowed_priority = None;
+            for &stream in network
+                .junction_participant_streams(junction)
+                .ok_or(Policy)?
+            {
+                let view = network.participant_stream(stream).ok_or(Policy)?;
+                let borrowed = self.borrowed(view.maneuver_path());
+                if borrowed {
+                    for row in policy.stream_classes(stream) {
+                        if *borrowed_priority.get_or_insert(row.priority()) != row.priority() {
+                            return Err(Policy);
+                        }
+                        let mut yields = false;
+                        for local in 0..view.passages().len() {
+                            let (_, targets) = policy
+                                .yield_targets(
+                                    stream,
+                                    row.class(),
+                                    u32::try_from(local).map_err(|_| Policy)?,
+                                )
+                                .ok_or(Policy)?;
+                            yields |= !targets.is_empty();
+                        }
+                        if yields != row.gap_profile_index().is_some() {
+                            return Err(Policy);
+                        }
+                    }
+                }
+                for (local, passage) in view.passages().iter().enumerate() {
+                    let gate = passage.admission_gate();
+                    if relations.maneuver_gate(gate).ok_or(Policy)?.path() != view.maneuver_path() {
+                        return Err(Policy);
+                    }
+                    // 解析表按全部路网类别及路径、边准入生成，不依赖当前 LFPS 中有哪些车型。
+                    if !policy
+                        .stream_classes(stream)
+                        .iter()
+                        .map(|s| s.class())
+                        .eq(policy.gate_classes(gate).iter().map(|g| g.class()))
+                    {
+                        return Err(Policy);
+                    }
+                    if borrowed {
+                        self.check_priority(
+                            revision,
+                            policy,
+                            stream,
+                            u32::try_from(local).map_err(|_| Policy)?,
+                        )?;
+                    }
+                    if relations.gate_signal_group(gate).is_some() && !self.gates.contains(&gate) {
+                        self.gates.try_reserve(1).map_err(|_| Allocation)?;
+                        self.gates.push(gate);
+                    }
+                }
+            }
+        }
+        self.gates.sort_unstable();
+        self.check_gap_profiles(revision, policy)
+    }
+
+    /// 专用间隙按选中策略中的档案身份区分。另一个冲突区或路口也不能借用。
+    fn check_gap_profiles(
+        &self,
+        revision: &SharedNetworkRevision,
+        policy: PolicyView<'_>,
+    ) -> Result<(), ClearanceError> {
+        let mut users = Vec::new();
+        let count = policy.gap_profiles().len();
+        users.try_reserve_exact(count).map_err(|_| Allocation)?;
+        users.resize(count, None);
+        for raw in 0..revision
+            .traffic()
+            .entity_counts()
+            .count(EntityKind::ParticipantStream)
+        {
+            let stream = Stream::from_raw(raw);
+            let path = revision
+                .conflict()
+                .participant_stream(stream)
+                .ok_or(Policy)?
+                .maneuver_path();
+            let borrowed = self.borrowed(path);
+            for index in policy
+                .stream_classes(stream)
+                .iter()
+                .filter_map(|row| row.gap_profile_index())
+            {
+                let user = users.get_mut(index as usize).ok_or(Policy)?;
+                if *user.get_or_insert(borrowed) != borrowed {
+                    return Err(Policy);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_priority(
+        &self,
+        revision: &SharedNetworkRevision,
+        policy: PolicyView<'_>,
+        stream: Stream,
+        local: u32,
+    ) -> Result<(), ClearanceError> {
+        let network = revision.conflict();
+        let passage = network
+            .participant_stream(stream)
+            .ok_or(Policy)?
+            .passages()
+            .get(local as usize)
+            .ok_or(Policy)?;
+        let zone = passage.conflict_zone();
+        for row in policy.stream_classes(stream) {
+            let (actual, targets) = policy
+                .yield_targets(stream, row.class(), local)
+                .ok_or(Policy)?;
+            if actual != zone || (!targets.is_empty() && row.gap_profile_index().is_none()) {
+                return Err(Policy);
+            }
+            for &other in network
+                .conflict_zone(zone)
+                .ok_or(Policy)?
+                .participant_streams()
+            {
+                if other == stream {
+                    continue;
+                }
+                let opposite = network.participant_stream(other).ok_or(Policy)?;
+                let borrowed = self.borrowed(opposite.maneuver_path());
+                for (position, other_passage) in opposite.passages().iter().enumerate() {
+                    if other_passage.conflict_zone() != zone {
+                        continue;
+                    }
+                    let position = u32::try_from(position).map_err(|_| Policy)?;
+                    let yields = targets
+                        .iter()
+                        .any(|t| t.stream() == other && t.passage_local_index() == position);
+                    for peer in policy.stream_classes(other) {
+                        let (_, back) = policy
+                            .yield_targets(other, peer.class(), position)
+                            .ok_or(Policy)?;
+                        if back
+                            .iter()
+                            .any(|t| t.stream() == stream && t.passage_local_index() == local)
+                            || if borrowed {
+                                yields || peer.priority() != row.priority()
+                            } else {
+                                !yields || peer.priority() <= row.priority()
+                            }
+                        {
+                            return Err(Policy);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_timing(
+        &mut self,
+        revision: &SharedNetworkRevision,
+        profiles: &ResolvedVehicleProfiles,
+        policy: PolicyView<'_>,
+        evidence: &BorrowedTurnEvidence,
+    ) -> Result<(), ClearanceError> {
+        let relations = revision.traffic().relations();
+        let step = evidence.step_ms;
+        for &gate in &self.gates {
+            let group = relations.gate_signal_group(gate).ok_or(Policy)?;
+            let controller = relations
+                .signal_controller(relations.signal_group(group).ok_or(Policy)?.controller())
+                .ok_or(Policy)?;
+            let gate_id = revision
+                .identity()
+                .stable_id(gate)
+                .ok_or(Source)?
+                .into_untyped();
+            for (index, &phase) in controller.phases().iter().enumerate() {
+                // 安装已核对所有相位时长都是步长的倍数。最后一个授权拍的拍末可能在下一相位。
+                let duration = relations.phase_duration_ms(phase).ok_or(Window)?;
+                let first = controller.offset_ms() % step;
+                let elapsed = duration
+                    .checked_sub(step)
+                    .and_then(|v| v.checked_add(first))
+                    .ok_or(Window)?;
+                // 早期绿灯的正偏移最大，最晚授权的预算最紧，两个端点都须可编码。
+                if first != elapsed {
+                    window::phase_window(revision, group, index, first)?;
+                }
+                let Some(span) = window::phase_window(revision, group, index, elapsed)? else {
+                    continue;
+                };
+                let phase_id = revision
+                    .identity()
+                    .stable_id(phase)
+                    .ok_or(Source)?
+                    .into_untyped();
+                for (i, vehicle) in profiles.profile_set().profiles().iter().enumerate() {
+                    let class = profiles.classes()[i];
+                    let Some(row) = policy.gate(gate, class) else {
+                        continue;
+                    };
+                    if row.prohibition() == GateProhibition::Always {
+                        continue;
+                    }
+                    let profile = vehicle.id();
+                    let mut applicable = evidence.bounds.iter().filter(|b| {
+                        b.gate == gate_id
+                            && b.phase == phase_id
+                            && b.profile == profile
+                            && b.content == vehicle.content_digest()
+                    });
+                    let missing = ClearanceError::Missing {
+                        gate,
+                        phase,
+                        profile,
+                    };
+                    let b = applicable.next().ok_or(missing)?;
+                    if applicable.next().is_some()
+                        || b.covered != ALL_STATES
+                        || b.clear_ms == 0
+                        || b.continuation
+                            .iter()
+                            .any(|c| c.through_mm == 0 || c.remaining_ms == 0)
+                        || b.continuation.windows(2).any(|pair| {
+                            pair[0].through_mm >= pair[1].through_mm
+                                || pair[0].remaining_ms > pair[1].remaining_ms
+                        })
+                        || i128::from(b.latest_entry_ms) < i128::from(step) - i128::from(span.start)
+                    {
+                        return Err(missing);
+                    }
+                    let shortfall = i128::from(b.latest_entry_ms)
+                        + i128::from(b.clear_ms)
+                        + i128::from(span.start)
+                        - i128::from(span.deadline);
+                    if shortfall > 0 {
+                        return Err(ClearanceError::Budget {
+                            gate,
+                            phase,
+                            profile,
+                            shortfall_ms: u64::try_from(shortfall).map_err(|_| Window)?,
+                        });
+                    }
+                    self.limits.try_reserve(1).map_err(|_| Allocation)?;
+                    self.limits.push(AcceptedLimit {
+                        gate,
+                        phase: phase_id,
+                        profile: VehicleProfileOrdinal::from_raw(
+                            u32::try_from(i).map_err(|_| Source)?,
+                        ),
+                        clear_ms: b.clear_ms,
+                        continuation: Arc::clone(&b.continuation),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 返回上界对应的最迟清空时刻。推导过程不参与逐拍放行或窗口的记录。
+    pub(super) fn latest_clearance(
+        &self,
+        owner: VehicleHandle,
+        gate: Gate,
+        phase: StableId128,
+        profile: VehicleProfileOrdinal,
+        now: u64,
+        progress: ClearanceProgress,
+    ) -> Result<u64, ClearanceError> {
+        let limit = self
+            .limits
+            .iter()
+            .find(|r| r.gate == gate && r.phase == phase && r.profile == profile)
+            .ok_or(Window)?;
+        match progress {
+            ClearanceProgress::Original { latest_crossing_ms } => latest_crossing_ms
+                .checked_add(limit.clear_ms)
+                .filter(|&end| latest_crossing_ms <= now && now < end),
+            ClearanceProgress::Rebound {
+                remaining_mm,
+                original_crossing_ms,
+            } => {
+                // 只查能覆盖当前车尾的最紧一档。不能按限速外推，也不能从新上界扣减旧方案耗时。
+                let ranges = &limit.continuation;
+                let first = ranges.partition_point(|c| c.through_mm < remaining_mm);
+                let bound = ranges.get(first).ok_or(ClearanceError::Deadline(owner))?;
+                now.checked_add(bound.remaining_ms).filter(|&end| {
+                    original_crossing_ms.is_none_or(|crossing| {
+                        crossing
+                            .checked_add(limit.clear_ms)
+                            .is_some_and(|original| end <= original)
+                    })
+                })
+            }
+        }
+        .ok_or(ClearanceError::Deadline(owner))
+    }
+}

@@ -4,6 +4,8 @@
 pub(crate) mod active_order;
 /// 按角色命名的 32 字节值类型（摘要与不透明标识）的公共实现。
 pub(crate) mod bytes32;
+/// 受影响路口的配时验收和越门后清空期限。
+pub(crate) mod clearance;
 pub(crate) mod config;
 /// 冲突区裁决核心：冲突候选、间隙证明与组合资源的单写者语义原语。
 pub(crate) mod conflict;

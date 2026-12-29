@@ -564,6 +564,14 @@ impl ActiveRouteHandoff {
 }
 
 impl LocatedTrajectory<'_> {
+    pub(super) fn entry_reachable(&self, from: (u32, u32), limits: GeometryWorkLimits) -> bool {
+        let Some((start, _, _)) = position_on(self, 0, limits, false) else {
+            return false;
+        };
+        // 入口接受闭区间内任一前杠位置。按路线出现和有向进度比较，反向车道也递增。
+        entry_progress(&start).is_some_and(|[_, last]| from <= (start.front_occurrence, last))
+    }
+
     /// 限速、余程及停车入口共用车尾清空时的唯一目标前杠游标。
     pub(super) fn terminal_front(
         &self,
@@ -921,14 +929,18 @@ pub(super) fn committed_position(
         && vehicle.carry_um == 0
 }
 
+fn entry_progress(sample: &LocatedSample) -> Option<[u32; 2]> {
+    if sample.footprint.front_side != HandoffLaneSide::Source {
+        return None;
+    }
+    Some(sample.footprint.front.addresses().next()?.progress_mm)
+}
+
 pub(super) fn matches_entry(vehicle: VehicleState, sample: &LocatedSample) -> bool {
-    let Some(front) = sample.footprint.front.addresses().next() else {
-        return false;
-    };
-    let observed = vehicle.rounded_front_progress_mm();
     sample.front_occurrence == vehicle.route_edge_index
-        && sample.footprint.front_side == HandoffLaneSide::Source
-        && (front.progress_mm[0]..=front.progress_mm[1]).contains(&observed)
+        && entry_progress(sample).is_some_and(|[first, last]| {
+            (first..=last).contains(&vehicle.rounded_front_progress_mm())
+        })
 }
 
 pub(super) fn swept(

@@ -6,6 +6,7 @@ mod attestation_compare;
 #[cfg(any(test, feature = "attestation-fixtures"))]
 #[doc(hidden)]
 pub mod attestation_fixtures;
+mod borrowed_turn;
 mod builder;
 mod conflict;
 mod diverging_branch;
@@ -43,6 +44,8 @@ mod page_injection_tests;
 
 use std::sync::Arc;
 
+use laneflow_static_contract::{BorrowedSteering, ManeuverPathOrdinal};
+
 pub use attestation::{
     AttestationCause, AttestationEvent, AttestationOutcome, AttestationReport, AttestationStage,
     AttestationTelemetry, AttestationVerdict, Disposition, MismatchEvidence, MismatchSite,
@@ -51,6 +54,10 @@ pub use attestation::{
     TelemetryDeliveryError, TraceStep, attest_recompiled_shared_network_revision,
     attest_shared_network_revision,
 };
+#[cfg(feature = "attestation-fixtures")]
+#[doc(hidden)]
+pub use borrowed_turn::fixtures as borrowed_turn_fixtures;
+pub use borrowed_turn::{BorrowedProofError, CheckedBorrowedTurns};
 pub use builder::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
     build_shared_network_revision,
@@ -101,6 +108,8 @@ pub struct SharedNetworkRevision {
     policy: SharedPolicyNetwork,
     station: SharedStationMapping,
     spatial: Option<SharedSpatialNetwork>,
+    #[cfg(feature = "attestation-fixtures")]
+    borrowed_turns: Box<[(ManeuverPathOrdinal, BorrowedSteering)]>,
 }
 
 impl SharedNetworkRevision {
@@ -157,6 +166,19 @@ impl SharedNetworkRevision {
         &self.origin
     }
 
+    /// 按机动路径序号排列的借道声明，独立于宿主交付的编制证明。当前生产修订始终为空。
+    #[must_use]
+    pub fn borrowed_turns(&self) -> &[(ManeuverPathOrdinal, BorrowedSteering)] {
+        #[cfg(feature = "attestation-fixtures")]
+        {
+            &self.borrowed_turns
+        }
+        #[cfg(not(feature = "attestation-fixtures"))]
+        {
+            &[]
+        }
+    }
+
     /// 返回 Traffic component。
     #[must_use]
     pub const fn traffic(&self) -> &SharedTrafficNetwork {
@@ -203,6 +225,7 @@ impl SharedNetworkRevision {
     #[must_use]
     pub fn retained_logical_bytes(&self) -> u64 {
         u64::try_from(core::mem::size_of::<Self>()).expect("root type size fits u64")
+            + core::mem::size_of_val(self.borrowed_turns()) as u64
             + self.station.retained_logical_bytes()
             + self.traffic.retained_logical_bytes()
             + self.identity.retained_logical_bytes()

@@ -59,6 +59,7 @@ pub use facade::source::{
     CommittedNetworkSource, InvalidPublishedLfcaReference, PublishedLfcaReference,
 };
 pub use facade::{TrafficWorld, WorldInstallInput};
+pub use kernel::clearance::{BorrowedTurnEvidence, ClearanceError};
 pub use kernel::config::{
     ExecutionConfig, StepOutcome, TickInput, WorldConfig, WorldConfigError, WorldConfigInput,
 };
@@ -71,7 +72,9 @@ pub use kernel::conflict::{
 pub use kernel::conflict_tick::{
     ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, ConflictRouteAnchor,
 };
-pub use kernel::design_vehicle::{VehicleDesignError, VehicleDesignTarget};
+pub use kernel::design_vehicle::{
+    BorrowedSteeringViolation, RouteDisplayPreference, VehicleDesignError, VehicleDesignTarget,
+};
 pub use kernel::error::{
     CommittedPoseSourceError, ConflictDownstreamClearanceError, DepartureStateError,
     DownstreamClearanceLimit, EntranceBodyError, ExecutionInitError, ExecutionPlanError,

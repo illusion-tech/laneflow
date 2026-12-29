@@ -119,6 +119,42 @@ pub(crate) struct HandoffRouteRef<'a> {
 }
 
 impl<'a> HandoffRouteRef<'a> {
+    /// 替换候选按登记顺序逐一重做横移试算，不能借用旧路线上的证明。
+    pub(super) fn proves_replacement(
+        revision: &'a SharedNetworkRevision,
+        route: &'a super::tables::CompiledRoute,
+        profile: laneflow_static_network::VehicleProfileView,
+        trials: &[RouteHandoffTrial],
+        parking: Option<(u32, u32)>,
+    ) -> bool {
+        let candidate = Self::from_compiled(revision, route);
+        if candidate.windows.len() != trials.len() {
+            return false;
+        }
+        let mut front = (0, 0);
+        for (&(source, _), trial) in candidate.windows.iter().zip(trials) {
+            // 登记顺序只约束出现下标。上次车尾清空后，前杠还须能到达下次横移起点。
+            let Some(path) = candidate
+                .preview(source, trial, profile, Admission::BoundVehicle)
+                .ok()
+                .and_then(|preview| preview.trajectory)
+            else {
+                return false;
+            };
+            if !path.entry_reachable(front, trial.limits) {
+                return false;
+            }
+            let Some((_, _, terminal)) = path.terminal_front(trial.limits.sweep) else {
+                return false;
+            };
+            if parking.is_some_and(|stop| stop < terminal) {
+                return false;
+            }
+            front = terminal;
+        }
+        true
+    }
+
     fn from_compiled(
         revision: &'a SharedNetworkRevision,
         route: &'a super::tables::CompiledRoute,
@@ -424,16 +460,19 @@ impl TrafficWorld {
             .ordinal(trial.profile)
             .and_then(|ordinal| profiles.get(ordinal))
             .ok_or(RouteHandoffTrialError::UnknownProfile)?;
-        binding
-            .as_route(revision)
-            .preview(source_index, trial, profile, Admission::WholeRoute)
+        binding.as_route(revision).preview(
+            source_index,
+            trial,
+            profile,
+            Admission::WholeRoute(&self.state.binding),
+        )
     }
 }
 
 // 独立试算没有车辆游标。在途车辆的路线、车身及未释放预约已经在放入、重绑、
 // 恢复或修订切换时逐次核对。重建轨迹不能把已清空的前缀重新加回准入范围。
-enum Admission {
-    WholeRoute,
+enum Admission<'a> {
+    WholeRoute(&'a super::state::WorldBindingState),
     BoundVehicle,
 }
 
@@ -443,7 +482,7 @@ impl<'a> HandoffRouteRef<'a> {
         source_index: u32,
         trial: &RouteHandoffTrial,
         profile: laneflow_static_network::VehicleProfileView,
-        admission: Admission,
+        admission: Admission<'_>,
     ) -> Result<RouteHandoffPreview<'a>, RouteHandoffTrialError> {
         let revision = self.revision;
         let boundary = self
@@ -451,7 +490,7 @@ impl<'a> HandoffRouteRef<'a> {
             .ok_or(RouteHandoffTrialError::UnboundOccurrence)?;
         let traffic = revision.traffic();
         let window = boundary.window();
-        if matches!(admission, Admission::WholeRoute)
+        if matches!(admission, Admission::WholeRoute(_))
             && route_access_denied(
                 traffic,
                 profile.class(),
@@ -465,8 +504,10 @@ impl<'a> HandoffRouteRef<'a> {
             return Err(RouteHandoffTrialError::AccessDenied);
         }
         let design = super::design_vehicle::BodyBinding::new(revision, profile)?;
-        if matches!(admission, Admission::WholeRoute) {
+        if let Admission::WholeRoute(binding) = admission {
             design.check_route(
+                binding,
+                profile,
                 self.edges,
                 self.maneuvers,
                 super::design_vehicle::Scope::suffix(0),

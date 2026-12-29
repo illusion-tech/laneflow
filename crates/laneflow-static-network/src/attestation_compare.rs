@@ -790,6 +790,23 @@ pub(crate) fn compare_revisions_by_value(
     root: &SharedNetworkRevision,
 ) -> Result<(), MismatchEvidence> {
     compare_traffic(candidate.traffic(), root.traffic())?;
+    #[cfg(feature = "attestation-fixtures")]
+    diff_column(
+        RootComponent::Traffic,
+        "borrowed_turns",
+        candidate.borrowed_turns(),
+        root.borrowed_turns(),
+        |&(a, left), &(b, right)| {
+            let bits = |s: laneflow_static_contract::BorrowedSteering| {
+                (
+                    s.minimum_rear_radius_m.to_bits(),
+                    s.maximum_curvature_rate_per_m2.to_bits(),
+                    s.verified_speed_mm_s,
+                )
+            };
+            whole(&(a, bits(left)), &(b, bits(right)))
+        },
+    )?;
     compare_identity(candidate.identity(), root.identity())?;
     compare_planning_hints(candidate.planning_hints(), root.planning_hints())?;
     compare_conflict(candidate.conflict(), root.conflict())?;

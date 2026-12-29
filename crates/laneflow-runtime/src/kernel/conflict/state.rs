@@ -583,6 +583,8 @@ pub(crate) struct GrantResourceBundle<'a> {
 
 /// Conflict 与 downstream 的唯一 mutation owner。
 pub(crate) struct ConflictCommittedState {
+    /// 仅在受配时约束的预约上分配，不扩大普通路口每行的复制成本。
+    pub(crate) windows: crate::kernel::clearance::ReservationWindows,
     pub(super) cells: Vec<ConflictCellAuthority>,
     pub(super) committed_cells: Vec<ReservedPassage>,
     pub(super) committed_downstream: Vec<OwnedDownstreamClaim>,
@@ -638,13 +640,15 @@ impl ConflictCommittedState {
     /// 测试专用：统计已提交分区保留的逻辑字节数。
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         let Self {
+            windows,
             cells,
             committed_cells,
             committed_downstream,
             committed_owners,
             duties,
         } = self;
-        retained_vec_bytes(cells)
+        windows.retained_logical_bytes()
+            + retained_vec_bytes(cells)
             + retained_vec_bytes(committed_cells)
             + retained_vec_bytes(committed_downstream)
             + retained_vec_bytes(committed_owners)

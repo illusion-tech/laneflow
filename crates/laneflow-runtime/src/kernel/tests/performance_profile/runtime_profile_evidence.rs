@@ -30,7 +30,7 @@ impl RoadWindowBaseline {
     }
 }
 
-// 摘要 11 在腾让义务之后记录在用车型的稳定标识和内容摘要。
+// 摘要 12 在冲突预约中记录清空窗口。纯车道场景只改变摘要和状态的版本字节。
 // 配置集标识只参与精确回放前提，不写入确定性状态摘要。
 // Journal 开关共用同一状态摘要基线（#1557）。
 const ROAD_1K_256: RoadWindowBaseline = RoadWindowBaseline {
@@ -38,22 +38,22 @@ const ROAD_1K_256: RoadWindowBaseline = RoadWindowBaseline {
     edges: 256,
     expected_digest: ROAD_1K_256_DIGEST,
 };
-const ROAD_1K_256_DIGEST: &str = "397e2ae9b1c25cccf011b2cdc5d92cf621c4af67487c087c52bf28186c764285";
+const ROAD_1K_256_DIGEST: &str = "6868399c0fdc4694f192b55436a9d76fce44315c5375fe15fd1db207d71bc254";
 const ROAD_10K_256: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 256,
     expected_digest: ROAD_10K_256_DIGEST,
 };
 const ROAD_10K_256_DIGEST: &str =
-    "f8972954b5ebaa977cc2fac6c26a958cc131d58731482e4632a74c2929e4303f";
+    "9c209494f19c035443d3067cabe24a47df34e3a6444dd6251ce5e59ebc238f4c";
 const ROAD_10K_16: RoadWindowBaseline = RoadWindowBaseline {
     count: 10_000,
     edges: 16,
     expected_digest: ROAD_10K_16_DIGEST,
 };
-const ROAD_10K_16_DIGEST: &str = "730687e7f80946a1f392280b77e3d05658ff641dd1484a4e727799ad4dee0470";
+const ROAD_10K_16_DIGEST: &str = "05a3a9b537c402d008e43ff7c354ea58442c34d455c6c637e9e5b38de9bb3d35";
 #[cfg(feature = "placement-fixtures")]
-const STATE_DIGEST: &str = "76e286eafb73f274185d56ccbaf45a376923b7e4bf485b949c297732ca855d7e";
+const STATE_DIGEST: &str = "2b6bac377e86ed0696e2d00e235b8ad3925772b1b5962044c48e8e91243bfa94";
 
 #[test]
 fn road_1k_256_window_matches_frozen_digest() {

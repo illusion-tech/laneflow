@@ -331,6 +331,15 @@ impl TrafficWorld {
 }
 
 impl CutoverTransaction<'_> {
+    #[cfg(test)]
+    pub(crate) fn forget_tightest_for_test(&mut self, owner: crate::VehicleHandle) {
+        let candidate = self.candidate.as_mut().unwrap();
+        let mut windows = candidate.clearance_windows(owner).unwrap();
+        assert!(windows.tightest.take().is_some());
+        let table = &mut candidate.committed.conflict.windows;
+        table.remove(owner);
+        table.insert_reserved(owner, windows);
+    }
     /// 候选当前已追到的 tick（滞后观测）。仅对在途事务有意义。
     ///
     /// # Panics
@@ -588,7 +597,23 @@ impl CutoverTransaction<'_> {
             world.state.committed.time_ms,
         )?;
         let expected_digest = deterministic_state_digest(&expected)?;
-        let candidate_digest = deterministic_state_digest(&candidate.capture_snapshot()?)?;
+        let captured = candidate.capture_snapshot()?;
+        // 独立核对源世界推导的每条历史，目标方案本身不能检测被遗忘的旧期限。
+        let windows = |vehicle: &crate::admin::snapshot::CapturedVehicle| {
+            vehicle
+                .conflict_reservation
+                .as_ref()
+                .and_then(|r| r.clearance_windows())
+        };
+        if !expected
+            .vehicles
+            .iter()
+            .map(windows)
+            .eq(captured.vehicles.iter().map(windows))
+        {
+            return Err(CutoverError::ConflictRevalidationFailed);
+        }
+        let candidate_digest = deterministic_state_digest(&captured)?;
         if expected_digest != candidate_digest {
             return Err(CutoverError::DigestMismatch);
         }
@@ -617,6 +642,7 @@ impl CutoverTransaction<'_> {
         std::mem::swap(&mut world.execution.active_plan, &mut candidate.plan);
         // 逐项列出，增加随修订推导的绑定时不会漏换；世界身份、世代与配置不随修订改变。
         let crate::kernel::state::WorldBindingState {
+            turns,
             profiles,
             revision,
             source,
@@ -627,6 +653,7 @@ impl CutoverTransaction<'_> {
             world_generation: _,
             config: _,
         } = &mut candidate.binding;
+        std::mem::swap(&mut world.state.binding.turns, turns);
         std::mem::swap(&mut world.state.binding.revision, revision);
         std::mem::swap(&mut world.state.binding.profiles, profiles);
         std::mem::swap(&mut world.state.binding.policy_binding, policy_binding);
@@ -1429,6 +1456,12 @@ fn apply_conflict_tick_deltas(
             },
         )
         .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+        let windows = candidate
+            .project_clearance(delta.owner, range, acquired_tick, delta.windows)
+            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
+        candidate
+            .restore_clearance_windows(delta.owner, windows)
+            .map_err(|_| CutoverError::ConflictRevalidationFailed)?;
     }
 
     for delta in conflict_lag_delta_stream(lag_bytes) {

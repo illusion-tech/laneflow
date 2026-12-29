@@ -335,6 +335,13 @@ impl crate::kernel::state::WorldState {
         validate_signal_programs(revision.as_ref(), dt)?;
         let policy_binding =
             crate::kernel::policy::WorldPolicyBinding::install(&revision, policy_selection, dt)?;
+        let turns = crate::kernel::clearance::TurnBinding::bind(
+            &revision,
+            &source,
+            &profiles,
+            &policy_binding,
+            dt,
+        )?;
         let group_count = usize::try_from(
             revision
                 .traffic()
@@ -436,6 +443,7 @@ impl crate::kernel::state::WorldState {
         );
         let mut world = Self {
             binding: crate::kernel::state::WorldBindingState {
+                turns,
                 profiles,
                 revision,
                 source,
@@ -1439,22 +1447,25 @@ impl crate::kernel::state::WorldState {
         let class = profile.class();
         let vehicle_length = profile.length_mm();
         let cursor = usize::try_from(input.route_edge_index()).expect("route index fits usize");
-        let edge = {
-            let edges = self
-                .route_edges(input.route())
-                .ok_or(SpawnError::UnknownRoute)?;
-            *edges.get(cursor).ok_or(SpawnError::RouteIndexOutOfRange)?
-        };
+        let route = self
+            .compiled_route(input.route())
+            .ok_or(SpawnError::UnknownRoute)?;
+        let edge = *route
+            .edges
+            .get(cursor)
+            .ok_or(SpawnError::RouteIndexOutOfRange)?;
         let length_mm = self.binding.revision.traffic().lane_lengths_millimetres()[edge.index()];
         if input.progress_mm() > length_mm || (input.progress_mm() == length_mm && carry_um != 0) {
             return Err(SpawnError::InvalidProgress);
         }
-        let speed_limit = self
-            .binding
-            .revision
-            .traffic()
-            .lane_speed_limits_millimetres_per_second()[edge.index()];
-        if input.initial_speed_mm_s() > speed_limit {
+        if self.binding.exceeds_binding_speed(
+            route,
+            input.route_edge_index(),
+            input.progress_mm(),
+            input.initial_speed_mm_s(),
+            vehicle_length,
+            status,
+        ) {
             return Err(SpawnError::SpeedExceedsLimit);
         }
         // 后缀准入、等待区起步与未通过冲突门的空下游净空不随当前交通变化。
@@ -1468,6 +1479,7 @@ impl crate::kernel::state::WorldState {
             input.route_edge_index(),
             input.progress_mm(),
             carry_um,
+            input.initial_speed_mm_s(),
             status,
             restored_traversal
                 .flatten()
@@ -1562,6 +1574,15 @@ impl crate::kernel::state::WorldState {
                 Err(ConflictCapabilityError::DownstreamClearance(error)) => {
                     return Err(SpawnError::ConflictDownstreamClearance(error));
                 }
+            }
+            if self.binding.has_borrowed_turns() && !admission.defer_overlap {
+                let mut candidate =
+                    super::placement::preview_vehicle(input, profile, vehicle_length);
+                candidate.carry_um = carry_um;
+                self.check_borrowed_neighbors(
+                    candidate,
+                    traversal.map(|m| m.maneuver_occurrence_index()),
+                )?;
             }
         }
         Ok((class, vehicle_length, traversal))
@@ -1690,24 +1711,25 @@ impl crate::kernel::state::WorldState {
         let class = profile.class();
         let vehicle_length = profile.length_mm();
         let cursor = usize::try_from(input.route_edge_index()).expect("route index fits usize");
-        let edge = {
-            let edges = self
-                .route_edges(input.route())
-                .ok_or(ReplaceError::UnknownRoute)?;
-            *edges
-                .get(cursor)
-                .ok_or(ReplaceError::RouteIndexOutOfRange)?
-        };
+        let route = self
+            .compiled_route(input.route())
+            .ok_or(ReplaceError::UnknownRoute)?;
+        let edge = *route
+            .edges
+            .get(cursor)
+            .ok_or(ReplaceError::RouteIndexOutOfRange)?;
         let length_mm = self.binding.revision.traffic().lane_lengths_millimetres()[edge.index()];
         if input.progress_mm() > length_mm {
             return Err(ReplaceError::InvalidProgress);
         }
-        let speed_limit = self
-            .binding
-            .revision
-            .traffic()
-            .lane_speed_limits_millimetres_per_second()[edge.index()];
-        if input.initial_speed_mm_s() > speed_limit {
+        if self.binding.exceeds_binding_speed(
+            route,
+            input.route_edge_index(),
+            input.progress_mm(),
+            input.initial_speed_mm_s(),
+            vehicle_length,
+            VehicleStatus::Active,
+        ) {
             return Err(ReplaceError::SpeedExceedsLimit);
         }
         // 与生成相同：永久的路线约束先于出发检查，重叠和当前规范留在后面。
@@ -1720,6 +1742,7 @@ impl crate::kernel::state::WorldState {
             input.route_edge_index(),
             input.progress_mm(),
             0,
+            input.initial_speed_mm_s(),
             VehicleStatus::Active,
             None,
         )?;
@@ -1802,6 +1825,10 @@ impl crate::kernel::state::WorldState {
             Err(ConflictCapabilityError::DownstreamClearance(error)) => {
                 return Err(ReplaceError::ConflictDownstreamClearance(error));
             }
+        }
+        if self.binding.has_borrowed_turns() {
+            let candidate = super::placement::preview_vehicle(input, profile, vehicle_length);
+            self.check_borrowed_neighbors(candidate, None)?;
         }
         let update_sequence =
             u32::try_from(order_index).map_err(|_| ReplaceError::OccupancyAllocFailed)?;

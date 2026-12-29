@@ -295,6 +295,12 @@ impl<'a> StepReadView<'a> {
                 let Some(held) = platoon.and_then(|platoon| platoon.range_of(vehicle)) else {
                     return Ok(None);
                 };
+                if !self
+                    .borrowed_leader_exited(range, state, held, None)
+                    .ok_or(INVARIANT)?
+                {
+                    return Ok(None);
+                }
                 Some(held)
             } else {
                 self.conflict_read()

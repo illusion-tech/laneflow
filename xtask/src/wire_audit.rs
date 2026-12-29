@@ -215,7 +215,7 @@ const RUNTIME_SNAPSHOT_WIRE_LIB_RS_PIN: &str =
 const ROAD_EDITING_GENERATED_RS_SHA256: &str =
     "57fd209489f5b848b9ee0d820a0f4d98111e599f61e63dc2dd27ddcd0812e140";
 const RUNTIME_SNAPSHOT_GENERATED_RS_SHA256: &str =
-    "7732d8d6f4c6fb0722b45bb1ef760c5ba00ed09ec73046fc22c0b302fe97f744";
+    "4b0bbea7832746c5d15c0a37a534d875fcb03d3836a909310f4b6137684ce79d";
 
 /// 分类断言：workspace 内唯一登记的手写 unsafe 例外 crate（平台私有临时文件
 /// staging + 只读映射）。它与两个 wire crate 构成 `allow` 登记名单；新增

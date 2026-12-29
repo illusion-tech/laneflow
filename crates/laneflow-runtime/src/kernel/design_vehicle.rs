@@ -6,9 +6,16 @@ use laneflow_static_contract::{
 use laneflow_static_network::{SharedNetworkRevision, VehicleProfileView};
 use thiserror::Error;
 
-use super::state::WorldState;
+use super::state::{WorldBindingState, WorldState};
 use super::tables::{CompiledRoute, ManeuverOccurrence, RouteRearPosition, route_rear_position};
 use crate::{RouteHandle, VehicleState, VehicleStatus};
+
+mod approach;
+mod following;
+mod preference;
+mod steering;
+pub use preference::RouteDisplayPreference;
+pub use steering::BorrowedSteeringViolation;
 
 /// 首个不满足设计车辆的路线出现。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,7 +38,7 @@ pub enum VehicleDesignTarget {
     },
 }
 
-/// 静态尺寸拒绝。相同输入的重试及降低初速不会改变结果。
+/// 车型、机动出现及在途车辆静态绑定的首次拒绝。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Error)]
 pub enum VehicleDesignError {
     /// 车身超出道路或路径的许可范围。
@@ -41,6 +48,43 @@ pub enum VehicleDesignError {
         target: VehicleDesignTarget,
         /// 首个失败的项目、方向、实值和界限，单位毫米。
         violation: DimensionError,
+    },
+    /// 用验证限速而非车辆初速核对，任一车轮未证即拒绝。
+    #[error("借道机动 {target:?} 不满足转向要求，{violation}")]
+    Steering {
+        /// 借道机动的路线出现。
+        target: VehicleDesignTarget,
+        /// 车轮、判据和保守界。
+        violation: BorrowedSteeringViolation,
+    },
+    /// 放入或恢复时，借道范围内的车速超过允许值。
+    #[error("借道机动 {target:?} 车速 {speed_mm_s} mm/s 超过 {limit_mm_s} mm/s")]
+    BorrowedSpeed {
+        /// 借道机动的路线出现。
+        target: VehicleDesignTarget,
+        /// 当前车速。
+        speed_mm_s: u32,
+        /// 覆盖该段的限速。
+        limit_mm_s: u32,
+    },
+    /// 给定路线缺少仍可能占用的借道机动或相关冲突通行段的来路。
+    #[error("路线从 {0:?} 开始，无法确认已清空上游机动及通行段")]
+    MissingApproach(VehicleDesignTarget),
+    /// 后车没有保留 1 mm 净距，或不能在既有跟车停车界内停住。
+    #[error(
+        "借道机动 {target:?} 跟车不可行，前车 {leader:?}，后车 {follower:?}，间隙 {gap_mm} mm，后车余数 {carry_um} µm"
+    )]
+    BorrowedGap {
+        /// 后车必须保持净距的机动出现。
+        target: VehicleDesignTarget,
+        /// 前车，放入试算时可能为尚未入槽的新车。
+        leader: crate::VehicleHandle,
+        /// 后车，放入试算时可能为尚未入槽的新车。
+        follower: crate::VehicleHandle,
+        /// 拍初车尾间隙，尚未归零。
+        gap_mm: i64,
+        /// 后车位置余数。
+        carry_um: u16,
     },
     /// 原路线与候选路线上的未清空机动无法逐一对应。
     #[error("未清空机动的出现位置改变，{0:?}")]
@@ -110,6 +154,8 @@ impl<'a> BodyBinding<'a> {
     /// 调用方先核对类别。机动按进口边出现顺序排列，进口边先于机动，机动先于下一条边。
     pub(crate) fn check_route(
         self,
+        binding: &WorldBindingState,
+        profile: VehicleProfileView,
         edges: &[LaneEdgeOrdinal],
         maneuvers: &[ManeuverOccurrence],
         scope: Scope<'_>,
@@ -135,6 +181,28 @@ impl<'a> BodyBinding<'a> {
                         .ok_or(Unresolved)?,
                     || target(self.revision, m),
                 )?;
+                if let Some(proof) = binding.borrowed_steering(m.path) {
+                    let target = target(self.revision, m).ok_or(Unresolved)?;
+                    steering::check(profile.geometry(), profile.length_mm(), proof)
+                        .map_err(|violation| VehicleDesignError::Steering { target, violation })?;
+                    if scope.checks_speed_for(m) {
+                        let limits = self
+                            .revision
+                            .traffic()
+                            .lane_speed_limits_millimetres_per_second();
+                        let edge = edges.get(scope.entered as usize).ok_or(Unresolved)?;
+                        // 受信编制已按后轴行程换算核对受影响边的发布限速。
+                        // V 约束后轴，不能直接当作整条进口边的前杠限速。
+                        let limit_mm_s = limits[edge.index()];
+                        if scope.speed_mm_s > limit_mm_s {
+                            return Err(VehicleDesignError::BorrowedSpeed {
+                                target,
+                                speed_mm_s: scope.speed_mm_s,
+                                limit_mm_s,
+                            });
+                        }
+                    }
+                }
             }
         }
         if next.next().is_some() {
@@ -163,6 +231,7 @@ pub(crate) struct Scope<'a> {
     /// 已进入的最后一条边，决定哪些机动仍在前方。
     entered: u32,
     rear: Option<RouteRearPosition>,
+    speed_mm_s: u32,
     held: Option<u32>,
     conflicts: &'a [super::tables::ConflictPassageOccurrence],
 }
@@ -173,6 +242,7 @@ impl<'a> Scope<'a> {
             cursor,
             entered: cursor,
             rear: None,
+            speed_mm_s: 0,
             held: None,
             conflicts: &[],
         }
@@ -184,6 +254,12 @@ impl<'a> Scope<'a> {
             Some(RouteRearPosition::Position(p)) => p.route_edge_index,
             None => self.cursor,
         }
+    }
+
+    fn checks_speed_for(self, m: &ManeuverOccurrence) -> bool {
+        // 转向区间可以延伸到进口之前的前驱。车尾到达出口时已回正，
+        // 尚未释放的预约只延续资格和跟入约束。
+        self.rear.is_some() && self.first_edge() < m.exit_route_edge_index
     }
 
     fn retained(self, n: usize, m: &ManeuverOccurrence) -> bool {
@@ -207,6 +283,13 @@ impl<'a> Scope<'a> {
                 RouteRearPosition::BeforeRouteStart => true,
                 RouteRearPosition::Position(p) => p < c.clearance,
             })
+    }
+
+    fn in_borrowed_range(self, n: usize, m: &ManeuverOccurrence) -> bool {
+        self.rear.is_some()
+            && (self.retained(n, m)
+                || (m.entry_route_edge_index <= self.entered
+                    && self.entered < m.exit_route_edge_index))
     }
 
     fn active(
@@ -243,9 +326,47 @@ impl<'a> Scope<'a> {
             cursor: geometric,
             entered,
             rear: Some(rear),
+            speed_mm_s: 0,
             held,
             conflicts: &route.conflicts,
         })
+    }
+}
+
+impl WorldBindingState {
+    /// 通用限速预检先于类别与车型绑定。降速时由后续车型绑定按实际进入边报告借道路径；
+    /// 升速时也不能按接缝的上游坐标提前拒绝。没有借道约束的路线沿用原判据。
+    pub(crate) fn exceeds_binding_speed(
+        &self,
+        route: &CompiledRoute,
+        cursor: u32,
+        progress: u32,
+        speed: u32,
+        length: u32,
+        status: VehicleStatus,
+    ) -> bool {
+        let traffic = self.revision.traffic();
+        let limits = traffic.lane_speed_limits_millimetres_per_second();
+        let edge = route.edges[cursor as usize];
+        if speed <= limits[edge.index()] {
+            return false;
+        }
+        let lengths = traffic.lane_lengths_millimetres();
+        if status != VehicleStatus::Active
+            || !self.has_borrowed_turns()
+            || progress != lengths[edge.index()]
+        {
+            return true;
+        }
+        // 边末端只允许零余数。与车型绑定共用门线判定和车尾范围。
+        let Ok(scope) = Scope::active(route, lengths, cursor, progress, 0, length, None) else {
+            return true;
+        };
+        speed > limits[route.edges[scope.entered as usize].index()]
+            || !route
+                .maneuvers
+                .iter()
+                .any(|m| scope.checks_speed_for(m) && self.borrowed_steering(m.path).is_some())
     }
 }
 
@@ -258,12 +379,13 @@ impl WorldState {
         cursor: u32,
         progress: u32,
         carry: u16,
+        speed_mm_s: u32,
         status: VehicleStatus,
         held: Option<u32>,
     ) -> Result<(), VehicleDesignError> {
         let route = self.compiled_route(route).ok_or(Unresolved)?;
         let revision = &self.binding.revision;
-        let scope = if status == VehicleStatus::Active {
+        let mut scope = if status == VehicleStatus::Active {
             Scope::active(
                 route,
                 revision.traffic().lane_lengths_millimetres(),
@@ -276,7 +398,23 @@ impl WorldState {
         } else {
             Scope::suffix(cursor)
         };
-        BodyBinding::new(revision, profile)?.check_route(&route.edges, &route.maneuvers, scope)
+        if self.binding.has_borrowed_turns() && scope.rear.is_some() && scope.first_edge() == 0 {
+            let rear_mm = route.mileage_mm(cursor, progress).ok_or(Unresolved)?
+                - i64::from(profile.length_mm());
+            approach::check(
+                &self.binding,
+                *route.edges.first().ok_or(Unresolved)?,
+                rear_mm,
+            )?;
+        }
+        scope.speed_mm_s = speed_mm_s;
+        BodyBinding::new(revision, profile)?.check_route(
+            &self.binding,
+            profile,
+            &route.edges,
+            &route.maneuvers,
+            scope,
+        )
     }
 
     pub(crate) fn check_state_design(
@@ -291,6 +429,7 @@ impl WorldState {
             state.route_edge_index,
             state.progress_mm,
             state.carry_um,
+            state.speed_mm_s,
             state.status,
             held,
         )

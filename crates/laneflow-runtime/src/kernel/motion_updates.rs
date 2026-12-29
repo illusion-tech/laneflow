@@ -38,6 +38,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn row_validation_checks_identity_before_error_and_completion_after_it() {
+        use MotionRowError as Row;
+        for (error, expected) in [
+            (Row::NonFiniteMotion, StepError::NonFiniteMotion),
+            (
+                Row::ParkingInvariantViolation,
+                StepError::ParkingInvariantViolation,
+            ),
+            (
+                Row::WaitingInvariantViolation,
+                StepError::WaitingInvariantViolation,
+            ),
+            (
+                Row::ConflictInvariantViolation,
+                StepError::ConflictInvariantViolation,
+            ),
+        ] {
+            let mut report = MotionRowReport {
+                canonical_rank: 2,
+                error: Some(error),
+                ..MotionRowReport::default()
+            };
+            assert_eq!(
+                report.validate(1),
+                Err(StepError::ConflictInvariantViolation)
+            );
+            report.done = true;
+            assert_eq!(
+                report.validate(0),
+                Err(StepError::ConflictInvariantViolation)
+            );
+            assert_eq!(report.validate(1), Err(expected));
+            report.error = None;
+            assert_eq!(
+                report.validate(1),
+                Err(StepError::ConflictInvariantViolation)
+            );
+            report.checkpoint = MotionCheckpoint::Complete;
+            assert_eq!(report.validate(1), Ok(()));
+        }
+    }
+
+    #[test]
     fn resource_rows_are_scratch_owned_and_keep_capacity_after_discard() {
         let mut updates = MotionUpdates::default();
         updates.try_prepare_rows(0, 0).unwrap();
@@ -276,6 +319,26 @@ pub(crate) enum MotionCheckpoint {
     Complete,
 }
 
+/// P5 逐行计算只产生这四种无载荷错误。回报按物理行常驻，不随公开错误的载荷膨胀。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MotionRowError {
+    NonFiniteMotion,
+    ParkingInvariantViolation,
+    WaitingInvariantViolation,
+    ConflictInvariantViolation,
+}
+
+impl From<MotionRowError> for StepError {
+    fn from(error: MotionRowError) -> Self {
+        match error {
+            MotionRowError::NonFiniteMotion => Self::NonFiniteMotion,
+            MotionRowError::ParkingInvariantViolation => Self::ParkingInvariantViolation,
+            MotionRowError::WaitingInvariantViolation => Self::WaitingInvariantViolation,
+            MotionRowError::ConflictInvariantViolation => Self::ConflictInvariantViolation,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MotionRowReport {
     /// 独立于物理行的规范位置，零表示没有处理该行。
@@ -283,10 +346,26 @@ pub(crate) struct MotionRowReport {
     /// 同一车辆内已经到达的检查位置；较早失败永不被后续数值结果覆盖。
     pub(crate) checkpoint: MotionCheckpoint,
     pub(crate) done: bool,
-    pub(crate) error: Option<StepError>,
+    pub(super) error: Option<MotionRowError>,
     pub(crate) completed: bool,
     pub(crate) arrival: bool,
     pub(crate) finalize_hints: super::resource_rows::FinalizeHints,
+}
+
+impl MotionRowReport {
+    /// 串行和分段消费均先核对回报身份，再恢复该车首错，只有成功行必须已完成。
+    pub(super) fn validate(&self, rank: usize) -> Result<(), StepError> {
+        if !self.done || self.canonical_rank as usize != rank + 1 {
+            return Err(StepError::ConflictInvariantViolation);
+        }
+        if let Some(error) = self.error {
+            return Err(error.into());
+        }
+        if self.checkpoint != MotionCheckpoint::Complete {
+            return Err(StepError::ConflictInvariantViolation);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -390,16 +469,8 @@ impl MotionUpdates {
                         return;
                     };
                     let report = reports[physical];
-                    if !report.done || report.canonical_rank as usize != rank + 1 {
-                        stat.first_bad = Some((rank, StepError::ConflictInvariantViolation));
-                        return;
-                    }
-                    if let Some(error) = report.error {
+                    if let Err(error) = report.validate(rank) {
                         stat.first_bad = Some((rank, error));
-                        return;
-                    }
-                    if report.checkpoint != MotionCheckpoint::Complete {
-                        stat.first_bad = Some((rank, StepError::ConflictInvariantViolation));
                         return;
                     }
                     *row = UpdateRow {

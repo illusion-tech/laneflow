@@ -198,6 +198,7 @@ pub(crate) struct WorldState {
 
 /// 同一活动修订、来源、世界身份与配置；步进只读。
 pub(crate) struct WorldBindingState {
+    pub(crate) turns: super::clearance::TurnBinding,
     pub(crate) profiles: laneflow_static_network::ResolvedVehicleProfiles,
     pub(crate) revision: Arc<SharedNetworkRevision>,
     pub(crate) source: CommittedNetworkSource,
@@ -1086,6 +1087,7 @@ impl WorldBindingState {
     /// 测试用：绑定状态持有的逻辑字节数。
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         let Self {
+            turns,
             profiles,
             revision: _,
             source,
@@ -1096,7 +1098,8 @@ impl WorldBindingState {
             stack_gaps_mm,
             profile_bounds: _,
         } = self;
-        source.retained_logical_bytes()
+        turns.retained_logical_bytes()
+            + source.retained_logical_bytes()
             + policy_binding.retained_logical_bytes()
             + slice_bytes(profiles.classes())
             + slice_bytes(stack_gaps_mm)

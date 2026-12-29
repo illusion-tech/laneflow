@@ -516,6 +516,15 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
         &revision,
         std::sync::Arc::clone(world.binding.profiles.profile_set()),
     )?;
+    let turns = crate::kernel::clearance::TurnBinding::bind(
+        &revision,
+        &source,
+        &profiles,
+        &policy_binding,
+        config.fixed_delta_time_ms(),
+    )
+    .map_err(crate::InstallError::from)
+    .map_err(CutoverError::PolicyInstall)?;
     let mut stack_gaps_mm = try_staging_vec(profiles.classes().len())?;
     let profile_bounds = crate::kernel::profile_bounds::ProfileSearchBounds::from_profiles(
         revision.traffic(),
@@ -542,6 +551,7 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
         crate::kernel::occupancy::OccupancyIndex::with_capacity(0, 0);
     let mut candidate = WorldState {
         binding: crate::kernel::state::WorldBindingState {
+            turns,
             profiles,
             policy_binding,
             revision,
@@ -735,6 +745,10 @@ pub(crate) fn preserve_active_paths(
 }
 
 pub(crate) fn revalidate_migrated_vehicles(candidate: &mut WorldState) -> Result<(), CutoverError> {
+    candidate
+        .check_migrated_windows()
+        .map_err(crate::InstallError::from)
+        .map_err(CutoverError::PolicyInstall)?;
     if !candidate.waiting_state_valid() || !candidate.waiting_snapshot_storage_valid() {
         return Err(CutoverError::WaitingRevalidationFailed);
     }
@@ -816,7 +830,6 @@ pub(crate) fn revalidate_vehicle_on(
 ) -> Result<(), CutoverError> {
     let traffic = candidate.binding.revision.traffic();
     let lengths = traffic.lane_lengths_millimetres();
-    let speed_limits = traffic.lane_speed_limits_millimetres_per_second();
     let state = candidate
         .vehicle_state(handle)
         .ok_or(CutoverError::VehicleRevalidationFailed {
@@ -843,12 +856,13 @@ pub(crate) fn revalidate_vehicle_on(
             vehicle: handle.index(),
         });
     }
-    let edges =
+    let compiled =
         candidate
-            .route_edges(state.route)
+            .compiled_route(state.route)
             .ok_or(CutoverError::VehicleRevalidationFailed {
                 vehicle: handle.index(),
             })?;
+    let edges = &compiled.edges;
     let cursor = usize::try_from(state.route_edge_index).map_err(|_| {
         CutoverError::VehicleRevalidationFailed {
             vehicle: handle.index(),
@@ -867,14 +881,18 @@ pub(crate) fn revalidate_vehicle_on(
     // 全状态闭合（恢复兼容）：快照恢复对每个车辆（含 Parked/Completed）
     // 都经 spawn_vehicle 重建，速度上限与后缀准入对全部状态生效——迁移后
     // 存量必须同样满足，否则晋升的是恢复不兼容态。
-    if state.speed_mm_s > speed_limits[edge.index()] {
+    if candidate.binding.exceeds_binding_speed(
+        compiled,
+        state.route_edge_index,
+        state.progress_mm,
+        state.speed_mm_s,
+        state.length_mm,
+        state.status,
+    ) {
         return Err(CutoverError::VehicleRevalidationFailed {
             vehicle: handle.index(),
         });
     }
-    let compiled = candidate
-        .compiled_route(state.route)
-        .expect("live vehicle route stays compiled");
     if route_access_denied(
         traffic,
         state.class,

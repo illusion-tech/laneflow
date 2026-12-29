@@ -352,7 +352,11 @@ where
         policy,
         station,
         spatial,
+        #[cfg(feature = "attestation-fixtures")]
+        borrowed_turns: Box::default(),
     };
+    #[cfg(feature = "attestation-fixtures")]
+    let revision = crate::borrowed_turn_fixtures::read_declarations(revision)?;
     let retained = revision.retained_logical_bytes();
     if retained > options.limits.max_retained_bytes {
         return Err(BuildError::BudgetExceeded {
@@ -2337,6 +2341,34 @@ fn fill_identity(
     Ok(())
 }
 
+fn require_ordinary_path(row: RegistryCheckedRowView<'_>) -> Result<(), BuildError> {
+    let structure = BuildStructure::ManeuverCandidates;
+    let invalid = || BuildError::InputInvariant { structure };
+    let number = |tag| match row.field_by_tag(tag) {
+        None => Ok(None),
+        Some(field) => match field.value().map_err(|_| invalid())? {
+            RegistryCheckedFieldValue::F64(value) => Ok(Some(value)),
+            _ => Err(invalid()),
+        },
+    };
+    let steering = laneflow_static_contract::BorrowedSteering::decode(
+        checked_u8(row, 11, structure)?,
+        number(12)?,
+        number(13)?,
+        row.field_by_tag(14)
+            .map(|_| checked_u32(row, 14, structure))
+            .transpose()?,
+        row.field_by_tag(15)
+            .map(|_| checked_u8(row, 15, structure))
+            .transpose()?,
+    );
+    // 不因上游已完成格式检查而默认拥有编制依据。
+    match steering {
+        Ok(None) => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
 fn read_design(
     row: RegistryCheckedRowView<'_>,
     tag: u16,
@@ -2541,11 +2573,7 @@ fn build_traffic(
                 )?);
             } else if entity_kind == EntityKind::ManeuverPath {
                 let structure = BuildStructure::ManeuverCandidates;
-                if checked_u8(row, 11, structure)? != 0
-                    || (12..=15).any(|tag| row.field_by_tag(tag).is_some())
-                {
-                    return Err(BuildError::InputInvariant { structure });
-                }
+                require_ordinary_path(row)?;
                 path_designs.push(read_design(row, 7, minimums, structure)?);
             }
         }
@@ -4010,6 +4038,49 @@ mod tests {
         SpatialBuildOption::Omit,
         SharedNetworkBuildLimits::new(u64::MAX, u64::MAX),
     );
+
+    #[test]
+    fn builder_independently_rejects_a_borrowed_mark_on_a_registry_checked_row() {
+        use laneflow_format::{FormatLimits, preflight_object_registry};
+        use laneflow_static_contract::PortableObjectKind;
+        use sha2::{Digest, Sha256};
+
+        // 只做 registry 预检，绕开正式读取中的值检查，单独考验构建器。
+        fn paths(bytes: &[u8]) -> (usize, laneflow_format::RegistryCheckedTableView<'_>) {
+            let object = preflight_object_registry(
+                bytes,
+                PortableObjectKind::CanonicalArtifact,
+                FormatLimits::HARD,
+            )
+            .unwrap();
+            let section = object.sections().find(|s| s.kind() == 3).unwrap();
+            let table = section.tables().find(|t| t.kind() == 7).unwrap();
+            (section.byte_offset() as usize, table)
+        }
+        let mut bytes = include_bytes!(
+            "../../laneflow-compiler/tests/fixtures/portable/lfca-full-spatial/expected.lfca"
+        )
+        .to_vec();
+        let (base, table) = paths(&bytes);
+        let row = table.row(0).unwrap();
+        require_ordinary_path(row).unwrap();
+        let mark = row.field_by_tag(11).unwrap().value_bytes();
+        let mark_index = mark.as_ptr().addr() - bytes.as_ptr().addr();
+        let old = table.chunk_digest(0).unwrap();
+        let digest_index = bytes.windows(32).position(|w| w == old.as_bytes()).unwrap();
+        let start = base + table.chunk_byte_offset(0).unwrap() as usize;
+        let end = start + table.chunk_exact_byte_length(0).unwrap() as usize;
+        bytes[mark_index] = 1;
+        let digest = Sha256::digest(&bytes[start..end]);
+        bytes[digest_index..digest_index + 32].copy_from_slice(&digest);
+        let (_, table) = paths(&bytes);
+        assert!(matches!(
+            require_ordinary_path(table.row(0).unwrap()),
+            Err(BuildError::InputInvariant {
+                structure: BuildStructure::ManeuverCandidates
+            })
+        ));
+    }
 
     #[test]
     fn section_design_covers_both_lanes_beyond_handoff_edges_without_maneuvers() {

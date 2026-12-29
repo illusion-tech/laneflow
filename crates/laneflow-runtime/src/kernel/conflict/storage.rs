@@ -294,7 +294,17 @@ impl WorldState {
             if route.edges.get(projected.route_edge_index() as usize)
                 != edges.get(vehicle.route_edge_index as usize)
                 || projected == front
-                || (projected > front && other.acquired_tick() > held.acquired_tick())
+                || (projected > front
+                    && (other.acquired_tick() > held.acquired_tick()
+                        || !self
+                            .read_view()
+                            .borrowed_leader_exited(
+                                range,
+                                vehicle,
+                                other.passage_range(),
+                                Some(held.acquired_tick()),
+                            )
+                            .ok_or(INVALID)?))
             {
                 return Ok(false);
             }

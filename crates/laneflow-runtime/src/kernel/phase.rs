@@ -78,6 +78,13 @@ impl StepDerived<'_> {
 }
 
 impl StepCommitted<'_> {
+    /// 在 P7 之前保证本拍新增的所有窗口可一次写入。
+    pub(crate) fn reserve_clearance(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), crate::ClearanceError> {
+        self.0.conflict.windows.reserve(additional)
+    }
     /// 只允许准备稀疏车辆池容量，不能修改目录、运动或控制记录。
     pub(crate) fn prepare_vehicle_storage(
         &mut self,

@@ -12,7 +12,7 @@
 | `lfre_writer_differential` | writer 合法种子及有界变异；未变异来源必须成功准入                                                                                                                                                |
 | `portable_arbitrary_bytes` | LFCA/LFSM/LFSD/LFCP/LFPS 的结构和字段值域。验证 LFCA 修订绑定、LFPS 读回及车型标识与序号的双向对应                                                                                               |
 | `portable_bundle_mutation` | 两个合法 LFCA/LFSM/LFSD 制品组、LFCP 与独立 LFPS 的变异。覆盖保留和重算分块摘要，检查跨对象与基线绑定                                                                                            |
-| `lfrs_restore`             | LFRS 10 任意字节和 Published/Editable 种子变异；来源错配、容量拒绝、过短 vtable（crash-9303b894 已入种子与回归）；成功恢复重新编码/恢复并比较逻辑摘要                                            |
+| `lfrs_restore`             | LFRS 11 任意字节和 Published/Editable 种子变异；来源错配、容量拒绝、过短 vtable（crash-9303b894 已入种子与回归）；成功恢复重新编码/恢复并比较逻辑摘要                                            |
 | `cutover_inputs`           | 有车辆世界的同修订切换、跨修订 LFSD/描述符变异、追赶；失败比较完整快照、根指针、世代/游标并验证可重新准备事务；合法种子必须提交                                                                  |
 | `vehicle_geometry`         | 有界整数编制的退化道路上的四轮路幅、转向与整车扫过查询；重复查询一致、预算恰满与差一项、全程已证与子段不矛盾、直线候选后轴落在姿态包络内（见下节）                                               |
 | `route_handoff`            | 有界整数编制的两车道上，经 TrafficWorld 路线交接试算与连续扫过进入者检查；重复结果一致、不改已提交状态、工作不超预算、已定位过缝落在出现窗口内、同边占用与跨边零距离接触都报告距离为 0（见下节） |

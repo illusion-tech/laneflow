@@ -30,6 +30,12 @@ chunk 对 builder 透明，typed ordinal、StableId 与 CSR 覆盖完整逻辑�
 `ResolvedVehicleProfiles::bind` 在给定修订上逐款解析类别，并为该世界建立对应表。见
 [参与者配置集与设计车辆][participant-profile-set] §3.6、§4 和 §5.1。
 
+构建共享修订时独立拒绝借道标记和任何转向条件。隔离测试另用 `CheckedBorrowedTurns`
+核对编制工具提供的受信来源。它只读引用同一份制品身份，按机动路径序号提供转向条件和
+供配时引用的绑定值。重验使用共享修订的门、通行段、路口完整路径集合和车道几何，按工作量
+预算逐项核对，缺少所需几何或预算用尽即失败。详见[网络编译器][network-compiler] §4.1。
+宿主不能用制品或枚举构造这份依据。当前没有生产签发入口。
+
 ## 2. 职责与依赖
 
 | 组件                      | 拥有                                                                                                   | 不拥有                                                        |
@@ -791,6 +797,7 @@ partition/worker 写入共享对象。提示算法升级不是本合同的隐含
 - 固定时制相位解析必须每 tick 扫描/累加 `duration_ms`，或每 world 重建累计边界；
 - 必须把路线边序列或出现记录写回共享静态路网才能完成 tick 或 #302 快照。
 
+[network-compiler]: network-compiler.md
 [shared-static-network-runtime]: #13-runtime-关系闭包
 [host-static-routing]: traffic-observation-and-routing-integration.md#host-static-routing
 [pose-source]: committed-pose-extraction.md#pose-source-ownership

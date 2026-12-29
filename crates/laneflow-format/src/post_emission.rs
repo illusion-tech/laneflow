@@ -526,6 +526,57 @@ mod tests {
         "../../laneflow-compiler/tests/fixtures/portable/lfca-full-spatial/expected.lfsd"
     );
 
+    #[test]
+    fn borrowed_mark_fails_value_checks_before_either_revision_check() {
+        use crate::{
+            CanonicalNetworkInputError, check_canonical_network_input, preflight_object_registry,
+        };
+
+        let kind = PortableObjectKind::CanonicalArtifact;
+        let limits = FormatLimits::HARD;
+        let object = preflight_object_registry(FULL_LFCA, kind, limits).unwrap();
+        let section = object.sections().find(|s| s.kind() == 3).unwrap();
+        let paths = section.tables().find(|t| t.kind() == 7).unwrap();
+        let mark = paths
+            .row(0)
+            .unwrap()
+            .field_by_tag(11)
+            .unwrap()
+            .value_bytes();
+        assert_eq!(mark, &[0]);
+        let mut bytes = FULL_LFCA.to_vec();
+        bytes[mark.as_ptr().addr() - object.bytes().as_ptr().addr()] = 1;
+        // 修复物理块摘要，确保两条正式通路均走到了路径字段核对。
+        let old = paths.chunk_digest(0).unwrap();
+        let offset = FULL_LFCA
+            .windows(32)
+            .position(|w| w == old.as_bytes())
+            .unwrap();
+        let begin = (section.byte_offset() + paths.chunk_byte_offset(0).unwrap()) as usize;
+        let end = begin + paths.chunk_exact_byte_length(0).unwrap() as usize;
+        let digest = sha256(&bytes[begin..end]);
+        bytes[offset..offset + 32].copy_from_slice(digest.as_bytes());
+        preflight_object_registry(&bytes, kind, limits).unwrap();
+        let error = FormatError::BindingMismatch {
+            structure: FormatStructure::RowFields,
+        };
+        assert_eq!(
+            check_canonical_network_input(bytes.as_slice(), limits).unwrap_err(),
+            CanonicalNetworkInputError::Format(error),
+        );
+        assert_eq!(
+            check_post_emission_bundle(
+                bytes.as_slice(),
+                FULL_LFSM,
+                FULL_LFSD,
+                ExpectedSemanticDiffBase::Genesis,
+                limits,
+            )
+            .unwrap_err(),
+            PostEmissionCheckError::Format(error),
+        );
+    }
+
     #[derive(Debug)]
     struct MustNotMap {
         length: ExactByteLength,

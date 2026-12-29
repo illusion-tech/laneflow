@@ -41,6 +41,7 @@ struct Path {
     edges: &'static [&'static str],
     gates: &'static [u32],
     red: bool,
+    prohibition: laneflow_compiler::GateProhibition,
 }
 
 const fn path(key: &'static str, edges: &'static [&'static str], gates: &'static [u32]) -> Path {
@@ -51,6 +52,7 @@ const fn path(key: &'static str, edges: &'static [&'static str], gates: &'static
         edges,
         gates,
         red: false,
+        prohibition: laneflow_compiler::GateProhibition::None,
     }
 }
 
@@ -62,6 +64,8 @@ struct Stream {
     entry: (u32, f64),
     exit: (u32, f64),
     yields: &'static [&'static str],
+    gap_profile: &'static str,
+    borrowed: bool,
 }
 
 const fn stream(
@@ -78,6 +82,8 @@ const fn stream(
         entry,
         exit,
         yields,
+        gap_profile: "gap",
+        borrowed: false,
     }
 }
 
@@ -551,6 +557,55 @@ fn module_with_classes(
     overrides: &[(&str, u32)],
     with_idle: bool,
 ) -> lfre::RoadEditingSourceModule {
+    module_with_options(
+        network,
+        ModuleOptions {
+            width,
+            overrides,
+            with_idle,
+            ..ModuleOptions::default()
+        },
+    )
+}
+
+struct ModuleOptions<'a> {
+    width: Option<u32>,
+    overrides: &'a [(&'a str, u32)],
+    with_idle: bool,
+    offset_ms: u64,
+    phases: &'a [(&'a str, SignalAspect, u64)],
+    proof: Option<lfre::PassageProof>,
+    /// 在指定路段右侧添加一条允许双向横移的相邻车道。
+    adjacent_lane: Option<(&'a str, &'a str)>,
+}
+
+impl Default for ModuleOptions<'_> {
+    fn default() -> Self {
+        Self {
+            width: None,
+            overrides: &[],
+            with_idle: false,
+            offset_ms: 0,
+            phases: &[("red", SignalAspect::Red, 1000)],
+            proof: None,
+            adjacent_lane: None,
+        }
+    }
+}
+
+fn module_with_options(
+    network: Network,
+    options: ModuleOptions<'_>,
+) -> lfre::RoadEditingSourceModule {
+    let ModuleOptions {
+        width,
+        overrides,
+        with_idle,
+        offset_ms,
+        phases,
+        proof,
+        adjacent_lane,
+    } = options;
     let Network {
         roads,
         links,
@@ -585,6 +640,13 @@ fn module_with_classes(
         lfre::RoadEditingProvenance::direct("held approach fixture").unwrap(),
     )
     .unwrap();
+    let mut coverage = design.author_coverage();
+    let header = if let Some(proof) = proof {
+        coverage.origin = lfre::PassageOrigin::Tool;
+        header.with_passage_proof(proof)
+    } else {
+        header
+    };
     let mut module = lfre::RoadEditingSourceModuleBuilder::new(
         header,
         GeometryAccuracyProfile::Balanced5Cm,
@@ -625,30 +687,32 @@ fn module_with_classes(
         declare(D::SignalController(
             lfre::SignalControllerInput::try_new(
                 "red-controller",
-                0,
+                offset_ms,
                 vec![red_group.clone()],
-                vec![
-                    lfre::SignalPhaseReference::owner_scoped(scoped(&["red-controller"]), "red")
-                        .unwrap(),
-                ],
+                phases
+                    .iter()
+                    .map(|(key, _, _)| {
+                        lfre::SignalPhaseReference::owner_scoped(scoped(&["red-controller"]), *key)
+                            .unwrap()
+                    })
+                    .collect(),
             )
             .unwrap(),
         ));
-        declare(D::SignalPhase(
-            lfre::SignalPhaseInput::try_new(
-                "red",
-                1_000,
-                vec![
-                    lfre::RoadEditingSignalPhaseState::try_new(
-                        red_group.clone(),
-                        SignalAspect::Red,
-                    )
-                    .unwrap(),
-                ],
-                lfre::SignalControllerReference::local("red-controller").unwrap(),
-            )
-            .unwrap(),
-        ));
+        for &(key, aspect, duration) in phases {
+            declare(D::SignalPhase(
+                lfre::SignalPhaseInput::try_new(
+                    key,
+                    duration,
+                    vec![
+                        lfre::RoadEditingSignalPhaseState::try_new(red_group.clone(), aspect)
+                            .unwrap(),
+                    ],
+                    lfre::SignalControllerReference::local("red-controller").unwrap(),
+                )
+                .unwrap(),
+            ));
+        }
     }
     for (key, start, end) in &turns {
         declare(D::LaneEdge(
@@ -747,7 +811,7 @@ fn module_with_classes(
                     } else {
                         laneflow_compiler::GateInterpretation::Uncontrolled
                     },
-                    laneflow_compiler::GateProhibition::None,
+                    path.prohibition,
                     vec![],
                 )
                 .unwrap(),
@@ -764,7 +828,7 @@ fn module_with_classes(
                 junction.clone(),
                 path_reference(stream.path),
                 vec![lfre::ConflictPassageInput::new(
-                    design.author_coverage(),
+                    coverage,
                     zone_reference(stream.zone),
                     lfre::PathAnchorInput::interior(stream.entry.0, stream.entry.1).unwrap(),
                     lfre::PathAnchorInput::interior(stream.exit.0, stream.exit.1).unwrap(),
@@ -798,6 +862,21 @@ fn module_with_classes(
                 .with_virtual_capacity(4, anchors.clone(), anchors),
         ));
     }
+    let mut gap_keys = vec!["gap"];
+    gap_keys.extend(streams.iter().map(|s| s.gap_profile));
+    gap_keys.sort_unstable();
+    gap_keys.dedup();
+    let mut evidence = Vec::new();
+    if streams.iter().any(|s| s.borrowed) {
+        evidence.push(
+            lfre::PolicyEvidenceInput::try_new(
+                "fixture-turn",
+                laneflow_static_network::borrowed_turn_fixtures::STRAIGHT_DECLARATION,
+                None,
+            )
+            .unwrap(),
+        );
+    }
     declare(D::RightOfWayPolicySet(
         lfre::RightOfWayPolicySetInput::try_new(
             "held-policy",
@@ -805,11 +884,14 @@ fn module_with_classes(
                 .unwrap()
                 .with_source("repository:runtime-fixture-1")
                 .unwrap(),
-            vec![],
-            vec![
-                lfre::PolicyGapProfileInput::try_new("gap", "fixture-1", gap_ms.0, gap_ms.1, 0)
-                    .unwrap(),
-            ],
+            evidence,
+            gap_keys
+                .into_iter()
+                .map(|key| {
+                    lfre::PolicyGapProfileInput::try_new(key, "fixture-1", gap_ms.0, gap_ms.1, 0)
+                        .unwrap()
+                })
+                .collect(),
             streams
                 .iter()
                 .map(|stream| {
@@ -824,8 +906,12 @@ fn module_with_classes(
                             .iter()
                             .map(|key| stream_reference(key))
                             .collect(),
-                        (!stream.yields.is_empty()).then(|| "gap".to_owned()),
-                        vec![],
+                        (!stream.yields.is_empty()).then(|| stream.gap_profile.to_owned()),
+                        if stream.borrowed {
+                            vec!["fixture-turn".to_owned()]
+                        } else {
+                            vec![]
+                        },
                     )
                     .unwrap()
                 })
@@ -856,6 +942,9 @@ fn module_with_classes(
             next,
             line(key, start, end),
             section_design,
+            adjacent_lane
+                .filter(|&(road, _)| road == key)
+                .map(|(_, side)| side),
         );
     }
     for (index, zone) in zones.iter().enumerate() {
@@ -894,6 +983,7 @@ fn add_road(
     next: Vec<lfre::LaneEdgeReference>,
     geometry: lfre::RoadEditingCurveProgram,
     section_design: Option<lfre::DesignVehicle>,
+    adjacent_lane: Option<&str>,
 ) {
     use lfre::RoadEditingDeclaration as D;
     let alignment = format!("{key}-alignment");
@@ -906,6 +996,52 @@ fn add_road(
         "lane",
     )
     .unwrap();
+
+    let mut lanes = vec![lane.clone()];
+    let mut boundaries = Vec::new();
+    let mut corridor_input = lfre::RoadCorridorInput::try_new(
+        &corridor_key,
+        lfre::RoadAlignmentReference::try_new(&alignment).unwrap(),
+        0.0,
+        lfre::RoadEditingStationEnd::AlignmentEnd,
+        section.clone(),
+        lane.clone(),
+        vec![lfre::RoadEditingCorridorElement::RoadSection(
+            section.clone(),
+        )],
+    )
+    .unwrap();
+    if adjacent_lane.is_some() {
+        use lfre::*;
+        let right = AuthoringLaneReference::owner_scoped(
+            vec![corridor_key.clone(), "section".into()],
+            "other",
+        )
+        .unwrap();
+        let boundary = BoundaryExtentInput {
+            left: BoundaryMemberInput::AuthoringLane(lane.clone()),
+            right: BoundaryMemberInput::AuthoringLane(right.clone()),
+            kind: BoundaryExtentKind::Rule,
+            local_key: "mark".into(),
+            low: BoundaryStation::CorridorEndpoint,
+            high: BoundaryStation::CorridorEndpoint,
+            payload: Some(BoundaryPayloadInput::CrossingRule {
+                directions: 3,
+                effect: 1,
+            }),
+            canvas_selection: None,
+        };
+        lanes.push(right);
+        boundaries.push(boundary);
+        corridor_input = corridor_input.with_cross_section(CrossSectionCoverage::Complete, vec![]);
+    }
+    let mut section_input =
+        lfre::RoadSectionInput::try_new("section", "motorLane", lanes, corridor)
+            .unwrap()
+            .with_boundary_extents(boundaries);
+    if let Some(design) = section_design {
+        section_input = section_input.with_design_vehicle(design);
+    }
     module
         .add_alignment(
             lfre::RoadAlignmentInput::try_new(
@@ -916,50 +1052,53 @@ fn add_road(
             .unwrap(),
         )
         .unwrap()
-        .add_declaration(D::RoadCorridor(
-            lfre::RoadCorridorInput::try_new(
-                &corridor_key,
-                lfre::RoadAlignmentReference::try_new(&alignment).unwrap(),
-                0.0,
-                lfre::RoadEditingStationEnd::AlignmentEnd,
-                section.clone(),
-                lane.clone(),
-                vec![lfre::RoadEditingCorridorElement::RoadSection(
-                    section.clone(),
-                )],
-            )
-            .unwrap(),
-        ))
+        .add_declaration(D::RoadCorridor(corridor_input))
         .unwrap()
-        .add_declaration(D::RoadSection({
-            let section =
-                lfre::RoadSectionInput::try_new("section", "motorLane", vec![lane], corridor)
-                    .unwrap();
-            match section_design {
-                Some(limit) => section.with_design_vehicle(limit),
-                None => section,
-            }
-        }))
-        .unwrap()
-        .add_declaration(D::AuthoringLane(
-            lfre::AuthoringLaneInput::try_new(
-                "lane",
-                lfre::LaneEdgeReference::local(key).unwrap(),
-                lfre::RoadEditingLaneDirection::Forward,
-                lfre::LinearWidthProfile::try_new(3.5, 3.5).unwrap(),
-                None,
-                section,
-            )
-            .unwrap(),
-        ))
-        .unwrap()
-        .add_declaration(D::LaneEdge(
-            lfre::LaneEdgeInput::try_new(key, speed_m_s, next, None).unwrap(),
-        ))
+        .add_declaration(D::RoadSection(section_input))
         .unwrap();
+    let mut add_lane = |name, edge: &str, successors| {
+        let mut input = lfre::AuthoringLaneInput::try_new(
+            name,
+            lfre::LaneEdgeReference::local(edge).unwrap(),
+            lfre::RoadEditingLaneDirection::Forward,
+            lfre::LinearWidthProfile::try_new(3.5, 3.5).unwrap(),
+            None,
+            section.clone(),
+        )
+        .unwrap();
+        if adjacent_lane.is_some() {
+            input = input.with_wheel_support(Some(true));
+        }
+        module
+            .add_declaration(D::AuthoringLane(input))
+            .unwrap()
+            .add_declaration(D::LaneEdge(
+                lfre::LaneEdgeInput::try_new(edge, speed_m_s, successors, None).unwrap(),
+            ))
+            .unwrap();
+    };
+    add_lane("lane", key, next);
+    if let Some(side) = adjacent_lane {
+        add_lane("other", side, vec![]);
+    }
 }
 
 fn build(source: &[u8], limits: CompileProfile) -> Arc<SharedNetworkRevision> {
+    build_artifacts(
+        source,
+        limits,
+        PortableDiffBase::Genesis,
+        SpatialBuildOption::Omit,
+    )
+    .0
+}
+
+fn build_artifacts(
+    source: &[u8],
+    limits: CompileProfile,
+    base: PortableDiffBase<'_>,
+    spatial: SpatialBuildOption,
+) -> (Arc<SharedNetworkRevision>, Vec<u8>, Vec<u8>) {
     let input = lfre::RoadEditingModuleInput::try_new("held-approach.lfre", source, None).unwrap();
     let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_road_editing_module(input).unwrap();
@@ -979,7 +1118,7 @@ fn build(source: &[u8], limits: CompileProfile) -> Arc<SharedNetworkRevision> {
         &output,
         &PortableEmissionProvenance::try_new("laneflow-held-approach-v1").unwrap(),
         FormatLimits::HARD,
-        PortableDiffBase::Genesis,
+        base,
     )
     .unwrap();
     let checked = check_post_emission_bundle(
@@ -990,14 +1129,19 @@ fn build(source: &[u8], limits: CompileProfile) -> Arc<SharedNetworkRevision> {
         FormatLimits::HARD,
     )
     .unwrap();
-    build_shared_network_revision(
+    let revision = build_shared_network_revision(
         checked.canonical_network_input(),
         SharedNetworkBuildOptions::new(
-            SpatialBuildOption::Omit,
+            spatial,
             SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 16 * 1_024 * 1_024),
         ),
     )
-    .unwrap()
+    .unwrap();
+    (
+        revision,
+        candidate.canonical_artifact().bytes().to_vec(),
+        candidate.semantic_diff().bytes().to_vec(),
+    )
 }
 
 /// 一辆车：路线、车头里程和速度。
@@ -1109,6 +1253,54 @@ impl<L> Scene<L> {
         profiles: laneflow_synth_generator::test_profiles::Profiles,
         world_id: WorldId,
     ) -> Self {
+        Self::install_configured(
+            revision,
+            layout,
+            config(delta_ms),
+            workers,
+            profiles,
+            world_id,
+        )
+    }
+
+    fn install_with_handoffs(
+        revision: Arc<SharedNetworkRevision>,
+        layout: L,
+        inputs: &[Profile],
+    ) -> Self {
+        let config = config(100).with_handoff_driving(crate::HandoffDrivingConfig {
+            curve: crate::ClearanceSpeedCurve::try_new(vec![
+                crate::ClearanceSpeedPoint {
+                    clearance_mm: 0,
+                    speed_mm_s: 1_000,
+                },
+                crate::ClearanceSpeedPoint {
+                    clearance_mm: 100,
+                    speed_mm_s: 100_000,
+                },
+            ])
+            .unwrap(),
+            max_span_mm: std::num::NonZeroU32::new(3000).unwrap(),
+            travel_tolerance_mm: std::num::NonZeroU32::new(5).unwrap(),
+        });
+        Self::install_configured(
+            revision,
+            layout,
+            config,
+            1,
+            checked_profiles(inputs),
+            WorldId::new(1_842),
+        )
+    }
+
+    fn install_configured(
+        revision: Arc<SharedNetworkRevision>,
+        layout: L,
+        config: WorldConfig,
+        workers: u32,
+        profiles: laneflow_synth_generator::test_profiles::Profiles,
+        world_id: WorldId,
+    ) -> Self {
         let origin = *revision.canonical_origin();
         let policy = RightOfWayPolicySetId::from_untyped(
             derive_canonical_stable_id_v1(
@@ -1121,7 +1313,7 @@ impl<L> Scene<L> {
         let world = TrafficWorld::install(WorldInstallInput {
             profiles,
             revision,
-            config: config(delta_ms),
+            config,
             execution: ExecutionConfig::new(std::num::NonZeroU32::new(workers).unwrap()),
             source: CommittedNetworkSource::Published {
                 reference: PublishedLfcaReference::new(
@@ -2057,6 +2249,9 @@ mod admission {
 
 #[path = "cross_edge_gap.rs"]
 mod cross_edge_gap;
+
+#[path = "clearance_windows.rs"]
+mod clearance_windows;
 
 #[path = "diverging.rs"]
 mod diverging;

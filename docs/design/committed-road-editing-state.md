@@ -155,6 +155,11 @@ CommittedNetworkSource =
 “发布来源没有差异基线”在类型上无法写错。`EditableDiffBase` 仍不属于可重建来源的持久
 内容：快照只绑定 `RoadEditingState`（§6），差异基线在每次恢复时由重编译重新取得。
 
+[借道转弯][borrowed-lane-turns] §5.3 的隔离验收还要求宿主随来源交付受信工具依据。
+编辑世界核对编制时保留的完整模块集和当前差异基线。发布世界核对资产键以及 LFCA 摘要、
+精确字节长度和修订。工具依据只用于本次世界绑定，捕获的来源副本和 LFRS 都不保留它，
+恢复时须重新取得。普通路网无须提供这份依据，生产入口仍拒绝借道。
+
 ### 3.2 `EditableDiffBase`
 
 `EditableDiffBase` 持有构建当前共享路网修订所用的 exact LFCA 字节，以引用计数共享、
@@ -297,9 +302,9 @@ RoadEditingState
   （同修订换根与跨修订直移）；`SnapshotRestoreError::SourceKindMismatch`、
   `SnapshotRestoreError::UnexpectedSourceBinding { field }` 与
   `SnapshotRestoreError::EditableSourceBindingMismatch`。
-- **`LFRS` 10**：`SourceKind::Editable = 2`；`EditableSourceBinding { state_digest,
+- **`LFRS` 11**：`SourceKind::Editable = 2`；`EditableSourceBinding { state_digest,
   state_byte_length, module_count }` 对应根表字段 `source_editable`；schema 位于
-  `schemas/runtime-snapshot/v10`。配置集标识和在用车型表单独保存，不纳入编辑状态摘要。
+  `schemas/runtime-snapshot/v11`。配置集标识和在用车型表单独保存，不纳入编辑状态摘要。
 - **宿主重编译辅助入口：不提供生产入口**。`laneflow-bevy` 只在开发依赖中使用编译器，
   生产依赖中也没有同时依赖编译器、`laneflow-format` 与 `laneflow-static-network` 的
   crate；为此让 Adapter 引入编译器生产依赖得不偿失。宿主用现有入口组合重编译路径
@@ -313,6 +318,7 @@ RoadEditingState
 [adr-0025]: ../adr/0025-checked-canonical-network-and-shared-static-network.md
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [shared-static-network]: shared-static-network.md
+[borrowed-lane-turns]: borrowed-lane-turns.md
 [runtime-snapshot]: traffic-runtime-snapshot.md
 [revision-cutover]: traffic-runtime-revision-cutover.md
 [state-integrity]: traffic-runtime-state-integrity.md
