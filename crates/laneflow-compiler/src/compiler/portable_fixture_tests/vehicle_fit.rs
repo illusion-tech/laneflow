@@ -1,13 +1,14 @@
 use super::*;
 use laneflow_format::{FormatLimits, check_canonical_network_input};
 use laneflow_static_contract::{
-    DimensionError, DimensionField, DimensionLimit, PassageOrigin, VehicleProfileId,
+    DimensionError, DimensionField, DimensionLimit, PassageCoverage, PassageOrigin,
+    VehicleProfileId,
 };
 use laneflow_static_network::{
     CheckedParticipantProfileSet, ProfileClassError, ResolvedVehicleProfiles,
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
     build_shared_network_revision,
-    vehicle_fit::{Target, VehicleFitReport},
+    vehicle_fit::{Passage, Target, VehicleFitReport},
 };
 
 const LIMITS: FormatLimits = FormatLimits::HARD;
@@ -148,10 +149,17 @@ fn every_field_matches_the_millimetre_contract_even_for_idle_profiles() {
         let single = fleet(&[(name, width, front, rear)]);
         assert_eq!(single.ordinal(id).unwrap().raw(), 0);
         shifted += usize::from(ordinal.raw() != 0);
+        let report = VehicleFitReport::new(&single, &revision);
         assert!(
-            VehicleFitReport::new(&single, &revision)
+            report
                 .rows()
                 .eq(rows.iter().filter(|r| r.profile == id).copied())
+        );
+        assert!(
+            report
+                .rows()
+                .flat_map(|row| row.violations())
+                .eq((0..7).flat_map(|_| errors.iter().copied()))
         );
         if errors.is_empty() {
             assert!(matches!(
@@ -298,31 +306,125 @@ fn endpoint_component_sum_is_applied_before_detecting_a_tighter_path_length() {
     assert_eq!(lengths, [(4_900, Some(5_000)), (5_000, None)]);
 }
 
-#[test]
-fn empty_fleet_preserves_each_passage_origin_and_protected_range() {
-    let profiles = fleet(&[]);
-    let case = |proof: Option<editing::PassageProof>| ProofCase {
-        tool: proof.is_some(),
-        proof,
+// 在原有双流路口上增设第二个冲突区，两条流以相反的顺序通过这两个区。
+fn with_second_zone(
+    base: &editing::RoadEditingSourceModule,
+    [a, b]: [PassageCoverage; 2],
+    limits: &CompileProfile,
+) -> editing::RoadEditingSourceModule {
+    use editing::{ConflictPassageInput as Segment, RoadEditingDeclaration as Declaration};
+    let mut builder = editing::RoadEditingSourceModuleBuilder::new(
+        base.header().clone(),
+        base.geometry_accuracy_profile(),
+        base.geometry_direction_profile(),
+        limits,
+    )
+    .unwrap();
+    for alignment in base.road_alignments() {
+        builder.add_alignment(alignment.clone()).unwrap();
+    }
+    let [region] = base.conflict_zone_regions() else {
+        panic!("expected one zone")
+    };
+    let owners = region
+        .conflict_zone()
+        .owner_keys()
+        .map(str::to_owned)
+        .collect();
+    let zone = editing::ConflictZoneReference::owner_scoped(owners, "second-zone").unwrap();
+    for declaration in base.declarations() {
+        let Declaration::ParticipantStream(stream) = declaration else {
+            builder.add_declaration(declaration.clone()).unwrap();
+            continue;
+        };
+        let [original] = stream.passages() else {
+            panic!("expected one passage")
+        };
+        let middle = editing::PathAnchorInput::interior(1, 4.0).unwrap();
+        let passages = match stream.participant_stream_key() {
+            // A 晚进入第二个区。B 同时进入两区，但早离开第二个区。
+            "conflict-stream-a" => vec![
+                original.clone(),
+                Segment::new(a, zone.clone(), middle, original.exit().clone()),
+            ],
+            "conflict-stream-b" => vec![
+                Segment::new(b, zone.clone(), original.entry().clone(), middle),
+                original.clone(),
+            ],
+            key => panic!("unexpected stream {key}"),
+        };
+        let amended = editing::ParticipantStreamInput::try_new(
+            stream.participant_stream_key(),
+            stream.junction().clone(),
+            stream.maneuver_path().clone(),
+            passages,
+        )
+        .unwrap();
+        builder
+            .add_declaration(Declaration::ParticipantStream(amended))
+            .unwrap();
+    }
+    let second = editing::ConflictZoneInput::try_new(
+        zone.local_key(),
+        editing::JunctionReference::local(zone.owner_keys().next().unwrap()).unwrap(),
+    )
+    .unwrap();
+    builder
+        .add_declaration(Declaration::ConflictZone(second))
+        .unwrap();
+    builder.add_conflict_zone_region(region.clone()).unwrap();
+    let second_region = editing::ConflictZoneRegionInput::try_new(
+        zone,
+        region.canonical_frame().clone(),
+        region.min_y(),
+        region.max_y(),
+        region.ring_xz().to_vec(),
+    )
+    .unwrap();
+    builder.add_conflict_zone_region(second_region).unwrap();
+    builder.finish().unwrap()
+}
+
+fn compile_passages(
+    origin: PassageOrigin,
+    extra_zone: Option<[PassageCoverage; 2]>,
+) -> CompilationOutput {
+    let limits = fixture_profile();
+    let needs_proof = origin == PassageOrigin::Tool
+        || extra_zone.is_some_and(|sides| sides.iter().any(|p| p.origin == PassageOrigin::Tool));
+    let case = ProofCase {
+        tool: origin == PassageOrigin::Tool,
+        proof: needs_proof.then(|| editing::PassageProof::pending("test-tool-v1", 1).unwrap()),
         tool_path_width: Some(1_899),
         wider: true,
         ..Default::default()
     };
-    let limits = fixture_profile();
-    let pending = editing::PassageProof::pending("test-tool-v1", 1).unwrap();
-    let source = proof_topology(&limits, None, None, None, case(Some(pending)));
+    let base = proof_topology(&limits, None, None, None, case)
+        .finish()
+        .unwrap();
+    let source = match extra_zone {
+        Some(sides) => with_second_zone(&base, sides, &limits),
+        None => base,
+    };
+    let document = source.header().source_document_key().to_owned();
     let mut bytes = editing::RoadEditingSourceWriter::new(&limits)
-        .write(source.finish().unwrap())
+        .write(source)
         .unwrap();
-    let binding = bytes
-        .bind_verified_passages("portable-full-spatial-conflict.document", &limits)
-        .unwrap();
-    let proof = editing::PassageProof::try_new("test-tool-v1", 1, binding).unwrap();
-    for (proof, origin) in [
-        (None, PassageOrigin::Author),
-        (Some(proof), PassageOrigin::Tool),
-    ] {
-        let output = compile_proof_case(case(proof)).unwrap();
+    if needs_proof {
+        bytes.bind_verified_passages(&document, &limits).unwrap();
+    }
+    let mut builder = CompilationUnitBuilder::new(limits);
+    let input =
+        editing::RoadEditingModuleInput::try_new(&document, bytes.as_bytes(), None).unwrap();
+    builder.add_road_editing_module(input).unwrap();
+    Compiler::new().compile(builder.build().unwrap()).unwrap()
+}
+
+#[test]
+fn empty_fleet_preserves_each_passage_origin_and_protected_range() {
+    let profiles = fleet(&[]);
+    for origin in [PassageOrigin::Author, PassageOrigin::Tool] {
+        let output = compile_passages(origin, None);
         let revision = read_network(&output);
         // 报告先离开作用域，两份受检输入仍在。
         let (rows, passages) = {
@@ -347,5 +449,55 @@ fn empty_fleet_preserves_each_passage_origin_and_protected_range() {
             let source = &lir.conflict_passages[stream.passages.as_usize_range().start];
             assert_eq!(passage.coverage, source.coverage);
         }
+    }
+}
+
+#[test]
+fn mixed_origins_follow_each_stream_in_path_order_through_lfca() {
+    use PassageOrigin::{Author, Tool};
+    let profiles = fleet(&[]);
+    for [origin_a, origin_b] in [[Tool, Author], [Author, Tool]] {
+        let a = PassageCoverage {
+            origin: origin_a,
+            width_mm: 2_100,
+            front_mm: [1, 4_100],
+            rear_mm: [0, 1_600],
+        };
+        let b = PassageCoverage {
+            origin: origin_b,
+            width_mm: 2_200,
+            front_mm: [1, 4_200],
+            rear_mm: [0, 1_700],
+        };
+        let output = compile_passages(Author, Some([a, b]));
+        let revision = read_network(&output);
+        let lir = output.lir().unit();
+        let mut expected = Vec::new();
+        for stream in &lir.participant_streams {
+            let path = &lir.maneuver_paths[stream.maneuver_path.index()];
+            let source = &lir.conflict_passages[stream.passages.as_usize_range()];
+            let [first, second] = source else {
+                panic!("expected two passages per stream")
+            };
+            match path.design_vehicle.width_mm {
+                1_899 => assert_eq!(second.coverage, a),
+                2_000 => assert_eq!(first.coverage, b),
+                width => panic!("unexpected path width {width}"),
+            }
+            expected.extend(source.iter().map(|p| Passage {
+                stream: stream.stable_id,
+                path: path.stable_id,
+                zone: lir.conflict_zones[p.conflict_zone.index()].stable_id,
+                coverage: p.coverage,
+            }));
+        }
+        // 稳定排序保留编译器给出的流内位置顺序；按冲突区标识排序会弄反其中一条流。
+        expected.sort_by_key(|p| p.stream);
+        assert_eq!(expected.len(), 4);
+        assert_eq!(expected[0].zone, expected[3].zone);
+        assert_eq!(expected[1].zone, expected[2].zone);
+        assert_ne!(expected[0].zone, expected[1].zone);
+        let actual = VehicleFitReport::new(&profiles, &revision).passages();
+        assert_eq!(actual.collect::<Vec<_>>(), expected);
     }
 }

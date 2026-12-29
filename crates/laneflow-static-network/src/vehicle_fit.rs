@@ -44,8 +44,12 @@ pub struct Row {
 
 impl Row {
     /// 按绑定顺序给出全部超限项。空序列只表示该目标的尺寸符合。
-    pub fn violations(&self) -> impl Iterator<Item = DimensionError> {
-        self.dimensions.iter().filter_map(|d| d.check.violation())
+    /// 迭代器持有四项检查，可直接用 `report.rows().flat_map(|row| row.violations())`。
+    pub fn violations(&self) -> impl Iterator<Item = DimensionError> + use<> {
+        self.dimensions
+            .map(|d| d.check)
+            .into_iter()
+            .filter_map(DimensionCheck::violation)
     }
 }
 
