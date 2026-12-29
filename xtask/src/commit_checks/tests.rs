@@ -610,6 +610,19 @@ fn accepts_human_coauthors_and_paired_ai_trailers() {
 }
 
 #[test]
+fn t3_commits_identify_the_desktop_entry_point() {
+    assert_accepted(&message_with_body(
+        "Harness: t3tools/t3code/desktop\nModel: openai/gpt-6.3-astra",
+    ));
+    for harness in ["T3 Code", "t3tools/t3code", "T3TOOLS/T3CODE/DESKTOP"] {
+        assert_rejected(
+            &message_with_body(&format!("Harness: {harness}\nModel: openai/gpt-6.3-astra")),
+            "未登记为规范 ID",
+        );
+    }
+}
+
+#[test]
 fn rejects_noncanonical_harness_ids_in_commit_messages() {
     for value in [
         "Codex",

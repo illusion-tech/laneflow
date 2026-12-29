@@ -94,9 +94,9 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-run-registry"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86fc046227d1eb83560102445d79f270a03191111ee45ae05fba925f9c5f35a3"
+checksum = "3d04ee1b3230590183318e379ea1ae888797fd4533d815e05ce87cf5f9aee764"
 dependencies = [
  "serde",
  "serde_json",
