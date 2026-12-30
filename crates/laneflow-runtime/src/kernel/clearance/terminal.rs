@@ -88,13 +88,13 @@ pub(super) struct Road {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Budget {
     Short(u64),
-    Queue(u64),
+    Queue { steps: u64, last_room_mm: u64 },
 }
 
 impl Budget {
     pub(super) fn steps(self) -> u64 {
         match self {
-            Self::Short(n) | Self::Queue(n) => n,
+            Self::Short(steps) | Self::Queue { steps, .. } => steps,
         }
     }
 
@@ -109,8 +109,8 @@ impl Budget {
         let ticks = self.check_members(world, owner).ok_or(invalid)?;
         match self {
             Self::Short(_) => Ok(None),
-            Self::Queue(max) if (1..=max).contains(&ticks) => Ok(Some(ticks * STEP_MS)),
-            Self::Queue(_) => Err(invalid),
+            Self::Queue { steps, .. } if (1..=steps).contains(&ticks) => Ok(Some(ticks * STEP_MS)),
+            Self::Queue { .. } => Err(invalid),
         }
     }
 
@@ -121,7 +121,8 @@ impl Budget {
         let duties = ledger.duties_to(owner);
         let mut total = 0_u64;
         let mut stopped = false;
-        for member in read.clearing_members(&held) {
+        let mut members = read.clearing_members(&held).peekable();
+        while let Some(member) = members.next() {
             let member = member?;
             for &h in world.live_vehicles() {
                 if h == owner || duties.iter().any(|d| d.vehicle == h) {
@@ -134,9 +135,9 @@ impl Budget {
                     return None;
                 }
             }
-            if matches!(self, Self::Short(_)) {
+            let Self::Queue { last_room_mm, .. } = self else {
                 continue;
-            }
+            };
             let v = member.state;
             let body = read.body_of(&v)?;
             let p = member.required;
@@ -154,8 +155,11 @@ impl Budget {
             stopped = v.speed_mm_s() == 0;
             let edge = *body.route.edges.last()?;
             let length = read.binding.revision.traffic().lane_lengths_millimetres()[edge.index()];
+            // §4.9。中间车可能已被移除，按实际目标检查，不能按剩余车数重排。
+            let room = u64::from(length.checked_sub(p.progress_mm())?);
             if p.route_edge_index() as usize != body.route.edges.len() - 1
-                || u64::from(length.checked_sub(p.progress_mm())?) < END_ROOM_MM
+                || room < last_room_mm
+                || (room < END_ROOM_MM && (v.handle == owner || members.peek().is_some()))
             {
                 return None;
             }
@@ -446,20 +450,31 @@ impl Road {
 
     /// 限时清空 §4.1 至 §4.3。用最短组合求最多可能计入的前车数，再按最长
     /// 组合包住每个目标。宁可拒绝不确定的混合车队，也不能漏掉刚能装下的成员。
-    fn queue_losses(self, fleet: Fleet, target: u64) -> Option<u64> {
+    fn queue_budget(self, fleet: Fleet, target: u64) -> Option<Budget> {
         let room = self.end.checked_sub(target)?;
         // 首项使用申请车的间距，也在同一车型集的闭区间内。
-        let count = room / (fleet.shortest + fleet.least_gap);
+        let shortest_stride = fleet.shortest + fleet.least_gap;
+        let count = room / shortest_stride;
         let stride = fleet.greatest_gap + fleet.longest;
         let last = count.checked_mul(stride)?;
-        if room.checked_sub(last)? < END_ROOM_MM {
+        // §4.9。只放宽多前车队列的最后一项。余量小于最短组合时，终点前
+        // 放不下还能影响它的车。距路终至少 1 m 时，清零余数仍能保证进度。
+        let last_room_mm = if count >= 2 && shortest_stride >= END_ROOM_MM {
+            FAR_MM
+        } else {
+            END_ROOM_MM
+        };
+        if room.checked_sub(last)? < last_room_mm {
             return None;
         }
         // 目标 P 以毫米计。2q(1000 P) ≤ 2(P + 99000)，P ≥ 1 m 时取等。
         // 对 T、T+stride、…、T+last 求和。所有目标与车辆数都不超过 10^6。
         // 不扣静止那一拍，所得全部计入 N，另按原声明检查行程、步长和总时长。
         let near_loss = (FAR_MM * 1_000).div_ceil(NEAR_UM) - FAR_MM;
-        Some((count + 1) * (2 * (target + near_loss) + last))
+        Some(Budget::Queue {
+            steps: (count + 1) * (2 * (target + near_loss) + last),
+            last_room_mm,
+        })
     }
 
     /// 返回扣除损失后取 1 mm/拍所需的 N，非自由流旅行时间。
@@ -478,16 +493,16 @@ impl Road {
             (fleet.longest + u64::from(car.min_gap_mm()) + FREE_MM + FAR_MM).max(END_ROOM_MM);
         let exclusive_mm = 2 * fleet.shortest;
         if !(minimum_mm..exclusive_mm).contains(&available_mm) {
-            return self.queue_losses(fleet, target).map(Budget::Queue).ok_or(
-                ClearanceError::Downstream {
+            return self
+                .queue_budget(fleet, target)
+                .ok_or(ClearanceError::Downstream {
                     gate,
                     phase,
                     profile: car.id(),
                     available_mm,
                     minimum_mm,
                     exclusive_mm,
-                },
-            );
+                });
         }
         // 初始前车（包括负有腾让义务者）至多 2H 拍让开。后来插入的车必须
         // 独立留足余量，不能重新开始计时。远段每两拍至少 1 mm，至多 T 个

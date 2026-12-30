@@ -317,10 +317,10 @@ fn both_approaches_require_their_own_budget_and_the_full_queue_space() {
 }
 
 pub(super) fn check_budget(junction: Junction) {
-    for room in [19_260, 19_261, 19_514, 19_515] {
+    for room in [14_009, 14_010, 19_260, 19_261, 19_514, 19_515] {
         let t = compile(&split::timed(junction.clone(), room));
         let result = TrafficWorld::install(checked(&t, profiles(), 1));
-        if (19_261..19_515).contains(&room) {
+        if (14_010..19_515).contains(&room) {
             result.unwrap();
         } else {
             assert!(
