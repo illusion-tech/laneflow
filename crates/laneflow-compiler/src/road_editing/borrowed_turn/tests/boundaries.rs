@@ -39,19 +39,157 @@ fn staggered_gates_check_both_extents_after_mapping_the_whole_trace() {
     assert!(matches!(solve(&j), Err(Failure::Space(0, 1))));
 }
 
-#[test]
-fn the_footprint_cannot_cross_an_intervening_lane() {
+fn third_lane(x: i32) -> Junction {
     let mut j = junction();
-    j.roads.push(road(1, [-5_000, -30_000], Heading::North));
-    j.roads.push(road(5, [-5_000, 30_000], Heading::North));
+    j.roads.push(road(1, [x, -30_000], Heading::North));
+    j.roads.push(road(5, [x, 30_000], Heading::North));
     j.paths.push(Movement {
         entry: 4,
         exit: 5,
         ..j.paths[1]
     });
-    solve(&j).unwrap();
     j.accesses.push(lateral_window());
+    j
+}
+
+#[test]
+fn the_whole_lateral_envelope_must_clear_every_third_lane() {
+    assert!(matches!(
+        solve(&third_lane(-5_000)),
+        Err(Failure::Topology(4))
+    ));
+    for x in [8_000, -18_000] {
+        let mut j = third_lane(x);
+        let valid = solve(&j).unwrap();
+        let trace = &mut j.accesses[0].trace;
+        trace.min[0] = trace.min[0].min(x - 1_000);
+        trace.max[0] = trace.max[0].max(x + 1_000);
+        assert!(matches!(solve(&j), Err(Failure::Topology(4))));
+        assert!(matches!(
+            replay(&j, valid.objects(), &profile(), u64::MAX),
+            Err(Failure::Topology(4))
+        ));
+    }
+    // 外包半径 5 m，第三条车道半宽 1.75 m。恰好相切也没有分离证明。
+    let mut j = third_lane(8_000);
+    j.accesses[0].trace.max[0] = 1_249;
+    solve(&j).unwrap();
+    j.accesses[0].trace.max[0] += 1;
     assert!(matches!(solve(&j), Err(Failure::Topology(4))));
+    // 第三条车道只延伸到窗口之外时，横向范围相交仍可以编制。内部延伸也计入。
+    j.roads[4].boundary_mm[1] = -52_001;
+    solve(&j).unwrap();
+    j.roads[4].boundary_mm[1] += 1;
+    assert!(matches!(solve(&j), Err(Failure::Topology(4))));
+}
+
+#[test]
+fn window_end_and_trace_shortages_both_allow_a_corrected_round() {
+    let mut good = junction();
+    good.accesses.push(lateral_window());
+    let expected = solve(&good).unwrap();
+    for change in [false, true] {
+        let mut short = good.clone();
+        if change {
+            short.roads[0].outside_mm -= 1;
+        } else {
+            short.accesses[0].trace.min[1] -= 1;
+        }
+        assert!(matches!(solve(&short), Err(Failure::Space(0, 1))));
+        let fixed = verify(&[short, good.clone()], &profile(), u64::MAX).unwrap();
+        assert_eq!(fixed.counts().iterations, 2);
+        assert_eq!(fixed.objects(), expected.objects());
+    }
+}
+
+#[test]
+fn short_runout_uses_the_source_length_even_on_a_flat_road() {
+    let mut j = junction();
+    j.roads[0].boundary_mm = [-700_066, -52_000];
+    j.roads[1].boundary_mm = [-748_194, 0];
+    j.roads[1].internal_mm = 16_000;
+    j.roads[2].boundary_mm = [-710_066, -52_000];
+    j.roads[3].boundary_mm = [-710_066, 30_000];
+    j.pavement.min = [-1_000_000, -400_000];
+    j.roads[0].speed_mm_s = 20_000;
+    j.roads[1].speed_mm_s = 20_000;
+    j.paths[0].speed_mm_s = 20_000;
+    let shape = |verified_mm_s| Shape::Right {
+        radius_mm: 30_000,
+        transition_mm: 4_000,
+        straightening_mm: 200,
+        verified_mm_s,
+    };
+    j.paths[0].shape = shape(20_203);
+    let failed = solve(&j);
+    assert!(matches!(failed, Err(Failure::Speed(0, need, 20_203)) if need >= 20_212));
+    j.paths[0].shape = shape(20_212);
+    let trial = solve(&j).unwrap();
+    let p = &trial.paths()[0];
+    // 过渡段转角 a=1/15。按 sin、cos 的交错级数对 a·u² 积分，独立上界弯道位移。
+    let a = 1.0_f64 / 15.;
+    let a2 = a * a;
+    let a3 = a2 * a;
+    let a4 = a2 * a2;
+    let displacement = 30_000. * (1. - a - a2 / 2. + a3 / 6. + a4 / 24.)
+        + 4_000. * (1. + a / 3. - a2 / 10. - a3 / 42. + a4 / 216. + a4 * a / 1_320.);
+    let runout = p.stations_mm[3] as f64 - p.correspondence.last().unwrap().progress_mm[1];
+    assert!(32_128. - displacement > 106.077 && runout < 106.019);
+    assert!(p.unwind_mm > p.stations_mm[3]);
+    // 后轴仍在末段时，前杠已进入下一条内部边。该边也必须继承这个比值。
+    assert!(f64::from(p.ratio_ppm[3]) >= 1e6 * 106.077 / 106.019);
+    replay(&j, trial.objects(), &profile(), trial.counts().work).unwrap();
+    j.paths[0].shape = shape(20_203);
+    assert!(matches!(
+        replay(&j, trial.objects(), &profile(), u64::MAX),
+        Err(Failure::Speed(0, 20_212, 20_203))
+    ));
+}
+
+#[test]
+fn slope_factor_covers_a_shortened_internal_straight() {
+    let mut j = junction();
+    for r in &mut j.roads {
+        r.boundary_mm[0] -= 950_000;
+    }
+    j.roads[1].boundary_mm[0] = -980_001;
+    j.roads[1].internal_mm = 101;
+    j.pavement.min[0] = -1_005_000;
+    j.grade_rate = 1e-4;
+    let trial = solve(&j).unwrap();
+    let slope = j.grade_rate * 979.95;
+    let local = (1. + slope * slope).sqrt();
+    assert!(f64::from(trial.paths()[0].ratio_ppm[3]) >= local * 1e6);
+}
+
+#[test]
+fn speed_error_reports_the_tightest_bound_across_the_whole_turn() {
+    let mut j = junction();
+    for r in &mut j.roads {
+        r.boundary_mm[0] -= 950_000;
+    }
+    j.roads[1].internal_mm = 4_009;
+    j.roads[1].outside_mm = 5_009;
+    j.roads[1].reserve_mm = 0;
+    j.pavement.min[0] = -990_000;
+    j.grade_rate = 1e-5;
+    j.speed_margin_mm_s = 0;
+    j.paths[0].shape = Shape::Right {
+        radius_mm: 12_000,
+        transition_mm: 4_000,
+        straightening_mm: 16_446,
+        verified_mm_s: 21_001,
+    };
+    let trial = solve(&j).unwrap();
+    let p = &trial.paths()[0];
+    assert_eq!(p.unwind_mm, p.exit_mm + 500);
+    // 出口本身需要 21_002，上一条内部边继承了弯道的更大行程比。
+    assert_eq!(
+        (21_000 * u64::from(p.ratio_ppm[4])).div_ceil(1_000_000),
+        21_002
+    );
+    j.roads[1].speed_mm_s = 21_000;
+    assert!(matches!(solve(&j), Err(Failure::Speed(0, 21_012, 21_001))));
 }
 
 #[test]
@@ -138,6 +276,26 @@ fn touching_approaches_cannot_be_protected_by_a_later_gate() {
         assert_eq!(coverage.rear_mm, [500, 1_500]);
         assert!(coverage.front_mm[1] + coverage.rear_mm[1] > m.vehicle.length_mm);
     }
+}
+
+#[test]
+fn an_inner_corner_can_be_separated_on_the_lateral_axis() {
+    let mut j = junction();
+    j.obstacles.push(Rectangle {
+        min: [-6_500; 2],
+        max: [-6_000; 2],
+    });
+    let trial = solve(&j).unwrap();
+    replay(&j, trial.objects(), &profile(), trial.counts().work).unwrap();
+    // 移到圆弧经过的位置，外包仍然相交，不能放行。
+    j.obstacles[0] = Rectangle {
+        min: [-3_700; 2],
+        max: [-3_500; 2],
+    };
+    let Err(e @ Failure::Intrusion(0, ..)) = solve(&j) else {
+        panic!("缺少净空诊断")
+    };
+    assert!(e.to_string().contains("外包"));
 }
 
 #[test]

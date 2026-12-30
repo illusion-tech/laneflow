@@ -22,6 +22,18 @@ pub(super) fn offset(a: [f64; 2], d: [f64; 2], s: f64) -> [f64; 2] {
     [a[0] + d[0] * s, a[1] + d[1] * s]
 }
 
+// 沿直线正向延长末端。空间冻结在两个坐标各自转成 binary32 后才取差，且下限不能取等。
+// 局部坐标绝对值至多 2 km，两个端点的合计舍入误差小于 1 mm，向上取整后至多再补 1 mm。
+pub(super) fn extension_mm(start: f64, end: f64) -> u64 {
+    use laneflow_static_contract::SPATIAL_MIN_SEGMENT_LENGTH_METERS as MIN;
+    let fits = |extra: u64| (end + extra as f64 / 1_000.) as f32 - start as f32 > MIN;
+    if fits(0) {
+        return 0;
+    }
+    let need = ((f64::from(MIN) - (end - start)) * 1_000.).ceil() as u64;
+    need + u64::from(!fits(need))
+}
+
 impl Road {
     pub(super) fn at(&self, mm: f64) -> [f64; 2] {
         offset(self.boundary_mm.map(f64::from), self.heading.vector(), mm).map(|v| v / 1_000.)
@@ -97,6 +109,8 @@ impl Surface {
 
 pub(super) struct Connector {
     pub curve: RoadEditingCurveProgram,
+    /// 连接线首尾直线在来源上的水平长度上界（米）。直行时两者指同一段。
+    pub straight_m: [f64; 2],
     pub turn: Option<BorrowedSteering>,
     pub key: String,
     pub id: LaneEdgeId,
@@ -125,6 +139,12 @@ pub(super) fn connect(
     let b = exit.at(-f64::from(exit.internal_mm));
     let u = entry.heading.vector();
     let v = exit.heading.vector();
+    let s = Scalar::exact;
+    let length = |a: [Scalar; 2], b: [f64; 2]| {
+        ((s(b[0]) - a[0]).square() + (s(b[1]) - a[1]).square())
+            .sqrt()
+            .hi
+    };
     let delta = [b[0] - a[0], b[1] - a[1]];
     let key = format!("connector-{i}");
     let id = edge_id(&key)?;
@@ -141,6 +161,7 @@ pub(super) fn connect(
         }
         return Ok(Connector {
             curve: line(a, b)?,
+            straight_m: [length(a.map(s), b); 2],
             turn: None,
             key,
             id,
@@ -163,7 +184,6 @@ pub(super) fn connect(
         Segment::clothoid(t, k, 0., 0.)?,
     ];
     // 在原点积分，解两条道路切线上的切入和切出站位。最终编译仍独立检查平顺接缝。
-    let s = Scalar::exact;
     let mut position = [s(0.); 3];
     let mut heading =
         HorizontalHeading::from_derivative([s(u[0]), s(0.), s(u[1])]).map_err(|_| fail())?;
@@ -176,30 +196,39 @@ pub(super) fn connect(
     }
     let rest = [delta[0] - position[0].value, delta[1] - position[2].value];
     let lead = dot(rest, u);
-    let runout = dot(rest, v);
-    if lead < 0.01 || runout < 0.01 {
-        let mut missing = Vec::new();
-        for (road, available) in [(m.entry, lead), (m.exit, runout)] {
-            if available < 0.01 {
-                let need_mm = ((0.01 - available) * 1_000.).ceil() as u64;
-                missing.push(Shortfall {
-                    road,
-                    pair: [i, i],
-                    need_mm,
-                    bound_mm: (available * 1_000.).floor() as i64,
-                    fixed: j.roads[road].fixed,
-                });
-            }
+    // 用实际写入的切入点平移积分区间。切出点含积分误差，不能只用中心值。
+    let start = offset(a, u, lead);
+    let end = [s(start[0]) + position[0], s(start[1]) + position[2]];
+    // 以远离弯道为正向，进口反向量取。移动任一侧的边界不改变弯道的切入、切出点。
+    let outgoing = (end[0] * s(v[0]) + end[1] * s(v[1])).hi;
+    let mut missing = Vec::new();
+    for (road, tangent, boundary) in [
+        (m.entry, -dot(start, u), -dot(a, u)),
+        (m.exit, outgoing, dot(b, v)),
+    ] {
+        let need_mm = extension_mm(tangent, boundary);
+        if need_mm > 0 {
+            missing.push(Shortfall {
+                road,
+                pair: [i, i],
+                need_mm,
+                bound_mm: ((boundary - tangent) * 1_000.).floor() as i64,
+                fixed: j.roads[road].fixed,
+            });
         }
+    }
+    if !missing.is_empty() {
         return Err(Failure::Adjust(missing));
     }
-    let mut segments = vec![Segment::line(point(offset(a, u, lead))?)];
+    let straight_m = [length(a.map(s), start), length(end, b)];
+    let mut segments = vec![Segment::line(point(start)?)];
     segments.extend(native.map(|seg| seg.with_smooth_entry(true)));
     segments.push(Segment::line(point(b)?).with_smooth_entry(true));
     let curve = RoadEditingCurveProgram::try_new(point(a)?, segments)?;
     let turn = Some(surface.steering(m.vehicle, radius_mm, transition_mm, verified_mm_s)?);
     Ok(Connector {
         curve,
+        straight_m,
         turn,
         key,
         id,
