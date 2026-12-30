@@ -392,7 +392,10 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
    都加 `--checkpoint FIRST LAST`，用同一组获准的闭区间端点。每批只选其中一段。
    续采前用 `art --json --repo laneflow --data-repo "$data" run checkpoints --run "$run"`
    查已确认区间、待重放批次和缺口。
-   [检查点][art-checkpoints]留在原工作树，不证明日志覆盖完整，也不替代读写授权。
+   [检查点][art-checkpoints]保存在原数据仓私有的 `.art/checkpoints/` 目录，须与
+   `.art/checkpoint-owners/` 中的归属索引一起保留。换进程或业务工作树后，仍可用
+   原数据仓根目录、数据集和原 Run ID 查询，无需活动指针。另一份克隆查不到检查点
+   不能证明采集已完成，共享记录也不足以重建检查点。
 
 - **续接的执行框架会话**：Run 在上下文用尽后的续接执行框架会话中继续时，上一执行
   框架会话的文件按它自己的区间导入；新文件从它自己写入的首条提示开始。
@@ -457,8 +460,9 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
 晚到工具结果重导**原 Run 的发起区间**，不重新发起工具，也不归给接手方。保留首次
 收尾声明。工具结局未知不能推出模型用量缺失。
 
-先用[收尾检查][art-end]核对能否结束和能否声明完整。下例针对活动 Run。使用检查点时，
-两条命令都为每份获准的原生文件各加一次 `--checkpoint-source "$log"`，供 ART 复核。
+正常收尾先用[收尾检查][art-end]核对能否结束和能否声明完整。下例针对活动 Run。
+使用检查点时，两条命令都为每份获准的原生文件各加一次 `--checkpoint-source "$log"`。
+若私有检查点损坏，先按下文的恢复步骤处理。
 
 ```powershell
 art --json --repo laneflow --data-repo "$data" run readiness --run "$run" --year-month "$month"
@@ -473,8 +477,22 @@ art --json --repo laneflow --data-repo "$data" run end --expect-run "$run" --req
 退出码为零仍要读 `can_end`、`can_declare_complete`、`blockers` 和 `needs_confirmation`。
 无法结束时先处理阻塞。按真实结果选 `--status`，再结合 `suggested_declaration` 和原始
 证据决定完整度。只有独立确认所有区间均已覆盖才能声明 `complete`。`partial` 要写明
-缺口，未测得用量时注明 `missing_usage`。遇到 `run_not_ready` 时核实缺口，不移除
-`--require-ready`。分别核对回执中的 `declaration` 与 `coverage`，已有声明不会被改写。
+缺口，未测得用量时注明 `missing_usage`。一般的 `run_not_ready` 须核实阻塞原因，
+保留 `--require-ready`。分别核对回执的 `declaration` 与 `coverage`，已有声明不会被改写。
+
+**私有检查点损坏时**，先按[检查点恢复说明][art-checkpoints]排查。
+
+1. 遇到 `checkpoint_unavailable` 时，保留原 Run 文件、来源和私有目录。核实数据仓、
+   数据集、Run ID、存储月份与读写权限，先尝试恢复相互匹配的检查点日志和归属索引。
+   恢复成功后重新检查并正常收尾。缺少来源授权或区间未采完不适用此例外。
+2. 确认原 Run 受影响、工作已停止、检查点无法恢复且获准收尾后，保持原目标与身份。
+   原工作树仍持有该 Run 时用 `--expect-run "$run"`。已交接时显式使用
+   `--run "$run" --year-month "$month"`，保留接手方的活动指针。
+3. 仅此次 `run end` 同时省略 `--require-ready` 和 `--checkpoint-source`。按实际结果
+   传 `--status`，依据现有证据显式选择 `--completeness partial` 或
+   `--completeness unknown`，用 `--gap-reason` 如实记录缺口。不得声明 `complete`。
+   普通待定项和工具结果检查仍然生效。若被拒绝，先按上表核实并处理，不能换工作树
+   绕过检查。核对收尾回执及指针状态，收尾授权不含发布。
 
 ART 按同一工作树的 Claude Code 导入结果核对待定项。区间有待定记录、未经确认或已过时
 时不得声明完整。`uncollected_tail` 要求每份区间都已确认，且所有待定项都在末尾。
