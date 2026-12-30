@@ -1,4 +1,4 @@
-//! 限时清空 §4.4。按目标修订构建一次，供本次绑定的所有门核对，不随世界保存。
+//! 清空与排队 §4.4。按目标修订构建一次，供本次专项验证的所有门核对，不随世界保存。
 use super::ClearanceError::{self, Allocation, Source};
 use laneflow_static_contract::{
     EntityKind, LaneEdgeOrdinal, ParkingFacilityOrdinal, ParkingSpaceOrdinal, RoadCorridorOrdinal,

@@ -1,4 +1,6 @@
-//! 借道转弯的安装验收及清空期限。依据只在建立绑定和接管时使用。
+//! 借道转弯的入口、预约与清空观测。最坏时间上界另行核验。
+mod events;
+pub use events::{ClearanceEvent, ClearanceEventKind, ClearanceObservation};
 mod admission;
 mod isolation;
 mod progress;
@@ -118,7 +120,10 @@ pub enum ClearanceError {
     /// 无法唯一定位同一次授权，或预约和窗口失配。
     #[error("预约清空窗口缺失、失配或时刻越界")]
     Window,
-    /// 到期限仍未清空，或无法保证在期限内清空。
+    /// 已有保护空间被不负腾让义务的车辆占用。
+    #[error("车辆 {0:?} 的预约或腾让空间无法保留")]
+    Protection(VehicleHandle),
+    /// 专项验证无法证明该预约能按期清空。
     #[error("车辆 {0:?} 无法在预约清空期限内清空")]
     Deadline(VehicleHandle),
     /// 受检数据分配失败。
@@ -131,7 +136,6 @@ impl From<ClearanceError> for crate::StepError {
     fn from(error: ClearanceError) -> Self {
         match error {
             ClearanceError::Allocation => Self::ConflictScratchAllocFailed,
-            ClearanceError::Deadline(owner) => Self::ClearanceDeadline(owner),
             _ => Self::ClearanceWindow,
         }
     }
@@ -172,29 +176,14 @@ impl ReservationWindows {
         }
     }
 
-    /// 正常步进只扫稀疏表。出现违约才按在册顺序找首错，不依赖恢复时的槽位分配。
-    pub(crate) fn check_deadlines(
+    pub(crate) fn due(
         &self,
-        live: &[VehicleHandle],
-        now: u64,
-        dt: u64,
-        cleared: impl Fn(VehicleHandle) -> bool,
-    ) -> Result<(), ClearanceError> {
-        if self.0.is_empty() {
-            return Ok(());
-        }
-        let end = now.checked_add(dt).ok_or(ClearanceError::Window)?;
-        let violation = |owner, windows: ClearanceWindows| {
-            if end < windows.deadline() {
-                return None;
-            }
-            windows.check_step(owner, end, cleared(owner)).err()
-        };
-        if self.0.iter().any(|&(h, w)| violation(h, w).is_some()) {
-            let first = live.iter().find_map(|&h| violation(h, self.get(h)?));
-            return Err(first.unwrap_or(ClearanceError::Window));
-        }
-        Ok(())
+        end: u64,
+    ) -> impl Iterator<Item = (VehicleHandle, ClearanceWindows)> + '_ {
+        self.0
+            .iter()
+            .copied()
+            .filter(move |(_, w)| w.deadline() <= end)
     }
 
     pub(crate) fn get(&self, owner: VehicleHandle) -> Option<ClearanceWindows> {
@@ -294,11 +283,9 @@ fn gate_for(
         .ok_or(ClearanceError::Window)
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum WindowCheck {
-    Inspect,
-    Restore,
-    Migrate,
+struct ContinuationState {
+    remaining_mm: u64,
+    original_crossing_ms: Option<u64>,
 }
 
 /// 只查看本次门出现保护的通行段。先向下取整车头再减整数车长，
@@ -358,9 +345,6 @@ impl WorldState {
             return Err(ClearanceError::Window);
         }
         if let Some(record) = windows {
-            if self.committed.time_ms >= record.deadline() {
-                return Err(ClearanceError::Deadline(owner));
-            }
             let table = &mut self.committed.conflict.windows;
             table.reserve(1)?;
             table.insert_reserved(owner, record);
@@ -399,20 +383,11 @@ impl WorldState {
 
     pub(crate) fn check_clearance_windows(&self) -> Result<(), ClearanceError> {
         self.check_borrowed_gaps()?;
-        self.check_records(
-            &self.binding.turns,
-            &self.binding.revision,
-            WindowCheck::Inspect,
-        )
+        self.check_records(&self.binding.turns, &self.binding.revision, false, None)
     }
 
     pub(crate) fn check_migrated_windows(&self) -> Result<(), ClearanceError> {
-        self.check_borrowed_gaps()?;
-        self.check_records(
-            &self.binding.turns,
-            &self.binding.revision,
-            WindowCheck::Migrate,
-        )
+        self.check_windows_with(&self.binding.turns, &self.binding.revision)
     }
 
     pub(crate) fn check_windows_with(
@@ -421,14 +396,38 @@ impl WorldState {
         revision: &SharedNetworkRevision,
     ) -> Result<(), ClearanceError> {
         self.check_borrowed_gaps()?;
-        self.check_records(turns, revision, WindowCheck::Restore)
+        self.check_records(turns, revision, true, None)
+    }
+
+    /// 候选世界的空间索引尚未建好。即使缺少专项时间声明，也不能接受丢失的腾让义务。
+    fn protected_space(&self, owner: VehicleHandle) -> Option<()> {
+        let read = self.read_view();
+        let ledger = read.conflict_read();
+        let held = ledger.reservation(owner)?;
+        let duties = ledger.duties_to(owner);
+        for member in read.clearing_members(&held) {
+            let member = member?;
+            for &h in self.live_vehicles() {
+                if h == owner || duties.iter().any(|d| d.vehicle == h) {
+                    continue;
+                }
+                let v = self.vehicle_state(h)?;
+                if v.status == crate::VehicleStatus::Active
+                    && !read.passes_beyond(member, read.body_of(&v)?)?
+                {
+                    return None;
+                }
+            }
+        }
+        Some(())
     }
 
     fn check_records(
         &self,
         turns: &TurnBinding,
         revision: &SharedNetworkRevision,
-        check: WindowCheck,
+        check_space: bool,
+        audit: Option<&admission::TimingAudit>,
     ) -> Result<(), ClearanceError> {
         if turns.gates.is_empty() && self.committed.conflict.windows.0.is_empty() {
             return Ok(());
@@ -454,40 +453,31 @@ impl WorldState {
                     let gate = gate_for(&self.committed, range)?;
                     let time =
                         window::authorization_ms(acquired, dt).ok_or(ClearanceError::Window)?;
-                    if window::for_gate(revision, gate, time)? != Some(current.original)
-                        || self.committed.time_ms >= record.deadline()
-                    {
-                        return Err(ClearanceError::Deadline(owner));
+                    if window::for_gate(revision, gate, time)? != Some(current.original) {
+                        return Err(ClearanceError::Window);
                     }
-                    if check != WindowCheck::Inspect {
-                        // 仍持有预约，清空最早只能在下一拍末提交。恰到期限允许释放。
+                    if check_space {
+                        self.protected_space(owner)
+                            .ok_or(ClearanceError::Protection(owner))?;
+                    }
+                    if let Some(audit) = audit {
                         let next_end = self
                             .committed
                             .time_ms
                             .checked_add(dt)
-                            .ok_or(ClearanceError::Deadline(owner))?;
-                        if next_end > record.deadline() {
-                            return Err(ClearanceError::Deadline(owner));
-                        }
-                        // 只有按原授权越门，或回到原修订时独立重证了同一承诺，才能沿用原起点。
-                        let latest_crossing_ms =
-                            time.checked_add(dt).ok_or(ClearanceError::Window)?;
-                        let progress = if check == WindowCheck::Restore && record == current {
-                            admission::ClearanceProgress::Original { latest_crossing_ms }
-                        } else {
-                            admission::ClearanceProgress::Rebound {
-                                remaining_mm: remaining_clearance_mm(&self.committed, range, car)?,
-                                original_crossing_ms: (record == current)
-                                    .then_some(latest_crossing_ms),
-                            }
+                            .ok_or(ClearanceError::Window)?;
+                        let state = ContinuationState {
+                            remaining_mm: remaining_clearance_mm(&self.committed, range, car)?,
+                            original_crossing_ms: (record == current)
+                                .then_some(time.checked_add(dt).ok_or(ClearanceError::Window)?),
                         };
-                        let latest = turns.latest_clearance(
+                        let latest = audit.latest_clearance(
                             owner,
                             gate,
                             current.original.phase,
                             profile,
                             self,
-                            progress,
+                            state,
                         )?;
                         if latest < next_end || latest > record.deadline() {
                             return Err(ClearanceError::Deadline(owner));
@@ -505,17 +495,20 @@ impl WorldState {
     }
 }
 
-impl ClearanceWindows {
-    pub(crate) fn check_step(
-        self,
-        owner: VehicleHandle,
-        end: u64,
-        cleared: bool,
-    ) -> Result<(), ClearanceError> {
-        if end > self.deadline() || (!cleared && end == self.deadline()) {
-            Err(ClearanceError::Deadline(owner))
-        } else {
-            Ok(())
-        }
+impl crate::TrafficWorld {
+    /// 独立验证所有受约束门和在途预约的最坏清空时间。不会改变仿真或预留空间。
+    /// 只依赖可验证的现状，在途车辆按续行上界保守核对。
+    ///
+    /// # Errors
+    /// 时间声明缺失、车型或道路不满足证明条件、剩余预算不足时返回对应诊断。
+    ///
+    /// # Panics
+    /// 世界因执行 panic 失效后调用会 panic。
+    pub fn verify_clearance_timing(&self) -> Result<(), ClearanceError> {
+        self.execution.assert_usable();
+        let binding = &self.state.binding;
+        let audit = admission::TimingAudit::check(binding)?;
+        self.state
+            .check_records(&binding.turns, &binding.revision, true, Some(&audit))
     }
 }

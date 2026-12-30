@@ -209,13 +209,18 @@ impl Plan {
 fn clearance_budget_covers_ordinary_phases_and_idle_profiles() {
     let plan = Plan::new(None, 4_000, 75, true);
     // 最后一次授权在黄灯结束前 25 ms，最晚越门在黄灯结束后 75 ms。
-    assert!(TrafficWorld::install(plan.certified(3_925)).is_ok());
+    let audit = |input| {
+        TrafficWorld::install(input)
+            .unwrap()
+            .verify_clearance_timing()
+    };
+    audit(plan.certified(3_925)).unwrap();
     assert!(matches!(
-        TrafficWorld::install(plan.certified(3_926)),
-        Err(InstallError::Clearance(ClearanceError::Budget {
+        audit(plan.certified(3_926)),
+        Err(ClearanceError::Budget {
             shortfall_ms: 1,
             ..
-        }))
+        })
     ));
     let ordinary = plan
         .revision
@@ -234,39 +239,43 @@ fn clearance_budget_covers_ordinary_phases_and_idle_profiles() {
     let mut proof = BorrowedTurnEvidence::fixture(&input, &plan.source, 3_000);
     proof.omit_ordinary_gate(gate);
     input.source = input.source.with_borrowed_turn_evidence(Arc::new(proof));
-    assert!(
-        matches!(TrafficWorld::install(input),Err(InstallError::Clearance(ClearanceError::Missing{gate,..})) if gate==ordinary)
-    );
+    assert!(matches!(audit(input), Err(ClearanceError::Missing{gate,..}) if gate==ordinary));
     let mut input = plan.certified(3_000);
     input.profiles = checked_profiles(&[CAR, CAR]);
-    assert!(matches!(
-        TrafficWorld::install(input),
-        Err(InstallError::Clearance(ClearanceError::Missing { .. }))
-    ));
+    assert!(matches!(audit(input), Err(ClearanceError::Missing { .. })));
     let mut input = plan.input();
     input.profiles = checked_profiles(&[CAR, CAR]);
     let proof = BorrowedTurnEvidence::fixture(&input, &plan.source, 3_000);
     input.source = input.source.with_borrowed_turn_evidence(Arc::new(proof));
-    TrafficWorld::install(input).unwrap();
+    audit(input).unwrap();
 }
 
 #[test]
 fn clearance_rejects_untrusted_premises_and_unordered_flows() {
     let plan = Plan::new(None, 4_000, 0, true);
-    for edit in [
-        BorrowedTurnEvidence::assume_empty_exit,
-        BorrowedTurnEvidence::change_geometry_binding,
+    for (edit, geometric) in [
+        (
+            BorrowedTurnEvidence::assume_empty_exit as fn(&mut BorrowedTurnEvidence),
+            false,
+        ),
+        (BorrowedTurnEvidence::change_geometry_binding, true),
     ] {
         let mut input = plan.input();
         let mut proof = BorrowedTurnEvidence::fixture(&input, &plan.source, 3_000);
         edit(&mut proof);
         input.source = input.source.with_borrowed_turn_evidence(Arc::new(proof));
-        assert!(matches!(
-            TrafficWorld::install(input),
-            Err(InstallError::Clearance(
-                ClearanceError::Source | ClearanceError::Missing { .. }
-            ))
-        ));
+        let installed = TrafficWorld::install(input);
+        if geometric {
+            assert!(matches!(
+                installed,
+                Err(InstallError::Clearance(ClearanceError::Source))
+            ));
+        } else {
+            assert!(matches!(
+                installed.unwrap().verify_clearance_timing(),
+                Err(ClearanceError::Missing { .. })
+            ));
+        }
     }
     let other = Plan::new(None, 4_000, 0, false);
     assert!(matches!(
@@ -531,11 +540,13 @@ fn clearance_cold_restore_needs_the_same_gate_and_current_window() {
         ));
     }
     assert!(restore(&scene, &snapshot, plan.input().source).is_err());
+    let restored = restore(&scene, &snapshot, plan.certified(4_001).source).unwrap();
     assert!(matches!(
-        restore(&scene, &snapshot, plan.certified(4_001).source),
-        Err(crate::SnapshotRestoreError::Install(
-            InstallError::Clearance(ClearanceError::Budget { .. })
-        ))
+        restored.world.verify_clearance_timing(),
+        Err(ClearanceError::Budget {
+            shortfall_ms: 1,
+            ..
+        })
     ));
     assert_eq!(scene.world.capture_snapshot().unwrap(), snapshot);
 }
@@ -677,7 +688,7 @@ fn two_plan_changes_keep_the_earliest_deadline_through_cold_restarts() {
 }
 
 #[test]
-fn clearance_same_revision_rechecks_proof_without_resetting_the_reservation() {
+fn clearance_same_revision_rechecks_geometry_and_keeps_the_window_when_time_is_short() {
     let plan = Plan::new(None, 4_000, 0, true);
     let mut scene = plan.scene(3_000);
     scene.place((BORROWED, 0, 29_500, 8_000));
@@ -695,11 +706,16 @@ fn clearance_same_revision_rechecks_proof_without_resetting_the_reservation() {
         scene.world.world_binding(),
     );
     let limits = crate::CutoverPreflightLimits::new(1 << 20);
-    for source in [plan.input().source, plan.certified(4_001).source] {
+    {
         assert!(
             scene
                 .world
-                .cutover_same_revision(plan.revision.clone(), source, &descriptor, &limits)
+                .cutover_same_revision(
+                    plan.revision.clone(),
+                    plan.input().source,
+                    &descriptor,
+                    &limits
+                )
                 .is_err()
         );
         assert_eq!(snapshot, scene.world.capture_snapshot().unwrap());
@@ -708,16 +724,23 @@ fn clearance_same_revision_rechecks_proof_without_resetting_the_reservation() {
         .world
         .cutover_same_revision(
             plan.revision.clone(),
-            plan.certified(4_000).source,
+            plan.certified(4_001).source,
             &descriptor,
             &limits,
         )
         .unwrap();
     assert_eq!(scene.world.state.clearance_windows(car), Some(saved));
+    assert!(matches!(
+        scene.world.verify_clearance_timing(),
+        Err(ClearanceError::Budget {
+            shortfall_ms: 1,
+            ..
+        })
+    ));
 }
 
 #[test]
-fn clearance_rejects_losing_a_window_or_insufficient_remaining_time_atomically() {
+fn losing_a_window_remains_fatal_but_short_timing_only_fails_the_audit() {
     let a = Plan::new(None, 4_000, 0, true);
     let red = Plan::new(Some(&a), 4_000, 6_500, true);
     let loose = Plan::new(Some(&a), 15_000, 0, true);
@@ -725,14 +748,31 @@ fn clearance_rejects_losing_a_window_or_insufficient_remaining_time_atomically()
     scene.place((ORDINARY, 0, 29_500, 8_000));
     scene.step();
     let snapshot = scene.world.capture_snapshot().unwrap();
-    for (plan, allowance) in [(&red, 3_000), (&loose, 11_000), (&loose, 15_001)] {
-        assert!(begin(&mut scene, plan, allowance).is_err());
-        assert_eq!(scene.world.capture_snapshot().unwrap(), snapshot);
+    assert!(begin(&mut scene, &red, 3_000).is_err());
+    assert_eq!(scene.world.capture_snapshot().unwrap(), snapshot);
+    for allowance in [11_000, 15_001] {
+        let mut branch = restore(&scene, &snapshot, a.certified(3_000).source).unwrap();
+        let tx = begin(&mut branch, &loose, allowance).unwrap();
+        let _events = tx.commit(&mut branch.world).unwrap();
+        assert!(matches!(
+            branch.world.verify_clearance_timing(),
+            Err(ClearanceError::Budget { .. } | ClearanceError::Deadline(_))
+        ));
+        assert_eq!(
+            branch
+                .world
+                .state
+                .clearance_windows(branch.world.state.committed.live_order[0])
+                .unwrap()
+                .original
+                .deadline_ms,
+            10_000
+        );
     }
 }
 
 #[test]
-fn crossing_into_a_new_plan_requires_coverage_of_actual_remaining_distance_and_time() {
+fn audits_after_cutover_check_actual_remaining_distance_and_time_without_blocking_motion() {
     let a = Plan::new(None, 4_000, 4_900, true);
     let b = Plan::new(Some(&a), 5_000, 4_900, true);
     let mut scene = a.scene(4_000);
@@ -762,15 +802,24 @@ fn crossing_into_a_new_plan_requires_coverage_of_actual_remaining_distance_and_t
         target(remaining - 1, 3_900),
         target(remaining, 3_901),
     ] {
-        assert!(matches!(begin_with_source(&mut scene, &b, proof),
-            Err(crate::CutoverError::PolicyInstall(InstallError::Clearance(ClearanceError::Deadline(owner)))) if owner == vehicle));
+        let mut branch = restore(&scene, &snapshot, a.certified(4_000).source).unwrap();
+        let tx = begin_with_source(&mut branch, &b, proof).unwrap();
+        let _events = tx.commit(&mut branch.world).unwrap();
+        assert!(
+            matches!(branch.world.verify_clearance_timing(),Err(ClearanceError::Deadline(owner)) if owner == branch.world.state.committed.live_order[0])
+        );
         assert_eq!(scene.world.capture_snapshot().unwrap(), snapshot);
     }
     let proof = target(remaining, 3_900);
     let txn = begin_with_source(&mut scene, &b, proof.clone()).unwrap();
     let _events = txn.commit(&mut scene.world).unwrap();
     let snapshot = scene.world.capture_snapshot().unwrap();
-    assert!(restore(&scene, &snapshot, target(remaining - 1, 3_900)).is_err());
+    scene.world.verify_clearance_timing().unwrap();
+    let insufficient = restore(&scene, &snapshot, target(remaining - 1, 3_900)).unwrap();
+    assert!(matches!(
+        insufficient.world.verify_clearance_timing(),
+        Err(ClearanceError::Deadline(_))
+    ));
     let mut back = restore(&scene, &snapshot, proof.clone()).unwrap();
     // 单档在第 12 拍恰够，到第 13 拍就不足。持续恢复需要能随进度收紧的依据。
     let one = b.certified(3_900).source;
@@ -782,11 +831,10 @@ fn crossing_into_a_new_plan_requires_coverage_of_actual_remaining_distance_and_t
         cold.step();
         let mut replayed = cold.world.capture_snapshot().unwrap();
         if tick == 12 {
+            let replay = restore(&cold, &replayed, one.clone()).unwrap();
             assert!(matches!(
-                restore(&cold, &replayed, one.clone()),
-                Err(crate::SnapshotRestoreError::Install(
-                    InstallError::Clearance(ClearanceError::Deadline(_))
-                ))
+                replay.world.verify_clearance_timing(),
+                Err(ClearanceError::Deadline(_))
             ));
         }
         // 冷恢复分支连续行驶至车尾清空。另一分支每拍多发一次换根事件。
@@ -810,12 +858,19 @@ fn crossing_into_a_new_plan_requires_coverage_of_actual_remaining_distance_and_t
         } else {
             again.certified(clear).source
         };
-        assert!(begin_with_source(&mut back, &again, invalid).is_err());
+        let mut branch = restore(&back, &before, proof.clone()).unwrap();
+        let tx = begin_with_source(&mut branch, &again, invalid).unwrap();
+        let _events = tx.commit(&mut branch.world).unwrap();
+        assert!(matches!(
+            branch.world.verify_clearance_timing(),
+            Err(ClearanceError::Deadline(_))
+        ));
         assert_eq!(back.world.capture_snapshot().unwrap(), before);
     }
     let proof = source(&again, 4_000, remaining, 3_900);
     let txn = begin_with_source(&mut back, &again, proof.clone()).unwrap();
     let _events = txn.commit(&mut back.world).unwrap();
+    back.world.verify_clearance_timing().unwrap();
     for _ in 13..19 {
         check_resume(&mut back, &again, proof.clone());
         back.step();
@@ -904,7 +959,7 @@ fn clearance_actual_tick_at_another_occurrence_of_the_phase_is_not_the_first_cyc
         (4_975, 5_975, 19_975)
     );
 
-    // 模拟已经收紧到下一拍拍末的历史期限。仍持有通行段时，不能回收预约或推进世界。
+    // 历史期限在下一拍拍末。到期记录一次，仍持有通行段时不能回收预约。
     let mut earlier = saved.original;
     earlier.revision = laneflow_static_contract::NetworkRevisionId::from_digest(
         laneflow_static_contract::Sha256Digest::from_bytes([7; 32]),
@@ -917,16 +972,18 @@ fn clearance_actual_tick_at_another_occurrence_of_the_phase_is_not_the_first_cyc
     let table = &mut scene.world.state.committed.conflict.windows;
     table.remove(car);
     table.insert_reserved(car, history);
-    let before = scene.world.capture_snapshot().unwrap();
-    let decisions = scene.world.latest_conflict_decisions().to_vec();
-    let events = scene.world.latest_transition_events().to_vec();
-    assert!(!decisions.is_empty());
-    assert!(
-        matches!(scene.world.step(TickInput::new(DT)),Err(crate::StepError::ClearanceDeadline(vehicle)) if vehicle==car)
+    assert!(scene.world.clearance_overrun(car).is_none());
+    scene.step();
+    let overdue = scene.world.clearance_overrun(car).unwrap();
+    assert_eq!(overdue.acquired_tick, 101);
+    assert_eq!(overdue.deadline_ms, 10_200);
+    assert_eq!(
+        scene.world.latest_clearance_events()[0].observation,
+        overdue
     );
-    assert_eq!(scene.world.capture_snapshot().unwrap(), before);
-    assert_eq!(scene.world.latest_conflict_decisions(), decisions);
-    assert_eq!(scene.world.latest_transition_events(), events);
+    assert_eq!(scene.world.state.clearance_windows(car), Some(history));
+    scene.step();
+    assert!(scene.world.latest_clearance_events().is_empty());
     assert!(scene.holds(0));
 }
 

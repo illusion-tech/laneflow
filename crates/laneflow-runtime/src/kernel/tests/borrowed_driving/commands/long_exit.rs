@@ -1,4 +1,4 @@
-//! 最终制品中的双前车及命令序列。按限时清空 §4 独立计算目标和逐拍剩余上界。
+//! 最终制品中的双前车及命令序列。按清空与排队 §4 独立计算目标和逐拍剩余上界。
 use super::*;
 
 #[path = "long_exit/isolation.rs"]
@@ -71,12 +71,12 @@ pub(super) fn rank(w: &TrafficWorld, t: &Trial, i: usize) -> u64 {
 fn all_possible_members_and_the_last_loss_tick_are_counted() {
     for room in [19_260, 19_261, 19_500, 19_514, 19_515] {
         let t = compile(&junction_with_room(room));
-        let result = TrafficWorld::install(checked(&t, profiles(), 1));
+        let result = audited(input(&t, profiles(), 1));
         if (14_010..19_515).contains(&room) {
             result.unwrap();
         } else {
             assert!(
-                matches!(result,Err(InstallError::Clearance(ClearanceError::Downstream{available_mm,..})) if available_mm==room as u64)
+                matches!(result,Err(ClearanceError::Downstream{available_mm,..}) if available_mm==room as u64)
             );
         }
     }
@@ -86,15 +86,15 @@ fn all_possible_members_and_the_last_loss_tick_are_counted() {
         short.signal.as_mut().unwrap().clearance[i].clear_ms -= 1;
         let limits = CompileProfile::single_network_1m_stable_entities();
         assert!(matches!(
-            turn::verify(&[short], &limits, u64::MAX),
+            turn::verify(&[short], &limits, u64::MAX).unwrap().verify_timing(),
             Err(turn::Failure::Timing(path, 1)) if path == i
         ));
         let c = &mut j.signal.as_mut().unwrap().clearance[i];
         c.lost_steps -= 1;
         c.clear_ms -= 100;
         assert!(matches!(
-            TrafficWorld::install(checked(&compile(&j), profiles(), 1)),
-            Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+            audited(input(&compile(&j), profiles(), 1)),
+            Err(ClearanceError::Missing { .. })
         ));
     }
 }
@@ -114,20 +114,17 @@ fn a_new_profile_can_make_a_third_leader_possible_before_it_drives() {
         car.iidm.length_meters = f64::from(length) / 1_000.;
         car.iidm.min_gap_meters = f64::from(gap) / 1_000.;
         let fleet = test_profiles::compile(MODULE, &[car, test_profiles::car("car", "motor")]);
-        let result = TrafficWorld::install(checked(&t, fleet, 1));
+        let result = audited(input(&t, fleet, 1));
         if allowed {
             result.unwrap();
         } else {
-            assert!(matches!(
-                result,
-                Err(InstallError::Clearance(ClearanceError::Downstream { .. }))
-            ));
+            assert!(matches!(result, Err(ClearanceError::Downstream { .. })));
         }
     }
 }
 
 fn start(t: &Trial, i: usize, extra: i64, speed: u32) -> TrafficWorld {
-    let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
+    let mut w = audited(input(t, profiles(), 1)).unwrap();
     populate(&mut w, t, i, extra, speed);
     w
 }
@@ -151,7 +148,7 @@ pub(super) fn populate(
 }
 
 pub(super) fn resume(t: &Trial, w: &TrafficWorld) -> TrafficWorld {
-    matrix::resume_input(&w.capture_snapshot().unwrap(), checked(t, profiles(), 3))
+    matrix::resume_input(&w.capture_snapshot().unwrap(), input(t, profiles(), 3))
 }
 
 #[test]
@@ -334,7 +331,7 @@ fn losing_a_required_leader_is_not_a_valid_cold_restore() {
             .clearing_duties;
         assert_eq!(duty.len(), 2);
         duty.remove(remove);
-        let x = checked(&t, profiles(), 3);
+        let x = input(&t, profiles(), 3);
         let r = crate::restore_lfrs(
             &crate::encode_lfrs(&broken),
             x.revision,
@@ -347,7 +344,7 @@ fn losing_a_required_leader_is_not_a_valid_cold_restore() {
         assert!(matches!(
             r,
             Err(crate::SnapshotRestoreError::Install(
-                InstallError::Clearance(ClearanceError::Deadline(_))
+                crate::InstallError::Clearance(ClearanceError::Protection(_))
             ))
         ));
     }
@@ -385,7 +382,7 @@ pub(super) fn check_queued_switches(base: Junction, queued: impl Fn(&Trial) -> T
             let next = &trials[to];
             let diff = next.diff_from(&trials[from]).unwrap();
             let mut tx =
-                revisions::prepare_input(&mut w, checked(next, profiles(), 1), &diff).unwrap();
+                revisions::prepare_input(&mut w, input(next, profiles(), 1), &diff).unwrap();
             w.step(TickInput::new(STEP)).unwrap();
             tx.pump(&mut w).unwrap();
             let _events = tx.commit(&mut w).unwrap();
@@ -409,7 +406,7 @@ fn braking_preview_stops_at_the_gate_until_the_dependency_is_gone() {
     let t = compile(&junction_with_room(ROOM));
     for i in [0, 1] {
         let p = &t.paths()[i];
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         let route = register(&mut w, &t)[i];
         let h = spawn(&mut w, route, 0, 26_000, 5_000);
         let station = p.clear_mm + 2 * LENGTH + GAP + 1;
@@ -443,7 +440,7 @@ fn braking_preview_stops_at_the_gate_until_the_dependency_is_gone() {
 #[test]
 fn replacing_a_completed_vehicle_cannot_bypass_a_duty() {
     let t = compile(&junction_with_room(ROOM));
-    let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+    let mut w = audited(input(&t, profiles(), 1)).unwrap();
     let routes = register(&mut w, &t);
     let r = routes[0];
     let p = &t.paths()[0];
@@ -520,7 +517,7 @@ fn a_mixed_slow_queue_keeps_the_bound_through_every_stop() {
         .position(|v| v.desired_speed_mm_s() == 150)
         .unwrap() as u32;
     let i = 0;
-    let mut w = TrafficWorld::install(checked(&t, set.clone(), 1)).unwrap();
+    let mut w = audited(input(&t, set.clone(), 1)).unwrap();
     let r = register(&mut w, &t)[i];
     let p = &t.paths()[i];
     // 慢车需要从门前加速进入，第二辆前车不断重新生成。
@@ -542,8 +539,7 @@ fn a_mixed_slow_queue_keeps_the_bound_through_every_stop() {
     }
     w.step(TickInput::new(STEP)).unwrap();
     assert_eq!(w.state.conflict_read().duties().len(), 2);
-    let mut cold =
-        matrix::resume_input(&w.capture_snapshot().unwrap(), checked(&t, set.clone(), 3));
+    let mut cold = matrix::resume_input(&w.capture_snapshot().unwrap(), input(&t, set.clone(), 3));
     let mut last = rank(&w, &t, i);
     let second = target + 2 * STRIDE;
     for tick in 2..=6_000 {
@@ -559,7 +555,7 @@ fn a_mixed_slow_queue_keeps_the_bound_through_every_stop() {
         cold.step(TickInput::new(STEP)).unwrap();
         let snap = matrix::equal(&w, &cold);
         if tick == 1000 {
-            cold = matrix::resume_input(&snap, checked(&t, set.clone(), 3));
+            cold = matrix::resume_input(&snap, input(&t, set.clone(), 3));
         }
         let now = rank(&w, &t, i);
         if last > 0 {
@@ -583,7 +579,7 @@ fn a_mixed_slow_queue_keeps_the_bound_through_every_stop() {
 fn time_alone_cannot_cover_an_upstream_parking_pool() {
     let control = junction_with_room(ROOM);
     let baseline = compile(&control);
-    TrafficWorld::install(checked(&baseline, profiles(), 1)).unwrap();
+    audited(input(&baseline, profiles(), 1)).unwrap();
     let mut parked = control.clone();
     let pool = parking::with_pool();
     parked.accesses = pool.accesses;

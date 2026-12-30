@@ -59,7 +59,9 @@ pub use facade::source::{
     CommittedNetworkSource, InvalidPublishedLfcaReference, PublishedLfcaReference,
 };
 pub use facade::{TrafficWorld, WorldInstallInput};
-pub use kernel::clearance::{BorrowedTurnEvidence, ClearanceError};
+pub use kernel::clearance::{
+    BorrowedTurnEvidence, ClearanceError, ClearanceEvent, ClearanceEventKind, ClearanceObservation,
+};
 pub use kernel::config::{
     ExecutionConfig, StepOutcome, TickInput, WorldConfig, WorldConfigError, WorldConfigInput,
 };

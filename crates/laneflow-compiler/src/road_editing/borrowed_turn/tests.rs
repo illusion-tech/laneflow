@@ -237,12 +237,18 @@ fn staggered_groups_have_independent_all_red_and_non_aligned_offsets() {
     s.path_groups = vec![1, 0];
     s.offset_ms = 101;
     j.signal = Some(s.clone());
-    assert!(matches!(solve(&j), Err(Failure::Timing(_, 1))));
+    assert!(matches!(
+        solve(&j).unwrap().verify_timing(),
+        Err(Failure::Timing(_, 1))
+    ));
     for c in &mut s.clearance {
         c.entry_ms += 1;
     }
     j.signal = Some(s.clone());
-    assert!(matches!(solve(&j), Err(Failure::Timing(_, 1))));
+    assert!(matches!(
+        solve(&j).unwrap().verify_timing(),
+        Err(Failure::Timing(_, 1))
+    ));
     s.phases_ms[2] += 100;
     j.signal = Some(s.clone());
     let proof = solve(&j).unwrap();
@@ -261,6 +267,24 @@ fn staggered_groups_have_independent_all_red_and_non_aligned_offsets() {
 }
 
 #[test]
+fn timing_is_an_independent_check_on_the_final_readback() {
+    let mut j = junction();
+    j.signal = Some(signal());
+    let timed = solve(&j).unwrap();
+    timed.verify_timing().unwrap();
+    j.signal.as_mut().unwrap().clearance.clear();
+    let no_bounds = solve(&j).unwrap();
+    replay(&j, no_bounds.objects(), &profile(), no_bounds.counts().work).unwrap();
+    assert!(matches!(
+        no_bounds.verify_timing(),
+        Err(Failure::Missing(_))
+    ));
+    j.signal = Some(signal());
+    j.signal.as_mut().unwrap().clearance.pop();
+    assert!(matches!(solve(&j), Err(Failure::Missing(_))));
+}
+
+#[test]
 fn clearance_cannot_skip_the_last_yellow_tick_or_outrun_the_route() {
     for i in 0..2 {
         for (entry_ms, clear_ms, deficit) in
@@ -271,7 +295,9 @@ fn clearance_cannot_skip_the_last_yellow_tick_or_outrun_the_route() {
             plan.clearance[i].entry_ms = entry_ms;
             plan.clearance[i].clear_ms = clear_ms;
             j.signal = Some(plan);
-            assert!(matches!(solve(&j), Err(Failure::Timing(n, ms)) if (n, ms) == (i, deficit)));
+            assert!(
+                matches!(solve(&j).unwrap().verify_timing(), Err(Failure::Timing(n, ms)) if (n, ms) == (i, deficit))
+            );
         }
     }
 }
@@ -285,12 +311,15 @@ fn signal_checks_both_paths_and_the_final_protected_distance() {
         let mut plan = signal();
         plan.clearance[i].clear_ms += 1;
         j.signal = Some(plan);
-        assert!(matches!(solve(&j),Err(Failure::Timing(n,1)) if n==i));
+        assert!(matches!(solve(&j).unwrap().verify_timing(),Err(Failure::Timing(n,1)) if n==i));
         let mut plan = signal();
         plan.clearance[i].distance_mm =
             old.paths()[i].clear_mm as u32 + j.paths[i].vehicle.length_mm - 1;
         j.signal = Some(plan);
-        assert!(matches!(solve(&j), Err(Failure::Missing(_))));
+        assert!(matches!(
+            solve(&j).unwrap().verify_timing(),
+            Err(Failure::Missing(_))
+        ));
     }
     j.signal = Some(signal());
     j.signal.as_mut().unwrap().phases_ms[0] += 100;
@@ -309,7 +338,9 @@ fn clearance_counts_complete_steps_and_checks_every_downstream_limit() {
         let mut plan = signal();
         plan.clearance[i].distance_mm += 1;
         j.signal = Some(plan);
-        assert!(matches!(solve(&j), Err(Failure::Timing(n, 100)) if n == i));
+        assert!(
+            matches!(solve(&j).unwrap().verify_timing(), Err(Failure::Timing(n, 100)) if n == i)
+        );
         let mut plan = signal();
         plan.clearance[i].lost_steps -= 1;
         j.signal = Some(plan);
@@ -320,14 +351,19 @@ fn clearance_counts_complete_steps_and_checks_every_downstream_limit() {
         let mut plan = signal();
         plan.clearance[i].progress_mm = 0;
         j.signal = Some(plan);
-        assert!(matches!(solve(&j), Err(Failure::Missing(_))));
+        assert!(matches!(
+            solve(&j).unwrap().verify_timing(),
+            Err(Failure::Missing(_))
+        ));
         let mut plan = signal();
         let c = &mut plan.clearance[i];
         c.clear_ms = plan.step_ms;
         c.lost_steps = 0;
         c.progress_mm = c.distance_mm;
         j.signal = Some(plan);
-        assert!(matches!(solve(&j), Err(Failure::Progress(n, _, 70_000, 500)) if n == i));
+        assert!(
+            matches!(solve(&j).unwrap().verify_timing(), Err(Failure::Progress(n, _, 70_000, 500)) if n == i)
+        );
         for road in [None, Some(j.paths[i].entry), Some(j.paths[i].exit)] {
             let mut slow = junction();
             slow.signal = Some(signal());
@@ -336,7 +372,9 @@ fn clearance_counts_complete_steps_and_checks_every_downstream_limit() {
             } else {
                 slow.paths[i].speed_mm_s = 3_999;
             }
-            assert!(matches!(solve(&slow), Err(Failure::Progress(n, _, 400, 399)) if n == i));
+            assert!(
+                matches!(solve(&slow).unwrap().verify_timing(), Err(Failure::Progress(n, _, 400, 399)) if n == i)
+            );
         }
     }
     for n in 0..3 {

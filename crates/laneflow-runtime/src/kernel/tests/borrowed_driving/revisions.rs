@@ -280,6 +280,90 @@ fn a_release_during_catchup_does_not_restore_an_obsolete_window() {
 }
 
 #[test]
+fn changing_a_real_plan_before_or_after_expiry_never_restarts_the_window() {
+    let a = timed(14_000);
+    let mut j = junction();
+    let mut short = matrix::signal();
+    short.phases_ms = [200, 200, 200];
+    short.clearance.clear();
+    j.signal = Some(short);
+    let b = compile(&j);
+    let c = timed(16_000);
+    let ab = b.diff_from(&a).unwrap();
+    let bc = c.diff_from(&b).unwrap();
+    for at in [4, 8] {
+        let mut w = TrafficWorld::install(input(&a, vehicles(), 1)).unwrap();
+        let route = register(&mut w, &a)[0];
+        let h = spawn(&mut w, route, 0, 35_990, 4_000);
+        for _ in 1..at {
+            w.step(TickInput::new(STEP)).unwrap();
+        }
+        assert_eq!(w.state.clearance_windows(h).unwrap().deadline(), 14_000);
+        change(&mut w, &b, &ab);
+        let mut cold = matrix::resume_with(&b, &w.capture_snapshot().unwrap(), vehicles());
+        for world in [&w, &cold] {
+            assert!(world.latest_clearance_events().is_empty());
+            assert_eq!(world.clearance_overrun(h).is_some(), at > 6);
+            assert_eq!(world.state.clearance_windows(h).unwrap().deadline(), 600);
+            assert!(world.conflict_reservation(h).is_some());
+        }
+        // 再换成长周期，仍按首次越门和中间方案的短期限观测。
+        change(&mut w, &c, &bc);
+        change(&mut cold, &c, &bc);
+        matrix::equal(&w, &cold);
+        let mut restored = matrix::resume_with(&c, &w.capture_snapshot().unwrap(), vehicles());
+        let expected = |tick| crate::ClearanceObservation {
+            vehicle: h,
+            acquired_tick: 1,
+            deadline_ms: 600,
+            observed_at_ms: tick * STEP,
+        };
+        assert_eq!(
+            restored.clearance_overrun(h),
+            (at > 6).then(|| expected(at + 1))
+        );
+        let mut release = None;
+        for tick in at + 2..=400 {
+            for world in [&mut w, &mut cold, &mut restored] {
+                world.step(TickInput::new(STEP)).unwrap();
+            }
+            matrix::equal(&w, &cold);
+            matrix::equal(&w, &restored);
+            let v = w.vehicle(h).unwrap();
+            let held = front(&c, 0, v) - 4_500 < c.paths()[0].clear_mm;
+            assert_eq!(w.conflict_reservation(h).is_some(), held);
+            assert_eq!(
+                w.clearance_overrun(h),
+                (held && tick >= 6).then(|| expected(tick))
+            );
+            let kind = if tick == 6 {
+                Some(crate::ClearanceEventKind::Overdue)
+            } else if !held && release.is_none() {
+                release = Some(tick);
+                Some(crate::ClearanceEventKind::ClearedLate)
+            } else {
+                None
+            };
+            assert_eq!(
+                w.latest_clearance_events(),
+                kind.map(|kind| crate::ClearanceEvent {
+                    kind,
+                    observation: expected(tick)
+                })
+                .as_slice()
+            );
+            if v.status() == VehicleStatus::Completed {
+                break;
+            }
+        }
+        assert_eq!(w.vehicle(h).unwrap().status(), VehicleStatus::Completed);
+        assert!(w.state.conflict_read().committed_reservations().is_empty());
+        assert!(w.state.conflict_read().duties().is_empty());
+        eprintln!("retime at={at} deadline=600 release={}", release.unwrap());
+    }
+}
+
+#[test]
 fn two_real_signal_revisions_survive_cutover_and_recovery() {
     let plans = [14_000, 16_000, 15_000].map(timed);
     for (a, b, first) in [(0, 1, 14_000), (1, 0, 16_000)] {

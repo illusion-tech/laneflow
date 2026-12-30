@@ -585,6 +585,7 @@ pub(crate) struct GrantResourceBundle<'a> {
 pub(crate) struct ConflictCommittedState {
     /// 仅在受配时约束的预约上分配，不扩大普通路口每行的复制成本。
     pub(crate) windows: crate::kernel::clearance::ReservationWindows,
+    pub(crate) clearance_events: Vec<crate::ClearanceEvent>,
     pub(super) cells: Vec<ConflictCellAuthority>,
     pub(super) committed_cells: Vec<ReservedPassage>,
     pub(super) committed_downstream: Vec<OwnedDownstreamClaim>,
@@ -641,6 +642,7 @@ impl ConflictCommittedState {
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         let Self {
             windows,
+            clearance_events,
             cells,
             committed_cells,
             committed_downstream,
@@ -648,6 +650,7 @@ impl ConflictCommittedState {
             duties,
         } = self;
         windows.retained_logical_bytes()
+            + retained_vec_bytes(clearance_events)
             + retained_vec_bytes(cells)
             + retained_vec_bytes(committed_cells)
             + retained_vec_bytes(committed_downstream)
@@ -852,6 +855,7 @@ impl ConflictDerivedIndexes {
 
 /// 单写者事务的暂存工作区：本拍 staged 资源、grant 与 scratch 缓冲。
 pub(crate) struct ConflictWorkspace {
+    pub(crate) clearance_events: Vec<crate::ClearanceEvent>,
     pub(super) cell_workspace: Vec<ConflictCellWorkspace>,
     /// 本拍写过接近 frontier 的 cell 下标；下一拍只清这些 cell。记录扩容失败时
     /// 置 `frontier_dirty_overflow`，下一拍退回全表清空。
@@ -914,6 +918,7 @@ impl ConflictWorkspace {
     /// 测试与执行证据专用：统计暂存工作区保留的逻辑字节数。
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         let Self {
+            clearance_events,
             cell_workspace,
             frontier_dirty,
             frontier_dirty_overflow: _,
@@ -929,6 +934,7 @@ impl ConflictWorkspace {
             next_serial: _,
         } = self;
         retained_vec_bytes(cell_workspace)
+            + retained_vec_bytes(clearance_events)
             + retained_vec_bytes(frontier_dirty)
             + retained_vec_bytes(staged_cells)
             + retained_vec_bytes(scratch_cell_indices)

@@ -59,14 +59,14 @@ fn the_shortest_profile_must_reach_the_exit_even_if_it_has_not_spawned() {
             assert_eq!(p.exit_mm - p.clear_mm, d);
         }
         let shortest = diff[0].max(diff[1]);
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         let route = register(&mut w, &t)[0];
         let holder = spawn(&mut w, route, 0, 36_000, 1_000);
         w.step(TickInput::new(STEP)).unwrap();
         assert!(w.conflict_reservation(holder).is_some());
         let before = w.capture_snapshot().unwrap();
         for offset in [-1, 0, 1] {
-            let setup = checked(&t, with_length(shortest + offset, true), 3);
+            let setup = input(&t, with_length(shortest + offset, true), 3);
             let result = crate::restore_lfrs(
                 &crate::encode_lfrs(&before),
                 setup.revision,
@@ -76,19 +76,13 @@ fn the_shortest_profile_must_reach_the_exit_even_if_it_has_not_spawned() {
                 setup.execution,
                 crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
             );
-            eprintln!(
-                "shortest={shortest} offset={offset} restore={}",
-                result.is_ok()
-            );
+            let restored = result.unwrap().into_world();
+            let guarantee = restored.verify_clearance_timing();
+            eprintln!("shortest={shortest} offset={offset} audit={guarantee:?}");
             if offset < 0 {
-                assert!(matches!(
-                    result,
-                    Err(crate::SnapshotRestoreError::Install(
-                        InstallError::Clearance(ClearanceError::Missing { .. })
-                    ))
-                ));
+                assert!(matches!(guarantee, Err(ClearanceError::Missing { .. })));
             } else {
-                result.unwrap();
+                guarantee.unwrap();
             }
             assert_eq!(before, w.capture_snapshot().unwrap());
         }
@@ -105,7 +99,7 @@ fn the_single_claim_checks_insertions_across_the_seam() {
             let length = p.exit_mm - p.clear_mm + offset;
             let target = p.clear_mm + length;
             let set = with_length(length, false);
-            let mut w = TrafficWorld::install(checked(&t, set.clone(), 1)).unwrap();
+            let mut w = audited(input(&t, set.clone(), 1)).unwrap();
             let route = register(&mut w, &t)[i];
             let h = spawn(&mut w, route, 0, 36_000, 0);
             w.step(TickInput::new(STEP)).unwrap();
@@ -121,7 +115,7 @@ fn the_single_claim_checks_insertions_across_the_seam() {
             assert_eq!(w.capture_snapshot().unwrap(), before);
             w.spawn_vehicle(at(p, route, station, 0)).unwrap();
             let resume = |w: &TrafficWorld| {
-                matrix::resume_input(&w.capture_snapshot().unwrap(), checked(&t, set.clone(), 3))
+                matrix::resume_input(&w.capture_snapshot().unwrap(), input(&t, set.clone(), 3))
             };
             let mut cold = resume(&w);
             let deadline = w.state.clearance_windows(h).unwrap().original.deadline_ms;
@@ -147,7 +141,7 @@ fn the_single_claim_checks_insertions_across_the_seam() {
                     assert!(tick * STEP <= deadline);
                     assert!((1..1_000).contains(&last));
                     assert!(front(&t, i, v) - length < p.exit_mm);
-                    let mut replay = matrix::resume_input(&previous, checked(&t, set.clone(), 3));
+                    let mut replay = matrix::resume_input(&previous, input(&t, set.clone(), 3));
                     replay.step(TickInput::new(STEP)).unwrap();
                     matrix::equal(&w, &replay);
                     released = Some(tick);
@@ -170,7 +164,7 @@ fn the_single_claim_checks_insertions_across_the_seam() {
 fn crossing_the_exit_is_not_itself_a_release_or_an_authority() {
     let t = compile(&split::timed(fork(20_000), SHORT));
     let p = &t.paths()[0];
-    let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+    let mut w = audited(input(&t, profiles(), 1)).unwrap();
     let route = register(&mut w, &t)[0];
     let mut edges = p
         .route_edges()
@@ -237,19 +231,19 @@ fn the_actual_target_controls_the_occupied_exit_check() {
     for p in t.paths() {
         assert!(p.clear_mm < p.exit_mm && p.exit_mm <= p.clear_mm + LENGTH);
     }
-    // 隔离试跑也执行两次起步对照，避免整份车型集的动力学检查掩盖此项。
+    // 专项复核须明确指出起步进度不足。
     let mut patient = test_profiles::car("patient", "motor");
     patient.iidm.time_headway_seconds = 60.;
     let set = test_profiles::compile(MODULE, &[patient]);
-    let result = TrafficWorld::install(input(&t, set, 1));
+    let result = audited(input(&t, set, 1));
     assert!(matches!(
         result,
-        Err(InstallError::Clearance(ClearanceError::Progress {
+        Err(ClearanceError::Progress {
             occupied_exit: true,
             required_mm: 400,
             available_mm,
             ..
-        })) if available_mm < 400
+        }) if available_mm < 400
     ));
 }
 
@@ -261,7 +255,7 @@ fn either_branch_can_invalidate_the_proof_on_cutover() {
     base.roads[2].corridor = 3;
     let j = split::timed(base.clone(), LONG);
     let t = compile(&j);
-    let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+    let mut w = audited(input(&t, profiles(), 1)).unwrap();
     long_exit::populate(&mut w, &t, 0, 0, 1_000);
     w.step(TickInput::new(STEP)).unwrap();
     assert_eq!(w.state.conflict_read().duties().len(), 2);
@@ -277,7 +271,12 @@ fn either_branch_can_invalidate_the_proof_on_cutover() {
                 p.exit_mm - p.clear_mm
             );
         }
-        split::reject_switch(&mut w, &t, &bad);
+        // 当前预约在第 0 支。移动这一支会改变受保护位置，移动闲置分支只影响时间证明。
+        if i == 0 {
+            split::reject_changed_conflicts(&mut w, &t, &bad);
+        } else {
+            split::audit_switch(&mut w, &t, &bad);
+        }
     }
     let mut cold = long_exit::resume(&t, &w);
     for _ in 0..500 {

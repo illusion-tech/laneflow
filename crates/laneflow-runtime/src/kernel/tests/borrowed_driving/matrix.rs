@@ -57,6 +57,12 @@ pub(super) fn equal(a: &TrafficWorld, b: &TrafficWorld) -> crate::CapturedSnapsh
     compare_by_vehicle!(latest_conflict_decisions);
     compare_by_vehicle!(latest_transition_events);
     compare_by_vehicle!(latest_waiting_decisions);
+    let (x, y) = (a.latest_clearance_events(), b.latest_clearance_events());
+    assert_eq!(x.len(), y.len());
+    for (x, mut y) in x.iter().zip(y.iter().copied()) {
+        y.observation.vehicle = remap(y.observation.vehicle);
+        assert_eq!(*x, y);
+    }
     equal_state(a, b)
 }
 
@@ -194,6 +200,129 @@ pub(super) fn signal() -> turn::Signal {
             };
             2
         ],
+    }
+}
+
+#[test]
+fn a_green_conflicting_approach_waits_past_all_red_until_the_actual_tail_clears() {
+    use laneflow_static_contract::SignalAspect::{Green, Red, Yellow};
+    for first in [0, 1] {
+        let mut j = junction();
+        let mut plan = signal();
+        plan.path_groups = if first == 0 { vec![0, 1] } else { vec![1, 0] };
+        plan.phases_ms = [3000, 1000, 100];
+        plan.clearance.clear();
+        j.signal = Some(plan);
+        let t = compile(&j);
+        assert!(matches!(t.verify_timing(), Err(turn::Failure::Missing(_))));
+        let mut w = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
+        assert!(matches!(
+            w.verify_clearance_timing(),
+            Err(crate::ClearanceError::Missing { .. })
+        ));
+        let routes = register(&mut w, &t);
+        let a = spawn(&mut w, routes[first], 0, 36_000, 0);
+        let b = spawn(&mut w, routes[1 - first], 0, 36_000, 0);
+        let revision = w.revision();
+        let paths = revision.traffic().maneuvers();
+        let group = |i: usize| {
+            let edge = t.paths()[i].maneuver_edges()[0];
+            let id = revision.identity().ordinal(edge).unwrap();
+            let path = revision
+                .traffic()
+                .maneuvers()
+                .transition_candidates(id)
+                .unwrap()[0];
+            let gate = paths
+                .maneuver_path(path.maneuver_path())
+                .unwrap()
+                .maneuver_gates()[0];
+            revision
+                .traffic()
+                .relations()
+                .gate_signal_group(gate)
+                .unwrap()
+                .index()
+        };
+        let (ga, gb) = (group(first), group(1 - first));
+        let mut cold = resume(&t, &w.capture_snapshot().unwrap());
+        let (mut violation, mut release, mut granted) = (None, None, None);
+        let mut blocked = 0;
+        for tick in 1..1200 {
+            let pos = ((tick - 1) * STEP) % 8200;
+            let light = |ms| match ms {
+                0..3000 => Green,
+                3000..4000 => Yellow,
+                _ => Red,
+            };
+            assert_eq!(w.state.committed.signal_aspects[ga], light(pos));
+            let opposing = light((pos + 4100) % 8200);
+            assert_eq!(w.state.committed.signal_aspects[gb], opposing);
+            w.step(TickInput::new(STEP)).unwrap();
+            cold.step(TickInput::new(STEP)).unwrap();
+            let snapshot = equal(&w, &cold);
+            let held = w.conflict_reservation(a).is_some();
+            let entered = w.conflict_reservation(b).is_some();
+            assert!(!(held && entered));
+            for e in w
+                .latest_clearance_events()
+                .iter()
+                .filter(|e| e.observation.vehicle == a)
+            {
+                assert_eq!(e.observation.deadline_ms, 4100);
+                assert_eq!(e.observation.observed_at_ms, tick * STEP);
+                match e.kind {
+                    crate::ClearanceEventKind::Overdue => {
+                        assert!(held && violation.replace(tick).is_none());
+                        assert_eq!(tick, 41);
+                        cold = resume(&t, &snapshot);
+                        assert!(cold.latest_clearance_events().is_empty());
+                    }
+                    crate::ClearanceEventKind::ClearedLate => {
+                        assert!(release.replace(tick).is_none());
+                        assert!(!held && !entered);
+                        assert!(
+                            front(&t, first, w.vehicle(a).unwrap())
+                                >= t.paths()[first].clear_mm + 4500
+                        );
+                    }
+                }
+            }
+            if held && tick >= 41 {
+                assert!(w.clearance_overrun(a).is_some());
+                assert!(front(&t, 1 - first, w.vehicle(b).unwrap()) <= 0);
+                if opposing == Green
+                    && w.latest_conflict_decisions().iter().any(|d| {
+                        d.vehicle() == b
+                            && d.outcome()
+                                == crate::ConflictDecisionOutcome::NoGrant(
+                                    crate::ConflictNoGrantReason::ConflictOccupied,
+                                )
+                    })
+                {
+                    blocked += 1;
+                }
+            }
+            if entered && granted.is_none() {
+                assert!(tick > release.unwrap());
+                assert_eq!(opposing, Green);
+                granted = Some(tick);
+            }
+            if [a, b]
+                .iter()
+                .all(|&h| w.vehicle(h).unwrap().status() == VehicleStatus::Completed)
+            {
+                assert!(
+                    violation.is_some() && release.is_some() && granted.is_some() && blocked > 0
+                );
+                assert!(w.state.conflict_read().committed_reservations().is_empty());
+                eprintln!(
+                    "overrun first={first} due=41 blocked_green={blocked} release={release:?} next={granted:?} drained={tick}"
+                );
+                break;
+            }
+            assert!(tick < 1199);
+        }
     }
 }
 

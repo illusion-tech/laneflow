@@ -56,10 +56,10 @@ fn both_orders_clear_each_gate_before_the_other_crosses() {
 }
 
 #[test]
-fn a_third_approach_prevents_binding_and_cutover() {
+fn a_third_approach_changes_the_conflicts_and_invalidates_the_time_bound() {
     for shared in [0, 2_000] {
         let t = compile(&split::timed(merged(false, shared), LONG));
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         long_exit::populate(&mut w, &t, 0, 0, 1000);
         w.step(TickInput::new(STEP)).unwrap();
         assert_eq!(w.state.conflict_read().duties().len(), 2);
@@ -68,7 +68,7 @@ fn a_third_approach_prevents_binding_and_cutover() {
         let bad = compile(&split::timed(j, LONG));
         assert_eq!(bad.paths().len(), 3);
         assert!(bad.paths().iter().all(|p| p.clear_mm == p.exit_mm));
-        split::reject_switch(&mut w, &t, &bad);
+        split::reject_changed_conflicts(&mut w, &t, &bad);
     }
 }
 
@@ -82,7 +82,7 @@ fn the_other_approach_and_the_exit_alone_cannot_bypass_clearance() {
 pub(super) fn check_exit_placements(t: &Trial) {
     for i in [0, 1] {
         for from in [1 - i, 2] {
-            let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
+            let mut w = audited(input(t, profiles(), 1)).unwrap();
             let before = shared_exit::lead(&mut w, t, from, LENGTH - 1);
             let saved = w.capture_snapshot().unwrap();
             let result = w.spawn_vehicle(before);
@@ -130,7 +130,7 @@ fn unequal_approaches() -> Junction {
 }
 
 pub(super) fn queued(t: &Trial, i: usize, trim_first: bool) -> TrafficWorld {
-    let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
+    let mut w = audited(input(t, profiles(), 1)).unwrap();
     let route = register(&mut w, t)[i];
     let h = spawn(&mut w, route, 0, 36_000, 1_000);
     let mut from = [1 - i, 2];
@@ -281,7 +281,7 @@ fn parking_on_either_approach_or_the_shared_exit_prevents_cutover() {
         assert_eq!(bad.paths(), t.paths());
         assert_eq!(bad.zones(), t.zones());
         assert_eq!(bad.signal(), t.signal());
-        split::reject_switch(&mut w, &t, &bad);
+        split::audit_switch(&mut w, &t, &bad);
     }
 }
 
@@ -319,12 +319,12 @@ fn both_approaches_require_their_own_budget_and_the_full_queue_space() {
 pub(super) fn check_budget(junction: Junction) {
     for room in [14_009, 14_010, 19_260, 19_261, 19_514, 19_515] {
         let t = compile(&split::timed(junction.clone(), room));
-        let result = TrafficWorld::install(checked(&t, profiles(), 1));
+        let result = audited(input(&t, profiles(), 1));
         if (14_010..19_515).contains(&room) {
             result.unwrap();
         } else {
             assert!(
-                matches!(result,Err(InstallError::Clearance(ClearanceError::Downstream{available_mm,..})) if available_mm==room as u64)
+                matches!(result,Err(ClearanceError::Downstream{available_mm,..}) if available_mm==room as u64)
             );
         }
     }
@@ -352,6 +352,6 @@ pub(super) fn check_budget(junction: Junction) {
         split::rejected(&compile(&bad));
         // 仅改变依据不会更换静态修订。再实际延长绿灯，保证切换走到目标绑定。
         bad.signal.as_mut().unwrap().phases_ms[0] += 100;
-        split::reject_switch(&mut w, &t, &compile(&bad));
+        split::audit_switch(&mut w, &t, &compile(&bad));
     }
 }

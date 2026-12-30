@@ -103,6 +103,7 @@ impl ConflictArbiter {
         Ok(Self {
             committed: ConflictCommittedState {
                 windows: Default::default(),
+                clearance_events: Vec::new(),
                 cells,
                 committed_cells,
                 committed_downstream,
@@ -121,6 +122,7 @@ impl ConflictArbiter {
                 vehicle_capacity,
             },
             workspace: ConflictWorkspace {
+                clearance_events: Vec::new(),
                 cell_workspace: Vec::new(),
                 frontier_dirty: Vec::new(),
                 frontier_dirty_overflow: false,

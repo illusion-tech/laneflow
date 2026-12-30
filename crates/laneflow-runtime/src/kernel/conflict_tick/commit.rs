@@ -191,6 +191,10 @@ impl crate::kernel::phase::CommittedStateMut<'_> {
             &mut self.committed.latest_conflict_decisions,
             &mut self.workspace.conflict_staged_decisions,
         );
+        core::mem::swap(
+            &mut self.committed.conflict.clearance_events,
+            &mut self.workspace.conflict.clearance_events,
+        );
     }
 
     /// 把本拍 Conflict 资格、裁决与清空记录写入迁移日志。

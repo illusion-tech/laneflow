@@ -203,10 +203,8 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
         if signal {
             // 同进口有分流，不能把直达终点的上界套给它。下方仅做行驶对照。
             assert!(matches!(
-                TrafficWorld::install(trial_input(&t, profiles(), 1, STEP, Timing::Prove(None))),
-                Err(crate::InstallError::Clearance(
-                    crate::ClearanceError::Missing { .. }
-                ))
+                audited(input(&t, profiles(), 1)),
+                Err(crate::ClearanceError::Missing { .. })
             ));
         }
         for starts in [[-4000, -5000, -16000], [-16000, -5000, -4000]] {

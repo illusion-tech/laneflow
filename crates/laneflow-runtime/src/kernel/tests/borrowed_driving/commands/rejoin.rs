@@ -12,7 +12,7 @@ const SHORT: i64 = 8_500;
 const LONG: i64 = 19_500;
 
 fn check_branches(t: &Trial, prefix: u32, suffix: u32) {
-    let w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
+    let w = audited(input(t, profiles(), 1)).unwrap();
     let root = w.revision();
     let traffic = root.traffic();
     let edges = [0, 1].map(|i| {
@@ -147,7 +147,7 @@ fn each_direction_still_needs_the_full_budget_and_capacity() {
 }
 
 #[test]
-fn parking_on_the_common_entry_or_exit_prevents_cutover() {
+fn parking_on_the_common_entry_or_exit_invalidates_the_time_bound() {
     let j = split::timed(alternatives(2_000, 2_000), LONG);
     let t = compile(&j);
     let mut w = merge::queued(&t, 0, true);
@@ -160,12 +160,12 @@ fn parking_on_the_common_entry_or_exit_prevents_cutover() {
         assert_eq!(bad.paths(), t.paths());
         assert_eq!(bad.zones(), t.zones());
         assert_eq!(bad.signal(), t.signal());
-        split::reject_switch(&mut w, &t, &bad);
+        split::audit_switch(&mut w, &t, &bad);
     }
 }
 
 #[test]
-fn a_third_branch_or_approach_prevents_cutover() {
+fn a_third_branch_or_approach_requires_separate_timing_evidence() {
     for (prefix, suffix) in [(0, 0), (2_000, 2_000)] {
         let base = alternatives(prefix, suffix);
         let t = compile(&split::timed(base.clone(), LONG));
@@ -187,7 +187,7 @@ fn a_third_branch_or_approach_prevents_cutover() {
             let bad = compile(&split::timed(j, LONG));
             assert_eq!(bad.paths().len(), 3);
             assert!(bad.paths().iter().all(|p| p.clear_mm == p.exit_mm));
-            split::reject_switch(&mut w, &t, &bad);
+            split::reject_changed_conflicts(&mut w, &t, &bad);
         }
     }
 }

@@ -332,18 +332,15 @@ impl TrafficWorld {
 
 impl CutoverTransaction<'_> {
     #[cfg(test)]
-    pub(crate) fn replace_limits_for_test(&mut self, alternate: &crate::CommittedNetworkSource) {
-        let binding = &mut self.candidate.as_mut().unwrap().binding;
-        let turns = crate::kernel::clearance::TurnBinding::bind(
-            &binding.revision,
-            alternate,
-            &binding.profiles,
-            &binding.policy_binding,
-            binding.config.fixed_delta_time_ms(),
-        )
-        .unwrap();
-        assert!(turns.same_paths(&binding.turns));
-        binding.turns = turns;
+    pub(crate) fn omit_gate_for_test(&mut self) {
+        self.candidate
+            .as_mut()
+            .unwrap()
+            .binding
+            .turns
+            .gates
+            .pop()
+            .unwrap();
     }
 
     #[cfg(test)]
@@ -568,8 +565,7 @@ impl CutoverTransaction<'_> {
             .state
             .admin
             .check_binding(&candidate.binding, &candidate.binding.revision)?;
-        // 源侧投影与候选都会读取目标的派生表。先以最终交付的受信输入独立
-        // 重建它，避免两边同时使用一份与冷恢复不同的清空上界。
+        // 源投影与候选使用同一门表。按最终交付的来源独立重建，避免漏掉需要窗口的门。
         let binding = &candidate.binding;
         let verified = crate::kernel::clearance::TurnBinding::bind(
             &binding.revision,
@@ -803,6 +799,7 @@ impl CutoverTransaction<'_> {
         world.state.committed.latest_waiting_decisions.clear();
         world.state.committed.latest_transition_events.clear();
         world.state.committed.latest_conflict_decisions.clear();
+        world.state.committed.conflict.clearance_events.clear();
         std::mem::swap(
             &mut world.state.committed.signal_aspects,
             &mut candidate.committed.signal_aspects,

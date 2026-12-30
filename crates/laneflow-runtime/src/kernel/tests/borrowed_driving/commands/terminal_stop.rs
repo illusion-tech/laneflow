@@ -1,4 +1,4 @@
-//! 限时清空 §4.9。原反例的行程、声明和路终制动分别核对。
+//! 清空与排队 §4.9。原反例的行程、声明和路终制动分别核对。
 use super::*;
 use long_exit::{STRIDE, queue_timing, rank, resume};
 
@@ -19,18 +19,12 @@ fn the_last_leader_needs_a_metre_and_a_full_stride_to_exclude_another_car() {
         (4_245, 4_500, false),
         (4_246, 4_501, false),
     ] {
-        let result = TrafficWorld::install(trial_input(
-            &t,
-            profiles(),
-            1,
-            STEP,
-            Timing::Prove(Some([lo, hi])),
-        ));
+        let result = audited(trial_input(&t, profiles(), 1, STEP, Some([lo, hi])));
         if allowed {
             result.unwrap();
         } else {
             assert!(
-                matches!(result, Err(InstallError::Clearance(ClearanceError::Downstream{available_mm,..})) if available_mm==TWO as u64)
+                matches!(result, Err(ClearanceError::Downstream{available_mm,..}) if available_mm==TWO as u64)
             );
         }
     }
@@ -41,7 +35,7 @@ fn the_last_leader_needs_a_metre_and_a_full_stride_to_exclude_another_car() {
 fn clearing_the_carry_for_a_terminal_stop_still_reduces_the_rank() {
     let t = compile(&boundary());
     for i in [0, 1] {
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         long_exit::populate(&mut w, &t, i, -3, 1_000);
         w.step(TickInput::new(STEP)).unwrap();
         let [_, last] = w.state.conflict_read().duties() else {
@@ -61,7 +55,7 @@ fn clearing_the_carry_for_a_terminal_stop_still_reduces_the_rank() {
             assert_eq!(v.progress_mm, position);
             v.speed_mm_s = speed;
             v.carry_um = carry;
-            let mut world = matrix::resume_input(&sample, checked(&t, profiles(), 1));
+            let mut world = matrix::resume_input(&sample, input(&t, profiles(), 1));
             let mut cold = resume(&t, &world);
             let far = world.state.conflict_read().duties()[1].vehicle;
             let before = rank(&world, &t, i);
@@ -204,7 +198,7 @@ fn drive(t: &Trial, i: usize, count: i64, gap: i64, pin: bool) {
     let end = *p.stations_mm.last().unwrap();
     let n = (end - target) / STRIDE;
     let left = end - target - n * STRIDE;
-    let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
+    let mut w = audited(input(t, profiles(), 1)).unwrap();
     let wall = populate(&mut w, t, i, count, gap, pin);
     w.step(TickInput::new(STEP)).unwrap();
     let held = w.state.clearance_windows(owner(&w)).unwrap().original;
