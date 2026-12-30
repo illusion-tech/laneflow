@@ -1,5 +1,6 @@
 use super::*;
 use laneflow_static_contract::VehicleMinimums;
+mod adjustments;
 mod boundaries;
 mod geometry;
 
@@ -440,7 +441,15 @@ fn opposing_corridor_keeps_the_other_stop_and_reverse_progress() {
     );
     assert_eq!(proof.zones()[0].pair, [0, 1]);
     j.roads[3].boundary_mm[1] = -35_499;
-    assert!(matches!(solve(&j), Err(Failure::Space(0, 1))));
+    assert!(matches!(
+        solve(&j),
+        Err(Failure::ShortSection {
+            road: 0,
+            cut_by: [3, 0],
+            stations_mm: [-35_499, -30_000],
+            need_mm: 1
+        })
+    ));
 }
 
 #[test]
@@ -564,6 +573,23 @@ fn front_bumper_may_reach_the_fast_exit_before_unwinding() {
     j.roads[1].internal_mm = 500;
     j.roads[1].speed_mm_s = 8_000;
     j.speed_margin_mm_s = 0;
+    // 原出口还不够同路径跟入所需的保护，先报告延伸量。
+    assert!(matches!(solve(&j), Err(Failure::Adjust(ref needs))
+        if needs.iter().any(|d| d.road == 1 && d.pair == [0, 0] && d.need_mm == 3_501)));
+    // 补足出口。去掉共用内部边，只有前杠触及出口才会命中快速边的限速。
+    j.roads[1].boundary_mm[0] = -20_000;
+    j.roads[1].internal_mm = 0;
+    let trial = solve(&j).unwrap();
+    let p = &trial.paths()[0];
+    let front = i64::from(j.paths[0].vehicle.front_mm);
+    let extra = u32::try_from(p.exit_mm - p.unwind_mm - front).unwrap();
+    let Shape::Right {
+        straightening_mm, ..
+    } = &mut j.paths[0].shape
+    else {
+        unreachable!()
+    };
+    *straightening_mm = extra;
     assert!(matches!(solve(&j),Err(Failure::Speed(0,upper,8_000)) if upper>8_000));
 }
 

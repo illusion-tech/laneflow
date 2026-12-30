@@ -16,7 +16,7 @@ mod tests;
 
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
-const RULE: u32 = 3;
+const RULE: u32 = 4;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -187,6 +187,18 @@ pub struct Shortfall {
     pub fixed: bool,
 }
 
+impl Shortfall {
+    // 同一侧只报最严的条件。缺口相等时用机动下标稳定选出控制对。
+    fn check(mut needs: Vec<Self>) -> Result<()> {
+        if needs.is_empty() {
+            return Ok(());
+        }
+        needs.sort_by_key(|d| (d.road, std::cmp::Reverse(d.need_mm), d.pair));
+        needs.dedup_by_key(|d| d.road);
+        Err(Failure::Adjust(needs))
+    }
+}
+
 /// 不返回部分制品。下标均指本次输入。
 #[derive(Debug)]
 pub enum Failure {
@@ -198,12 +210,23 @@ pub enum Failure {
     Geometry(usize),
     /// 需要作者调整。列出各门及出口仍有的不足。
     Adjust(Vec<Shortfall>),
-    /// 路面、障碍或停车与横移侵入。含路径、区间和不足毫米数。
+    /// 无法证明车身外包满足路面、障碍或出入净空。含路径、区间和保守外扩量（毫米）。
     Intrusion(usize, [i64; 2], u64),
     /// 同路径跟入或分流、汇入无法证明分离。
     Following([usize; 2]),
     /// 上游窗口、队列或下游净空不足。含道路和缺少的毫米数。
     Space(usize, u64),
+    /// 同步切分后的道路段无法编译或放不下进口跟车所需的完整车身。
+    ShortSection {
+        /// 需要调整的道路。
+        road: usize,
+        /// 按行驶方向给出两端截面在道路主轴上的坐标。
+        stations_mm: [i64; 2],
+        /// 产生这两个截面的道路下标。截面重合时保留一条来源。
+        cut_by: [usize; 2],
+        /// 在现有切分下，为满足保守长度要求还需增加的毫米数。
+        need_mm: u64,
+    },
     /// 机动、换算后的速度上界及允许速度，单位为毫米每秒。
     Speed(usize, u64, u32),
     /// 门的配时不足。含路径和不足毫秒数。
@@ -253,10 +276,22 @@ impl std::fmt::Display for Failure {
                 Ok(())
             }
             Self::Intrusion(i, range, mm) => {
-                write!(f, "机动 {i} 在站位 {range:?} 毫米处的净空还差 {mm} 毫米")
+                write!(
+                    f,
+                    "机动 {i} 在站位 {range:?} 毫米处的车身外包未证净空，外包分离还需 {mm} 毫米"
+                )
             }
             Self::Following(pair) => write!(f, "机动对 {pair:?} 缺少跟车分离证明"),
             Self::Space(road, mm) => write!(f, "道路 {road} 可用空间还差 {mm} 毫米"),
+            Self::ShortSection {
+                road,
+                stations_mm,
+                cut_by,
+                need_mm,
+            } => write!(
+                f,
+                "道路 {road} 由道路 {cut_by:?} 在 {stations_mm:?} 毫米处切分，段长还差 {need_mm} 毫米，请拉开截面或对齐后重编"
+            ),
             Self::Speed(i, got, limit) => write!(
                 f,
                 "机动 {i} 的后轴速度上界 {got} 毫米每秒超出验证限速 {limit} 毫米每秒"
@@ -452,8 +487,16 @@ impl Junction {
         {
             return Err(Failure::Missing("相位、步长或逐门配时依据"));
         }
-        let v = self.design.default_vehicle;
-        let radius = u64::from(v.front_mm.max(v.rear_mm)) + u64::from(v.width_mm).div_ceil(2);
+        for (i, r) in self.roads.iter().enumerate() {
+            if r.junction != self.id
+                || r.outside_mm == 0
+                || r.outside_mm > 1_000_000
+                || r.internal_mm > 1_000_000
+                || r.boundary_mm.iter().any(|x| x.unsigned_abs() > 1_000_000)
+            {
+                return Err(Failure::Topology(i));
+            }
+        }
         for a in &self.accesses {
             if !valid(&a.trace)
                 || a.sides.len() != if a.parking { 1 } else { 2 }
@@ -465,13 +508,6 @@ impl Junction {
                 let road = self.roads.get(r).ok_or(Failure::Topology(r))?;
                 if start < 0 || start > end {
                     return Err(Failure::Topology(r));
-                }
-                let available = u64::from(road.outside_mm);
-                let deficit = radius
-                    .saturating_sub(start as u64)
-                    .max((end as u64 + radius).saturating_sub(available));
-                if deficit > 0 {
-                    return Err(Failure::Space(r, deficit));
                 }
                 let sign = if self.paths.iter().any(|p| p.entry == r) {
                     -1
@@ -570,6 +606,7 @@ pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result
             | Err(
                 Failure::Adjust(_)
                 | Failure::Space(..)
+                | Failure::ShortSection { .. }
                 | Failure::Timing(..)
                 | Failure::Progress(..)
                 | Failure::Speed(..)

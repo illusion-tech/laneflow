@@ -7,9 +7,11 @@ use crate::{
     ManeuverDirection, RegulationIdentity,
 };
 use RoadEditingDeclaration as D;
-use laneflow_static_contract::SignalAspect;
-use std::collections::BTreeSet;
+use laneflow_static_contract::{MIN_LANE_EDGE_LENGTH_MM, SignalAspect};
+use std::collections::BTreeMap;
 type Builder<'a> = RoadEditingSourceModuleBuilder<'a>;
+// 与发射的等宽车道共用同一尺寸。
+const LANE_HALF_WIDTH_MM: i64 = 1_750;
 
 pub(super) struct Layout {
     pub roads: Vec<Vec<Part>>,
@@ -21,13 +23,35 @@ pub(super) struct Part {
     pub key: String,
     pub id: LaneEdgeId,
     pub stations: [i64; 2],
+    cut_by: [usize; 2],
+}
+
+impl Part {
+    pub fn short(&self, road: usize, need_mm: u64) -> Failure {
+        Failure::ShortSection {
+            road,
+            stations_mm: self.stations,
+            cut_by: self.cut_by,
+            need_mm,
+        }
+    }
+
+    fn check_length(&self, road: usize) -> Result<()> {
+        // 直线沿坐标轴，规范化后的弦长就是两个 binary32 主轴坐标之差的绝对值。
+        // 边长下限可以取等，空间弦长下限不能取等，恰好 100 mm 时须按实际坐标判断。
+        let [a, b] = self.stations;
+        let edge = u64::from(MIN_LANE_EDGE_LENGTH_MM).saturating_sub(a.abs_diff(b));
+        let chord = curve::extension_mm(a.min(b) as f64 / 1_000., a.max(b) as f64 / 1_000.);
+        if edge.max(chord) > 0 {
+            return Err(self.short(road, edge.max(chord)));
+        }
+        Ok(())
+    }
 }
 
 impl Layout {
     pub fn build(j: &Junction, surface: curve::Surface, budget: &mut Budget) -> Result<Self> {
         let mut roles = vec![None; j.roads.len()];
-        let mut connectors = Vec::new();
-        let mut missing = Vec::new();
         for (i, m) in j.paths.iter().enumerate() {
             budget.charge(i, 1)?;
             for (r, entry) in [(m.entry, true), (m.exit, false)] {
@@ -38,21 +62,6 @@ impl Layout {
             if j.paths[..i].contains(m) {
                 return Err(Failure::Topology(i));
             }
-            j.design
-                .default_vehicle
-                .check_tightening(j.design.minimums, m.vehicle)
-                .map_err(|_| Failure::Geometry(i))?;
-            match curve::connect(j, surface, i, budget) {
-                Ok(c) => connectors.push(c),
-                Err(Failure::Adjust(mut d)) => missing.append(&mut d),
-                Err(e) => return Err(e),
-            }
-        }
-        if !missing.is_empty() {
-            return Err(Failure::Adjust(missing));
-        }
-        if connectors.iter().all(|c| c.turn.is_none()) {
-            return Err(Failure::Missing("借道右转"));
         }
         let entry = roles
             .into_iter()
@@ -61,20 +70,12 @@ impl Layout {
         let mut roads = Vec::new();
         for (i, r) in j.roads.iter().enumerate() {
             budget.charge(i, j.roads.len() as u64)?;
-            if r.junction != j.id
-                || r.outside_mm == 0
-                || r.outside_mm > 1_000_000
-                || r.internal_mm > 1_000_000
-                || r.boundary_mm.iter().any(|x| x.unsigned_abs() > 1_000_000)
-            {
-                return Err(Failure::Topology(i));
-            }
             let axis = usize::from(r.heading.vector()[0] == 0.);
             let direction = r.heading.vector()[axis] as i64;
             let here = i64::from(r.boundary_mm[axis]);
             let end =
                 here + if entry[i] { -direction } else { direction } * i64::from(r.outside_mm);
-            let mut cuts = BTreeSet::from([here, end]);
+            let mut cuts = BTreeMap::from([(here, i), (end, i)]);
             for (k, s) in j
                 .roads
                 .iter()
@@ -91,7 +92,7 @@ impl Layout {
                         * i64::from(s.outside_mm);
                 for cut in [at, far] {
                     if cut > here.min(end) && cut < here.max(end) {
-                        cuts.insert(cut);
+                        cuts.entry(cut).or_insert(k);
                     }
                 }
             }
@@ -105,26 +106,60 @@ impl Layout {
                 parts.push(Part {
                     id: edge_id(&key)?,
                     key,
-                    stations: [ab[0], ab[1]],
+                    stations: [ab[0].0, ab[1].0],
+                    cut_by: [ab[0].1, ab[1].1],
                 });
             }
             roads.push(parts);
         }
-        let layout = Self {
+        // 先核对整轮的接入和走廊。可调整的几何不足不能掩盖另一条道路的错接。
+        Self::check_windows(j, &entry, budget)?;
+        for (road, chain) in roads.iter().enumerate() {
+            for section in chain {
+                section.check_length(road)?;
+            }
+        }
+        let mut connectors = Vec::new();
+        let mut missing = Vec::new();
+        for (i, m) in j.paths.iter().enumerate() {
+            j.design
+                .default_vehicle
+                .check_tightening(j.design.minimums, m.vehicle)
+                .map_err(|_| Failure::Geometry(i))?;
+            match curve::connect(j, surface, i, budget) {
+                Ok(c) => connectors.push(c),
+                Err(Failure::Adjust(mut d)) => missing.append(&mut d),
+                Err(e) => return Err(e),
+            }
+        }
+        Shortfall::check(missing)?;
+        if connectors.iter().all(|c| c.turn.is_none()) {
+            return Err(Failure::Missing("借道右转"));
+        }
+        Ok(Self {
             roads,
             connectors,
             entry,
-        };
-        layout.check_lateral_windows(j, budget)?;
-        Ok(layout)
+        })
     }
 
     // 两侧的站位从各自的边界量起。用同一世界坐标核对整个窗口，
     // 包括错开的停止线、反向车道以及已经退出道路区段的内部边。
-    fn check_lateral_windows(&self, j: &Junction, budget: &mut Budget) -> Result<()> {
+    fn check_windows(j: &Junction, entry: &[bool], budget: &mut Budget) -> Result<()> {
         let v = j.design.default_vehicle;
         let radius = i64::from(v.front_mm.max(v.rear_mm)) + i64::from(v.width_mm.div_ceil(2));
-        for a in j.accesses.iter().filter(|a| !a.parking) {
+        let mut shortage = None;
+        for a in &j.accesses {
+            for &(r, start, end) in &a.sides {
+                let need = (radius - i64::from(start))
+                    .max(i64::from(end) + radius - i64::from(j.roads[r].outside_mm));
+                if need > 0 {
+                    shortage.get_or_insert(Failure::Space(r, need as u64));
+                }
+            }
+            if a.parking {
+                continue;
+            }
             let [(from, ..), (to, ..)] = a.sides[..] else {
                 return Err(Failure::Missing("横移两侧窗口"));
             };
@@ -139,20 +174,22 @@ impl Layout {
             }
             let lo = i64::from(a.trace.min[axis]) - radius;
             let hi = i64::from(a.trace.max[axis]) + radius;
+            let left = i64::from(a.trace.min[1 - axis]) - radius - LANE_HALF_WIDTH_MM;
+            let right = i64::from(a.trace.max[1 - axis]) + radius + LANE_HALF_WIDTH_MM;
             for (r, road) in j.roads.iter().enumerate() {
                 if road.corridor != source.corridor {
                     continue;
                 }
                 let boundary = i64::from(road.boundary_mm[axis]);
-                let sign = if self.entry[r] { -1 } else { 1 };
+                let sign = if entry[r] { -1 } else { 1 };
                 let outward = sign * road.heading.vector()[axis] as i64;
                 let outer = boundary + outward * i64::from(road.outside_mm);
                 if r == from || r == to {
                     let need = (boundary.min(outer) - lo).max(hi - boundary.max(outer));
                     if need > 0 {
-                        return Err(Failure::Space(r, need as u64));
+                        shortage.get_or_insert(Failure::Space(r, need as u64));
                     }
-                } else if (x.min(y)..=x.max(y)).contains(&road.boundary_mm[1 - axis]) {
+                } else if (left..=right).contains(&i64::from(road.boundary_mm[1 - axis])) {
                     let inner = boundary - outward * i64::from(road.internal_mm);
                     if inner.min(outer) <= hi && inner.max(outer) >= lo {
                         return Err(Failure::Topology(r));
@@ -160,7 +197,7 @@ impl Layout {
                 }
             }
         }
-        Ok(())
+        shortage.map_or(Ok(()), Err)
     }
 
     fn boundary(&self, i: usize) -> &str {
@@ -180,6 +217,7 @@ impl Layout {
     }
 
     fn roads(&self, j: &Junction, b: &mut Builder<'_>) -> Result<()> {
+        let lane_width = (LANE_HALF_WIDTH_MM * 2) as f64 / 1_000.;
         let mut boundary = Vec::new();
         let mut internal = Vec::new();
         for (i, parts) in self.roads.iter().enumerate() {
@@ -223,7 +261,7 @@ impl Layout {
                     "lane",
                     LaneEdgeReference::local(key)?,
                     RoadEditingLaneDirection::Forward,
-                    LinearWidthProfile::try_new(3.5, 3.5)?,
+                    LinearWidthProfile::try_new(lane_width, lane_width)?,
                     None,
                     section,
                 )?))?;

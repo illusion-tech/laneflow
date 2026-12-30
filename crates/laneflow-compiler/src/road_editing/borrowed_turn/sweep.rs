@@ -156,30 +156,37 @@ impl Cell {
         }
         0
     }
-    fn intrusion(&self, rect: Rectangle, margin: f64, outer: bool) -> f64 {
-        let mut depth = if outer {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        };
-        for (d, axis) in [X, Z].into_iter().enumerate() {
+    // 对禁入矩形还须试车身的纵、横轴。任一轴有严格正间距就能排除整个区间。
+    // 否则只知道两个保守外包重叠，不能由此断言真实车身已侵入。
+    fn overlap(&self, rect: Rectangle, margin: f64) -> f64 {
+        let min = rect.min.map(|x| f64::from(x) / 1_000. - margin);
+        let max = rect.max.map(|x| f64::from(x) / 1_000. + margin);
+        let mut depth = f64::INFINITY;
+        for axis in [X, Z, self.tangent, lateral(self.tangent)] {
             let [lo, hi] = self.project(axis);
-            let min = f64::from(rect.min[d]) / 1_000. - margin;
-            let max = f64::from(rect.max[d]) / 1_000. + margin;
-            depth = if outer {
-                depth.max(min - lo).max(hi - max)
-            } else {
-                depth.min(max - lo).min(hi - min)
-            };
+            let x = [min[0] * axis[0], max[0] * axis[0]];
+            let z = [min[1] * axis[1], max[1] * axis[1]];
+            let lower = x[0].min(x[1]) + z[0].min(z[1]);
+            let upper = x[0].max(x[1]) + z[0].max(z[1]);
+            depth = depth.min(upper - lo).min(hi - lower);
+            if depth < 0. {
+                break;
+            }
         }
         depth
     }
 
     fn check(&self, j: &Junction, i: usize, budget: &mut Budget) -> Result<()> {
         budget.charge(i, 1 + j.obstacles.len() as u64)?;
-        let mut depth = self.intrusion(j.pavement, 0., true);
+        let mut depth = f64::NEG_INFINITY;
+        for (d, axis) in [X, Z].into_iter().enumerate() {
+            let [lo, hi] = self.project(axis);
+            depth = depth
+                .max(f64::from(j.pavement.min[d]) / 1_000. - lo)
+                .max(hi - f64::from(j.pavement.max[d]) / 1_000.);
+        }
         for &hole in &j.obstacles {
-            depth = depth.max(self.intrusion(hole, 0., false));
+            depth = depth.max(self.overlap(hole, 0.));
         }
         self.clear(i, depth)
     }
@@ -195,7 +202,7 @@ impl Cell {
         let v = j.design.default_vehicle;
         let radius = metres(v.front_mm.max(v.rear_mm)) + metres(v.width_mm) * 0.5;
         for access in &j.accesses {
-            self.clear(i, self.intrusion(access.trace, radius, false))?;
+            self.clear(i, self.overlap(access.trace, radius))?;
         }
         Ok(())
     }
@@ -238,7 +245,8 @@ fn path(
 ) -> Result<(PathProof, Vec<Cell>)> {
     let m = j.paths[i];
     let v = m.vehicle;
-    let turn = layout.connectors[i].turn;
+    let connector = &layout.connectors[i];
+    let turn = connector.turn;
     let mut at = -route.edges[..=route.entry]
         .iter()
         .map(|e| i64::from(e.length))
@@ -299,6 +307,14 @@ fn path(
                 Part::Bend
             } else {
                 let before = turn.is_none() || start.is_none();
+                // 普通边、内部直线的整毫米来源长度已在读回时核实。连接线只对整条边
+                // 归一化进度，不能把首尾直线的读回弦长当成量化前的来源长度。
+                let source_m = if e.id == connector.id {
+                    connector.straight_m[usize::from(!before)]
+                } else {
+                    (exact(f64::from(e.length)) / exact(1_000.)).hi
+                };
+                ratio = ratio.max(factor(source_m));
                 let road = if before { m.entry } else { m.exit };
                 let heading = j.roads[road].heading.vector();
                 let drift = (tangent[0] - heading[0]).abs() + (tangent[1] - heading[1]).abs();
@@ -419,13 +435,9 @@ impl PathProof {
         let min = i64::from(j.design.minimums.front_mm);
         let max = i64::from(j.paths[i].vehicle.front_mm);
         let stations = &self.stations_mm;
-        if self.start_mm + min < stations[0]
-            || self.unwind_mm + max > *stations.last().ok_or(Failure::Stale)?
-        {
-            return Err(Failure::Missing("转向区间的道路延续"));
-        }
         // 对每条前杠所在边反推后轴可能覆盖的闭区间，包含接缝两侧与回正直线。
         // 从下游往上游核对，前伸量为正，读取的后轴换算界始终是原始值。
+        let mut upper = 0;
         for (n, edge) in route.edges.iter().enumerate().rev() {
             let lo = (stations[n] - max).max(self.start_mm);
             let hi = (stations[n + 1] - min).min(self.unwind_mm);
@@ -438,10 +450,15 @@ impl PathProof {
             budget.charge(i, rear.len() as u64)?;
             let ratio = *rear.iter().max().ok_or(Failure::Stale)?;
             self.ratio_ppm[n] = self.ratio_ppm[n].max(ratio);
-            let upper = speed_bound(self.ratio_ppm[n], edge.speed, j.speed_margin_mm_s);
-            if upper > u64::from(steering.verified_speed_mm_s) {
-                return Err(Failure::Speed(i, upper, steering.verified_speed_mm_s));
-            }
+            upper = upper.max(speed_bound(
+                self.ratio_ppm[n],
+                edge.speed,
+                j.speed_margin_mm_s,
+            ));
+        }
+        // 一条机动只声明一个验证限速，须报告整段转向中最严的要求。
+        if upper > u64::from(steering.verified_speed_mm_s) {
+            return Err(Failure::Speed(i, upper, steering.verified_speed_mm_s));
         }
         Ok(())
     }
@@ -602,9 +619,10 @@ pub(super) fn prove(
     let mut paths = Vec::new();
     let mut cells = Vec::new();
     let mut missing = Vec::new();
+    let mut shortage = None;
     for (i, route) in routes.iter().enumerate() {
-        let (mut p, c) = path(j, i, surface, layout, route, budget)?;
-        if let Some(steering) = p.steering {
+        let (p, c) = path(j, i, surface, layout, route, budget)?;
+        if p.steering.is_some() {
             let need = unwind_shortfall(p.unwind_mm, p.exit_mm, j.design.minimums.rear_mm);
             if need > 0 {
                 missing.push(shortfall(
@@ -614,8 +632,17 @@ pub(super) fn prove(
                     need,
                     p.unwind_mm - p.exit_mm,
                 ));
-            } else {
-                p.check_speed(j, i, route, steering, budget)?;
+            }
+            // 给定的延续过短可以量出缺口。先收齐本轮所有边界调整，再检查限速。
+            let m = j.paths[i];
+            let start = p.start_mm + i64::from(j.design.minimums.front_mm);
+            let end = p.unwind_mm + i64::from(m.vehicle.front_mm);
+            let last = *p.stations_mm.last().ok_or(Failure::Stale)?;
+            if start < p.stations_mm[0] {
+                shortage.get_or_insert(Failure::Space(m.entry, (p.stations_mm[0] - start) as u64));
+            }
+            if end > last {
+                shortage.get_or_insert(Failure::Space(m.exit, (end - last) as u64));
             }
         }
         paths.push(p);
@@ -684,10 +711,14 @@ pub(super) fn prove(
             }
         }
     }
-    if !missing.is_empty() {
-        missing.sort_by_key(|d| (d.road, std::cmp::Reverse(d.need_mm), d.pair));
-        missing.dedup_by_key(|d| d.road);
-        return Err(Failure::Adjust(missing));
+    Shortfall::check(missing)?;
+    if let Some(e) = shortage {
+        return Err(e);
+    }
+    for (i, p) in paths.iter_mut().enumerate() {
+        if let Some(steering) = p.steering {
+            p.check_speed(j, i, &routes[i], steering, budget)?;
+        }
     }
     for own in &same {
         let i = own.pair[0];
@@ -726,7 +757,8 @@ pub(super) fn prove(
             let need = i64::from(m.vehicle.front_mm) + i64::from(m.vehicle.rear_mm);
             let approach = -p.stations_mm[p.entry];
             if approach < need {
-                return Err(Failure::Space(m.entry, (need - approach) as u64));
+                let last = &layout.roads[m.entry][p.entry];
+                return Err(last.short(m.entry, (need - approach) as u64));
             }
         }
         for cell in &cells[i] {

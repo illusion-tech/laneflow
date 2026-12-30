@@ -323,15 +323,21 @@ pub(super) fn read(
         let b = &chains[m.exit];
         let mut sequence = a.clone();
         let entry = sequence.len() - 1;
-        if j.roads[m.entry].internal_mm != 0 {
-            sequence.push(index(curve::edge_id(&format!("inside-{}", m.entry))?)?);
-        }
+        let internal = |road: usize, chain: &mut Vec<u32>| -> Result<()> {
+            let r = &j.roads[road];
+            if r.internal_mm > 0 {
+                let n = index(curve::edge_id(&format!("inside-{road}"))?)?;
+                let actual = &edges[n as usize];
+                require(actual.length == r.internal_mm && actual.speed == r.speed_mm_s)?;
+                chain.push(n);
+            }
+            Ok(())
+        };
+        internal(m.entry, &mut sequence)?;
         let connector = index(layout.connectors[i].id)?;
         require(edges[connector as usize].speed == m.speed_mm_s)?;
         sequence.push(connector);
-        if j.roads[m.exit].internal_mm != 0 {
-            sequence.push(index(curve::edge_id(&format!("inside-{}", m.exit))?)?);
-        }
+        internal(m.exit, &mut sequence)?;
         let exit = sequence.len();
         for &edge in &sequence[entry + 1..exit] {
             require(next[edge as usize].is_empty())?;
