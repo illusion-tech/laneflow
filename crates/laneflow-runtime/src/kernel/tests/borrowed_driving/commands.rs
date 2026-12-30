@@ -3,6 +3,8 @@ use super::*;
 use crate::{ClearanceError, InstallError, SpawnError, StepError};
 use boundaries::at;
 
+#[path = "commands/before_exit.rs"]
+mod before_exit;
 #[path = "commands/long_exit.rs"]
 mod long_exit;
 #[path = "commands/split.rs"]

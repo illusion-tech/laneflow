@@ -25,7 +25,7 @@ fn junction_with_split(straight: bool, common_mm: u32) -> Junction {
     j
 }
 
-fn timed(mut j: Junction, room: i64) -> Junction {
+pub(super) fn timed(mut j: Junction, room: i64) -> Junction {
     for _ in 0..12 {
         let t = compile(&j);
         let mut ready = true;
@@ -82,7 +82,7 @@ fn both_orders_hold_the_other_gate_through_the_last_passage() {
     }
 }
 
-fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
+pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
     let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
     let routes = if room == ROOM {
         long_exit::populate(&mut w, t, i, 0, 1_000)
@@ -211,11 +211,10 @@ fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
     panic!("split never drained")
 }
 
-fn rejected(j: &Junction) {
-    let t = compile(j);
-    TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
+fn rejected(t: &Trial) {
+    TrafficWorld::install(input(t, profiles(), 1)).unwrap();
     assert!(matches!(
-        TrafficWorld::install(checked(&t, profiles(), 1)),
+        TrafficWorld::install(checked(t, profiles(), 1)),
         Err(InstallError::Clearance(ClearanceError::Missing { .. }))
     ));
 }
@@ -229,7 +228,7 @@ fn a_shared_first_hop_or_a_second_merge_is_not_an_immediate_split() {
         t.paths()[1].maneuver_edges()[1]
     );
     assert!(t.paths().iter().all(|p| p.clear_mm >= p.exit_mm));
-    rejected(&j);
+    rejected(&t);
     let mut merge = shared_exit::alternatives();
     merge.roads[0].internal_mm = 0;
     merge.roads[1].internal_mm = 0;
@@ -239,23 +238,7 @@ fn a_shared_first_hop_or_a_second_merge_is_not_an_immediate_split() {
     assert_ne!(a.maneuver_edges()[1], b.maneuver_edges()[1]);
     assert_eq!(a.maneuver_edges().last(), b.maneuver_edges().last());
     assert!(t.paths().iter().all(|p| p.clear_mm >= p.exit_mm));
-    rejected(&j);
-}
-
-#[test]
-fn a_split_cannot_move_the_clearance_point_forward_to_the_exit() {
-    let mut j = matrix::shared(true);
-    j.roads[0].internal_mm = 0;
-    for r in &mut j.roads[1..] {
-        r.boundary_mm[0] = -20_000;
-        r.internal_mm = 0;
-    }
-    let j = timed(j, ROOM);
-    let t = compile(&j);
-    for p in t.paths() {
-        assert_eq!(p.exit_mm - p.clear_mm, 499);
-    }
-    rejected(&j);
+    rejected(&t);
 }
 
 fn parked_branch(j: &Junction, exit: usize) -> Junction {
@@ -281,6 +264,25 @@ fn parked_branch(j: &Junction, exit: usize) -> Junction {
     parked
 }
 
+pub(super) fn reject_switch(w: &mut TrafficWorld, t: &Trial, bad: &Trial) {
+    let before = w.capture_snapshot().unwrap();
+    let binding = w.world_binding();
+    let events = w.latest_transition_events().to_vec();
+    let cursor = w.event_cursor();
+    rejected(bad);
+    let diff = bad.diff_from(t).unwrap();
+    assert!(matches!(
+        revisions::prepare_input(w, checked(bad, profiles(), 1), &diff),
+        Err(crate::CutoverError::PolicyInstall(InstallError::Clearance(
+            ClearanceError::Missing { .. }
+        )))
+    ));
+    assert_eq!(before, w.capture_snapshot().unwrap());
+    assert_eq!(w.world_binding(), binding);
+    assert_eq!(w.event_cursor(), cursor);
+    assert_eq!(w.latest_transition_events(), events);
+}
+
 #[test]
 fn a_change_on_either_exit_rechecks_both_branches() {
     for swap in [false, true] {
@@ -296,28 +298,13 @@ fn a_change_on_either_exit_rechecks_both_branches() {
         let owner = owner(&w);
         let original = w.state.clearance_windows(owner).unwrap().original;
         assert_eq!(w.state.conflict_read().duties().len(), 2);
-        let before = w.capture_snapshot().unwrap();
-        let binding = w.world_binding();
-        let events = w.latest_transition_events().to_vec();
-        let cursor = w.event_cursor();
         for exit in [1, 2] {
             let parked = parked_branch(&j, exit);
             let bad = compile(&parked);
             assert_eq!(bad.paths(), t.paths());
             assert_eq!(bad.zones(), t.zones());
             assert_eq!(bad.signal(), t.signal());
-            rejected(&parked);
-            let diff = bad.diff_from(&t).unwrap();
-            assert!(matches!(
-                revisions::prepare_input(&mut w, checked(&bad, profiles(), 1), &diff),
-                Err(crate::CutoverError::PolicyInstall(InstallError::Clearance(
-                    ClearanceError::Missing { .. }
-                )))
-            ));
-            assert_eq!(before, w.capture_snapshot().unwrap());
-            assert_eq!(w.world_binding(), binding);
-            assert_eq!(w.event_cursor(), cursor);
-            assert_eq!(w.latest_transition_events(), events);
+            reject_switch(&mut w, &t, &bad);
         }
         let mut last = long_exit::rank(&w, &t, 0);
         let mut source = t;

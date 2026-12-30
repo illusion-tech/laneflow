@@ -15,10 +15,13 @@ pub(crate) struct Progress {
 }
 
 pub(super) struct Corridor {
-    pub(super) length_mm: u64,
-    limit_mm_s: u32,
-    // 清空点已在出口边时，保留其下游长度和实际限速。
-    pub(super) exit: Option<(u32, u32)>,
+    // 均从实际门量起。车尾的清空点可以早于车头所需到达的出口边。
+    pub(super) clear_mm: u64,
+    pub(super) exit_mm: u64,
+    pub(super) end_mm: u64,
+    limit_to_clear: u32,
+    limit_to_exit: u32,
+    exit_speed: u32,
 }
 
 impl Corridor {
@@ -56,26 +59,34 @@ impl Corridor {
         }
         let last = last.ok_or(Source)?;
         let first = view.transition_index().checked_add(1).ok_or(Source)? as usize;
-        let end = last.route_edge_index as usize;
-        let mut length_mm = u64::from(last.progress_mm);
-        let mut limit_mm_s = u32::MAX;
+        let lengths = traffic.lane_lengths_millimetres();
         let limits = traffic.lane_speed_limits_millimetres_per_second();
-        for edge in edges.get(first..end).ok_or(Source)? {
-            let length = traffic.lane_lengths_millimetres()[edge.index()];
-            length_mm = length_mm.checked_add(u64::from(length)).ok_or(Source)?;
-            limit_mm_s = limit_mm_s.min(limits[edge.index()]);
+        let mut end_mm = 0_u64;
+        let mut limit_to_exit = u32::MAX;
+        let mut clearance = None;
+        for (i, edge) in edges.iter().enumerate().skip(first) {
+            let length = lengths[edge.index()];
+            limit_to_exit = limit_to_exit.min(limits[edge.index()]);
+            if i == last.route_edge_index as usize {
+                if last.progress_mm > length {
+                    return Err(Source);
+                }
+                let clear = end_mm
+                    .checked_add(u64::from(last.progress_mm))
+                    .ok_or(Source)?;
+                clearance = Some((clear, limit_to_exit));
+            }
+            end_mm = end_mm.checked_add(u64::from(length)).ok_or(Source)?;
         }
-        // 车尾到出口时车头已在下一段，锚点恰为边界也要计入该段限速。
-        let tail = edges.get(end).ok_or(Source)?.index();
-        let exit_speed = limits[tail];
-        limit_mm_s = limit_mm_s.min(exit_speed);
-        let remaining = traffic.lane_lengths_millimetres()[tail]
-            .checked_sub(last.progress_mm)
-            .ok_or(Source)?;
+        let (clear_mm, limit_to_clear) = clearance.ok_or(Source)?;
+        let exit = edges.last().ok_or(Source)?.index();
         Ok(Self {
-            length_mm,
-            limit_mm_s,
-            exit: (end + 1 == edges.len()).then_some((remaining, exit_speed)),
+            clear_mm,
+            exit_mm: end_mm.checked_sub(u64::from(lengths[exit])).ok_or(Source)?,
+            end_mm,
+            limit_to_clear,
+            limit_to_exit,
+            exit_speed: limits[exit],
         })
     }
 }
@@ -98,7 +109,7 @@ impl Progress {
         };
         let road = Corridor::read(revision, gate)?;
         let distance = road
-            .length_mm
+            .clear_mm
             .checked_add(u64::from(vehicle.length_mm()))
             .ok_or(Source)?;
         if self.progress_mm == 0 || u64::from(self.distance_mm) < distance {
@@ -115,7 +126,14 @@ impl Progress {
                 shortfall_ms: required - clear_ms,
             });
         }
-        let desired = road.limit_mm_s.min(vehicle.desired_speed_mm_s());
+        // 目标恰在出口起点时，最后一毫米的限速和跨入出口后的限速都要覆盖。
+        let on_exit = distance >= road.exit_mm;
+        let limit = if on_exit {
+            road.limit_to_exit
+        } else {
+            road.limit_to_clear
+        };
+        let desired = limit.min(vehicle.desired_speed_mm_s());
         let cap = u64::from(desired).checked_mul(step).ok_or(Source)? / 1_000;
         let required_mm = self.progress_mm;
         let insufficient = |available_mm, occupied_exit| ClearanceError::Progress {
@@ -163,15 +181,16 @@ impl Progress {
         }
         // 出口已有同型前车，车尾恰好留足整车和最小车距。两车从静止起步，
         // 前车自由行驶，后车每拍只读拍初位置。首拍留给越门，此后才计损失。
-        let Some((remaining, exit_speed)) = road.exit else {
+        if !on_exit {
             return Ok(());
-        };
+        }
         let vehicle_mm = u64::from(vehicle.length_mm());
         let min_gap = u64::from(vehicle.min_gap_mm());
-        let Some(room) = u64::from(remaining).checked_sub(2 * vehicle_mm + min_gap) else {
+        let lead_front = distance.checked_add(min_gap + vehicle_mm).ok_or(Source)?;
+        let Some(room) = road.end_mm.checked_sub(lead_front) else {
             return Ok(());
         };
-        let lead_limit = exit_speed.min(vehicle.desired_speed_mm_s());
+        let lead_limit = road.exit_speed.min(vehicle.desired_speed_mm_s());
         let mut gap = (distance + min_gap).checked_mul(1_000).ok_or(Source)?;
         let (mut advanced, mut lead_speed, mut speed) = (0_u64, 0, 0);
         let mut best = 0;

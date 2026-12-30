@@ -697,7 +697,7 @@ impl TurnBinding {
             if entrants.is_empty() {
                 continue;
             }
-            let terminal = terminal::Road::read(revision, gate, &facilities);
+            let terminal = fleet.and_then(|f| terminal::Road::read(revision, gate, &facilities, f));
             let group = relations.gate_signal_group(gate).ok_or(Policy)?;
             let controller = relations
                 .signal_controller(relations.signal_group(group).ok_or(Policy)?.controller())
