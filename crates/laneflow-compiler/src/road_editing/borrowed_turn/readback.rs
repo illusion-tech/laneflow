@@ -310,7 +310,7 @@ pub(super) fn read(
         let observed = layout
             .connectors
             .iter()
-            .position(|c| c.id == id && c.turn.is_some())
+            .position(|c| c.id == id && c.bend.is_some())
             .map(|i| native[i].as_slice());
         let geo = table(4, 1)?.row(n).ok_or(Failure::Stale)?;
         require(number(geo, 1)? == n && number(geo, 2)? == 0)?;
@@ -511,7 +511,7 @@ pub(super) fn read(
                 [number(p, 7)?, number(p, 8)?, number(p, 9)?, number(p, 10)?]
                     == [v.width_mm, v.front_mm, v.rear_mm, v.length_mm],
             )?;
-            if let Some(t) = layout.connectors[i].turn {
+            if let Some(t) = layout.connectors[i].turn() {
                 require(
                     number(p, 11)? == 1
                         && float(p, 12)? == t.minimum_rear_radius_m

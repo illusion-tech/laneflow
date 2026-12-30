@@ -133,8 +133,8 @@ pub(super) fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
             );
             if holds[i] && !last[i] {
                 assert!(!crossed[i]);
-                if j.paths[paths[i]].shape != Shape::Straight
-                    && j.paths[paths[1 - i]].shape == Shape::Straight
+                if proof.steering.is_some()
+                    && t.paths()[paths[1 - i]].steering.is_none()
                     && starts[0] == starts[1]
                 {
                     assert!(released[1 - i], "the ordinary path has priority");

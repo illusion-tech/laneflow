@@ -22,6 +22,8 @@ mod parking;
 mod revisions;
 #[path = "borrowed_driving/shared_entry.rs"]
 mod shared_entry;
+#[path = "borrowed_driving/shared_exit.rs"]
+mod shared_exit;
 #[path = "borrowed_driving/support.rs"]
 mod support;
 #[path = "borrowed_driving/sweep.rs"]

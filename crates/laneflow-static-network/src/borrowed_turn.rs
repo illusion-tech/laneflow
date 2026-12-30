@@ -348,18 +348,18 @@ impl Replay<'_> {
                 {
                     return Err(Error::Geometry(other));
                 }
-                // §4.2 仅允许同进口分流。普通后车的净距不能用到汇入或门后，
-                // 还须实际存在双方的共同保护，其范围随后按 contacts 逐项重放。
+                // §4.2 的两种局部交接都必须有真实共用边和共同保护。
+                // 保护范围随后按 contacts 逐项重放。
                 if pair.following_gap_mm[1] != 0
                     && turns
                         .binary_search_by_key(&other.raw(), |t| t.0.raw())
                         .is_err()
                 {
                     let own = traffic.maneuvers().maneuver_path(path).ok_or(error)?;
+                    let merge = own.edges().last() == view.edges().last();
                     if pair.following_gap_mm != [1; 2]
-                        || own.edges().first() != view.edges().first()
-                        || own.edges().last() == view.edges().last()
-                        || !self.common_zone(path, other)?
+                        || (!merge && own.edges().first() != view.edges().first())
+                        || !self.common_zone(path, other, merge)?
                     {
                         return Err(error);
                     }
@@ -383,7 +383,7 @@ impl Replay<'_> {
         Ok(())
     }
 
-    fn common_zone(&mut self, path: Path, other: Path) -> Result<bool, Error> {
+    fn common_zone(&mut self, path: Path, other: Path, merge: bool) -> Result<bool, Error> {
         let error = Error::Pair(path, other);
         let network = self.root.conflict();
         let streams = network
@@ -400,12 +400,35 @@ impl Replay<'_> {
                     .participant_streams();
                 self.charge(members.len())?;
                 for &peer in members {
-                    if network
-                        .participant_stream(peer)
-                        .ok_or(error)?
-                        .maneuver_path()
-                        == other
-                    {
+                    let partner = network.participant_stream(peer).ok_or(error)?;
+                    if partner.maneuver_path() != other {
+                        continue;
+                    }
+                    if !merge {
+                        return Ok(true);
+                    }
+                    // 同进出口也可能先分后合。只有同一区内双方都覆盖到 E
+                    // 才能交给出口跟车，两个不同区各保一侧不够。
+                    self.charge(partner.passages().len())?;
+                    let opposite = partner
+                        .passages()
+                        .iter()
+                        .find(|p| p.conflict_zone() == passage.conflict_zone())
+                        .ok_or(error)?;
+                    let traffic = self.root.traffic();
+                    let mut covered = true;
+                    for (p, segment) in [(path, *passage), (other, *opposite)] {
+                        let view = traffic.maneuvers().maneuver_path(p).ok_or(error)?;
+                        self.charge(view.edges().len())?;
+                        self.charge(view.maneuver_gates().len())?;
+                        let [_, _, end, outlet] =
+                            crate::conflict::passage_stations(p, segment, traffic).ok_or(error)?;
+                        let exit = *view.edges().last().ok_or(error)?;
+                        let length = traffic.lane_lengths_millimetres()[exit.index()];
+                        covered &= end >= outlet
+                            && length > traffic.path_design(p).ok_or(error)?.length_mm;
+                    }
+                    if covered {
                         return Ok(true);
                     }
                 }

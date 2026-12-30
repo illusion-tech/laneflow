@@ -257,7 +257,7 @@ fn path(
     let m = j.paths[i];
     let v = m.vehicle;
     let connector = &layout.connectors[i];
-    let turn = connector.turn;
+    let turn = connector.bend;
     let mut at = -route.edges[..=route.entry]
         .iter()
         .map(|e| i64::from(e.length))
@@ -402,13 +402,12 @@ fn path(
     if turn.is_some() {
         // 最后一个原生段之后的弦已经逐一核对出口切向，读回也核对了各边接缝。
         // 作者可把零曲率直线的一段纳入回正，不能截短原生段或直接指定 A。
-        let Shape::Right {
+        if let Shape::Right {
             straightening_mm, ..
         } = m.shape
-        else {
-            return Err(Failure::Stale);
-        };
-        unwind += i64::from(straightening_mm);
+        {
+            unwind += i64::from(straightening_mm);
+        }
         start.ok_or(Failure::Geometry(i))?;
     }
     let edges = route.edges.iter().map(|e| e.id).collect();
@@ -417,7 +416,7 @@ fn path(
             max_length_mm: v.length_mm,
             edges,
             correspondence,
-            steering: turn,
+            steering: connector.turn(),
             start_mm: start.unwrap_or(0),
             unwind_mm: unwind,
             exit_mm: exit,
@@ -513,6 +512,7 @@ fn following(leader_tail: i64, follower_head: i64, c: i64, e: i64) -> bool {
 fn pair(
     j: &Junction,
     indices: [usize; 2],
+    exits: [i64; 2],
     a: &[Cell],
     b: &[Cell],
     budget: &mut Budget,
@@ -536,24 +536,46 @@ fn pair(
                 lower = lower.min(gap);
                 continue;
             }
-            if common_straight(x, y, shared_entry, shared_exit) {
-                let ordinary = [left, right].map(|m| matches!(m.shape, Shape::Straight));
+            let merge = common_straight(x, y, false, shared_exit);
+            if merge || common_straight(x, y, shared_entry, false) {
+                let ordinary = [left, right].map(|m| !matches!(m.shape, Shape::Right { .. }));
                 if ordinary.contains(&true) {
-                    // §4.2 的补充只覆盖共用进口上跟随借道车的普通后车。
-                    // 仅共用出口或两车均普通时仍可能零净距相切。
-                    if !shared_entry || shared_exit || ordinary[0] == ordinary[1] {
+                    if ordinary[0] == ordinary[1] {
                         return Err(Failure::Following(indices));
                     }
-                    // 门前（含门线）靠双方的跟车条件分离。两车均可越门时，
-                    // 从门后第一个整数站位起保护到这对直线区间的最晚车尾。
-                    // 不能按转弯部分的首次接触截掉分流前的共线段。
-                    if [x, y]
-                        .iter()
-                        .all(|c| c.range[1] + i64::from(c.car.front_mm) > 0)
+                    // 两车都已整车进入同一直线时，普通跟车可相切。不能给这部分
+                    // 记正净距。跨过 E 的外包在 E 处分情况，只有仍在汇入的后车
+                    // 对已在出口的前车才按 1 mm 交接。
+                    if merge
+                        && [x, y]
+                            .into_iter()
+                            .zip(exits)
+                            .all(|(c, e)| c.range[0] - i64::from(c.car.rear_mm) >= e)
+                    {
+                        continue;
+                    }
+                    // 仅在同进口才可用门前跟车，从门后第一个整数站位开始保护。
+                    // 汇入直线可能延伸到另一侧门前，仍要按最早车头检查停止线。
+                    if merge
+                        || [x, y]
+                            .iter()
+                            .all(|c| c.range[1] + i64::from(c.car.front_mm) > 0)
                     {
                         for (side, c) in [x, y].into_iter().enumerate() {
-                            first[side] = first[side].min(1);
-                            last[side] = last[side].max(c.range[1] - i64::from(min.rear_mm));
+                            let head = if merge {
+                                c.range[0] + i64::from(min.front_mm)
+                            } else {
+                                1
+                            };
+                            first[side] = first[side].min(head);
+                            let tail = c.range[1] - i64::from(min.rear_mm);
+                            // 即便进出口都相同，也只能在出口端使用车尾到 E 的交接。
+                            let until = if merge {
+                                tail.min(exits[side] - 1)
+                            } else {
+                                tail
+                            };
+                            last[side] = last[side].max(until);
                         }
                     }
                 }
@@ -680,7 +702,8 @@ pub(super) fn prove(
                 continue;
             }
             let indices = [i, k];
-            let proof = pair(j, indices, &cells[i], &cells[k], budget)?;
+            let exits = indices.map(|n| paths[n].exit_mm);
+            let proof = pair(j, indices, exits, &cells[i], &cells[k], budget)?;
             let contacts = proof.contacts;
             pairs.push(proof);
             let Some([first, last]) = contacts else {
@@ -699,6 +722,19 @@ pub(super) fn prove(
             if i != k && j.paths[i].exit == j.paths[k].exit {
                 for (side, p) in indices.into_iter().enumerate() {
                     zone.end[side] = zone.end[side].max(paths[p].exit_mm);
+                    // 在后车车尾到 E 前，前杠加 1 mm 必须仍在共同边内。
+                    // 分段过早会把接触投到下一条边，不能再依靠本出口的净距。
+                    if paths[i].steering.is_some() != paths[k].steering.is_some() {
+                        let road = j.paths[p].exit;
+                        let path = &paths[p];
+                        let available = path.stations_mm[path.exit + 1] - path.exit_mm;
+                        let need = i64::from(path.max_length_mm) + 1;
+                        if available < need {
+                            return Err(
+                                layout.roads[road][0].short(road, (need - available) as u64)
+                            );
+                        }
+                    }
                 }
             }
             for (side, p) in indices.into_iter().enumerate() {
