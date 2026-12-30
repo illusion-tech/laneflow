@@ -583,6 +583,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         updates: &mut crate::kernel::motion_updates::MotionUpdates,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
     ) -> Result<(), StepError> {
+        self.workspace.conflict.clearance_events.clear();
         self.workspace.conflict_passage_transitions.clear();
         self.workspace.conflict_changed_owners.clear();
         let grant_passages: usize = self
@@ -717,28 +718,42 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             }
         }
 
+        let now = self.committed.time_ms;
         if !self.binding.turns.gates.is_empty() {
-            self.committed.conflict.windows.check_deadlines(
-                &self.committed.live_order,
-                self.committed.time_ms,
-                self.binding.config.fixed_delta_time_ms(),
-                |owner| {
-                    let state = self
-                        .workspace
-                        .next_state_by_vehicle
-                        .get(owner.index() as usize)
-                        .and_then(|i| i.checked_sub(1))
-                        .and_then(|i| updates.try_get(i as usize, &self.committed.vehicles))
-                        .filter(|(_, state)| state.handle == owner);
-                    // 不在运动集合中的预约仍在清空。到期必须有实际释放的提交计划。
-                    state.is_some_and(|(_, state)| {
-                        !matches!(
-                            state.maneuver_traversal.map(|m| m.phase()),
-                            Some(ManeuverTraversalPhase::Clearing { .. })
-                        )
-                    })
-                },
-            )?;
+            let end = now
+                .checked_add(self.binding.config.fixed_delta_time_ms())
+                .ok_or(crate::ClearanceError::Window)?;
+            for (owner, windows) in self.committed.conflict.windows.due(end) {
+                let state = self
+                    .workspace
+                    .next_state_by_vehicle
+                    .get(owner.index() as usize)
+                    .and_then(|i| i.checked_sub(1))
+                    .and_then(|i| updates.try_get(i as usize, &self.committed.vehicles))
+                    .filter(|(_, state)| state.handle == owner);
+                // 没有运动提交时继续持有。只有实际清尾才可记迟到释放。
+                let cleared = state.is_some_and(|(_, state)| {
+                    !matches!(
+                        state.maneuver_traversal.map(|m| m.phase()),
+                        Some(ManeuverTraversalPhase::Clearing { .. })
+                    )
+                });
+                if cleared || now < windows.deadline() {
+                    let acquired = self
+                        .conflict_read()
+                        .reservation(owner)
+                        .ok_or(crate::ClearanceError::Window)?
+                        .acquired_tick();
+                    windows.observe(
+                        &mut self.workspace.conflict.clearance_events,
+                        owner,
+                        acquired,
+                        now,
+                        end,
+                        cleared,
+                    )?;
+                }
+            }
         }
         let mut new_windows = 0;
         for prepared in &self.workspace.conflict_grants {
@@ -772,8 +787,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     let end = tick
                         .checked_mul(self.binding.config.fixed_delta_time_ms())
                         .ok_or(crate::ClearanceError::Window)?;
-                    record.check_step(
+                    record.observe(
+                        &mut self.workspace.conflict.clearance_events,
                         prepared.vehicle,
+                        tick,
+                        now,
                         end,
                         !matches!(
                             next.maneuver_traversal.map(|m| m.phase()),
@@ -792,6 +810,27 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     .validate_pure_waiting_grant(&prepared.grant)
                     .map_err(|_| StepError::ConflictInvariantViolation)?,
             }
+        }
+        let events = &mut self.workspace.conflict.clearance_events;
+        if events.len() > 1 {
+            // 存量和本拍新越门合并后按在册顺序发布。槽位会在冷恢复时改变。
+            let live = &self.committed.live_order;
+            if !self
+                .derived
+                .prepare_live_rank(live, self.committed.vehicles.len())
+            {
+                return Err(StepError::ConflictScratchAllocFailed);
+            }
+            let rank = |e: &crate::ClearanceEvent| {
+                self.derived
+                    .live_order_index
+                    .prepared_rank(live, e.observation.vehicle)
+                    .flatten()
+            };
+            if events.iter().any(|e| rank(e).is_none()) {
+                return Err(StepError::ConflictInvariantViolation);
+            }
+            events.sort_unstable_by_key(|e| (rank(e), e.kind));
         }
         if new_windows != 0 {
             self.committed.reserve_clearance(new_windows)?;

@@ -16,7 +16,8 @@ mod tests;
 
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
-const RULE: u32 = 7;
+// 规则 8 保留信号结构校验，时间声明改为独立验算。旧规则的重放记录不能冒充本轮输入。
+const RULE: u32 = 8;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -146,7 +147,7 @@ pub struct ParkingPool {
     pub exits: Vec<ParkingPoint>,
 }
 
-/// 作者的许可相位、各门的信号组与清空依据。时间均为毫秒。
+/// 作者的许可相位、各门的信号组与可选的专项时间声明。时间均为毫秒。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {
     /// 每组依次执行同样长的绿、黄、全红，其他组保持红。
@@ -155,7 +156,7 @@ pub struct Signal {
     pub path_groups: Vec<u8>,
     /// 控制器周期内偏移，允许不对齐步长。
     pub offset_ms: u32,
-    /// 各机动的最晚越门时间和越门后的清空上界。
+    /// 专项验证的最晚越门时间和清空上界。留空或按全部机动顺序提供。
     pub clearance: Vec<Clearance>,
     /// 固定步长。
     pub step_ms: u32,
@@ -450,7 +451,23 @@ impl Trial {
         (TOOL, RULE)
     }
 
-    /// 重放时核对的逐门配时声明。不会由此签发世界安装凭据。
+    /// 独立核对最终门线、读回限速、时间声明与相位预算。不会改变编制或重放结果。
+    /// 仍须由调用方按实际车型、下游条件和合法命令证明最低进度。
+    ///
+    /// # Errors
+    /// 有受保护信号门但缺少声明、声明不能覆盖最终距离、限速或时间不足。
+    pub fn verify_timing(&self) -> Result<()> {
+        if let Some(signal) = &self.signal {
+            for (i, path) in self.paths().iter().enumerate() {
+                if path.clear_mm > 0 {
+                    signal.check_clearance(i, path)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 与重放来源绑定的信号及可选的时间声明。
     #[must_use]
     pub fn signal(&self) -> Option<&Signal> {
         self.signal.as_ref()
@@ -560,7 +577,7 @@ impl Junction {
                     .phases_ms
                     .iter()
                     .any(|&ms| ms == 0 || !ms.is_multiple_of(signal.step_ms))
-                || signal.clearance.len() != self.paths.len()
+                || (!signal.clearance.is_empty() && signal.clearance.len() != self.paths.len())
                 || signal.path_groups.len() != self.paths.len()
                 || !(0..signal.groups()).all(|g| signal.path_groups.contains(&(g as u8)))
                 || u64::from(signal.offset_ms) >= signal.cycle_ms())
@@ -698,8 +715,6 @@ pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result
                 Failure::Adjust(_)
                 | Failure::Space(..)
                 | Failure::ShortSection { .. }
-                | Failure::Timing(..)
-                | Failure::Progress(..)
                 | Failure::Speed(..)
                 | Failure::Intrusion(..)
                 | Failure::Following(_)

@@ -94,7 +94,7 @@ pub(super) fn topology(t: &Trial) -> &'static str {
 }
 
 pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
-    let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
+    let mut w = audited(input(t, profiles(), 1)).unwrap();
     let routes = if room == ROOM {
         long_exit::populate(&mut w, t, i, 0, 1_000)
     } else {
@@ -196,7 +196,7 @@ pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
             if !held {
                 assert!(tick * STEP <= limit);
                 assert_eq!(last, 0);
-                let mut before = matrix::resume_input(&previous, checked(t, profiles(), 3));
+                let mut before = matrix::resume_input(&previous, input(t, profiles(), 3));
                 before.step(TickInput::new(STEP)).unwrap();
                 matrix::equal(&w, &before);
                 released = Some(tick);
@@ -224,10 +224,9 @@ pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
 }
 
 pub(super) fn rejected(t: &Trial) {
-    TrafficWorld::install(input(t, profiles(), 1)).unwrap();
     assert!(matches!(
-        TrafficWorld::install(checked(t, profiles(), 1)),
-        Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+        audited(input(t, profiles(), 1)),
+        Err(ClearanceError::Missing { .. })
     ));
 }
 
@@ -266,19 +265,42 @@ pub(super) fn parked_branch(j: &Junction, exit: usize) -> Junction {
     parked
 }
 
-pub(super) fn reject_switch(w: &mut TrafficWorld, t: &Trial, bad: &Trial) {
+/// 路径、保护或通行段身份改变时，不得因取消时间门槛而绕过在途冲突复核。
+pub(super) fn reject_changed_conflicts(w: &mut TrafficWorld, t: &Trial, bad: &Trial) {
+    rejected(bad);
+    let before = w.capture_snapshot().unwrap();
+    let binding = w.world_binding();
+    let events = w.latest_transition_events().to_vec();
+    let diff = bad.diff_from(t).unwrap();
+    assert!(matches!(
+        revisions::prepare_input(w, input(bad, profiles(), 1), &diff),
+        Err(crate::CutoverError::ConflictRevalidationFailed)
+    ));
+    assert_eq!(before, w.capture_snapshot().unwrap());
+    assert_eq!(w.world_binding(), binding);
+    assert_eq!(w.latest_transition_events(), events);
+}
+
+pub(super) fn audit_switch(w: &mut TrafficWorld, t: &Trial, bad: &Trial) {
     let before = w.capture_snapshot().unwrap();
     let binding = w.world_binding();
     let events = w.latest_transition_events().to_vec();
     let cursor = w.event_cursor();
     rejected(bad);
     let diff = bad.diff_from(t).unwrap();
+    let mut branch = matrix::resume(t, &before);
+    let tx = revisions::prepare_input(&mut branch, input(bad, profiles(), 1), &diff).unwrap();
+    let _events = tx.commit(&mut branch).unwrap();
+    let after = branch.capture_snapshot().unwrap();
     assert!(matches!(
-        revisions::prepare_input(w, checked(bad, profiles(), 1), &diff),
-        Err(crate::CutoverError::PolicyInstall(InstallError::Clearance(
-            ClearanceError::Missing { .. }
-        )))
+        branch.verify_clearance_timing(),
+        Err(ClearanceError::Missing { .. })
     ));
+    assert_eq!(branch.capture_snapshot().unwrap(), after);
+    assert_eq!(
+        branch.state.conflict_read().duties().len(),
+        w.state.conflict_read().duties().len()
+    );
     assert_eq!(before, w.capture_snapshot().unwrap());
     assert_eq!(w.world_binding(), binding);
     assert_eq!(w.event_cursor(), cursor);
@@ -294,7 +316,7 @@ fn a_change_on_either_exit_rechecks_both_branches() {
         }
         let j = timed(j, ROOM);
         let t = compile(&j);
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         long_exit::populate(&mut w, &t, 0, 0, 1_000);
         w.step(TickInput::new(STEP)).unwrap();
         let owner = owner(&w);
@@ -306,7 +328,7 @@ fn a_change_on_either_exit_rechecks_both_branches() {
             assert_eq!(bad.paths(), t.paths());
             assert_eq!(bad.zones(), t.zones());
             assert_eq!(bad.signal(), t.signal());
-            reject_switch(&mut w, &t, &bad);
+            audit_switch(&mut w, &t, &bad);
         }
         let mut last = long_exit::rank(&w, &t, 0);
         let mut source = t;
@@ -316,7 +338,7 @@ fn a_change_on_either_exit_rechecks_both_branches() {
             let target = compile(&edited);
             let diff = target.diff_from(&source).unwrap();
             let mut tx =
-                revisions::prepare_input(&mut w, checked(&target, profiles(), 1), &diff).unwrap();
+                revisions::prepare_input(&mut w, input(&target, profiles(), 1), &diff).unwrap();
             w.step(TickInput::new(STEP)).unwrap();
             tx.pump(&mut w).unwrap();
             let _events = tx.commit(&mut w).unwrap();
@@ -350,7 +372,7 @@ fn a_change_on_either_exit_rechecks_both_branches() {
 fn repeated_insertions_on_the_other_branch_do_not_restart_the_bound() {
     let t = compile(&timed(junction_with_split(false, 0), ROOM));
     for i in [0, 1] {
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         let routes = long_exit::populate(&mut w, &t, i, 0, 1_000);
         w.step(TickInput::new(STEP)).unwrap();
         let p = &t.paths()[1 - i];

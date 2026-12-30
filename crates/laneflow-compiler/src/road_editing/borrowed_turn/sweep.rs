@@ -37,6 +37,7 @@ pub struct PathProof {
     /// 每条边的起点以及末边终点，从完整前驱开始。
     pub stations_mm: Vec<i64>,
     edges: Vec<LaneEdgeId>,
+    speeds_mm_s: Vec<u32>,
     /// 由两份几何逐弦核对的转向区间。
     pub correspondence: Vec<Correspondence>,
     entry: usize,
@@ -415,6 +416,7 @@ fn path(
         PathProof {
             max_length_mm: v.length_mm,
             edges,
+            speeds_mm_s: route.edges.iter().map(|e| e.speed).collect(),
             correspondence,
             steering: connector.turn(),
             start_mm: start.unwrap_or(0),
@@ -601,13 +603,7 @@ fn pair(
 }
 
 impl Signal {
-    fn check_clearance(
-        &self,
-        i: usize,
-        path: &PathProof,
-        route: &Route,
-        budget: &mut Budget,
-    ) -> Result<()> {
+    pub(super) fn check_clearance(&self, i: usize, path: &PathProof) -> Result<()> {
         let c = self
             .clearance
             .get(i)
@@ -628,14 +624,13 @@ impl Signal {
         let step = u64::from(self.step_ms);
         // 逐边否决不可能兑现的最低进度。限速和转向证明的单拍速度余量都不能
         // 用来承诺最低速度。保证来自作者对所有合法越门状态及后续命令的包络。
-        for (n, edge) in route.edges.iter().enumerate().skip(route.entry + 1) {
+        for (n, &speed) in path.speeds_mm_s.iter().enumerate().skip(path.entry + 1) {
             if path.stations_mm[n] >= distance {
                 break;
             }
-            budget.charge(i, 1)?;
-            let maximum = u64::from(edge.speed) * step / 1_000;
+            let maximum = u64::from(speed) * step / 1_000;
             if u64::from(c.progress_mm) > maximum {
-                return Err(Failure::Progress(i, edge.id, c.progress_mm, maximum));
+                return Err(Failure::Progress(i, path.edges[n], c.progress_mm, maximum));
             }
         }
         let steps = u64::from(c.lost_steps) + u64::from(c.distance_mm.div_ceil(c.progress_mm));
@@ -840,11 +835,6 @@ pub(super) fn prove(
             if need > got {
                 return Err(Failure::Space(road, (need - got) as u64));
             }
-        }
-        if let Some(signal) = &j.signal
-            && p.clear_mm > 0
-        {
-            signal.check_clearance(i, p, &routes[i], budget)?;
         }
     }
     Ok(Protection {

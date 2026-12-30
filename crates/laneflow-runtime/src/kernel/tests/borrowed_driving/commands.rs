@@ -1,6 +1,6 @@
 //! 控制下游占用和生命周期命令，不修改已提交状态、裁决或时钟。
 use super::*;
-use crate::{ClearanceError, InstallError, SpawnError, StepError};
+use crate::{ClearanceError, SpawnError};
 use boundaries::at;
 
 #[path = "commands/before_exit.rs"]
@@ -18,10 +18,6 @@ mod terminal_stop;
 
 const LENGTH: i64 = 4_500;
 const GAP: i64 = 2_000;
-
-fn checked(t: &Trial, fleet: test_profiles::Profiles, workers: u32) -> WorldInstallInput {
-    trial_input(t, fleet, workers, STEP, Timing::Prove(None))
-}
 
 fn crossing() -> Junction {
     let mut j = junction();
@@ -82,16 +78,14 @@ fn conservative_signal(base: &Trial) -> turn::Signal {
 fn the_terminal_proof_checks_both_storage_bounds_and_the_last_lost_step() {
     for room in [7_501, 7_502, 8_999, 9_000] {
         let t = compile(&terminal_junction(room));
-        let result = TrafficWorld::install(checked(&t, profiles(), 1));
+        let result = audited(input(&t, profiles(), 1));
         eprintln!("terminal storage={room} admitted={}", result.is_ok());
         if (7_502..9_000).contains(&room) {
             result.unwrap();
         } else {
-            assert!(
-                matches!(result,Err(InstallError::Clearance(ClearanceError::Downstream{
+            assert!(matches!(result,Err(ClearanceError::Downstream{
                 available_mm, minimum_mm:7_502, exclusive_mm:9_000,..
-            })) if available_mm==room as u64)
-            );
+            }) if available_mm==room as u64));
         }
     }
     for i in 0..2 {
@@ -100,8 +94,8 @@ fn the_terminal_proof_checks_both_storage_bounds_and_the_last_lost_step() {
         c.lost_steps -= 1;
         c.clear_ms -= 100;
         assert!(matches!(
-            TrafficWorld::install(checked(&compile(&j), profiles(), 1)),
-            Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+            audited(input(&compile(&j), profiles(), 1)),
+            Err(ClearanceError::Missing { .. })
         ));
     }
 }
@@ -115,7 +109,7 @@ fn restoring_an_idle_short_vehicle_and_replacing_the_road_both_recheck_the_bound
     let mut j = terminal_junction(8_500);
     j.signal.as_mut().unwrap().phases_ms[0] = 10_000;
     let t = compile(&j);
-    let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+    let mut w = audited(input(&t, profiles(), 1)).unwrap();
     let r = register(&mut w, &t)[0];
     let h = spawn(&mut w, r, 0, 36_000, 0);
     w.step(TickInput::new(STEP)).unwrap();
@@ -126,7 +120,7 @@ fn restoring_an_idle_short_vehicle_and_replacing_the_road_both_recheck_the_bound
     let mut short = test_profiles::car("short", "motor");
     short.iidm.length_meters = 4.2;
     let set = test_profiles::compile(MODULE, &[short, test_profiles::car("car", "motor")]);
-    let target = checked(&t, set, 3);
+    let target = input(&t, set, 3);
     assert!(matches!(
         crate::restore_lfrs(
             &crate::encode_lfrs(&before),
@@ -136,27 +130,31 @@ fn restoring_an_idle_short_vehicle_and_replacing_the_road_both_recheck_the_bound
             target.config,
             target.execution,
             crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12)
-        ),
-        Err(crate::SnapshotRestoreError::Install(
-            InstallError::Clearance(ClearanceError::Downstream {
-                exclusive_mm: 8_400,
-                ..
-            })
-        ))
+        )
+        .unwrap()
+        .into_world()
+        .verify_clearance_timing(),
+        Err(ClearanceError::Downstream {
+            exclusive_mm: 8_400,
+            ..
+        })
     ));
     let wide = compile(&terminal_junction(9_000));
     assert!(matches!(
+        audited(input(&wide, profiles(), 1)),
+        Err(ClearanceError::Downstream {
+            available_mm: 9_000,
+            ..
+        })
+    ));
+    // 改动在途路线的出口几何仍须保留原保护。时间验证与接管的拒绝原因相互独立。
+    assert!(matches!(
         revisions::prepare_input(
             &mut w,
-            checked(&wide, profiles(), 1),
+            input(&wide, profiles(), 1),
             &wide.diff_from(&t).unwrap()
         ),
-        Err(crate::CutoverError::PolicyInstall(InstallError::Clearance(
-            ClearanceError::Downstream {
-                available_mm: 9_000,
-                ..
-            }
-        )))
+        Err(crate::CutoverError::ConflictRevalidationFailed)
     ));
     assert_eq!(before, w.capture_snapshot().unwrap());
     assert_eq!(binding, w.world_binding());
@@ -165,7 +163,7 @@ fn restoring_an_idle_short_vehicle_and_replacing_the_road_both_recheck_the_bound
     let next = compile(&j);
     let mut tx = revisions::prepare_input(
         &mut w,
-        checked(&next, profiles(), 1),
+        input(&next, profiles(), 1),
         &next.diff_from(&t).unwrap(),
     )
     .unwrap();
@@ -177,10 +175,8 @@ fn restoring_an_idle_short_vehicle_and_replacing_the_road_both_recheck_the_bound
         windows.tightest.unwrap_or(windows.original).deadline_ms,
         deadline
     );
-    let mut cold = matrix::resume_input(
-        &w.capture_snapshot().unwrap(),
-        checked(&next, profiles(), 3),
-    );
+    let mut cold =
+        matrix::resume_input(&w.capture_snapshot().unwrap(), input(&next, profiles(), 3));
     for _ in 0..300 {
         w.step(TickInput::new(STEP)).unwrap();
         cold.step(TickInput::new(STEP)).unwrap();
@@ -202,7 +198,7 @@ fn restore_checks_the_shortest_new_entrant_even_before_it_drives() {
             .iter()
             .position(|v| v.length_mm() == 4_500)
             .unwrap();
-        let mut w = TrafficWorld::install(checked(&t, fleet, 1)).unwrap();
+        let mut w = audited(input(&t, fleet, 1)).unwrap();
         let r = register(&mut w, &t)[0];
         let h = spawn(&mut w, r, car as u32, 36_000, 0);
         w.step(TickInput::new(STEP)).unwrap();
@@ -230,26 +226,28 @@ fn restore_checks_the_shortest_new_entrant_even_before_it_drives() {
     };
     // 清空点距终点 13 m。已有车的下游仍放不下两辆短车，但短车自己越门时也须满足。
     assert!(matches!(
-        restore(checked(&t, expanded(4.333), 3)),
-        Err(crate::SnapshotRestoreError::Install(
-            InstallError::Clearance(ClearanceError::Downstream {
-                available_mm: 8_667,
-                exclusive_mm: 8_666,
-                ..
-            })
-        ))
+        restore(input(&t, expanded(4.333), 3))
+            .unwrap()
+            .into_world()
+            .verify_clearance_timing(),
+        Err(ClearanceError::Downstream {
+            available_mm: 8_667,
+            exclusive_mm: 8_666,
+            ..
+        })
     ));
     let set = expanded(4.334);
-    let mut stale = checked(&t, profiles(), 3);
+    let mut stale = input(&t, profiles(), 3);
     stale.profiles = set.clone();
     assert!(matches!(
-        restore(stale),
-        Err(crate::SnapshotRestoreError::Install(
-            InstallError::Clearance(ClearanceError::Missing { .. })
-        ))
+        restore(stale)
+            .unwrap()
+            .into_world()
+            .verify_clearance_timing(),
+        Err(ClearanceError::Missing { .. })
     ));
     assert_eq!(original.capture_snapshot().unwrap(), snapshot);
-    let mut cold = restore(checked(&t, set.clone(), 3)).unwrap().into_world();
+    let mut cold = restore(input(&t, set.clone(), 3)).unwrap().into_world();
     assert_ne!(cold.profile_set_id(), snapshot.profile_set_id());
     // 以一开始就装有新车型集的连续世界对照。旧车型集与新车型集的身份本就不同。
     let mut reference = start(set);
@@ -279,32 +277,32 @@ fn restore_checks_the_shortest_new_entrant_even_before_it_drives() {
 #[test]
 fn two_proven_length_ranges_give_identical_commits_and_releases() {
     let t = compile(&terminal_junction(8_500));
-    let ranged = |limits| trial_input(&t, profiles(), 3, STEP, Timing::Prove(Some(limits)));
+    let ranged = |limits| trial_input(&t, profiles(), 3, STEP, Some(limits));
     // 两份依据都须覆盖实际 4.5 m 车型。放宽到 4.25 m 就无法排除两辆前车。
     for limits in [[4_501, 4_700], [4_300, 4_499]] {
         assert!(matches!(
-            TrafficWorld::install(ranged(limits)),
-            Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+            audited(ranged(limits)),
+            Err(ClearanceError::Missing { .. })
         ));
     }
     assert!(matches!(
-        TrafficWorld::install(ranged([4_250, 4_700])),
-        Err(InstallError::Clearance(ClearanceError::Downstream {
+        audited(ranged([4_250, 4_700])),
+        Err(ClearanceError::Downstream {
             exclusive_mm: 8_500,
             ..
-        }))
+        })
     ));
     let mut slow = test_profiles::car("long-headway", "motor");
     slow.iidm.time_headway_seconds = 3.01;
     let fleet = test_profiles::compile(MODULE, &[slow, test_profiles::car("car", "motor")]);
     assert!(matches!(
-        TrafficWorld::install(checked(&t, fleet, 1)),
-        Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+        audited(input(&t, fleet, 1)),
+        Err(ClearanceError::Missing { .. })
     ));
 
     for i in [0, 1] {
         let p = &t.paths()[i];
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         let route = register(&mut w, &t)[i];
         let h = spawn(&mut w, route, 0, 36_000, 0);
         let lead = w
@@ -312,6 +310,7 @@ fn two_proven_length_ranges_give_identical_commits_and_releases() {
             .unwrap();
         let wide = || ranged([4_300, 4_700]);
         let mut other = matrix::resume_input(&w.capture_snapshot().unwrap(), wide());
+        other.verify_clearance_timing().unwrap();
         let mut release = None;
         for tick in 1..=600 {
             w.step(TickInput::new(STEP)).unwrap();
@@ -359,7 +358,7 @@ fn terminal_occupancy_and_repeated_legal_insertions_clear_before_the_bound() {
         let p = &t.paths()[i];
         let target = p.clear_mm + LENGTH;
         let station = target + GAP + LENGTH;
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         let route = register(&mut w, &t)[i];
         let h = spawn(&mut w, route, 0, 36_000, 0);
         let first = w.spawn_vehicle(at(p, route, station + 2, 0)).unwrap();
@@ -377,7 +376,7 @@ fn terminal_occupancy_and_repeated_legal_insertions_clear_before_the_bound() {
         }
         w.spawn_vehicle(at(p, route, station + 2, 0)).unwrap();
         let mut cold =
-            matrix::resume_input(&w.capture_snapshot().unwrap(), checked(&t, profiles(), 3));
+            matrix::resume_input(&w.capture_snapshot().unwrap(), input(&t, profiles(), 3));
         let mut release = None;
         for tick in 2..=4_000 {
             w.step(TickInput::new(STEP)).unwrap();
@@ -390,7 +389,7 @@ fn terminal_occupancy_and_repeated_legal_insertions_clear_before_the_bound() {
                 break;
             }
             if tick == 100 {
-                cold = matrix::resume_input(&saved, checked(&t, profiles(), 3));
+                cold = matrix::resume_input(&saved, input(&t, profiles(), 3));
             }
             for world in [&mut w, &mut cold] {
                 replace_last(world, p, station + 2);
@@ -419,20 +418,6 @@ fn terminal_occupancy_and_repeated_legal_insertions_clear_before_the_bound() {
     }
 }
 
-fn refused_tick(w: &mut TrafficWorld) {
-    let before = w.capture_snapshot().unwrap();
-    let binding = w.world_binding();
-    let decisions = w.latest_conflict_decisions().to_vec();
-    let events = w.latest_transition_events().to_vec();
-    assert!(
-        matches!(w.step(TickInput::new(STEP)),Err(StepError::ClearanceDeadline(h)) if h==owner(w))
-    );
-    assert_eq!(before, w.capture_snapshot().unwrap());
-    assert_eq!(binding, w.world_binding());
-    assert_eq!(decisions, w.latest_conflict_decisions());
-    assert_eq!(events, w.latest_transition_events());
-}
-
 #[test]
 fn a_slow_leader_really_owes_space_before_the_last_release() {
     let mut j = terminal_junction(8_500);
@@ -446,7 +431,7 @@ fn a_slow_leader_really_owes_space_before_the_last_release() {
         .iter()
         .position(|p| p.desired_speed_mm_s() == 150)
         .unwrap() as u32;
-    let mut w = TrafficWorld::install(checked(&t, fleet.clone(), 1)).unwrap();
+    let mut w = audited(input(&t, fleet.clone(), 1)).unwrap();
     let route = register(&mut w, &t)[0];
     let lead = spawn(&mut w, route, slow, 36_000, 0);
     let last = spawn(&mut w, route, 1 - slow, 20_000, 0);
@@ -472,7 +457,7 @@ fn a_slow_leader_really_owes_space_before_the_last_release() {
                 Err(SpawnError::UnsafeFollower { follower: lead })
             );
             assert_eq!(saved, w.capture_snapshot().unwrap());
-            let resume = || matrix::resume_input(&saved, checked(&t, fleet.clone(), 3));
+            let resume = || matrix::resume_input(&saved, input(&t, fleet.clone(), 3));
             let mut control = resume();
             let last = *control.state.committed.live_order.last().unwrap();
             let route = control.vehicle(last).unwrap().route();
@@ -512,6 +497,100 @@ fn original_long_exit() -> Junction {
 }
 
 #[test]
+fn original_forty_second_all_red_keeps_a_slow_vehicle_and_releases_only_on_clearance() {
+    let t = compile(&original_long_exit());
+    let mut slow = test_profiles::car("slow", "motor");
+    slow.iidm.desired_speed_meters_per_second = 0.15;
+    let fleet = test_profiles::compile(MODULE, &[slow]);
+    for i in [0, 1] {
+        let mut w = TrafficWorld::install(input(&t, fleet.clone(), 1)).unwrap();
+        assert!(matches!(
+            w.verify_clearance_timing(),
+            Err(ClearanceError::Progress {
+                required_mm: 400,
+                available_mm: 15,
+                ..
+            })
+        ));
+        let r = register(&mut w, &t)[i];
+        let car = spawn(&mut w, r, 0, 35_990, 150);
+        let mut cold = None;
+        let mut release = None;
+        for tick in 1..=8500 {
+            w.step(TickInput::new(STEP)).unwrap();
+            if let Some(other) = &mut cold {
+                TrafficWorld::step(other, TickInput::new(STEP)).unwrap();
+                if (449..=451).contains(&tick)
+                    || tick % 100 == 0
+                    || !w.latest_clearance_events().is_empty()
+                {
+                    matrix::equal(&w, other);
+                } else {
+                    assert_eq!(w.latest_clearance_events(), other.latest_clearance_events());
+                    assert_eq!(
+                        w.latest_conflict_decisions(),
+                        other.latest_conflict_decisions()
+                    );
+                    assert_eq!(
+                        w.latest_transition_events(),
+                        other.latest_transition_events()
+                    );
+                }
+            }
+            let tail = front(&t, i, w.vehicle(car).unwrap()) - LENGTH;
+            let held = tail < t.paths()[i].clear_mm;
+            assert_eq!(w.conflict_reservation(car).is_some(), held);
+            assert_eq!(w.clearance_overrun(car).is_some(), held && tick >= 450);
+            let events = w.latest_clearance_events();
+            if tick == 450 || (!held && release.is_none()) {
+                assert_eq!(events.len(), 1);
+                let e = events[0];
+                assert_eq!(e.observation.acquired_tick, 1);
+                assert_eq!(e.observation.deadline_ms, 45_000);
+                assert_eq!(e.observation.observed_at_ms, tick * STEP);
+                if tick == 450 {
+                    assert!(held);
+                    assert_eq!(e.kind, crate::ClearanceEventKind::Overdue);
+                } else {
+                    assert!(tick > 450);
+                    assert_eq!(e.kind, crate::ClearanceEventKind::ClearedLate);
+                    release = Some(tick);
+                }
+            } else {
+                assert!(events.is_empty());
+            }
+            if (449..=451).contains(&tick) || release == Some(tick) {
+                let snap = w.capture_snapshot().unwrap();
+                let restarted = matrix::resume_with(&t, &snap, fleet.clone());
+                assert_eq!(
+                    w.clearance_overrun(car),
+                    restarted.clearance_overrun(owner(&restarted))
+                );
+                assert!(restarted.latest_clearance_events().is_empty());
+                if tick == 450 {
+                    // 移除车是命令，不是车尾清空，不得记录迟到释放。
+                    let mut removed = matrix::resume_with(&t, &snap, fleet.clone());
+                    let old = owner(&removed);
+                    removed.despawn_vehicle(old).unwrap();
+                    removed.step(TickInput::new(STEP)).unwrap();
+                    assert!(removed.clearance_overrun(old).is_none());
+                    assert!(removed.latest_clearance_events().is_empty());
+                }
+                cold = Some(restarted);
+            }
+            if drained(&w) {
+                let late = release.unwrap();
+                assert!(drained(cold.as_ref().unwrap()));
+                matrix::equal(&w, cold.as_ref().unwrap());
+                eprintln!("original all-red=40000 path={i} due=450 release={late} drained={tick}");
+                break;
+            }
+            assert!(tick < 8500);
+        }
+    }
+}
+
+#[test]
 fn renewing_the_second_leader_blocks_the_grant_instead_of_missing_a_deadline() {
     let mut j = original_long_exit();
     let t = compile(&j);
@@ -521,8 +600,8 @@ fn renewing_the_second_leader_blocks_the_grant_instead_of_missing_a_deadline() {
     // §4.9 的空间条件成立，短出口的损失拍数与原进度声明都不够。
     for trial in [&compile(&j), &t] {
         assert!(matches!(
-            TrafficWorld::install(checked(trial, profiles(), 1)),
-            Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+            audited(input(trial, profiles(), 1)),
+            Err(ClearanceError::Missing { .. })
         ));
     }
     // 同一路口移除信号后保持最小间距合同，能复现原来的不动点。
@@ -628,7 +707,7 @@ fn drained(w: &TrafficWorld) -> bool {
 }
 
 #[test]
-fn simulated_short_deadline_still_refuses_the_entire_tick() {
+fn a_slow_car_keeps_its_reservation_and_reports_once_across_cold_restore() {
     let mut j = terminal_junction(8_500);
     let base = compile(&j);
     let mut signal = matrix::signal();
@@ -654,15 +733,77 @@ fn simulated_short_deadline_still_refuses_the_entire_tick() {
         );
         replace_last(&mut w, p, wall);
     }
-    let mut cold = matrix::resume(&t, &w.capture_snapshot().unwrap());
-    // 越门在第一拍拍末，模拟依据只覆盖到第 189 拍。先在最后一个仍可恢复的时刻冷启，
-    // 两个世界走完第 189 拍，再独立核对第 190 拍的原子拒绝。
+    // 用同一 LFCA、同一份几何依据重新装载，但省去全部时间声明。
+    let no_timing = |snapshot: &crate::CapturedSnapshot| {
+        let mut setup = input(&t, profiles(), 3);
+        let (_, geometry) = rebuild(&t);
+        let proof = BorrowedTurnEvidence::with_geometry(&setup, geometry, |_| None);
+        setup.source = setup.source.with_borrowed_turn_evidence(Arc::new(proof));
+        let world = matrix::resume_input(snapshot, setup);
+        assert!(matches!(
+            world.verify_clearance_timing(),
+            Err(ClearanceError::Missing { .. })
+        ));
+        world
+    };
+    let mut cold = no_timing(&w.capture_snapshot().unwrap());
+    // 先走完第 189 拍。第 190 拍刚好到期，两个世界都要提交并保持占用。
     for world in [&mut w, &mut cold] {
         world.step(TickInput::new(STEP)).unwrap();
         replace_last(world, p, wall);
     }
     matrix::equal(&w, &cold);
-    refused_tick(&mut w);
-    refused_tick(&mut cold);
-    matrix::equal_state(&w, &cold);
+    for world in [&mut w, &mut cold] {
+        let car = owner(world);
+        assert!(world.clearance_overrun(car).is_none());
+        world.step(TickInput::new(STEP)).unwrap();
+        let info = world.clearance_overrun(car).unwrap();
+        assert_eq!(info.observed_at_ms, 19_000);
+        assert_eq!(info.deadline_ms, 19_000);
+        assert_eq!(info.acquired_tick, 1);
+        assert!(world.conflict_reservation(car).is_some());
+        let events = world.latest_clearance_events().to_vec();
+        assert_eq!(
+            events,
+            [crate::ClearanceEvent {
+                kind: crate::ClearanceEventKind::Overdue,
+                observation: info
+            }]
+        );
+        let snap = world.capture_snapshot().unwrap();
+        assert!(world.step(TickInput::new(STEP + 1)).is_err());
+        assert_eq!(world.latest_clearance_events(), events);
+        assert_eq!(snap, world.capture_snapshot().unwrap());
+    }
+    let snap = matrix::equal(&w, &cold);
+    cold = no_timing(&snap);
+    assert!(cold.latest_clearance_events().is_empty());
+    assert_eq!(
+        cold.clearance_overrun(owner(&cold)).unwrap().deadline_ms,
+        19_000
+    );
+    let mut late = None;
+    for tick in 191..2000 {
+        for world in [&mut w, &mut cold] {
+            world.step(TickInput::new(STEP)).unwrap();
+        }
+        matrix::equal(&w, &cold);
+        if let [e] = w.latest_clearance_events() {
+            assert_eq!(e.kind, crate::ClearanceEventKind::ClearedLate);
+            assert_eq!(e.observation.vehicle, h);
+            assert_eq!(e.observation.observed_at_ms, tick * STEP);
+            assert_eq!(e.observation.deadline_ms, 19_000);
+            assert!(w.clearance_overrun(h).is_none());
+            assert!(w.conflict_reservation(h).is_none());
+            assert!(late.replace(tick).is_none());
+        } else {
+            assert!(w.latest_clearance_events().is_empty());
+        }
+        if drained(&w) {
+            eprintln!("slow car due=190 late_release={late:?} drained={tick}");
+            assert!(late.is_some());
+            return;
+        }
+    }
+    panic!("slow car did not drain");
 }

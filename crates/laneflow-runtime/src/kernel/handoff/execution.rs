@@ -181,7 +181,7 @@ pub(crate) struct HandoffProtection {
     pub(crate) end_mm: u32,
 }
 
-/// 只保留已获准候选在其路线内的出现下标。修订与路线由世界持有，限速表按相同配置重建。
+/// 按原候选重建轨迹、完整扫过的目标末段与速度计划，不写入快照。
 pub(crate) struct PreparedRouteHandoff {
     vehicle: VehicleHandle,
     route: RouteHandle,
@@ -191,6 +191,7 @@ pub(crate) struct PreparedRouteHandoff {
     body: BodyEnvelope,
     runs: [std::ops::Range<usize>; 2],
     terminal_front: (u32, u32),
+    full_target: StationAddress,
     clearance_um: u64,
     plan: RouteHandoffSpeedPlan,
 }
@@ -208,7 +209,7 @@ impl PreparedRouteHandoff {
         vehicle: VehicleState,
         config: &super::HandoffDrivingConfig,
         dt: u32,
-    ) -> Option<Self> {
+    ) -> Option<(Self, [Option<StationCandidates>; 2])> {
         let preview = route
             .preview(
                 record.source_index,
@@ -220,18 +221,23 @@ impl PreparedRouteHandoff {
         let plan = preview.speed_plan(trial, config, dt).ok()?;
         let p = preview.trajectory?;
         let terminal_front = p.terminal_front(trial.limits.sweep)?.2;
-        Some(Self {
-            clearance_um: clearance_motion_um(&p, trial.limits.tracks)?,
-            vehicle: vehicle.handle,
-            route: vehicle.route,
-            acquired_tick: record.acquired_tick,
-            query: p.query,
-            window: p.window,
-            body: p.body,
-            runs: p.cursor_runs.map(CursorRun::indices),
-            terminal_front,
-            plan,
-        })
+        let sides = swept(&p, p.query.rear_range()?, trial.limits.sweep)?;
+        Some((
+            Self {
+                full_target: target_end(&sides)?,
+                clearance_um: clearance_motion_um(&p, trial.limits.tracks)?,
+                vehicle: vehicle.handle,
+                route: vehicle.route,
+                acquired_tick: record.acquired_tick,
+                query: p.query,
+                window: p.window,
+                body: p.body,
+                runs: p.cursor_runs.map(CursorRun::indices),
+                terminal_front,
+                plan,
+            },
+            sides,
+        ))
     }
     fn located<'a>(&self, binding: HandoffRouteRef<'a>) -> Option<LocatedTrajectory<'a>> {
         if self.query.revision != binding.revision.network_revision() {
@@ -410,7 +416,8 @@ impl ActiveRouteHandoff {
                     vehicle,
                     world.binding.config.handoff_driving()?,
                     world.binding.config.fixed_delta_time_ms().try_into().ok()?,
-                )?;
+                )?
+                .0;
                 &rebuilt
             }
         };
@@ -578,6 +585,7 @@ impl LocatedTrajectory<'_> {
             route,
             self,
             &sides,
+            target_end(&sides)?,
             profile,
             handoff_tick_travel_mm(trial, dt_ms),
         )?;
@@ -806,15 +814,28 @@ fn handoff_tick_travel_mm(trial: &RouteHandoffTrial, dt_ms: u64) -> u64 {
     (u64::from(speed) * dt_ms).div_ceil(1_000)
 }
 
+fn target_end(sides: &[Option<StationCandidates>; 2]) -> Option<StationAddress> {
+    sides[1].as_ref()?.addresses().last()
+}
+
 fn protections(
     route: &CompiledRoute,
     path: &LocatedTrajectory<'_>,
     sides: &[Option<StationCandidates>; 2],
+    full_target: StationAddress,
     profile: laneflow_static_network::VehicleProfileView,
     tick_travel_mm: u64,
 ) -> Option<Vec<HandoffProtection>> {
     let mut pieces = Vec::new();
-    fill_protections(route, path, sides, profile, tick_travel_mm, &mut pieces)?;
+    fill_protections(
+        route,
+        path,
+        sides,
+        full_target,
+        profile,
+        tick_travel_mm,
+        &mut pieces,
+    )?;
     Some(pieces)
 }
 
@@ -823,6 +844,7 @@ fn fill_protections(
     route: &CompiledRoute,
     path: &LocatedTrajectory<'_>,
     sides: &[Option<StationCandidates>; 2],
+    full_target: StationAddress,
     profile: laneflow_static_network::VehicleProfileView,
     tick_travel_mm: u64,
     pieces: &mut Vec<HandoffProtection>,
@@ -843,9 +865,17 @@ fn fill_protections(
         }
     }
     // 容纳整车，并为可能几乎整拍都落在目标普通路线上的余程保留间距。
-    let target = sides[1].as_ref()?.addresses().last()?;
+    let target = target_end(sides)?;
     let mut index = usize::try_from(path.cursor_runs[1].resolve(target.edge).ok()?).ok()?;
+    // 同一候选的剩余段也在完整行程内。独立细分可使剩余外包更宽，仅对同一
+    // 目标出现用两份外包的交集确定下游起点。上面的车身保护仍保留整个剩余外包。
     let mut start = target.progress_mm[1];
+    if target.edge == full_target.edge {
+        start = start.min(full_target.progress_mm[1]);
+        if start < target.progress_mm[0].max(full_target.progress_mm[0]) {
+            return None;
+        }
+    }
     let minimum = profile.length_mm().checked_add(profile.min_gap_mm())?;
     let reach = u32::try_from(tick_travel_mm)
         .ok()?
@@ -1110,7 +1140,7 @@ impl StepWorkspace<'_> {
             let Some((trial, profile)) = record.trial(world.binding, vehicle) else {
                 continue;
             };
-            let Some(prepared) = PreparedRouteHandoff::prepare(
+            let Some((prepared, sides)) = PreparedRouteHandoff::prepare(
                 &record,
                 binding,
                 &trial,
@@ -1134,11 +1164,13 @@ impl StepWorkspace<'_> {
             if !matches_entry(vehicle, &sample) {
                 continue;
             }
-            let Some((sides, physical)) = path.initial_protections(
+            let Some(physical) = protections(
                 route,
-                &trial,
+                &path,
+                &sides,
+                prepared.full_target,
                 profile,
-                world.binding.config.fixed_delta_time_ms(),
+                handoff_tick_travel_mm(&trial, world.binding.config.fixed_delta_time_ms()),
             ) else {
                 continue;
             };
@@ -1385,7 +1417,7 @@ impl StepWorkspace<'_> {
         let prepared = match PreparedRouteHandoff::cached(plans, candidate, vehicle.route) {
             Some(cached) => Arc::clone(cached),
             None => {
-                let Some(p) = PreparedRouteHandoff::prepare(
+                let Some((p, _)) = PreparedRouteHandoff::prepare(
                     candidate, binding, &trial, profile, vehicle, config, dt,
                 ) else {
                     return Ok(None);
@@ -1414,7 +1446,17 @@ impl StepWorkspace<'_> {
         };
         let tick_travel_mm =
             handoff_tick_travel_mm(&trial, world.binding.config.fixed_delta_time_ms());
-        if fill_protections(route, &path, &full, profile, tick_travel_mm, physical).is_none() {
+        if fill_protections(
+            route,
+            &path,
+            &full,
+            prepared.full_target,
+            profile,
+            tick_travel_mm,
+            physical,
+        )
+        .is_none()
+        {
             return Ok(None);
         }
         if physical.iter().any(|p| {
@@ -1661,6 +1703,7 @@ impl StepWorkspace<'_> {
                 route,
                 &path,
                 &remaining,
+                prepared.full_target,
                 profile,
                 tick_travel_mm,
                 &mut out.protections,
@@ -1704,21 +1747,22 @@ impl crate::kernel::state::WorldState {
                         )
                         .ok()?;
                     let rebuilt;
-                    let plan = if let Some(cached) = PreparedRouteHandoff::cached(
+                    let path = preview.trajectory.as_ref()?;
+                    let (plan, full_target) = if let Some(cached) = PreparedRouteHandoff::cached(
                         &self.derived.handoff_plans,
                         record,
                         vehicle.route,
                     ) {
-                        &cached.plan
+                        (&cached.plan, cached.full_target)
                     } else {
                         let dt = u32::try_from(self.binding.config.fixed_delta_time_ms()).ok()?;
                         rebuilt = preview.speed_plan(&trial, config, dt).ok()?;
-                        &rebuilt
+                        let full = swept(path, path.query.rear_range()?, trial.limits.sweep)?;
+                        (&rebuilt, target_end(&full)?)
                     };
                     if !plan.can_resume_at(record.rear_travel_um, vehicle.speed_mm_s) {
                         return None;
                     }
-                    let path = preview.trajectory.as_ref()?;
                     if record.rear_travel_um >= plan.length_lower_um
                         && record.rear_travel_um >= clearance_motion_um(path, trial.limits.tracks)?
                     {
@@ -1734,6 +1778,7 @@ impl crate::kernel::state::WorldState {
                         route,
                         path,
                         &sides,
+                        full_target,
                         profile,
                         handoff_tick_travel_mm(&trial, read.binding.config.fixed_delta_time_ms()),
                     )?;

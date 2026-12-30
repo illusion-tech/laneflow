@@ -1,4 +1,4 @@
-//! 限时清空 §4.4。受保护两条流不变，只换外部设施、跨越规则及其接入位置。
+//! 清空与排队 §4.4。受保护两条流不变，只换外部设施、跨越规则及其接入位置。
 use super::*;
 use crate::{
     LeaveParkingTarget, ParkingTarget, ReserveParkingTarget, VirtualEntryAnchorSelector,
@@ -46,7 +46,7 @@ fn add_pool(j: &mut Junction) {
 
 fn change_target(source: &Trial, target: &Trial) {
     let unproved = TrafficWorld::install(input(target, profiles(), 1)).unwrap();
-    let fresh = checked(target, profiles(), 3);
+    let fresh = input(target, profiles(), 3);
     assert!(matches!(
         crate::restore_lfrs(
             &crate::encode_lfrs(&unproved.capture_snapshot().unwrap()),
@@ -56,14 +56,15 @@ fn change_target(source: &Trial, target: &Trial) {
             fresh.config,
             fresh.execution,
             crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
-        ),
-        Err(crate::SnapshotRestoreError::Install(
-            InstallError::Clearance(ClearanceError::Missing { .. })
-        ))
+        )
+        .unwrap()
+        .into_world()
+        .verify_clearance_timing(),
+        Err(ClearanceError::Missing { .. })
     ));
     assert!(matches!(
-        TrafficWorld::install(checked(target, profiles(), 1)),
-        Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+        audited(input(target, profiles(), 1)),
+        Err(ClearanceError::Missing { .. })
     ));
     let mut w = start(source, 0, 0, 1_000);
     w.step(TickInput::new(STEP)).unwrap();
@@ -71,13 +72,7 @@ fn change_target(source: &Trial, target: &Trial) {
     let before = w.capture_snapshot().unwrap();
     let binding = w.world_binding();
     let events = w.latest_transition_events().to_vec();
-    let diff = target.diff_from(source).unwrap();
-    assert!(matches!(
-        revisions::prepare_input(&mut w, checked(target, profiles(), 1), &diff),
-        Err(crate::CutoverError::PolicyInstall(InstallError::Clearance(
-            ClearanceError::Missing { .. }
-        )))
-    ));
+    split::audit_switch(&mut w, source, target);
     assert_eq!(w.capture_snapshot().unwrap(), before);
     assert_eq!(binding, w.world_binding());
     assert_eq!(events, w.latest_transition_events());
@@ -86,7 +81,7 @@ fn change_target(source: &Trial, target: &Trial) {
 }
 
 #[test]
-fn either_parking_anchor_on_the_path_invalidates_the_target_even_if_unused() {
+fn either_parking_anchor_on_the_path_invalidates_the_time_bound_even_if_unused() {
     let mut j = distant(junction_with_room(ROOM));
     add_pool(&mut j);
     j.crossing = Some(0);
@@ -109,7 +104,7 @@ fn either_parking_anchor_on_the_path_invalidates_the_target_even_if_unused() {
 }
 
 #[test]
-fn a_permit_touching_the_right_lane_fails_without_any_registered_handoff() {
+fn a_permit_touching_the_right_lane_invalidates_the_time_bound() {
     let mut j = junction_with_room(ROOM);
     j.roads.push(road(1, [3_500, -30_000], Heading::North));
     j.roads.push(road(4, [3_500, 30_000], Heading::North));
@@ -144,7 +139,7 @@ fn remote_permit_and_parking_are_isolated_for_both_terminal_bounds() {
         let mut j = distant(base);
         let baseline = compile(&j);
         assert_eq!(baseline.zones().len(), 1);
-        TrafficWorld::install(checked(&baseline, profiles(), 1)).unwrap();
+        audited(input(&baseline, profiles(), 1)).unwrap();
         for (cross, pool) in [(true, false), (false, true), (true, true)] {
             j.crossing = cross.then_some(0);
             if pool {
@@ -154,7 +149,7 @@ fn remote_permit_and_parking_are_isolated_for_both_terminal_bounds() {
             assert_eq!(trial.paths(), baseline.paths());
             assert_eq!(trial.zones(), baseline.zones());
             assert_eq!(trial.signal(), baseline.signal());
-            let w = TrafficWorld::install(checked(&trial, profiles(), 1)).unwrap();
+            let w = audited(input(&trial, profiles(), 1)).unwrap();
             assert_eq!(w.revision().station_mapping().has_crossing_permits(), cross);
         }
     }
@@ -211,7 +206,7 @@ fn isolated_edits_in_both_orders_preserve_the_original_duties() {
             let next = &trials[pair[1]];
             let diff = next.diff_from(&trials[pair[0]]).unwrap();
             let mut tx =
-                revisions::prepare_input(&mut w, checked(next, profiles(), 1), &diff).unwrap();
+                revisions::prepare_input(&mut w, input(next, profiles(), 1), &diff).unwrap();
             for world in [&mut w, &mut control] {
                 world.step(TickInput::new(STEP)).unwrap();
             }
@@ -247,7 +242,7 @@ fn remote_parking_and_reentry_do_not_change_the_clearance_or_its_deadline() {
     add_pool(&mut j);
     let t = compile(&j);
     for i in [0, 1] {
-        let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
+        let mut w = audited(input(&t, profiles(), 1)).unwrap();
         let routes = populate(&mut w, &t, i, 0, 1_000);
         let mut control = start(&baseline, i, 0, 1_000);
         let car = spawn(&mut w, routes[4], 0, 9_000, 0);
@@ -361,7 +356,7 @@ fn an_active_external_handoff_cannot_reach_the_protected_queue() {
     let baseline = compile(&j);
     j.crossing = Some(0);
     let t = compile(&j);
-    let setup = |workers| revisions::handoff_input(checked(&t, profiles(), workers));
+    let setup = |workers| revisions::handoff_input(input(&t, profiles(), workers));
     assert_eq!(t.paths(), baseline.paths());
     assert_eq!(t.zones(), baseline.zones());
     assert_eq!(t.signal(), baseline.signal());

@@ -29,7 +29,7 @@ fn a_reservation_requires_the_vehicle_to_have_crossed_the_gate() {
 }
 
 #[test]
-fn cold_restore_needs_at_least_one_tick_to_release_a_live_reservation() {
+fn cold_restore_observes_a_release_at_or_just_after_the_deadline() {
     for (shortfall, clear) in [(0, 4_000), (0, 3_999), (0, 3_925), (1, 3_999), (75, 3_925)] {
         let plan = Plan::new(None, 4_000, 4_900 + shortfall, true);
         let mut scene = plan.scene(clear);
@@ -45,26 +45,33 @@ fn cold_restore_needs_at_least_one_tick_to_release_a_live_reservation() {
         snap.time_ms = 5_000;
         // 车尾距最后一个保护点 100 mm。恰剩一拍时，确实能在该拍释放。
         snap.vehicles[0].progress_mm = 8_400;
-        let loaded = restore(&scene, &snap, scene.world.committed_source().clone());
-        if shortfall == 0 && clear == 4_000 {
-            let mut after = loaded.unwrap();
-            let owner = after.world.state.committed.live_order[0];
-            after.step();
-            assert!(after.world.conflict_reservation(owner).is_none());
-            assert!(after.world.state.clearance_windows(owner).is_none());
+        let mut after = restore(&scene, &snap, scene.world.committed_source().clone()).unwrap();
+        let owner = after.world.state.committed.live_order[0];
+        assert!(after.world.clearance_overrun(owner).is_none());
+        after.step();
+        assert!(after.world.conflict_reservation(owner).is_none());
+        assert!(after.world.state.clearance_windows(owner).is_none());
+        assert!(after.world.clearance_overrun(owner).is_none());
+        let events = after.world.latest_clearance_events();
+        if shortfall == 0 {
+            assert!(events.is_empty());
         } else {
-            assert!(matches!(
-                loaded,
-                Err(crate::SnapshotRestoreError::Install(
-                    InstallError::Clearance(ClearanceError::Deadline(_))
-                ))
-            ));
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].kind, crate::ClearanceEventKind::Overdue);
+            assert_eq!(events[1].kind, crate::ClearanceEventKind::ClearedLate);
+            for e in events {
+                assert_eq!(e.observation.vehicle, owner);
+                assert_eq!(
+                    e.observation.observed_at_ms - e.observation.deadline_ms,
+                    shortfall
+                );
+            }
         }
     }
 }
 
 #[test]
-fn cutover_checks_time_left_after_catch_up_even_with_a_short_continuation_bound() {
+fn cutover_keeps_a_tighter_window_even_with_less_than_a_tick_left() {
     let a = Plan::new(None, 8_000, 0, true);
     for (offset, clear) in [(4_900, 100), (4_900, 99), (4_901, 99), (4_975, 25)] {
         let b = Plan::new(Some(&a), 100, offset, true);
@@ -80,23 +87,58 @@ fn cutover_checks_time_left_after_catch_up_even_with_a_short_continuation_bound(
         let snap = scene.world.capture_snapshot().unwrap();
         assert_eq!(snap.time_ms, 1_100);
         tx.pump(&mut scene.world).unwrap();
-        let result = tx.commit(&mut scene.world);
-        if clear == DT {
-            let _events = result.unwrap();
-            let record = scene.world.state.clearance_windows(vehicle).unwrap();
-            assert_eq!(record.tightest.unwrap().deadline_ms, snap.time_ms + DT);
-            scene.step();
-            assert!(!scene.holds(0));
-        } else {
-            assert!(matches!(result,
-                Err(crate::CutoverError::PolicyInstall(InstallError::Clearance(ClearanceError::Deadline(owner)))) if owner == vehicle));
-            assert_eq!(snap, scene.world.capture_snapshot().unwrap());
-        }
+        let _events = tx.commit(&mut scene.world).unwrap();
+        let record = scene.world.state.clearance_windows(vehicle).unwrap();
+        assert_eq!(
+            record.tightest.unwrap().deadline_ms,
+            snap.time_ms + DT - (offset - 4900)
+        );
+        assert_eq!(scene.world.verify_clearance_timing().is_ok(), clear == DT);
+        scene.step();
+        assert!(!scene.holds(0));
+        assert_eq!(
+            scene.world.latest_clearance_events().len(),
+            if offset == 4900 { 0 } else { 2 }
+        );
     }
 }
 
 #[test]
-fn simultaneous_deadline_failures_use_live_order_after_restore() {
+fn a_deadline_already_past_on_cutover_is_observable_without_replaying_an_event() {
+    let a = Plan::new(None, 8_000, 0, true);
+    let b = Plan::new(Some(&a), 100, 5_500, true);
+    let mut scene = a.scene(3_000);
+    scene.place((ORDINARY, 0, 29_500, 6_900));
+    let mut tx = begin(&mut scene, &b, 100).unwrap();
+    for _ in 0..8 {
+        scene.step();
+    }
+    let h = scene.world.state.committed.live_order[0];
+    assert!(scene.world.clearance_overrun(h).is_none());
+    tx.pump(&mut scene.world).unwrap();
+    let _events = tx.commit(&mut scene.world).unwrap();
+    let overdue = scene.world.clearance_overrun(h).unwrap();
+    assert_eq!((overdue.deadline_ms, overdue.observed_at_ms), (600, 800));
+    assert!(scene.world.latest_clearance_events().is_empty());
+    check_resume(&mut scene, &b, b.certified(100).source);
+    assert_eq!(scene.world.clearance_overrun(h), Some(overdue));
+    for _ in 0..20 {
+        scene.step();
+        if scene.world.conflict_reservation(h).is_none() {
+            let [event] = scene.world.latest_clearance_events() else {
+                panic!("missing release")
+            };
+            assert_eq!(event.kind, crate::ClearanceEventKind::ClearedLate);
+            assert_eq!(event.observation.deadline_ms, 600);
+            return;
+        }
+        assert!(scene.world.latest_clearance_events().is_empty());
+    }
+    panic!("no release after cutover");
+}
+
+#[test]
+fn simultaneous_overruns_use_live_order_after_restore() {
     // 两个独立冲突区。两车同拍越门、同拍超期，且均持有可由快照恢复的窗口。
     let plan = Plan::build(None, 4_000, 4_900, true, |network| {
         network.roads.extend([
@@ -157,17 +199,18 @@ fn simultaneous_deadline_failures_use_live_order_after_restore() {
             assert_eq!(digest.get_or_insert(current), &current);
             let first = world.state.committed.live_order[0];
             assert_eq!(first.index(), u32::from(reversed));
-            let before = crate::encode_lfrs(&world.capture_snapshot().unwrap());
-            for _ in 0..2 {
-                assert_eq!(
-                    world.step(TickInput::new(DT)).unwrap_err(),
-                    crate::StepError::ClearanceDeadline(first)
-                );
-                assert_eq!(
-                    before,
-                    crate::encode_lfrs(&world.capture_snapshot().unwrap())
-                );
+            world.step(TickInput::new(DT)).unwrap();
+            let events = world.latest_clearance_events();
+            assert_eq!(events.len(), 2);
+            for (e, &car) in events.iter().zip(&world.state.committed.live_order) {
+                assert_eq!(e.kind, crate::ClearanceEventKind::Overdue);
+                assert_eq!(e.observation, world.clearance_overrun(car).unwrap());
+                assert_eq!(e.observation.observed_at_ms, 5100);
+                assert_eq!(e.observation.acquired_tick, 11);
+                assert!(world.conflict_reservation(car).is_some());
             }
+            world.step(TickInput::new(DT)).unwrap();
+            assert!(world.latest_clearance_events().is_empty());
         }
     }
 }

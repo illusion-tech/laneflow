@@ -62,7 +62,7 @@ impl Reach {
 }
 
 impl<'a> StepReadView<'a> {
-    /// 联合裁决 §6.6。限时清空的门不能把前车未来的位移计入单车空间。
+    /// 联合裁决 §6.6。须独立到达的门不能把前车未来的位移计入单车空间。
     /// 门集只由路口、通行段及信号连接决定，灯色和配时证明都不参与。
     pub(in crate::kernel) fn single_gap_mm(
         self,

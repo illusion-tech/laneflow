@@ -324,7 +324,14 @@ fn ordinary_candidate_must_fit_the_actual_bus_as_well_as_the_car() {
 fn ordinary_alternative_requires_the_entire_target_handoff_protection() {
     use crate::{RouteHandoffOccurrence, RouteHandoffRequest, RouteHandoffTrial};
     use laneflow_static_network::{BoundaryOwner, vehicle::GeometryWorkLimits};
-    for (length, fits) in [(80_000, true), (60_369, true), (60_368, false)] {
+    for (length, fits, approaching) in [
+        (80_000, true, None),
+        (60_369, true, None),
+        (60_368, false, None),
+        (60_369, true, Some(0)),
+        (60_369, true, Some(1)),
+        (60_368, false, Some(0)),
+    ] {
         let mut j = alternatives();
         j.pavement.min[0] = -130_000;
         j.roads.push(road(2, [-30_000, 3_500], Heading::West));
@@ -344,6 +351,14 @@ fn ordinary_alternative_requires_the_entire_target_handoff_protection() {
             parking: false,
         });
         j.crossing = Some(0);
+        if approaching.is_some() {
+            // 三条机动、同一进口、两条共用出口，保留真实横移许可。时间声明缺席。
+            let mut plan = matrix::signal();
+            plan.path_groups.push(0);
+            plan.phases_ms = [3000, 1000, 100];
+            plan.clearance.clear();
+            j.signal = Some(plan);
+        }
         let t = compile(&j);
         let setup = revisions::handoff_input(input(&t, profiles(), 1));
         let mut w = TrafficWorld::install(setup).unwrap();
@@ -413,11 +428,115 @@ fn ordinary_alternative_requires_the_entire_target_handoff_protection() {
             speed_m_s: trial.speed_m_s,
             limits: trial.limits,
         };
+        let incoming = approaching.map(|i| {
+            let route = register(&mut w, &t)[i];
+            spawn(&mut w, route, 0, 36_000, 0)
+        });
         w.step_with_route_handoffs(TickInput::new(STEP), &[request])
             .unwrap();
         let active = w.vehicle_route_handoffs(vehicle).next().is_some();
         eprintln!("swept length={length} hide={hide} active={active}");
         assert_eq!((hide, active), (fits, fits));
+        let Some(car) = incoming else { continue };
+        let i = approaching.unwrap();
+        assert!(w.conflict_reservation(car).is_some());
+        let resume = |w: &TrafficWorld| {
+            matrix::resume_input(
+                &w.capture_snapshot().unwrap(),
+                revisions::handoff_input(input(&t, profiles(), 3)),
+            )
+        };
+        let mut cold = resume(&w);
+        let (mut overdue, mut released, mut front_moved) = (false, false, false);
+        for tick in 2..=1000 {
+            w.step(TickInput::new(STEP)).unwrap();
+            cold.step(TickInput::new(STEP)).unwrap();
+            matrix::equal(&w, &cold);
+            let lateral = w.vehicle_route_handoffs(vehicle).next();
+            if !front_moved && lateral.as_ref().is_some_and(|h| h.front_handed_off) {
+                front_moved = true;
+                cold = resume(&w);
+            }
+            if tick == 34 && fits {
+                // 独立细分使剩余外包多出 86 毫米，完整扫过仍能证明下游恰好放得下。
+                let held = &w.state.committed.handoffs[0].protections;
+                assert!(
+                    held.iter()
+                        .any(|p| p.role == 2 && p.edge == target && p.end_mm == 53_956)
+                );
+                assert!(held.iter().any(|p| p.role == 4
+                    && p.edge == target
+                    && p.start_mm == 53_869
+                    && p.end_mm == length));
+                cold = resume(&w);
+            }
+            if tick == 41 {
+                assert_eq!(lateral.is_some(), fits);
+                assert_eq!(w.clearance_overrun(car).unwrap().deadline_ms, 4100);
+                assert!(w.conflict_reservation(car).is_some());
+                cold = resume(&w);
+            }
+            for event in w.latest_clearance_events() {
+                assert_eq!(event.observation.vehicle, car);
+                match event.kind {
+                    crate::ClearanceEventKind::Overdue => {
+                        assert_eq!(tick, 41);
+                        assert!(!overdue);
+                        overdue = true;
+                    }
+                    crate::ClearanceEventKind::ClearedLate => {
+                        assert!(overdue && !released);
+                        assert!(
+                            front(&t, i, w.vehicle(car).unwrap()) >= t.paths()[i].clear_mm + 4500
+                        );
+                        assert!(w.conflict_reservation(car).is_none());
+                        eprintln!(
+                            "shared handoff length={length} stream={i} active={active} release={tick}"
+                        );
+                        released = true;
+                    }
+                }
+            }
+            if !fits && tick == 600 {
+                // 无法换道的前车必须停在源边，清空路口并不保证这条队列能自行消散。
+                let lead = w.vehicle(vehicle).unwrap();
+                let follower = w.vehicle(car).unwrap();
+                assert!(released && !front_moved && lateral.is_none());
+                assert_eq!(lead.route_edge_index(), source_index);
+                assert_eq!(lead.status(), VehicleStatus::Active);
+                assert_eq!(follower.status(), VehicleStatus::Active);
+                assert_eq!((lead.speed_mm_s(), follower.speed_mm_s()), (0, 0));
+                assert!(lead.progress_mm() <= length);
+                assert!(follower.progress_mm() + 4_500 + 2_000 <= lead.progress_mm());
+                assert!(w.state.conflict_read().committed_reservations().is_empty());
+                assert!(w.state.conflict_read().duties().is_empty());
+                eprintln!(
+                    "shared blocked length={length} lead={} follower={} removal={tick}",
+                    lead.progress_mm(),
+                    follower.progress_mm()
+                );
+                w.despawn_vehicle(vehicle).unwrap();
+                cold.despawn_vehicle(vehicle).unwrap();
+                matrix::equal(&w, &cold);
+                cold = resume(&w);
+            }
+            if released
+                && w.vehicle(car).unwrap().status() == VehicleStatus::Completed
+                && if fits {
+                    w.vehicle(vehicle).unwrap().status() == VehicleStatus::Completed
+                } else {
+                    w.vehicle(vehicle).is_none()
+                }
+            {
+                assert!(w.vehicle_route_handoffs(vehicle).next().is_none());
+                eprintln!("shared drained length={length} stream={i} active={active} tick={tick}");
+                assert_eq!(front_moved, fits);
+                assert!(w.state.conflict_read().committed_reservations().is_empty());
+                assert!(w.state.conflict_read().duties().is_empty());
+                break;
+            }
+            assert!(tick < 1000);
+        }
     }
 }
 

@@ -53,9 +53,7 @@ impl ClearanceWindows {
                 && red % step == 0
                 && span <= longest_cycle
                 && w.yellow_end_ms > 0
-                && time
-                    .checked_add(step_ms)
-                    .is_some_and(|crossed| crossed <= w.deadline_ms)
+                && time.checked_add(step_ms).is_some()
         };
         valid(self.original)
             && self.tightest.is_none_or(|tight| {
@@ -65,7 +63,7 @@ impl ClearanceWindows {
             })
     }
 
-    pub(super) fn deadline(self) -> u64 {
+    pub(crate) fn deadline(self) -> u64 {
         self.tightest.unwrap_or(self.original).deadline_ms
     }
 
@@ -370,6 +368,7 @@ mod tests {
             }
             .validate(1, 100)
         };
+        assert!(valid(-25, 75, 75));
         assert!(valid(-25, 175, 175));
         assert!(valid(-25, 175, 375));
         assert!(!valid(-24, 175, 375));
@@ -385,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn clearance_same_tick_release_allows_equality_only_and_never_extends_the_promise() {
+    fn clearance_same_tick_release_observes_the_earliest_window() {
         let original = record(1, 400);
         let owner = VehicleHandle::new(7, 0);
         let initial = ClearanceWindows {
@@ -403,15 +402,17 @@ mod tests {
         assert_eq!(last.original, original);
         assert_eq!(last.tightest, Some(record(4, 100)));
         assert!(last.validate(1, 100));
-        assert_eq!(last.check_step(owner, 100, true), Ok(()));
-        assert_eq!(
-            last.check_step(owner, 100, false),
-            Err(ClearanceError::Deadline(owner))
-        );
-        assert_eq!(
-            last.check_step(owner, 101, true),
-            Err(ClearanceError::Deadline(owner))
-        );
+        let mut events = Vec::new();
+        last.observe(&mut events, owner, 1, 0, 100, true).unwrap();
+        assert!(events.is_empty());
+        last.observe(&mut events, owner, 1, 0, 100, false).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, crate::ClearanceEventKind::Overdue);
+        events.clear();
+        last.observe(&mut events, owner, 1, 0, 101, true).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, crate::ClearanceEventKind::Overdue);
+        assert_eq!(events[1].kind, crate::ClearanceEventKind::ClearedLate);
         assert_eq!(initial.check_current(record(2, 200)), Err(Window));
         assert_eq!(earlier.project(record(2, 150)), Err(Window));
         assert!(!last.validate(0, 100));

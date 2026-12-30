@@ -2,7 +2,7 @@
 use super::*;
 
 #[test]
-fn commit_rechecks_derived_limits_against_the_delivered_source() {
+fn commit_rechecks_signal_gates_against_the_delivered_source() {
     let a = Plan::new(None, 4_000, 4_900, true);
     let b = Plan::new(Some(&a), 5_000, 4_900, true);
     let mut scene = a.scene(4_000);
@@ -13,8 +13,8 @@ fn commit_rechecks_derived_limits_against_the_delivered_source() {
     let mut tx = begin(&mut scene, &b, 3_900).unwrap();
     scene.step();
     tx.pump(&mut scene.world).unwrap();
-    // 候选只剩 3800 ms。伪换派生表使源投影和候选都误以为能按时清空。
-    tx.replace_limits_for_test(&b.certified(3_800).source);
+    // 清空时间声明不再进入世界派生表。篡改目标门表仍须在提交边界检出。
+    tx.omit_gate_for_test();
     let original = scene.world.capture_snapshot().unwrap();
     assert_eq!(
         tx.commit(&mut scene.world).unwrap_err(),
@@ -159,6 +159,9 @@ fn a_statically_excluded_profile_needs_no_timing_evidence() {
         input.execution,
         crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
     )
+    .unwrap()
+    .into_world()
+    .verify_clearance_timing()
     .unwrap();
     let wide = input
         .profiles

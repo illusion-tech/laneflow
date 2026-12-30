@@ -448,12 +448,14 @@ fn input_step(
     workers: u32,
     step_ms: u64,
 ) -> WorldInstallInput {
-    trial_input(trial, profiles, workers, step_ms, Timing::Simulation)
+    trial_input(trial, profiles, workers, step_ms, None)
 }
 
-enum Timing {
-    Simulation,
-    Prove(Option<[u32; 2]>),
+/// 先要求仿真可安装，再单独检查时间保证。不能用安装失败冒充专项验证失败。
+fn audited(setup: WorldInstallInput) -> Result<TrafficWorld, crate::ClearanceError> {
+    let world = TrafficWorld::install(setup).unwrap();
+    world.verify_clearance_timing()?;
+    Ok(world)
 }
 
 fn trial_input(
@@ -461,7 +463,7 @@ fn trial_input(
     profiles: test_profiles::Profiles,
     workers: u32,
     step_ms: u64,
-    timing: Timing,
+    lengths: Option<[u32; 2]>,
 ) -> WorldInstallInput {
     let (revision, geometry) = rebuild(trial);
     let origin = *revision.canonical_origin();
@@ -500,19 +502,17 @@ fn trial_input(
             .iter()
             .map(|&e| input.revision.identity().stable_id(e).unwrap())
             .collect::<Vec<_>>();
-        let c = signal.clearance[trial.occurrence(&ids).unwrap()];
-        (
+        let c = *signal.clearance.get(trial.occurrence(&ids).unwrap())?;
+        Some((
             u64::from(c.clear_ms),
             crate::kernel::clearance::Progress {
                 distance_mm: c.distance_mm,
                 lost_steps: c.lost_steps,
                 progress_mm: c.progress_mm,
             },
-        )
+        ))
     });
-    if let Timing::Prove(lengths) = timing {
-        evidence.require_proof(lengths);
-    }
+    evidence.set_leader_lengths(lengths);
     input.source = input.source.with_borrowed_turn_evidence(Arc::new(evidence));
     input
 }

@@ -500,11 +500,9 @@ fn an_occupied_exit_can_delay_clearance_even_at_the_same_free_speed() {
     let mut car = test_profiles::car("patient", "motor");
     car.iidm.time_headway_seconds = 60.;
     let set = test_profiles::compile(MODULE, &[car]);
-    assert!(
-        matches!(TrafficWorld::install(input(&compile(&j),set.clone(),1)),
-        Err(crate::InstallError::Clearance(crate::ClearanceError::Progress {
-            occupied_exit:true, required_mm:400, available_mm,..})) if available_mm<400)
-    );
+    assert!(matches!(audited(input(&compile(&j),set.clone(),1)),
+        Err(crate::ClearanceError::Progress {
+            occupied_exit:true, required_mm:400, available_mm,..}) if available_mm<400));
     let plan = j.signal.as_mut().unwrap();
     plan.phases_ms[2] = 250_000;
     plan.clearance[1].progress_mm = 30;
@@ -565,10 +563,8 @@ fn an_author_progress_claim_cannot_prove_a_slow_profile_clears_in_time() {
     let mut changed = input(&t, profiles(), 1);
     changed.profiles = fleet.clone();
     assert!(matches!(
-        TrafficWorld::install(changed),
-        Err(crate::InstallError::Clearance(
-            crate::ClearanceError::Missing { .. }
-        ))
+        audited(changed),
+        Err(crate::ClearanceError::Missing { .. })
     ));
     // 重新签发也不能让声明绕过车型，尚未生成的慢车同样要检查。
     let slow_id = fleet.profiles()[0].id();
@@ -580,31 +576,27 @@ fn an_author_progress_claim_cannot_prove_a_slow_profile_clears_in_time() {
         crate::restore_lfrs(
             &crate::encode_lfrs(&snapshot), next.revision, next.profiles, next.source,
             next.config, next.execution, crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12)
-        ),
-        Err(crate::SnapshotRestoreError::Install(crate::InstallError::Clearance(
-            crate::ClearanceError::Progress { profile, required_mm: 400, available_mm: 15, .. }
-        ))) if profile == slow_id
+        ).unwrap().into_world().verify_clearance_timing(),
+        Err(crate::ClearanceError::Progress { profile, required_mm: 400, available_mm: 15, .. }) if profile == slow_id
     ));
     assert_eq!(world.capture_snapshot().unwrap(), snapshot);
     for set in [fleet.clone(), mixed] {
         assert!(matches!(
-            TrafficWorld::install(input(&t, set, 1)),
-            Err(crate::InstallError::Clearance(crate::ClearanceError::Progress {
+            audited(input(&t, set, 1)),
+            Err(crate::ClearanceError::Progress {
                 profile, required_mm: 400, available_mm: 15, ..
-            })) if profile == slow_id
+            }) if profile == slow_id
         ));
     }
     let mut sluggish = test_profiles::car("sluggish", "motor");
     sluggish.iidm.max_acceleration_meters_per_second_squared = 0.5;
     assert!(matches!(
-        TrafficWorld::install(input(&t, test_profiles::compile(MODULE, &[sluggish]), 1)),
-        Err(crate::InstallError::Clearance(
-            crate::ClearanceError::Progress {
-                required_mm: 400,
-                available_mm: 127,
-                ..
-            }
-        ))
+        audited(input(&t, test_profiles::compile(MODULE, &[sluggish]), 1)),
+        Err(crate::ClearanceError::Progress {
+            required_mm: 400,
+            available_mm: 127,
+            ..
+        })
     ));
     // 同一辆慢车、同一几何，按 15 mm/拍重新编制，两个门都要实际到达清空点。
     let signal = j.signal.as_mut().unwrap();
@@ -616,14 +608,12 @@ fn an_author_progress_claim_cannot_prove_a_slow_profile_clears_in_time() {
     let mut too_fast = j.clone();
     too_fast.signal.as_mut().unwrap().clearance[1].progress_mm += 1;
     assert!(matches!(
-        TrafficWorld::install(input(&compile(&too_fast), fleet.clone(), 1)),
-        Err(crate::InstallError::Clearance(
-            crate::ClearanceError::Progress {
-                required_mm: 16,
-                available_mm: 15,
-                ..
-            }
-        ))
+        audited(input(&compile(&too_fast), fleet.clone(), 1)),
+        Err(crate::ClearanceError::Progress {
+            required_mm: 16,
+            available_mm: 15,
+            ..
+        })
     ));
     let t = compile(&j);
     for i in [0, 1] {

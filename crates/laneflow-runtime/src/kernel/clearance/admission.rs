@@ -20,7 +20,7 @@ use laneflow_static_network::{
     CanonicalNetworkOrigin, PolicyView, ResolvedVehicleProfiles, SharedNetworkRevision,
 };
 
-/// 与受信几何、最终制品和编制来源绑定的配时依据。
+/// 与最终制品和编制来源绑定的几何依据，可附专项验证用的时间声明。
 ///
 /// 只允许宿主转交工具结果。生产版本尚不签发借道依据，也不提供反序列化或字段构造入口。
 #[derive(Debug)]
@@ -65,7 +65,7 @@ struct Bound {
     leader_lengths_mm: Option<[u32; 2]>,
     /// 换用其他方案时，须另证目标规则下已越门的状态。不能沿用从进口起算的上界。
     continuation: Arc<[Continuation]>,
-    /// 旧窗口单测和隔离行驶允许注入待反驳的假设，不产生全状态证明。
+    /// 仅窗口单测使用独立的模拟签发器。实际道路一律按最终拓扑和车型验算。
     #[cfg(test)]
     assumption: Option<Assumption>,
 }
@@ -73,7 +73,7 @@ struct Bound {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Assumption {
-    Simulation,
+    WindowFixture,
     EmptyExit,
 }
 
@@ -94,7 +94,7 @@ impl Bound {
         };
         #[cfg(test)]
         match self.assumption {
-            Some(Assumption::Simulation) => return Ok(None),
+            Some(Assumption::WindowFixture) => return Ok(None),
             Some(Assumption::EmptyExit) => return Err(missing),
             None => {}
         }
@@ -124,17 +124,6 @@ struct Continuation {
     remaining_ms: u64,
 }
 
-pub(super) enum ClearanceProgress {
-    /// 同一授权窗口、同一套规则，原承诺从越门拍末起算。
-    Original { latest_crossing_ms: u64 },
-    /// 目标规则不保证此前的进度，只可使用实际剩余路程对应的证明。
-    Rebound {
-        remaining_mm: u64,
-        /// 回到原方案、且未留下更紧窗口时，必须重新确立原方案的清空保证。
-        original_crossing_ms: Option<u64>,
-    },
-}
-
 #[cfg(test)]
 impl BorrowedTurnEvidence {
     /// 测试专用签发器。提供的上界只对应本夹具，不从限速或当前空闲状态推导。
@@ -152,24 +141,27 @@ impl BorrowedTurnEvidence {
         let geometry =
             laneflow_static_network::borrowed_turn_fixtures::issue(revision, source, turns)
                 .expect("工具通行段与隔离路口应通过共享路网证明重放");
-        Self::for_windows(input, geometry, |_| (clear_ms, None))
+        let mut evidence = Self::for_windows(input, geometry, |_| Some((clear_ms, None)));
+        for bound in &mut evidence.bounds {
+            bound.assumption = Some(Assumption::WindowFixture);
+        }
+        evidence
     }
 
     pub(crate) fn with_geometry(
         input: &crate::WorldInstallInput,
         geometry: Geometry,
-        clearance: impl Fn(Gate) -> (u64, Progress),
+        clearance: impl Fn(Gate) -> Option<(u64, Progress)>,
     ) -> Self {
         Self::for_windows(input, geometry, |gate| {
-            let (ms, progress) = clearance(gate);
-            (ms, Some(progress))
+            clearance(gate).map(|(ms, progress)| (ms, Some(progress)))
         })
     }
 
     fn for_windows(
         input: &crate::WorldInstallInput,
         geometry: Geometry,
-        clearance: impl Fn(Gate) -> (u64, Option<Progress>),
+        clearance: impl Fn(Gate) -> Option<(u64, Option<Progress>)>,
     ) -> Self {
         let revision = &input.revision;
         let step = input.config.fixed_delta_time_ms();
@@ -185,7 +177,9 @@ impl BorrowedTurnEvidence {
             let Some(group) = relations.gate_signal_group(gate) else {
                 continue;
             };
-            let (clear_ms, progress) = clearance(gate);
+            let Some((clear_ms, progress)) = clearance(gate) else {
+                continue;
+            };
             let through_mm = progress.map_or(u64::MAX, |p| u64::from(p.distance_mm));
             let controller = relations
                 .signal_controller(relations.signal_group(group).unwrap().controller())
@@ -210,7 +204,7 @@ impl BorrowedTurnEvidence {
                             through_mm,
                             remaining_ms: clear_ms,
                         }]),
-                        assumption: Some(Assumption::Simulation),
+                        assumption: None,
                     });
                 }
             }
@@ -245,9 +239,8 @@ impl BorrowedTurnEvidence {
     pub(crate) fn assume_empty_exit(&mut self) {
         self.bounds[0].assumption = Some(Assumption::EmptyExit);
     }
-    pub(crate) fn require_proof(&mut self, leader_lengths_mm: Option<[u32; 2]>) {
+    pub(crate) fn set_leader_lengths(&mut self, leader_lengths_mm: Option<[u32; 2]>) {
         for bound in &mut self.bounds {
-            bound.assumption = None;
             bound.leader_lengths_mm = leader_lengths_mm;
         }
     }
@@ -319,7 +312,10 @@ pub(crate) struct TurnBinding {
     pub(super) paths: Vec<(Path, BorrowedSteering)>,
     /// 从路口的通行段推导，不由配时依据指定。
     pub(crate) gates: Vec<Gate>,
-    /// 只供恢复与切换检查。逐拍放行不得读取此表。
+}
+
+/// 临时结果只属于一次专项验证，不保存在世界绑定中。
+pub(super) struct TimingAudit {
     limits: Vec<AcceptedLimit>,
 }
 
@@ -337,13 +333,7 @@ impl TurnBinding {
     #[cfg(any(test, feature = "execution-evidence"))]
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
         (self.paths.capacity() * size_of::<(Path, BorrowedSteering)>()
-            + self.gates.capacity() * size_of::<Gate>()
-            + self.limits.capacity() * size_of::<AcceptedLimit>()
-            + self
-                .limits
-                .iter()
-                .map(|limit| size_of_val(limit.continuation.as_ref()))
-                .sum::<usize>()) as u64
+            + self.gates.capacity() * size_of::<Gate>()) as u64
     }
 
     pub(crate) fn same_paths(&self, other: &Self) -> bool {
@@ -377,12 +367,7 @@ impl TurnBinding {
         binding: &WorldPolicyBinding,
         step_ms: u64,
     ) -> Result<Self, ClearanceError> {
-        let evidence = match source {
-            CommittedNetworkSource::Published { reference } => reference.turn_evidence.as_deref(),
-            CommittedNetworkSource::Editable { diff_base, .. } => {
-                diff_base.turn_evidence.as_deref()
-            }
-        };
+        let evidence = BorrowedTurnEvidence::from_source(source);
         // 先从不可变路网确定义务。宿主漏交依据不能把带标记的路口降为普通路口。
         let expected = revision.borrowed_turns();
         let evidence = match (expected.is_empty(), evidence) {
@@ -409,7 +394,7 @@ impl TurnBinding {
         // 绑定和逐项规范校验都以路网声明为准，浮点数值相等不能掩盖声明中的负零。
         result.paths.extend_from_slice(expected);
         result.resolve_gates(revision, policy)?;
-        result.check_timing(revision, profiles, policy, evidence)?;
+        result.visit_windows(revision, profiles, policy, step_ms, |_, _, _, _| Ok(()))?;
         // 所有生产入口继续关闭。正例必须来自本 crate 隔离的测试签发器。
         #[cfg(test)]
         return Ok(result);
@@ -662,18 +647,20 @@ impl TurnBinding {
         Ok(())
     }
 
-    fn check_timing(
-        &mut self,
+    fn visit_windows(
+        &self,
         revision: &SharedNetworkRevision,
         profiles: &ResolvedVehicleProfiles,
         policy: PolicyView<'_>,
-        evidence: &BorrowedTurnEvidence,
+        step: u64,
+        mut visit: impl FnMut(
+            Gate,
+            Phase,
+            window::RelativeWindow,
+            &[VehicleProfileOrdinal],
+        ) -> Result<(), ClearanceError>,
     ) -> Result<(), ClearanceError> {
         let relations = revision.traffic().relations();
-        let step = evidence.step_ms;
-        // 出口前车可以从本门以外放入。不能按本门的准入类别过滤。
-        let fleet = terminal::Fleet::read(profiles, step);
-        let facilities = super::isolation::Facilities::read(revision)?;
         let mut entrants = Vec::new();
         for &gate in &self.gates {
             let path = relations.maneuver_gate(gate).ok_or(Policy)?.path();
@@ -697,16 +684,10 @@ impl TurnBinding {
             if entrants.is_empty() {
                 continue;
             }
-            let terminal = fleet.and_then(|f| terminal::Road::read(revision, gate, &facilities, f));
             let group = relations.gate_signal_group(gate).ok_or(Policy)?;
             let controller = relations
                 .signal_controller(relations.signal_group(group).ok_or(Policy)?.controller())
                 .ok_or(Policy)?;
-            let gate_id = revision
-                .identity()
-                .stable_id(gate)
-                .ok_or(Source)?
-                .into_untyped();
             for (index, &phase) in controller.phases().iter().enumerate() {
                 // 安装已核对所有相位时长都是步长的倍数。最后一个授权拍的拍末可能在下一相位。
                 let invalid = ClearanceError::PhaseWindow { gate, phase };
@@ -726,12 +707,66 @@ impl TurnBinding {
                 let Some(span) = window_at(elapsed)? else {
                     continue;
                 };
+                visit(gate, phase, span, &entrants)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl BorrowedTurnEvidence {
+    fn from_source(source: &CommittedNetworkSource) -> Option<&Self> {
+        match source {
+            CommittedNetworkSource::Published { reference } => reference.turn_evidence.as_deref(),
+            CommittedNetworkSource::Editable { diff_base, .. } => {
+                diff_base.turn_evidence.as_deref()
+            }
+        }
+    }
+}
+
+impl TimingAudit {
+    pub(super) fn check(
+        binding: &crate::kernel::state::WorldBindingState,
+    ) -> Result<Self, ClearanceError> {
+        let mut audit = Self { limits: Vec::new() };
+        if binding.turns.gates.is_empty() {
+            return Ok(audit);
+        }
+        let evidence = BorrowedTurnEvidence::from_source(&binding.source).ok_or(Source)?;
+        let revision = &binding.revision;
+        let profiles = &binding.profiles;
+        let policy = binding.policy_binding.policy(revision).ok_or(Policy)?;
+        let step = binding.config.fixed_delta_time_ms();
+        // 出口前车可以从本门以外放入。不能按本门的准入类别过滤。
+        let fleet = terminal::Fleet::read(profiles, step);
+        let facilities = super::isolation::Facilities::read(revision)?;
+        let mut previous = None;
+        let mut terminal = None;
+        // 优先给出能实测反驳的进度、预算诊断。另一门缺少充分条件不得掩盖它。
+        let mut unproved = None;
+        binding.turns.visit_windows(
+            revision,
+            profiles,
+            policy,
+            step,
+            |gate, phase, span, entrants| {
+                if previous != Some(gate) {
+                    terminal =
+                        fleet.and_then(|f| terminal::Road::read(revision, gate, &facilities, f));
+                    previous = Some(gate);
+                }
+                let gate_id = revision
+                    .identity()
+                    .stable_id(gate)
+                    .ok_or(Source)?
+                    .into_untyped();
                 let phase_id = revision
                     .identity()
                     .stable_id(phase)
                     .ok_or(Source)?
                     .into_untyped();
-                for &ordinal in &entrants {
+                for &ordinal in entrants {
                     let vehicle = profiles.profile_set().get(ordinal).ok_or(Source)?;
                     let profile = vehicle.id();
                     let mut applicable = evidence.bounds.iter().filter(|b| {
@@ -762,7 +797,6 @@ impl TurnBinding {
                     if let Some(p) = b.progress {
                         p.check(revision, gate, phase, vehicle, step, b.clear_ms)?;
                     }
-                    let budget = b.prove(terminal, fleet, gate, phase, vehicle)?;
                     let shortfall = i128::from(b.latest_entry_ms)
                         + i128::from(b.clear_ms)
                         + i128::from(span.start)
@@ -775,8 +809,15 @@ impl TurnBinding {
                             shortfall_ms: u64::try_from(shortfall).map_err(|_| Window)?,
                         });
                     }
-                    self.limits.try_reserve(1).map_err(|_| Allocation)?;
-                    self.limits.push(AcceptedLimit {
+                    let budget = match b.prove(terminal, fleet, gate, phase, vehicle) {
+                        Ok(value) => value,
+                        Err(err) => {
+                            unproved.get_or_insert(err);
+                            continue;
+                        }
+                    };
+                    audit.limits.try_reserve(1).map_err(|_| Allocation)?;
+                    audit.limits.push(AcceptedLimit {
                         gate,
                         phase: phase_id,
                         profile: ordinal,
@@ -785,9 +826,10 @@ impl TurnBinding {
                         terminal: budget,
                     });
                 }
-            }
-        }
-        Ok(())
+                Ok(())
+            },
+        )?;
+        unproved.map_or(Ok(audit), Err)
     }
 
     /// 返回上界对应的最迟清空时刻。推导过程不参与逐拍放行或窗口的记录。
@@ -798,7 +840,7 @@ impl TurnBinding {
         phase: StableId128,
         profile: VehicleProfileOrdinal,
         world: &crate::kernel::state::WorldState,
-        progress: ClearanceProgress,
+        state: super::ContinuationState,
     ) -> Result<u64, ClearanceError> {
         let limit = self
             .limits
@@ -810,33 +852,24 @@ impl TurnBinding {
             Some(budget) => budget.remaining_ms(world, owner)?,
             None => None,
         };
-        match progress {
-            ClearanceProgress::Original { latest_crossing_ms } => latest_crossing_ms
-                .checked_add(limit.clear_ms)
-                .filter(|&end| {
-                    latest_crossing_ms <= now
-                        && now < end
-                        && remaining.is_none_or(|required| required <= end - now)
-                }),
-            ClearanceProgress::Rebound {
-                remaining_mm,
-                original_crossing_ms,
-            } => {
-                // 只查能覆盖当前车尾的最紧一档。不能按限速外推，也不能从新上界扣减旧方案耗时。
-                let ranges = &limit.continuation;
-                let first = ranges.partition_point(|c| c.through_mm < remaining_mm);
-                let bound = ranges.get(first).ok_or(ClearanceError::Deadline(owner))?;
-                // 长出口已另证当前全部义务的逐拍上界，迁移时可以用它收紧全程估计。
-                let budget = remaining.map_or(bound.remaining_ms, |n| n.min(bound.remaining_ms));
-                now.checked_add(budget).filter(|&end| {
-                    original_crossing_ms.is_none_or(|crossing| {
-                        crossing
-                            .checked_add(limit.clear_ms)
-                            .is_some_and(|original| end <= original)
-                    })
+        let super::ContinuationState {
+            remaining_mm,
+            original_crossing_ms,
+        } = state;
+        // 只查能覆盖当前车尾的最紧一档。不能按限速外推，也不能从新上界扣减旧方案耗时。
+        let ranges = &limit.continuation;
+        let first = ranges.partition_point(|c| c.through_mm < remaining_mm);
+        let bound = ranges.get(first).ok_or(ClearanceError::Deadline(owner))?;
+        // 长出口已另证当前全部义务的逐拍上界，迁移时可以用它收紧全程估计。
+        let budget = remaining.map_or(bound.remaining_ms, |n| n.min(bound.remaining_ms));
+        now.checked_add(budget)
+            .filter(|&end| {
+                original_crossing_ms.is_none_or(|crossing| {
+                    crossing
+                        .checked_add(limit.clear_ms)
+                        .is_some_and(|original| end <= original)
                 })
-            }
-        }
-        .ok_or(ClearanceError::Deadline(owner))
+            })
+            .ok_or(ClearanceError::Deadline(owner))
     }
 }

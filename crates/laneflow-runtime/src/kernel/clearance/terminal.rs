@@ -1,9 +1,9 @@
-//! 终端道路、一次分流、一次汇入及同进出口两条机动的充分条件。推导见借道转弯 §5.3.1、限时清空 §4。
+//! 终端道路、一次分流、一次汇入及同进出口两条机动的充分条件。推导见借道转弯 §5.3.1、清空与排队 §4。
 //! 全部输入来自目标修订与 LFPS，不读取当前车数、当前灯色或出口是否空闲。
 use super::{ClearanceError, isolation::Facilities, progress::Corridor};
+use crate::VehicleHandle;
 use crate::kernel::state::WorldState;
 use crate::kernel::tick::{rests_behind_leader, stack_gap_of};
-use crate::{VehicleHandle, VehicleStatus};
 use laneflow_static_contract::{
     LaneEdgeOrdinal, ManeuverGateOrdinal as Gate, ManeuverPathOrdinal as Path,
     SignalPhaseOrdinal as Phase,
@@ -84,7 +84,7 @@ pub(super) struct Road {
     end: u64,
 }
 
-/// 绑定时已由终点、车型集和门核对的损失拍数。只有队列推导提供按实际余程收紧的续行界。
+/// 由终点、车型集和门核对的损失拍数。只有队列推导提供按实际余程收紧的续行界。
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Budget {
     Short(u64),
@@ -98,8 +98,7 @@ impl Budget {
         }
     }
 
-    /// 限时清空 §4.2。只能在恢复或切换时使用。候选世界的占用索引此时未必有效。
-    /// 未兑现成员已由预约的到位间距相互保护，其他活动车辆须在每一项保护空间之外。
+    /// 专项验证按实际未到位成员核对续行上界。空间保障独立核对。
     pub(super) fn remaining_ms(
         self,
         world: &WorldState,
@@ -118,23 +117,11 @@ impl Budget {
         let read = world.read_view();
         let ledger = read.conflict_read();
         let held = ledger.reservation(owner)?;
-        let duties = ledger.duties_to(owner);
         let mut total = 0_u64;
         let mut stopped = false;
         let mut members = read.clearing_members(&held).peekable();
         while let Some(member) = members.next() {
             let member = member?;
-            for &h in world.live_vehicles() {
-                if h == owner || duties.iter().any(|d| d.vehicle == h) {
-                    continue;
-                }
-                let v = world.vehicle_state(h)?;
-                if v.status == VehicleStatus::Active
-                    && !read.passes_beyond(member, read.body_of(&v)?)?
-                {
-                    return None;
-                }
-            }
             let Self::Queue { last_room_mm, .. } = self else {
                 continue;
             };
@@ -307,7 +294,7 @@ impl<'a> Branch<'a> {
         })
     }
 
-    /// 限时清空 §4.5、§4.7、§4.8。两门共用冲突资源，直至本门最后一段清空才释放整份预约。
+    /// 清空与排队 §4.5、§4.7、§4.8。两门共用冲突资源，直至本门最后一段清空才释放整份预约。
     fn check_gates(&self, revision: &SharedNetworkRevision, peer: &Self) -> Option<()> {
         let traffic = revision.traffic();
         let relations = traffic.relations();
@@ -448,7 +435,7 @@ impl Road {
         Some(own.road)
     }
 
-    /// 限时清空 §4.1 至 §4.3。用最短组合求最多可能计入的前车数，再按最长
+    /// 清空与排队 §4.1 至 §4.3。用最短组合求最多可能计入的前车数，再按最长
     /// 组合包住每个目标。宁可拒绝不确定的混合车队，也不能漏掉刚能装下的成员。
     fn queue_budget(self, fleet: Fleet, target: u64) -> Option<Budget> {
         let room = self.end.checked_sub(target)?;

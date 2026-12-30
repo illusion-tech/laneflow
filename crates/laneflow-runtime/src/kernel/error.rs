@@ -128,9 +128,6 @@ pub enum StepError {
     /// 越门授权无法对应唯一的信号窗口。
     #[error("越门授权窗口不成立")]
     ClearanceWindow,
-    /// 本拍提交将违反清空期限。失败后原预约和占用保持有效。
-    #[error("车辆 {0:?} 未能在预约期限内清空")]
-    ClearanceDeadline(crate::VehicleHandle),
     /// 借道跟车、拍内限速或所需的路径出现无法核实，整拍未提交。
     #[error("车辆 {0:?} 的借道行驶约束不成立")]
     BorrowedMotion(crate::VehicleHandle),
