@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path};
 
+use laneflow_static_contract::{DesignVehicle, NetworkVehicleDesign, VehicleMinimums};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
@@ -93,6 +94,28 @@ impl JunctionConfig {
     /// 按发布后的车长与最小间距计算前保险杠到边端点的净距。
     pub fn endpoint_clearance_meters(&self) -> Result<f64, Error> {
         Ok(self.profile.dimensions()?.endpoint_clearance_meters())
+    }
+
+    /// 普通小客车道路，配置中更大的车型仍须容得下，车宽上限只取配置车型。冲突按这组上限的车体
+    /// 查找，通行段从准入门覆盖到出口之后，两者都不因车体更短而改变，两项下限取合同允许的最小值。
+    pub(crate) fn road_design(&self) -> Result<NetworkVehicleDesign, Error> {
+        let configured = laneflow_compiler::road_editing::vehicle_road_design(
+            self.profile.length_meters,
+            self.profile.geometry()?,
+        )?
+        .default_vehicle;
+        Ok(NetworkVehicleDesign {
+            default_vehicle: DesignVehicle {
+                width_mm: configured.width_mm,
+                front_mm: configured.front_mm.max(4_700),
+                rear_mm: configured.rear_mm.max(1_400),
+                length_mm: configured.length_mm.max(6_100),
+            },
+            minimums: VehicleMinimums {
+                front_mm: 1,
+                rear_mm: 0,
+            },
+        })
     }
 
     pub fn validate(&self) -> Result<(), Error> {
