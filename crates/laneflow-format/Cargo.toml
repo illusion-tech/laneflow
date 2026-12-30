@@ -11,6 +11,7 @@ publish = false
 [features]
 default = []
 std = ["dep:laneflow-format-mmap"]
+borrowed-turn-verification = []
 
 [lib]
 name = "laneflow_format"

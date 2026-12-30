@@ -459,6 +459,9 @@ impl<'a> CanonicalConsumerPolicy<'a> {
 /// 由宿主显式选择的编译配置档：三份独立领域政策的不可变组合。
 #[derive(Clone)]
 pub struct CompileProfile {
+    // 只在隔离编制操作中持有。外部配置档不能提供或取出声明。
+    #[cfg(any(test, feature = "borrowed-turn-verification"))]
+    pub(crate) turns: Option<std::sync::Arc<crate::road_editing::borrowed_turn::Declarations>>,
     profile: ProfileId,
     source: SourceProcessingLimits,
     canonical: CanonicalNetworkCapacity,
@@ -483,6 +486,8 @@ impl CompileProfile {
     #[must_use]
     pub const fn single_network_10k_stable_entities() -> Self {
         Self {
+            #[cfg(any(test, feature = "borrowed-turn-verification"))]
+            turns: None,
             profile: ProfileId::SingleNetwork10k,
             source: SourceProcessingLimits {
                 max_module_count: 18,
@@ -519,6 +524,8 @@ impl CompileProfile {
     #[must_use]
     pub const fn single_network_1m_stable_entities() -> Self {
         Self {
+            #[cfg(any(test, feature = "borrowed-turn-verification"))]
+            turns: None,
             profile: ProfileId::SingleNetwork1m,
             source: SourceProcessingLimits {
                 max_module_count: 65_536,

@@ -7,6 +7,8 @@ mod station;
 
 /// LFCA 构造前一次求出、两遍构造共用的派生输入，全部由发射账本授予。
 struct LfcaInputs<'a> {
+    #[cfg(any(test, feature = "borrowed-turn-verification"))]
+    turns: Option<&'a crate::road_editing::borrowed_turn::Declarations>,
     station: station::Inputs<'a>,
     /// 每条交通边是否为路口内部边。
     internal_edges: BoundedVec<bool>,
@@ -114,6 +116,8 @@ fn prepare_inputs<'a>(
     }
     drop((flags, counters));
     let inputs = LfcaInputs {
+        #[cfg(any(test, feature = "borrowed-turn-verification"))]
+        turns: output.compile_limits().turns.as_deref(),
         station: station::prepare(lir, station_sizes, &pass)?,
         internal_edges,
         lane_geometry_applies,
@@ -453,7 +457,11 @@ fn canonical_entity_tables(
     t.table(
         7,
         lir.maneuver_paths.iter().map(|record| {
-            t.row([
+            #[cfg(any(test, feature = "borrowed-turn-verification"))]
+            let turn = inputs.turns.and_then(|d| d.on_path(lir, record));
+            #[cfg(not(any(test, feature = "borrowed-turn-verification")))]
+            let turn: Option<laneflow_static_contract::BorrowedSteering> = None;
+            let fields = [
                 field(1, Value::U32(record.ordinal.raw())),
                 field(2, Value::StableId128(stable_id_bytes(record.stable_id))),
                 field(3, Value::U32(record.movement.raw())),
@@ -475,8 +483,16 @@ fn canonical_entity_tables(
                 field(8, Value::U32(record.design_vehicle.front_mm)),
                 field(9, Value::U32(record.design_vehicle.rear_mm)),
                 field(10, Value::U32(record.design_vehicle.length_mm)),
-                field(11, Value::U8(0)),
-            ])
+                field(11, Value::U8(u8::from(turn.is_some()))),
+            ];
+            t.row(fields.into_iter().chain(turn.into_iter().flat_map(|s| {
+                [
+                    field(12, Value::F64(s.minimum_rear_radius_m)),
+                    field(13, Value::F64(s.maximum_curvature_rate_per_m2)),
+                    field(14, Value::U32(s.verified_speed_mm_s)),
+                    field(15, Value::U8(u8::from(s.is_straight()))),
+                ]
+            })))
         }),
     );
     t.table(

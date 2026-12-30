@@ -255,7 +255,31 @@ where
     M: BoundedReReadableObjectSource,
     D: BoundedReReadableObjectSource,
 {
-    check_post_emission_bundle_at(lfca, lfsm, lfsd, expected_base, limits)
+    check_post_emission_bundle_at(lfca, lfsm, lfsd, expected_base, limits, |bytes, limits| {
+        preflight_object_values(bytes, PortableObjectKind::CanonicalArtifact, limits)
+    })
+}
+
+/// 对隔离编制的首份制品执行完整的三对象绑定检查。受检能力在本函数内销毁。
+///
+/// # Errors
+/// 任一对象值域、预算、修订、来源、摘要或差异基线不符时拒绝。
+#[cfg(feature = "borrowed-turn-verification")]
+pub fn verify_borrowed_turn_bundle(
+    lfca: &[u8],
+    lfsm: &[u8],
+    lfsd: &[u8],
+    limits: FormatLimits,
+) -> Result<(), PostEmissionCheckError> {
+    check_post_emission_bundle_at(
+        lfca,
+        lfsm,
+        lfsd,
+        ExpectedSemanticDiffBase::Genesis,
+        limits,
+        crate::inspect_borrowed_turns,
+    )
+    .map(drop)
 }
 
 fn check_post_emission_bundle_at<L, M, D>(
@@ -264,6 +288,7 @@ fn check_post_emission_bundle_at<L, M, D>(
     lfsd: D,
     expected_base: ExpectedSemanticDiffBase,
     limits: FormatLimits,
+    inspect: fn(&[u8], FormatLimits) -> Result<ValueCheckedObjectView<'_>, FormatError>,
 ) -> Result<PostEmissionCheckedBundle<L, M, D>, PostEmissionCheckError>
 where
     L: BoundedReReadableObjectSource,
@@ -288,8 +313,7 @@ where
         let lfca_bytes = source_bytes(&lfca, PortableObjectKind::CanonicalArtifact)?;
         let lfsm_bytes = source_bytes(&lfsm, PortableObjectKind::SourceMap)?;
         let lfsd_bytes = source_bytes(&lfsd, PortableObjectKind::SemanticDiff)?;
-        let lfca_view =
-            preflight_object_values(lfca_bytes, PortableObjectKind::CanonicalArtifact, limits)?;
+        let lfca_view = inspect(lfca_bytes, limits)?;
         let lfsm_view = preflight_object_values(lfsm_bytes, PortableObjectKind::SourceMap, limits)?;
         let lfsd_view =
             preflight_object_values(lfsd_bytes, PortableObjectKind::SemanticDiff, limits)?;

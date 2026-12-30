@@ -5,6 +5,8 @@
 //! table 或 verifier 后的借用 view。
 
 mod admission;
+#[cfg(any(test, feature = "borrowed-turn-verification"))]
+pub mod borrowed_turn;
 pub(crate) mod boundary;
 pub(crate) mod boundary_payload;
 mod builder;
@@ -40,3 +42,15 @@ pub use input::{InvalidRoadEditingModuleInput, RoadEditingModuleInput};
 pub use model::*;
 pub use rules::validate_canonical_frame_local_key;
 pub use writer::{OwnedRoadEditingSourceBuffer, RoadEditingSourceWriter};
+
+// 预算、写入和重放必须查询同一份局部声明。公开配置档始终没有声明。
+fn declared_turn(
+    _limits: &crate::CompileProfile,
+    _key: &str,
+) -> Option<laneflow_static_contract::BorrowedSteering> {
+    #[cfg(any(test, feature = "borrowed-turn-verification"))]
+    if let Some(plan) = &_limits.turns {
+        return plan.by_key(_key);
+    }
+    None
+}

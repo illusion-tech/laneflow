@@ -49,7 +49,8 @@ pub fn check_portable_policy_diff(
     policy: crate::CanonicalConsumerPolicy<'_>,
 ) -> Result<(), PortableEmissionError> {
     with_check_ledger(policy.operation_budget(), |accounting| {
-        check_policy_diff(accounting, base, target, diff, limits, policy.capacity())
+        let view = preflight_object_values(target, PortableObjectKind::CanonicalArtifact, limits)?;
+        check_policy_diff(accounting, base, view, diff, limits, policy.capacity())
     })
 }
 
@@ -90,13 +91,11 @@ fn policy_diff_plan(
 pub(in crate::portable_emitter) fn check_policy_diff(
     accounting: Accounting<'_>,
     base: PortableDiffBase<'_>,
-    target: &[u8],
+    target_view: ValueCheckedObjectView<'_>,
     diff: &[u8],
     limits: FormatLimits,
     capacity: &laneflow_static_contract::CanonicalNetworkCapacity,
 ) -> Result<(), PortableEmissionError> {
-    let target_view =
-        preflight_object_values(target, PortableObjectKind::CanonicalArtifact, limits)?;
     super::super::admission::admit_canonical_view(
         target_view.registry_view(),
         capacity,
@@ -126,12 +125,12 @@ pub(in crate::portable_emitter) fn check_policy_diff(
         .and_then(|s| s.table(0))
         .and_then(|t| t.row(0))
         .ok_or(MISMATCH)?;
-    check_binding(target_view, bindings, false, limits)?;
+    check_binding(target_view, bindings, false)?;
     if let Some(base) = base_view {
         if checked_u8_with(bindings, 1, MISMATCH)? != 1 {
             return Err(MISMATCH);
         }
-        check_binding(base, bindings, true, limits)?;
+        check_binding(base, bindings, true)?;
     } else if checked_u8_with(bindings, 1, MISMATCH)? != 0 {
         return Err(MISMATCH);
     }
@@ -286,14 +285,12 @@ fn check_binding(
     view: ValueCheckedObjectView<'_>,
     bindings: RegistryCheckedRowView<'_>,
     base: bool,
-    limits: FormatLimits,
 ) -> Result<(), PortableEmissionError> {
-    let checked = laneflow_format::check_canonical_network_input(view.bytes(), limits)
-        .map_err(|_| MISMATCH)?;
+    let revision = view.checked_network_revision().map_err(|_| MISMATCH)?;
     let first = if base { 2 } else { 6 };
     let values: [&[u8]; 4] = [
         &NETWORK_REVISION_DERIVATION_VERSION.to_le_bytes(),
-        &checked.network_revision().into_digest().into_bytes(),
+        &revision.into_digest().into_bytes(),
         &sha256(view.bytes()).into_bytes(),
         &(view.bytes().len() as u64).to_le_bytes(),
     ];

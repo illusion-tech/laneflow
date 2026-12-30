@@ -255,35 +255,42 @@ pub fn check_portable_policy_sources(
     policy: crate::CanonicalConsumerPolicy<'_>,
 ) -> Result<(), PortableEmissionError> {
     with_check_ledger(policy.operation_budget(), |accounting| {
-        check_policy_sources(accounting, artifact, source, map, limits, policy.capacity())
+        let canonical =
+            preflight_object_values(artifact, PortableObjectKind::CanonicalArtifact, limits)?;
+        check_policy_sources(
+            accounting,
+            canonical,
+            source,
+            map,
+            limits,
+            policy.capacity(),
+        )
     })
 }
 
 /// [`check_portable_policy_sources`] 的内部实现；发射以发射账本直接调用。
 pub(in crate::portable_emitter) fn check_policy_sources(
     accounting: Accounting<'_>,
-    artifact: &[u8],
+    canonical: ValueCheckedObjectView<'_>,
     source: &ValidatedSourceMapInput,
     map: &[u8],
     limits: FormatLimits,
     capacity: &laneflow_static_contract::CanonicalNetworkCapacity,
 ) -> Result<(), PortableEmissionError> {
-    let canonical =
-        preflight_object_values(artifact, PortableObjectKind::CanonicalArtifact, limits)?;
+    let artifact = canonical.bytes();
     super::super::admission::admit_canonical_view(
         canonical.registry_view(),
         capacity,
         super::super::CanonicalInputSide::Target,
         MISMATCH,
     )?;
-    let checked =
-        laneflow_format::check_canonical_network_input(artifact, limits).map_err(|_| MISMATCH)?;
+    let revision = canonical.checked_network_revision().map_err(|_| MISMATCH)?;
     let view = preflight_object_values(map, PortableObjectKind::SourceMap, limits)?.registry_view();
     let bindings = table(view, 0, 0)?.row(0).ok_or(MISMATCH)?;
     if bindings.field_by_tag(4).ok_or(MISMATCH)?.value_bytes() != sha256(artifact).as_bytes()
         || number(bindings, 5)? != artifact.len() as u64
         || bindings.field_by_tag(2).ok_or(MISMATCH)?.value_bytes()
-            != checked.network_revision().into_digest().as_bytes()
+            != revision.into_digest().as_bytes()
         || bindings.field_by_tag(8).ok_or(MISMATCH)?.value_bytes()
             != source_collection_digest_from_map(source)?
     {

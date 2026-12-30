@@ -58,3 +58,5 @@ pub use writer::{
     SectionWriteInput, TableWriteInput, encode_object, encode_prepared_object, measure_object,
     prepare_object,
 };
+#[cfg(feature = "borrowed-turn-verification")]
+pub use {post_emission::verify_borrowed_turn_bundle, value::inspect_borrowed_turns};

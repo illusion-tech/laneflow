@@ -920,13 +920,16 @@ fn charge_declaration(
             usage.charge_canvas(value.canvas_selection(), limits)?;
         }
         RoadEditingDeclaration::ManeuverPath(value) => {
+            let steering_bytes =
+                super::declared_turn(limits, value.maneuver_path_key()).map_or(0, |_| 24);
             usage.charge_table(
                 9,
-                25 + if value.design_vehicle().is_some() {
-                    16
-                } else {
-                    0
-                },
+                25 + steering_bytes
+                    + if value.design_vehicle().is_some() {
+                        16
+                    } else {
+                        0
+                    },
             );
             usage.charge_vector(value.internal_edges().len(), 4);
             usage.charge_reference(

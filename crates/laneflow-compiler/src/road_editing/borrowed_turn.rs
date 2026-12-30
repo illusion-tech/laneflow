@@ -1,0 +1,601 @@
+//! 借道右转的隔离编制。只返回可重放的检查结果，不能据此安装世界。
+
+use super::*;
+use crate::lir::{LirManeuverPath, LirUnit};
+use crate::{CompileProfile, DiagnosticBundle, PortablePublicationCandidate};
+use laneflow_static_contract::{BorrowedSteering, LaneEdgeId};
+use std::sync::Arc;
+pub use sweep::{Correspondence, PairProof, PathProof, Zone};
+
+mod curve;
+mod readback;
+mod source;
+mod sweep;
+#[cfg(test)]
+mod tests;
+
+const DOCUMENT: &str = "borrowed-junction";
+const TOOL: &str = "laneflow-borrowed-right";
+const RULE: u32 = 3;
+type Result<T> = std::result::Result<T, Failure>;
+
+/// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Heading {
+    /// 沿 z 正向。
+    North,
+    /// 沿 x 正向。
+    East,
+    /// 沿 z 负向。
+    South,
+    /// 沿 x 负向。
+    West,
+}
+
+impl Heading {
+    fn vector(self) -> [f64; 2] {
+        match self {
+            Self::North => [0., 1.],
+            Self::East => [1., 0.],
+            Self::South => [0., -1.],
+            Self::West => [-1., 0.],
+        }
+    }
+}
+
+/// 一侧道路的完整直线延续，多个机动引用同一进口就共用停止线。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Road {
+    /// 同一走廊的两个方向在全部边界同步分段。
+    pub corridor: u32,
+    /// 所属路口。所有接入均须指向当前路口。
+    pub junction: u32,
+    /// 进口停止线或出口起点的中心坐标。
+    pub boundary_mm: [i32; 2],
+    /// 车辆行驶方向。
+    pub heading: Heading,
+    /// 从边界向路口外可用的道路长度，止于相邻路口或来源端点。
+    pub outside_mm: u32,
+    /// 边界向路口内划作共用内部边的长度，零表示不另分段。
+    pub internal_mm: u32,
+    /// 外侧道路的限速。
+    pub speed_mm_s: u32,
+    /// 进口需保留的排队长度或出口至下游门前需保留的余量。
+    pub reserve_mm: u32,
+    /// 是否禁止移动本门。
+    pub fixed: bool,
+}
+
+/// 作者指定的走法。引用从零开始的道路下标。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Movement {
+    /// 进口。
+    pub entry: usize,
+    /// 出口。
+    pub exit: usize,
+    /// 直行或带两段回旋线的右转。
+    pub shape: Shape,
+    /// 不扩大道路上限的机动尺寸。
+    pub vehicle: DesignVehicle,
+    /// 路口内的限速。
+    pub speed_mm_s: u32,
+}
+
+/// 工具能从道路重建的连续几何。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    /// 普通直行。
+    Straight,
+    /// 回旋线、圆弧、回旋线。两侧按相同水平长度过渡。
+    Right {
+        /// 圆弧半径。
+        radius_mm: u32,
+        /// 单段回旋线长度。
+        transition_mm: u32,
+        /// 末段回旋线后仍按转向条件验证的直线长度，按规范路线进度量取。零表示直接回正。
+        straightening_mm: u32,
+        /// 证明采用的实际后轴速度上限。
+        verified_mm_s: u32,
+    },
+}
+
+/// 闭合的平面矩形。路面是外边界减去全部障碍。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rectangle {
+    /// x 和 z 的较小值。
+    pub min: [i32; 2],
+    /// x 和 z 的较大值。
+    pub max: [i32; 2],
+}
+
+/// 相邻跨越、停车和出入轨迹在源侧及目标侧的包络。站位从各自边界向外增加。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Access {
+    /// 每一侧的道路、后轴最近和最远站位。横移须给两侧。
+    pub sides: Vec<(usize, i32, i32)>,
+    /// 含停车出入和重新入流的后轴中心轨迹包围盒。
+    pub trace: Rectangle,
+    /// 停车锚点或出入，其他情况为相邻跨越。
+    pub parking: bool,
+}
+
+/// 作者的共用许可相位及各门的清空依据。时间均为毫秒。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signal {
+    /// 绿、黄、全红的持续时间。
+    pub phases_ms: [u32; 3],
+    /// 各机动的最晚越门时间和越门后的清空上界。
+    pub clearance: Vec<Clearance>,
+    /// 固定步长。
+    pub step_ms: u32,
+}
+
+/// 同一步长与策略下，信号方案对合法入场、最不利减速及下游腾让给出的清空包络。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clearance {
+    /// 从黄灯开始至最晚越门的上界。
+    pub entry_ms: u32,
+    /// 越门至车尾清空拍末的上界。
+    pub clear_ms: u32,
+    /// 该上界能覆盖的最大路程，含整车。
+    pub distance_mm: u32,
+    /// 越门拍末起，最不利减速、等待及下游腾让合计至多损失的完整拍数。
+    pub lost_steps: u32,
+    /// 扣除上述损失后，每个完整步长保证的最小路线进度，清空拍只需走完余量。
+    pub progress_mm: u32,
+}
+
+/// 一次完整的作者调整。所有入口与出口都是封闭的直线道路，不接受导入路网。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Junction {
+    /// 路口标识。
+    pub id: u32,
+    /// 全网设计车辆。
+    pub design: NetworkVehicleDesign,
+    /// 参与本路口的全部道路。
+    pub roads: Vec<Road>,
+    /// 全部机动。顺序给出稳定的局部身份。
+    pub paths: Vec<Movement>,
+    /// 可用路面。
+    pub pavement: Rectangle,
+    /// 路缘、隔离物、孔洞等禁入区域。
+    pub obstacles: Vec<Rectangle>,
+    /// 支承面 y = h x² / 2 中的 h，单位为每米，零为水平。
+    pub grade_rate: f64,
+    /// 编制时已知的相邻窗口和设施。
+    pub accesses: Vec<Access>,
+    /// 许可相位，缺席为无信号。
+    pub signal: Option<Signal>,
+    /// 借道流独立的提前、滞后及缓冲毫秒数。
+    pub gaps_ms: [u32; 3],
+    /// 后轴速度换算前预留的单拍速度变化量。
+    pub speed_margin_mm_s: u32,
+}
+
+/// 缺口始终针对本轮最终几何，按道路和控制机动对报告。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortfall {
+    /// 受影响道路。
+    pub road: usize,
+    /// 控制调整的机动对。单路径约束重复本路径下标。
+    pub pair: [usize; 2],
+    /// 还需后移或延伸的毫米数。
+    pub need_mm: u64,
+    /// 控制门的最早车头或出口的最晚车尾站位，相对于当前边界。
+    pub bound_mm: i64,
+    /// 作者是否固定了边界。
+    pub fixed: bool,
+}
+
+/// 不返回部分制品。下标均指本次输入。
+#[derive(Debug)]
+pub enum Failure {
+    /// 来源缺少首版所需资料或不能唯一求高。
+    Missing(&'static str),
+    /// 跨路口、错接、非法道路或重复路径。
+    Topology(usize),
+    /// 给定道路不容纳连续转向。
+    Geometry(usize),
+    /// 需要作者调整。列出各门及出口仍有的不足。
+    Adjust(Vec<Shortfall>),
+    /// 路面、障碍或停车与横移侵入。含路径、区间和不足毫米数。
+    Intrusion(usize, [i64; 2], u64),
+    /// 同路径跟入或分流、汇入无法证明分离。
+    Following([usize; 2]),
+    /// 上游窗口、队列或下游净空不足。含道路和缺少的毫米数。
+    Space(usize, u64),
+    /// 机动、换算后的速度上界及允许速度，单位为毫米每秒。
+    Speed(usize, u64, u32),
+    /// 门的配时不足。含路径和不足毫秒数。
+    Timing(usize, u64),
+    /// 声明的每拍最低进度与限速不相容。含路径、边、声明和按限速可走的整毫米数。
+    Progress(usize, LaneEdgeId, u32, u64),
+    /// 本次工作已使用的额度和中断时的道路或机动下标。
+    Budget(u64, usize),
+    /// 作者资料、工具依据、规范几何或制品绑定失效。
+    Stale,
+    /// 两轮之间移动了固定的道路边界。
+    Fixed(usize),
+    /// 反复使用同一版尚有缺口的作者输入。
+    Cycle(usize),
+    /// 中途放入未清空的路径。含路径与最远的清空点。
+    Unreserved(usize, i64),
+    /// 来源或编译器拒绝。
+    Compile(DiagnosticBundle),
+    /// 三件套发射失败。
+    Emit(crate::PortableEmissionError),
+    /// LFCA、LFSM 或 LFSD 读回失败。
+    Read(laneflow_format::PostEmissionCheckError),
+}
+
+impl From<DiagnosticBundle> for Failure {
+    fn from(value: DiagnosticBundle) -> Self {
+        Self::Compile(value)
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing(item) => write!(f, "编制资料不满足要求，{item}"),
+            Self::Topology(i) => write!(f, "道路或机动 {i} 的连接关系无效"),
+            Self::Geometry(i) => write!(f, "机动 {i} 的几何或尺寸条件不成立"),
+            Self::Adjust(needs) => {
+                write!(f, "有 {} 处边界需要调整", needs.len())?;
+                for d in needs {
+                    let fixed = if d.fixed { "（已固定）" } else { "" };
+                    write!(
+                        f,
+                        "，道路 {}{fixed} 因机动对 {:?} 还差 {} 毫米",
+                        d.road, d.pair, d.need_mm
+                    )?;
+                }
+                Ok(())
+            }
+            Self::Intrusion(i, range, mm) => {
+                write!(f, "机动 {i} 在站位 {range:?} 毫米处的净空还差 {mm} 毫米")
+            }
+            Self::Following(pair) => write!(f, "机动对 {pair:?} 缺少跟车分离证明"),
+            Self::Space(road, mm) => write!(f, "道路 {road} 可用空间还差 {mm} 毫米"),
+            Self::Speed(i, got, limit) => write!(
+                f,
+                "机动 {i} 的后轴速度上界 {got} 毫米每秒超出验证限速 {limit} 毫米每秒"
+            ),
+            Self::Timing(i, ms) => write!(f, "机动 {i} 的配时依据还差 {ms} 毫秒"),
+            Self::Progress(i, edge, got, limit) => write!(
+                f,
+                "机动 {i} 在边 {edge:?} 上每拍承诺 {got} 毫米，限速只允许 {limit} 毫米"
+            ),
+            Self::Budget(used, i) => {
+                write!(f, "已用 {used} 个工作单位，剩余额度不足以核对下标 {i}")
+            }
+            Self::Stale => f.write_str("编制依据或读回制品与当前路口不符"),
+            Self::Fixed(i) => write!(f, "道路 {i} 的固定边界发生变动"),
+            Self::Cycle(n) => write!(f, "下标 {n} 处重复使用了之前的路口输入"),
+            Self::Unreserved(i, end) => {
+                write!(f, "机动 {i} 的车尾尚未清空站位 {end} 毫米，无预约不能放入")
+            }
+            Self::Compile(e) => write!(f, "道路编译失败，{e}"),
+            Self::Emit(e) => write!(f, "制品发射失败，{e:?}"),
+            Self::Read(e) => write!(f, "发射后核对失败，{e:?}"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Compile(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// 含未稳定轮次的确定性计数。工作覆盖生成、区间、路径对及读回。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// 成功和失败的尝试数。
+    pub iterations: u64,
+    /// 借道候选总数。
+    pub candidates: u64,
+    /// 已枚举的无序路径对数，含自身及原来分离的对。
+    pub pairs: u64,
+    /// 累计工作量。
+    pub work: u64,
+}
+
+struct Budget {
+    limit: u64,
+    counts: Counts,
+}
+impl Budget {
+    fn charge(&mut self, path: usize, n: u64) -> Result<()> {
+        if self.limit - self.counts.work < n {
+            return Err(Failure::Budget(self.counts.work, path));
+        }
+        self.counts.work += n;
+        Ok(())
+    }
+}
+
+pub(crate) struct Declarations(Vec<(String, LaneEdgeId, BorrowedSteering)>);
+
+impl Declarations {
+    pub(super) fn by_key(&self, key: &str) -> Option<BorrowedSteering> {
+        self.0.iter().find(|(k, ..)| k == key).map(|t| t.2)
+    }
+
+    pub(crate) fn on_path(
+        &self,
+        lir: &LirUnit,
+        path: &LirManeuverPath,
+    ) -> Option<BorrowedSteering> {
+        let edges = &lir.maneuver_path_edges[path.edges.as_usize_range()];
+        self.0
+            .iter()
+            .find(|(_, turn, _)| {
+                edges
+                    .iter()
+                    .any(|e| lir.lane_edges[e.index()].stable_id == *turn)
+            })
+            .map(|t| t.2)
+    }
+}
+
+/// 完整重放通过的隔离结果。只提供只读字节，不发放生产导入或安装凭据。
+pub struct Trial {
+    source: OwnedRoadEditingSourceBuffer,
+    output: PortablePublicationCandidate,
+    proof: sweep::Protection,
+    counts: Counts,
+    design: NetworkVehicleDesign,
+}
+
+impl Trial {
+    /// 同一轮的 LFRE、LFCA、LFSM 和 LFSD。
+    #[must_use]
+    pub fn objects(&self) -> [&[u8]; 4] {
+        [
+            self.source.as_bytes(),
+            self.output.canonical_artifact().bytes(),
+            self.output.source_map().bytes(),
+            self.output.semantic_diff().bytes(),
+        ]
+    }
+
+    /// 最终每条走法的站位与转向证明。
+    #[must_use]
+    pub fn paths(&self) -> &[PathProof] {
+        &self.proof.paths
+    }
+
+    /// 需要共同保护的路径对。
+    #[must_use]
+    pub fn zones(&self) -> &[Zone] {
+        &self.proof.zones
+    }
+
+    /// 所有逐对依据，含自身及从未分配通行段的组合。
+    #[must_use]
+    pub fn pairs(&self) -> &[PairProof] {
+        &self.proof.pairs
+    }
+
+    /// 所有轮次累计的计数。
+    #[must_use]
+    pub fn counts(&self) -> Counts {
+        self.counts
+    }
+
+    /// 精确匹配一次完整走法，返回作者输入中的机动下标。
+    ///
+    /// # Errors
+    /// 缺少首尾边、混接、重复登记或只有部分序列时拒绝。
+    pub fn occurrence(&self, edges: &[LaneEdgeId]) -> Result<usize> {
+        let mut matches = self
+            .paths()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.edges == edges);
+        let (i, _) = matches.next().ok_or(Failure::Stale)?;
+        if matches.next().is_some() {
+            return Err(Failure::Topology(i));
+        }
+        Ok(i)
+    }
+
+    /// 核对一次完整机动出现的无预约放入位置。车头相对停止线，等于零尚未越门。
+    /// 仅核对通行权，宿主仍须检查车辆、车距及路线其余出现。
+    ///
+    /// # Errors
+    /// 非法路径、超出已证明的车长或车头越门但车尾尚未清空时拒绝。
+    pub fn check_unreserved(&self, path: usize, head_mm: i64, length_mm: u32) -> Result<()> {
+        let p = self.paths().get(path).ok_or(Failure::Topology(path))?;
+        let min = self.design.minimums;
+        if u64::from(length_mm) < u64::from(min.front_mm) + u64::from(min.rear_mm)
+            || length_mm > p.max_length_mm
+        {
+            return Err(Failure::Geometry(path));
+        }
+        if head_mm > 0 && p.clear_mm > 0 && head_mm - i64::from(length_mm) < p.clear_mm {
+            return Err(Failure::Unreserved(path, p.clear_mm));
+        }
+        Ok(())
+    }
+}
+
+impl Junction {
+    fn validate(&self, budget: &mut Budget) -> Result<()> {
+        self.design
+            .validate()
+            .map_err(|_| Failure::Missing("设计车辆"))?;
+        budget.charge(
+            0,
+            1 + self.obstacles.len() as u64 + self.accesses.len() as u64,
+        )?;
+        let valid = |r: &Rectangle| (0..2).all(|d| r.min[d] < r.max[d]);
+        if self.paths.is_empty()
+            || self.paths.len() > 32
+            || self.roads.len() > 64
+            || !valid(&self.pavement)
+            || self.obstacles.iter().any(|r| !valid(r))
+        {
+            return Err(Failure::Missing("单路口规模或路面范围"));
+        }
+        if let Some(signal) = &self.signal
+            && (signal.step_ms == 0
+                || signal
+                    .phases_ms
+                    .iter()
+                    .any(|&ms| ms == 0 || !ms.is_multiple_of(signal.step_ms))
+                || signal.clearance.len() != self.paths.len())
+        {
+            return Err(Failure::Missing("相位、步长或逐门配时依据"));
+        }
+        let v = self.design.default_vehicle;
+        let radius = u64::from(v.front_mm.max(v.rear_mm)) + u64::from(v.width_mm).div_ceil(2);
+        for a in &self.accesses {
+            if !valid(&a.trace)
+                || a.sides.len() != if a.parking { 1 } else { 2 }
+                || (!a.parking && a.sides[0].0 == a.sides[1].0)
+            {
+                return Err(Failure::Missing("停车锚点或横移两侧窗口"));
+            }
+            for &(r, start, end) in &a.sides {
+                let road = self.roads.get(r).ok_or(Failure::Topology(r))?;
+                if start < 0 || start > end {
+                    return Err(Failure::Topology(r));
+                }
+                let available = u64::from(road.outside_mm);
+                let deficit = radius
+                    .saturating_sub(start as u64)
+                    .max((end as u64 + radius).saturating_sub(available));
+                if deficit > 0 {
+                    return Err(Failure::Space(r, deficit));
+                }
+                let sign = if self.paths.iter().any(|p| p.entry == r) {
+                    -1
+                } else {
+                    1
+                };
+                for station in [start, end] {
+                    for d in 0..2 {
+                        let x = i64::from(road.boundary_mm[d])
+                            + sign * i64::from(station) * road.heading.vector()[d] as i64;
+                        if x < i64::from(a.trace.min[d]) || x > i64::from(a.trace.max[d]) {
+                            return Err(Failure::Missing("锚点未在轨迹内"));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn attempt(&self, limits: &CompileProfile, budget: &mut Budget) -> Result<Trial> {
+        let surface = curve::Surface::new(self)?;
+        let layout = source::Layout::build(self, surface, budget)?;
+        let limits = layout.profile(limits.clone());
+        let mut proof = None;
+        // 草案只建立真实的规范进度。第二遍必须使用写入全部保护、信号和策略后的来源。
+        loop {
+            let source = layout.write(self, proof.as_ref(), &limits)?;
+            let (output, native) = readback::compile(&layout, &limits, source.as_bytes(), budget)?;
+            let routes = readback::read(
+                self,
+                &layout,
+                output.canonical_artifact().bytes(),
+                &native,
+                proof.as_ref(),
+                budget,
+            )?;
+            let current = sweep::prove(self, surface, &layout, &routes, budget)?;
+            if let Some(previous) = proof {
+                if previous != current {
+                    return Err(Failure::Stale);
+                }
+                return Ok(Trial {
+                    source,
+                    output,
+                    proof: current,
+                    counts: budget.counts,
+                    design: self.design,
+                });
+            }
+            proof = Some(current);
+        }
+    }
+}
+
+/// 按作者提供的先后次序重编完整路口。不能自动移动边界或复用前一轮已分离的结论。
+/// 工作预算同时受编译档的冲突净空工作量上限限制。各次编译还执行自身的全部资源检查。
+///
+/// # Errors
+/// 任一轮资料不完整、固定边界移动、重复、工作量耗尽或最终未稳定均不返回制品。
+pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result<Trial> {
+    use crate::limits::OperationResourceDimension::ConflictClearanceWorkUnits;
+    let mut budget = Budget {
+        limit: work.min(limits.operation_budget().get(ConflictClearanceWorkUnits)),
+        counts: Counts::default(),
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for (n, j) in rounds.iter().enumerate() {
+        budget.counts.iterations += 1;
+        j.validate(&mut budget)?;
+        if !seen.insert(j.digest()) {
+            return Err(Failure::Cycle(n));
+        }
+        if n > 0 {
+            let prev = &rounds[n - 1];
+            if prev.id != j.id || prev.roads.len() != j.roads.len() {
+                return Err(Failure::Missing("调整前后的道路身份"));
+            }
+            for (r, (a, b)) in prev.roads.iter().zip(&j.roads).enumerate() {
+                if a.fixed
+                    && (!b.fixed
+                        || a.boundary_mm != b.boundary_mm
+                        || a.heading != b.heading
+                        || a.corridor != b.corridor)
+                {
+                    return Err(Failure::Fixed(r));
+                }
+            }
+        }
+        let result = j.attempt(limits, &mut budget);
+        if n + 1 == rounds.len() {
+            return result;
+        }
+        match result {
+            Ok(_)
+            | Err(
+                Failure::Adjust(_)
+                | Failure::Space(..)
+                | Failure::Timing(..)
+                | Failure::Progress(..)
+                | Failure::Speed(..)
+                | Failure::Intrusion(..)
+                | Failure::Following(_)
+                | Failure::Geometry(_),
+            ) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Failure::Missing("作者输入"))
+}
+
+/// 由完整作者输入独立重编并核对 LFRE、LFCA、LFSM、LFSD 四份原始字节。
+///
+/// # Errors
+/// 任一旧对象与当前完整结果不一致，或本次重算失败时拒绝。
+pub fn replay(
+    j: &Junction,
+    objects: [&[u8]; 4],
+    limits: &CompileProfile,
+    work: u64,
+) -> Result<Trial> {
+    let trial = verify(std::slice::from_ref(j), limits, work)?;
+    if trial.objects() != objects {
+        return Err(Failure::Stale);
+    }
+    Ok(trial)
+}
