@@ -185,7 +185,8 @@ impl<'limits> RoadEditingSourceWriter<'limits> {
                     movements.push(encode_movement(&mut fbb, value));
                 }
                 RoadEditingDeclaration::ManeuverPath(value) => {
-                    maneuver_paths.push(encode_maneuver_path(&mut fbb, value));
+                    let turn = super::declared_turn(self.limits, value.maneuver_path_key());
+                    maneuver_paths.push(encode_maneuver_path(&mut fbb, value, turn));
                 }
                 RoadEditingDeclaration::ManeuverGate(value) => {
                     maneuver_gates.push(encode_maneuver_gate(&mut fbb, value));
@@ -833,6 +834,7 @@ fn encode_movement<'fbb>(
 fn encode_maneuver_path<'fbb>(
     fbb: &mut runtime::FlatBufferBuilder<'fbb>,
     value: &ManeuverPathInput,
+    turn: Option<laneflow_static_contract::BorrowedSteering>,
 ) -> runtime::WIPOffset<wire::ManeuverPath<'fbb>> {
     let key = fbb.create_string(value.maneuver_path_key());
     let movement = create_reference(fbb, value.movement());
@@ -847,8 +849,17 @@ fn encode_maneuver_path<'fbb>(
                 .design_vehicle()
                 .map(super::design_vehicle::encode)
                 .as_ref(),
-            borrowed: 0,
-            steering: None,
+            borrowed: u8::from(turn.is_some()),
+            steering: turn
+                .map(|s| {
+                    wire::SteeringConditions::new(
+                        s.minimum_rear_radius_m,
+                        s.maximum_curvature_rate_per_m2,
+                        s.verified_speed_mm_s,
+                        s.is_straight(),
+                    )
+                })
+                .as_ref(),
             maneuver_path_key: Some(key),
             movement: Some(movement),
             entry_edge: Some(entry),

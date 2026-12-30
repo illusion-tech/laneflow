@@ -55,6 +55,21 @@ pub(crate) struct ValueCheckProof {
 }
 
 impl<'a> ValueCheckedObjectView<'a> {
+    /// 重算 LFCA 修订并核对制品声明。只返回修订标识，不产生共享建网输入。
+    ///
+    /// # Errors
+    /// 非 LFCA、声明缺失、修订不一致或重算失败时拒绝。
+    pub fn checked_network_revision(
+        self,
+    ) -> Result<laneflow_static_contract::NetworkRevisionId, crate::CanonicalNetworkInputError>
+    {
+        if self.kind() != PortableObjectKind::CanonicalArtifact {
+            return Err(table_binding_mismatch().into());
+        }
+        crate::canonical_network::check_canonical_network_input_binding(self)
+            .map(|proof| proof.network_revision())
+    }
+
     /// 提取可对同一 backing 做 O(1) 重借用的值域预检证明。
     pub(crate) const fn proof(self) -> ValueCheckProof {
         ValueCheckProof {
@@ -97,9 +112,27 @@ impl<'a> RegistryCheckedObjectView<'a> {
     ///
     /// 对象种类专用的直接值域检查失败时返回相应 [`FormatError`]。
     pub fn check_value_domains(self) -> Result<ValueCheckedObjectView<'a>, FormatError> {
-        validate_object_values(self, self.limits())?;
+        validate_object_values(self, self.limits(), false)?;
         Ok(ValueCheckedObjectView { registry: self })
     }
+}
+
+/// 隔离编制时核对含借道声明的 LFCA。返回的值域视图不能用作共享建网输入。
+///
+/// # Errors
+/// 格式、字段组合、数值或保护范围不成立时拒绝。
+#[cfg(feature = "borrowed-turn-verification")]
+pub fn inspect_borrowed_turns(
+    bytes: &[u8],
+    limits: FormatLimits,
+) -> Result<ValueCheckedObjectView<'_>, FormatError> {
+    let registry = crate::object::preflight_object_registry(
+        bytes,
+        PortableObjectKind::CanonicalArtifact,
+        limits,
+    )?;
+    validate_object_values(registry, limits, true)?;
+    Ok(ValueCheckedObjectView { registry })
 }
 
 /// 对完整对象执行 registry 结构预检与直接值域预检。
@@ -189,6 +222,7 @@ enum SemanticDiffBaseKind {
 
 #[derive(Default)]
 struct DirectBindings {
+    isolated_turns: bool,
     lfsm_locations: u32,
     lfca_spatial_present: Option<u8>,
     lfca_direction_profile: Option<u8>,
@@ -207,9 +241,13 @@ struct DirectBindings {
 fn validate_object_values(
     view: RegistryCheckedObjectView<'_>,
     limits: FormatLimits,
+    isolated_turns: bool,
 ) -> Result<(), FormatError> {
     let object_schema = view.schema();
-    let mut bindings = DirectBindings::default();
+    let mut bindings = DirectBindings {
+        isolated_turns,
+        ..Default::default()
+    };
     for (section_index, section_schema) in object_schema.sections.iter().enumerate() {
         let ordinal =
             u32::try_from(section_index).map_err(|_| FormatError::ArithmeticOverflow {
@@ -723,7 +761,7 @@ fn validate_lfca_row(
         (3, 7) => {
             validate_design(row, 7, bindings)?;
             let mark = row.required(11)?;
-            // 发射后读回与外部读取都核对组合。结构完整仍不能开启借道。
+            // 两条路径共用完整解码。隔离值域检查不能产生生产建网能力。
             if laneflow_static_contract::BorrowedSteering::decode(
                 mark.u8()?,
                 row.field(12)
@@ -751,6 +789,7 @@ fn validate_lfca_row(
                     .map_or_else(row_binding_mismatch, noncanonical)
             })?
             .is_some()
+                && !bindings.isolated_turns
             {
                 return Err(noncanonical(mark));
             }

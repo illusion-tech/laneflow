@@ -268,17 +268,25 @@ fn emit_portable_candidate_with(
         single,
     )?;
     let preliminary_lfca = emit_object(&lfca, single, ("lfca-lowering", "lfca-encode"))?;
-    let network_revision = network_revision(preliminary_lfca.bytes(), limits)?;
+    fn inspect<'a>(
+        _output: &CompilationOutput,
+        bytes: &'a [u8],
+        limits: FormatLimits,
+    ) -> Result<ValueCheckedObjectView<'a>, FormatError> {
+        #[cfg(any(test, feature = "borrowed-turn-verification"))]
+        if _output.compile_limits().turns.is_some() {
+            return laneflow_format::inspect_borrowed_turns(bytes, limits);
+        }
+        preflight_object_values(bytes, PortableObjectKind::CanonicalArtifact, limits)
+    }
+    let network_revision =
+        network_revision_from_checked(inspect(output, preliminary_lfca.bytes(), limits)?)?;
     drop(preliminary_lfca);
     set_lfca_tree_revision(&mut lfca, network_revision)?;
     let canonical_artifact = emit_object(&lfca, single, ("lfca-lowering", "lfca-encode"))?;
     drop(lfca);
-    let canonical_view = preflight_object_values(
-        canonical_artifact.bytes(),
-        PortableObjectKind::CanonicalArtifact,
-        limits,
-    )?
-    .registry_view();
+    let checked = inspect(output, canonical_artifact.bytes(), limits)?;
+    let canonical_view = checked.registry_view();
     // 两侧规范统计逐角色一致：LFCA 一侧只借用受检视图，不分配，在建立索引前执行。
     if canonical_usage::lfca_statistics(
         canonical_view,
@@ -305,7 +313,7 @@ fn emit_portable_candidate_with(
     preflight_object_values(source_map.bytes(), PortableObjectKind::SourceMap, limits)?;
     check_policy_sources(
         single,
-        canonical_artifact.bytes(),
+        checked,
         output.source_map_input(),
         source_map.bytes(),
         limits,
@@ -329,14 +337,7 @@ fn emit_portable_candidate_with(
         PortableObjectKind::SemanticDiff,
         limits,
     )?;
-    check_policy_diff(
-        diff,
-        base,
-        canonical_artifact.bytes(),
-        semantic_diff.bytes(),
-        limits,
-        capacity,
-    )?;
+    check_policy_diff(diff, base, checked, semantic_diff.bytes(), limits, capacity)?;
 
     // 候选携带的编译器构建标识副本同样在返回点转交宿主。
     let metadata = single.admit(
@@ -382,6 +383,7 @@ fn source_collection_digest_from_map(
     .ok_or(PortableEmissionError::ArithmeticOverflow)
 }
 
+#[cfg(test)]
 fn network_revision(
     bytes: &[u8],
     limits: FormatLimits,

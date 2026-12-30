@@ -1583,11 +1583,12 @@ fn validate_movements(
     Ok(())
 }
 
-// LFRE 只接收普通路径。即使字段齐全也不能把编辑器声明当成受信工具的结论。
-fn check_ordinary_path(
+// 生产 LFRE 只接收普通路径。隔离入口逐字段比对本次生成器重新推导的条件。
+fn check_path(
     borrowed: u8,
     steering: Option<&wire::SteeringConditions>,
     expected_key: &str,
+    expected: Option<laneflow_static_contract::BorrowedSteering>,
 ) -> Result<(), DiagnosticBundle> {
     // FlatBuffers 的 bool 读取会把所有非零字节都解释成 true。只回写这一位，
     // 原字节若有变化就不是规范声明，不能把它诊断成合法但尚未开放的路径。
@@ -1608,8 +1609,8 @@ fn check_ordinary_path(
         steering.map(wire::SteeringConditions::verified_speed_mm_s),
         steering.map(|v| u8::from(v.straight())),
     ) {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(invalid_combination("maneuverPath.borrowed", expected_key)),
+        Ok(actual) if actual == expected => Ok(()),
+        Ok(_) => Err(invalid_combination("maneuverPath.borrowed", expected_key)),
         Err(_) => Err(invalid_combination(
             "maneuverPath.borrowedOrSteering",
             expected_key,
@@ -1639,7 +1640,8 @@ fn validate_maneuver_paths(
             "maneuverPath.designVehicle",
             expected_key,
         )?;
-        check_ordinary_path(value.borrowed(), value.steering(), expected_key)?;
+        let expected = super::declared_turn(limits, value.maneuver_path_key());
+        check_path(value.borrowed(), value.steering(), expected_key, expected)?;
         usage.charge_declaration(EntityKind::ManeuverPath);
         usage.charge_token(
             value.maneuver_path_key(),
@@ -2839,15 +2841,15 @@ mod tests {
     #[test]
     fn borrowed_input_cannot_be_enabled_by_complete_editing_fields() {
         let steering = wire::SteeringConditions::new(5.0, 0.1, 10_000, false);
-        check_ordinary_path(0, None, "regular").unwrap();
+        check_path(0, None, "regular", None).unwrap();
         for mark in [0, 1, 2, u8::MAX] {
-            assert!(check_ordinary_path(mark, Some(&steering), "turn").is_err());
-            assert_eq!(check_ordinary_path(mark, None, "turn").is_ok(), mark == 0);
+            assert!(check_path(mark, Some(&steering), "turn", None).is_err());
+            assert_eq!(check_path(mark, None, "turn", None).is_ok(), mark == 0);
         }
         let mut straight = wire::SteeringConditions::new(0., 0., 10_000, true);
         for value in [2, u8::MAX] {
             straight.0[20] = value;
-            let rejected = check_ordinary_path(1, Some(&straight), "turn").unwrap_err();
+            let rejected = check_path(1, Some(&straight), "turn", None).unwrap_err();
             assert_eq!(
                 rejected,
                 invalid_combination("maneuverPath.steering.straight", "turn")
