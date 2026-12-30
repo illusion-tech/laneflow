@@ -9,6 +9,7 @@ struct Demand {
     stream: usize,
     arrival: u32,
     born: Option<(u32, VehicleHandle)>,
+    blocked: Option<usize>,
     stopped: u32,
     finish: Option<u32>,
 }
@@ -19,6 +20,8 @@ struct Stats {
     generated: u32,
     completed: u32,
     outside: u32,
+    // 期末仍未生成者的最近一次阻挡，按重叠、跟车制动、停车约束、同流排队分列。
+    reasons: [u32; 4],
     at_gate: u32,
     moving: u32,
     before: u32,
@@ -47,6 +50,7 @@ fn measure(
         }
         let Some((start, h)) = row.born else {
             s.outside += 1;
+            s.reasons[row.blocked.unwrap_or(3)] += 1;
             continue;
         };
         s.generated += 1;
@@ -65,6 +69,7 @@ fn measure(
     for (s, high) in stats.iter_mut().zip(peak) {
         assert_eq!(s.generated, s.completed + s.at_gate + s.moving);
         assert_eq!(s.arrivals, s.outside + s.generated);
+        assert_eq!(s.outside, s.reasons.iter().sum::<u32>());
         *high = (*high).max(s.outside + s.at_gate);
         s.max_queue = *high;
     }
@@ -100,7 +105,7 @@ fn run(
     let routes = register(&mut w, t);
     let mut peak = [0; 2];
     let cutoff = horizon.unwrap_or(rows.last().unwrap().arrival);
-    for tick in 1..=5_000 {
+    for tick in 1..=24_000 {
         // 每个流向独立按到达次序等候，重试同一条需求。
         let mut tried = [false; 2];
         for r in rows.iter_mut().take_while(|r| r.arrival <= tick) {
@@ -117,11 +122,9 @@ fn run(
                 .with_open_entrance();
                 match w.spawn_vehicle(new) {
                     Ok(h) => r.born = Some((tick, h)),
-                    Err(
-                        SpawnError::Overlap
-                        | SpawnError::UnsafeLeader { .. }
-                        | SpawnError::StopConstraintUnsatisfiable,
-                    ) => {}
+                    Err(SpawnError::Overlap) => r.blocked = Some(0),
+                    Err(SpawnError::UnsafeLeader { .. }) => r.blocked = Some(1),
+                    Err(SpawnError::StopConstraintUnsatisfiable) => r.blocked = Some(2),
                     Err(e) => panic!("demand {} failed at {tick}: {e:?}", r.id),
                 }
             }
@@ -152,7 +155,11 @@ fn run(
             assert!(values[1].outside > 0 && values[1].censored_wait > 0);
             if horizon.is_some() {
                 assert!(values[1].completed > 0);
-                return values;
+                if !control {
+                    assert!(values[0].censored_wait > 0 && values[0].at_gate > 0);
+                }
+                // 截尾统计已经输出。停止新到达，保留原车、预约和未生成的需求继续排空。
+                assert!(rows.iter().all(|r| r.arrival <= cutoff));
             }
         }
     }
@@ -165,7 +172,7 @@ fn queued_arrivals_and_drain_keep_stable_demand_ids() {
     for period in [8, 2] {
         for seed in [7_u32, 11, 23] {
             let mut state = seed;
-            let mut sustained = (0..160)
+            let mut sustained = (0..150)
                 .map(|id| {
                     state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
                     Demand {
@@ -200,9 +207,28 @@ fn queued_arrivals_and_drain_keep_stable_demand_ids() {
                 "seed={seed} bus=1/{period} straight_delay_ticks={delay} queue_delta={}",
                 i64::from(ordinary.max_queue) - i64::from(base.max_queue)
             );
+            let mut control = sustained
+                .iter()
+                .filter(|r| r.stream == 1)
+                .cloned()
+                .collect::<Vec<_>>();
+            let [_, base] = run(&t, &mut control, seed, period, true, Some(1200));
             let [waiting, through] = run(&t, &mut sustained, seed, period, false, Some(1200));
-            assert_eq!(waiting.arrivals + through.arrivals, 150);
-            assert!(waiting.censored_wait > 0 && waiting.at_gate > 0);
+            assert_eq!(waiting.completed + through.completed, 150);
+            assert_eq!(through.completed, base.completed);
+            let mut delay = 0_i64;
+            for (a, b) in sustained.iter().filter(|r| r.stream == 1).zip(&control) {
+                assert_eq!((a.id, a.arrival), (b.id, b.arrival));
+                delay += i64::from(a.finish.unwrap()) - i64::from(b.finish.unwrap());
+            }
+            assert_eq!(
+                delay,
+                i64::from(through.before + through.trips) - i64::from(base.before + base.trips)
+            );
+            println!(
+                "seed={seed} bus=1/{period} sustained_delay_ticks={delay} queue_delta={}",
+                i64::from(through.max_queue) - i64::from(base.max_queue)
+            );
         }
     }
 }

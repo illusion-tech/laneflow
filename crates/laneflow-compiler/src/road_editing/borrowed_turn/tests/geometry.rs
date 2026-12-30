@@ -122,7 +122,7 @@ fn reflected_curve_recomputes_both_sides_of_every_join_and_the_sweep() {
         assert_eq!(output.canonical_artifact().bytes(), lfca);
         let mut routes =
             readback::read(&j, &layout, lfca, &native, Some(&trial.proof), &mut work).unwrap();
-        let program = &layout.connectors[0].curve;
+        let program = layout.connectors[0].curve.as_ref().unwrap();
         let right = curves(program, false);
         let left = curves(program, true);
         let k = 1. / f64::from(radius);
@@ -191,7 +191,7 @@ fn discontinuity_on_either_side_of_the_arc_is_rejected_by_the_source_compiler() 
         let mut layout =
             source::Layout::build(&j, curve::Surface::new(&j).unwrap(), &mut work).unwrap();
         let limits = layout.profile(profile());
-        let curve = &mut layout.connectors[0].curve;
+        let curve = layout.connectors[0].curve.as_mut().unwrap();
         let mut segments = curve.segments().to_vec();
         let [a, b] = if index == 1 { [0., -0.1] } else { [-0.1, 0.] };
         segments[index] = RoadEditingCurveSegment::clothoid(4., a, b, 0.)

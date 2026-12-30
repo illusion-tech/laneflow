@@ -78,6 +78,33 @@ fn pose(body: Body, x: f64, theta: f64, k: f64, height: impl Fn(f64) -> f64) -> 
 }
 
 #[test]
+fn a_short_wheelbase_cannot_certify_the_joint_for_a_long_one() {
+    // 两段路面的后轴高程和切向在接缝处相同。只有长轴距的前轮伸到抬升区。
+    // 此分段路面超出单一二次面的编制域，独立核对不能用样车代表整族。
+    let flat = |_: f64| 0.;
+    let raised = |x: f64| {
+        let d = (-x - 4.).max(0.);
+        0.02 * d * d
+    };
+    for (body, continuous) in [(SMALL, true), (BUS, false)] {
+        let on =
+            |height: fn(f64) -> f64| pose(body, 0., std::f64::consts::FRAC_PI_2, 1. / 24., height);
+        let a = on(flat);
+        let b = on(raised);
+        assert_eq!(a.rear_y, b.rear_y);
+        assert_eq!((a.curvature - b.curvature).abs() < 1e-12, continuous);
+        assert_eq!(dot(a.normal, b.normal) > 1. - 1e-12, continuous);
+    }
+    let mut j = bus_junction();
+    j.grade_rate = 0.01;
+    let limits = CompileProfile::single_network_1m_stable_entities();
+    assert!(matches!(
+        turn::verify(&[j], &limits, u64::MAX),
+        Err(turn::Failure::Missing("支承面投影或前向根"))
+    ));
+}
+
+#[test]
 fn two_wheelbases_and_a_track_change_on_the_same_plane_and_curved_grade() {
     let narrow = Body { track: 1.6, ..BUS };
     for body in [SMALL, BUS, narrow] {
@@ -143,7 +170,21 @@ fn two_wheelbases_and_a_track_change_on_the_same_plane_and_curved_grade() {
         assert!(saw_millimetre);
         let ratio = f64::from(*path.ratio_ppm.iter().max().unwrap()) / 1e6;
         assert!(distance.iter().all(|&d| d >= length && d <= length * ratio));
-        let mut w = TrafficWorld::install(input(&trial, fleet(), 1)).unwrap();
+        // 先仅绑定短轴距，仍用同一份几何和统一界恢复含长轴距的配置集。
+        let initial = TrafficWorld::install(input(&trial, profiles(), 1)).unwrap();
+        let snapshot = initial.capture_snapshot().unwrap();
+        let next = input(&trial, fleet(), 3);
+        let mut w = crate::restore_lfrs(
+            &crate::encode_lfrs(&snapshot),
+            next.revision,
+            next.profiles,
+            next.source,
+            next.config,
+            next.execution,
+            crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
+        )
+        .unwrap()
+        .into_world();
         let route = register(&mut w, &trial)[0];
         let cars = [0, 1].map(|i| spawn(&mut w, route, i, 34_000 - 18_000 * i, 3_000));
         for _ in 0..1200 {

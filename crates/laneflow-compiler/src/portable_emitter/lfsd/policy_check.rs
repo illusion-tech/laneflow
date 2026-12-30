@@ -50,7 +50,15 @@ pub fn check_portable_policy_diff(
 ) -> Result<(), PortableEmissionError> {
     with_check_ledger(policy.operation_budget(), |accounting| {
         let view = preflight_object_values(target, PortableObjectKind::CanonicalArtifact, limits)?;
-        check_policy_diff(accounting, base, view, diff, limits, policy.capacity())
+        check_policy_diff(
+            accounting,
+            base,
+            view,
+            diff,
+            limits,
+            policy.capacity(),
+            None,
+        )
     })
 }
 
@@ -95,6 +103,7 @@ pub(in crate::portable_emitter) fn check_policy_diff(
     diff: &[u8],
     limits: FormatLimits,
     capacity: &laneflow_static_contract::CanonicalNetworkCapacity,
+    output: Option<&crate::CompilationOutput>,
 ) -> Result<(), PortableEmissionError> {
     super::super::admission::admit_canonical_view(
         target_view.registry_view(),
@@ -106,9 +115,9 @@ pub(in crate::portable_emitter) fn check_policy_diff(
         preflight_object_values(diff, PortableObjectKind::SemanticDiff, limits)?.registry_view();
     let base_view = match base {
         PortableDiffBase::Genesis => None,
-        PortableDiffBase::Artifact(base) => Some(preflight_object_values(
+        PortableDiffBase::Artifact(base) => Some(super::super::inspect_artifact(
+            output,
             base.bytes(),
-            PortableObjectKind::CanonicalArtifact,
             limits,
         )?),
     };

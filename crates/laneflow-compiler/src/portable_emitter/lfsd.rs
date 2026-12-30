@@ -134,6 +134,7 @@ pub(super) fn build_lfsd(
             ExpectedSemanticDiffBase::Genesis,
         )),
         PortableDiffBase::Artifact(base) => build_artifact_lfsd(
+            Some(output),
             base,
             network_revision,
             artifact,
@@ -201,6 +202,7 @@ pub(super) fn verify_target_relation_projection(
 }
 
 fn build_artifact_lfsd(
+    output: Option<&CompilationOutput>,
     base: ValueCheckedObjectView<'_>,
     target_network_revision: NetworkRevisionId,
     target_artifact: &PortableObjectCandidate,
@@ -211,8 +213,7 @@ fn build_artifact_lfsd(
     if base.kind() != PortableObjectKind::CanonicalArtifact {
         return Err(PortableEmissionError::InvalidDiffBaseKind);
     }
-    let base =
-        preflight_object_values(base.bytes(), PortableObjectKind::CanonicalArtifact, limits)?;
+    let base = super::inspect_artifact(output, base.bytes(), limits)?;
     let base_view = base.registry_view();
     let target_view = target_index.view;
     // base 索引作为索引编译遍的输出，与借用的目标索引同时存续；base 策略引用键在核对
@@ -387,6 +388,7 @@ fn build_artifact_lfsd_with_target(
 ) -> Result<(ObjectTree, ExpectedSemanticDiffBase), PortableEmissionError> {
     with_target_index(target_artifact, limits, accounting, |index| {
         build_artifact_lfsd(
+            None,
             base,
             target_network_revision,
             target_artifact,

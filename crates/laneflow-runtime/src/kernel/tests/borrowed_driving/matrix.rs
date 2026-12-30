@@ -1,8 +1,17 @@
 use super::*;
+use crate::admin::snapshot_digest::canonical_state_preimage;
 use sweep::{SMALL, Track};
 
 pub(super) fn resume(trial: &Trial, snapshot: &crate::CapturedSnapshot) -> TrafficWorld {
-    let fresh = input(trial, profiles(), 3);
+    resume_with(trial, snapshot, profiles())
+}
+
+pub(super) fn resume_with(
+    trial: &Trial,
+    snapshot: &crate::CapturedSnapshot,
+    fleet: test_profiles::Profiles,
+) -> TrafficWorld {
+    let fresh = input(trial, fleet, 3);
     let state = crate::restore_lfrs(
         &crate::encode_lfrs(snapshot),
         fresh.revision,
@@ -14,17 +23,41 @@ pub(super) fn resume(trial: &Trial, snapshot: &crate::CapturedSnapshot) -> Traff
     )
     .unwrap()
     .into_world();
-    assert_eq!(state.capture_snapshot().unwrap(), *snapshot);
+    let captured = state.capture_snapshot().unwrap();
+    assert_eq!(
+        canonical_state_preimage(&captured).unwrap(),
+        canonical_state_preimage(snapshot).unwrap()
+    );
     state
 }
 
 pub(super) fn equal(a: &TrafficWorld, b: &TrafficWorld) -> crate::CapturedSnapshot {
-    assert_eq!(a.latest_conflict_decisions(), b.latest_conflict_decisions());
-    assert_eq!(a.latest_transition_events(), b.latest_transition_events());
-    assert_eq!(a.latest_waiting_decisions(), b.latest_waiting_decisions());
+    // 冷恢复可先分配已完成或停放的车辆。用更新顺序找回同一辆车，
+    // 只替换进程句柄，其余字段、次序和批次长度均须逐项相等。
+    let left = &a.state.committed.live_order;
+    let right = &b.state.committed.live_order;
+    assert_eq!(left.len(), right.len());
+    let remap = |h| left[right.iter().position(|&v| v == h).expect("event vehicle")];
+    macro_rules! compare_by_vehicle {
+        ($rows:ident) => {{
+            let (x, y) = (a.$rows(), b.$rows());
+            assert_eq!(x.len(), y.len());
+            for (x, mut y) in x.iter().zip(y.iter().copied()) {
+                y.vehicle = remap(y.vehicle);
+                assert_eq!(*x, y);
+            }
+        }};
+    }
+    compare_by_vehicle!(latest_conflict_decisions);
+    compare_by_vehicle!(latest_transition_events);
+    compare_by_vehicle!(latest_waiting_decisions);
     assert_eq!(a.event_cursor(), b.event_cursor());
     let snapshot = a.capture_snapshot().unwrap();
-    assert_eq!(snapshot, b.capture_snapshot().unwrap());
+    let other = b.capture_snapshot().unwrap();
+    assert_eq!(
+        canonical_state_preimage(&snapshot).unwrap(),
+        canonical_state_preimage(&other).unwrap()
+    );
     let digest = crate::deterministic_state_digest(&snapshot).unwrap();
     for w in [a, b] {
         assert_eq!(
@@ -130,6 +163,8 @@ fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
 pub(super) fn signal() -> turn::Signal {
     turn::Signal {
         phases_ms: [20_000, 5_000, 20_000],
+        path_groups: vec![0, 0],
+        offset_ms: 0,
         step_ms: 100,
         clearance: vec![
             turn::Clearance {
@@ -154,11 +189,131 @@ fn ordinary_and_borrowed_approach_the_same_zone() {
 }
 
 #[test]
+fn separate_groups_obey_their_own_gate_and_the_full_all_red_interval() {
+    for groups in [[0, 1], [1, 0]] {
+        let mut j = junction();
+        let mut plan = signal();
+        plan.path_groups = groups.to_vec();
+        plan.offset_ms = 101;
+        plan.phases_ms[2] += 100;
+        for c in &mut plan.clearance {
+            c.entry_ms += 1;
+        }
+        j.signal = Some(plan);
+        let t = compile(&j);
+        let mut w = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
+        let routes = register(&mut w, &t);
+        let cars = [0, 1].map(|i| spawn(&mut w, routes[i], 0, 32_000, 3_000));
+        let mut seen = [false; 2];
+        let mut cold = resume(&t, &w.capture_snapshot().unwrap());
+        let mut finished = false;
+        for tick in 0..1200 {
+            let time = tick * STEP + 101;
+            w.step(TickInput::new(STEP)).unwrap();
+            cold.step(TickInput::new(STEP)).unwrap();
+            let snap = equal(&w, &cold);
+            for i in [0, 1] {
+                let start = u64::from(groups[i]) * 45_100;
+                let head = front(&t, i, w.vehicle(cars[i]).unwrap());
+                let held = w.conflict_reservation(cars[i]).is_some();
+                if !seen[i] && held {
+                    assert!((start..start + 25_000).contains(&time));
+                    let window = w.state.clearance_windows(cars[i]).unwrap();
+                    assert_eq!(window.original.deadline_ms, start + 45_100 - 101);
+                    seen[i] = true;
+                    cold = resume(&t, &snap);
+                }
+                if !seen[i] {
+                    assert!(head <= 0);
+                }
+                if time >= start + 45_100 {
+                    assert!(seen[i] && !held && head >= t.paths()[i].clear_mm + 4500);
+                }
+            }
+            if cars
+                .iter()
+                .all(|&h| w.vehicle(h).unwrap().status() == VehicleStatus::Completed)
+            {
+                finished = true;
+                break;
+            }
+        }
+        assert!(finished && seen == [true, true]);
+    }
+}
+
+#[test]
+fn a_direct_ordinary_turn_is_still_gated_through_its_exit() {
+    let mut j = junction();
+    j.roads[2].internal_mm = 0;
+    j.roads[3].internal_mm = 0;
+    j.roads[3].boundary_mm = j.roads[2].boundary_mm;
+    j.roads[3].outside_mm = 80_000;
+    let t = compile(&j);
+    let p = &t.paths()[1];
+    assert_eq!(p.maneuver_edges().len(), 2);
+    assert_eq!(t.occurrence(p.maneuver_edges()).unwrap(), 1);
+    assert!(p.exit_mm == 0 && p.clear_mm > 0);
+    assert!(
+        t.occurrence(&[
+            p.maneuver_edges()[0],
+            *t.paths()[0].maneuver_edges().last().unwrap()
+        ])
+        .is_err()
+    );
+    drive(j, [0, 1], [32_000; 2]);
+}
+
+#[test]
+fn both_outer_swings_protect_distinct_traffic_streams() {
+    let mut j = junction();
+    j.roads[2] = road(3, [2_010, -30_000], Heading::North);
+    j.roads[3] = road(4, [2_010, 30_000], Heading::North);
+    j.roads.push(road(5, [12_000, 2_060], Heading::West));
+    j.roads.push(road(6, [-12_000, 2_060], Heading::West));
+    j.paths.push(Movement {
+        entry: 4,
+        exit: 5,
+        ..j.paths[1]
+    });
+    let t = compile(&j);
+    eprintln!("outer zones={:?}", t.zones());
+    let early = t.zones().iter().find(|z| z.pair == [0, 1]).unwrap();
+    let late = t.zones().iter().find(|z| z.pair == [0, 2]).unwrap();
+    assert!(early.end[0] < late.first[0]);
+    assert!(late.last[1] > t.paths()[2].exit_mm);
+    for partner in [1, 2] {
+        drive(j.clone(), [0, partner], [32_000; 2]);
+    }
+}
+
+#[test]
 fn opposing_traffic_uses_the_actual_staggered_gates() {
     let mut j = junction();
     j.roads[2] = road(3, [-10_000, 30_000], Heading::South);
     j.roads[3] = road(1, [-10_000, -36_000], Heading::South);
-    drive(j, [0, 1], [27_000, 31_000]);
+    j.roads.push(road(4, [-30_000, 6_000], Heading::West));
+    j.paths.push(Movement {
+        exit: 4,
+        ..j.paths[0]
+    });
+    let mut close = j.clone();
+    close.roads[2].boundary_mm[1] = 2_000;
+    let limits = CompileProfile::single_network_1m_stable_entities();
+    let Err(turn::Failure::Adjust(needs)) =
+        turn::verify(std::slice::from_ref(&close), &limits, u64::MAX)
+    else {
+        panic!("the near stop cannot protect both turns");
+    };
+    let need = needs.iter().find(|n| n.road == 2).unwrap();
+    assert!(need.bound_mm <= 0 && !need.fixed);
+    let trial = turn::verify(&[close, j.clone()], &limits, u64::MAX).unwrap();
+    assert_eq!(trial.objects(), compile(&j).objects());
+    for path in [0, 2] {
+        let pair = if path == 0 { [0, 1] } else { [1, 2] };
+        assert!(trial.zones().iter().any(|z| z.pair == pair));
+        drive(j.clone(), [path, 1], [27_000, 31_000]);
+    }
 }
 
 #[test]
@@ -173,7 +328,7 @@ fn mutual_turns_are_exclusive() {
     }
 }
 
-fn shared(entry: bool) -> Junction {
+pub(super) fn shared(entry: bool) -> Junction {
     let mut j = junction();
     j.paths[1] = if entry {
         j.roads[2] = road(2, [-30_000, 6_000], Heading::West);

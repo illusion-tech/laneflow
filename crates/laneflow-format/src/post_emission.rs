@@ -260,7 +260,7 @@ where
     })
 }
 
-/// 对隔离编制的首份制品执行完整的三对象绑定检查。受检能力在本函数内销毁。
+/// 对隔离编制的制品执行三对象与实际差异基线的绑定检查。受检能力在本函数内销毁。
 ///
 /// # Errors
 /// 任一对象值域、预算、修订、来源、摘要或差异基线不符时拒绝。
@@ -269,13 +269,14 @@ pub fn verify_borrowed_turn_bundle(
     lfca: &[u8],
     lfsm: &[u8],
     lfsd: &[u8],
+    expected_base: ExpectedSemanticDiffBase,
     limits: FormatLimits,
 ) -> Result<(), PostEmissionCheckError> {
     check_post_emission_bundle_at(
         lfca,
         lfsm,
         lfsd,
-        ExpectedSemanticDiffBase::Genesis,
+        expected_base,
         limits,
         crate::inspect_borrowed_turns,
     )

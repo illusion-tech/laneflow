@@ -108,7 +108,8 @@ impl Surface {
 }
 
 pub(super) struct Connector {
-    pub curve: RoadEditingCurveProgram,
+    /// 直行的两端面恰好重合时没有连接边。不能用极短边替代。
+    pub curve: Option<RoadEditingCurveProgram>,
     /// 连接线首尾直线在来源上的水平长度上界（米）。直行时两者指同一段。
     pub straight_m: [f64; 2],
     pub turn: Option<BorrowedSteering>,
@@ -156,11 +157,26 @@ pub(super) fn connect(
         ..
     } = m.shape
     else {
+        if u == v
+            && entry.boundary_mm == exit.boundary_mm
+            && entry.internal_mm == 0
+            && exit.internal_mm == 0
+            && entry.speed_mm_s == m.speed_mm_s
+            && exit.speed_mm_s == m.speed_mm_s
+        {
+            return Ok(Connector {
+                curve: None,
+                straight_m: [0.; 2],
+                turn: None,
+                key,
+                id,
+            });
+        }
         if u != v || dot(delta, u) <= 0. || dot(delta, [-u[1], u[0]]) != 0. {
             return Err(fail());
         }
         return Ok(Connector {
-            curve: line(a, b)?,
+            curve: Some(line(a, b)?),
             straight_m: [length(a.map(s), b); 2],
             turn: None,
             key,
@@ -227,7 +243,7 @@ pub(super) fn connect(
     let curve = RoadEditingCurveProgram::try_new(point(a)?, segments)?;
     let turn = Some(surface.steering(m.vehicle, radius_mm, transition_mm, verified_mm_s)?);
     Ok(Connector {
-        curve,
+        curve: Some(curve),
         straight_m,
         turn,
         key,

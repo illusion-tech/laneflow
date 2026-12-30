@@ -1,5 +1,6 @@
 //! 借道转弯的安装验收及清空期限。依据只在建立绑定和接管时使用。
 mod admission;
+mod progress;
 mod window;
 
 use super::state::{CommittedWorldState, WorldBindingState, WorldState};
@@ -13,6 +14,8 @@ use thiserror::Error;
 
 pub use admission::BorrowedTurnEvidence;
 pub(crate) use admission::TurnBinding;
+#[cfg(test)]
+pub(crate) use progress::Progress;
 pub(crate) use window::{ClearanceWindow, ClearanceWindows};
 
 /// 借道转弯及同路口普通流的验收或清空失败。
@@ -53,6 +56,24 @@ pub enum ClearanceError {
         phase: SignalPhaseOrdinal,
         /// 车型稳定标识。
         profile: VehicleProfileId,
+    },
+    /// 最低进度在实际车型、限速与步长下无法兑现。
+    #[error(
+        "门 {gate:?} 相位 {phase:?} 车型 {profile:?} 声明每拍至少 {required_mm} mm，起步校验仅得 {available_mm} mm（出口有前车 {occupied_exit}）"
+    )]
+    Progress {
+        /// 目标修订内的门。
+        gate: ManeuverGateOrdinal,
+        /// 授权相位。
+        phase: SignalPhaseOrdinal,
+        /// 车型稳定标识。
+        profile: VehicleProfileId,
+        /// 声明的每拍最低进度。
+        required_mm: u32,
+        /// 车型限速或从静止起步对照所得的整毫米行程。
+        available_mm: u64,
+        /// 本次起步对照是否有一辆从出口起步的同型前车。
+        occupied_exit: bool,
     },
     /// 按最晚越门和清空上界计算的余量为负。
     #[error("门 {gate:?} 相位 {phase:?} 车型 {profile:?} 欠缺 {shortfall_ms} 毫秒")]

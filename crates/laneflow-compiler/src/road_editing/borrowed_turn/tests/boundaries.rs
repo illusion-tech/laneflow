@@ -13,6 +13,60 @@ fn lateral_window() -> Access {
 }
 
 #[test]
+fn the_emitted_inbound_crossing_keeps_both_lanes_and_reversed_stations() {
+    let mut j = junction();
+    for road in &mut j.roads[2..] {
+        road.boundary_mm[0] = -3_500;
+    }
+    j.roads[0].outside_mm = 36_000;
+    j.roads[2].outside_mm = 36_000;
+    let mut a = lateral_window();
+    a.trace.min[0] = -3_600;
+    j.accesses.push(a);
+    j.crossing = Some(0);
+    let trial = solve(&j).unwrap();
+    let mut budget = Budget {
+        limit: u64::MAX,
+        counts: Counts::default(),
+    };
+    let surface = curve::Surface::new(&j).unwrap();
+    let layout = source::Layout::build(&j, surface, &mut budget).unwrap();
+    let (_, native) = readback::compile(
+        &layout,
+        &layout.profile(profile()),
+        trial.objects()[0],
+        &mut budget,
+    )
+    .unwrap();
+    for side in &mut j.accesses[0].sides {
+        side.2 -= 1;
+    }
+    assert!(matches!(
+        readback::read(
+            &j,
+            &layout,
+            trial.objects()[1],
+            &native,
+            Some(&trial.proof),
+            &mut budget
+        ),
+        Err(Failure::Stale)
+    ));
+    j.crossing = None;
+    assert!(matches!(
+        readback::read(
+            &j,
+            &layout,
+            trial.objects()[1],
+            &native,
+            Some(&trial.proof),
+            &mut budget
+        ),
+        Err(Failure::Stale)
+    ));
+}
+
+#[test]
 fn unrelated_corridors_cannot_share_a_lateral_window() {
     let mut j = junction();
     j.accesses.push(lateral_window());

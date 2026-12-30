@@ -14,6 +14,10 @@ mod boundaries;
 mod demand;
 #[path = "borrowed_driving/matrix.rs"]
 mod matrix;
+#[path = "borrowed_driving/parking.rs"]
+mod parking;
+#[path = "borrowed_driving/revisions.rs"]
+mod revisions;
 #[path = "borrowed_driving/support.rs"]
 mod support;
 #[path = "borrowed_driving/sweep.rs"]
@@ -130,6 +134,8 @@ fn junction() -> Junction {
         obstacles: vec![],
         grade_rate: 0.,
         accesses: vec![],
+        parking: None,
+        crossing: None,
         signal: None,
         gaps_ms: [1_000, 1_000, 100],
         speed_margin_mm_s: 600,
@@ -185,7 +191,14 @@ fn profiles() -> test_profiles::Profiles {
 }
 
 fn fleet() -> test_profiles::Profiles {
+    fleet_at_speed(None)
+}
+
+fn fleet_at_speed(speed: Option<f64>) -> test_profiles::Profiles {
     let mut bus = test_profiles::car("bus", "motor");
+    if let Some(speed) = speed {
+        bus.iidm.desired_speed_meters_per_second = speed;
+    }
     bus.iidm.length_meters = sweep::BUS.front + sweep::BUS.rear;
     let laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(ref mut shape) = bus.geometry
     else {
@@ -223,6 +236,117 @@ fn bus_junction() -> Junction {
         verified_mm_s: 8_000,
     };
     j
+}
+
+#[test]
+fn slow_long_turn_clears_before_a_fast_straight_vehicle_can_enter() {
+    let mut j = bus_junction();
+    j.roads[3].boundary_mm[1] = 1_000;
+    j.roads[2].speed_mm_s = 10_000;
+    j.paths[1].speed_mm_s = 10_000;
+    j.roads[3].speed_mm_s = 10_000;
+    let base = compile(&j);
+    let mut plan = matrix::signal();
+    plan.phases_ms = [20_000, 5_000, 700_000];
+    for (c, p) in plan.clearance.iter_mut().zip(base.paths()) {
+        c.distance_mm = p.clear_mm as u32 + p.max_length_mm;
+        c.progress_mm = 15;
+        c.clear_ms = 700_000;
+    }
+    j.signal = Some(plan);
+    let timed = compile(&j);
+    let set = fleet_at_speed(Some(0.15));
+    let bus = set
+        .profiles()
+        .iter()
+        .position(|p| p.length_mm() == 9900)
+        .unwrap() as u32;
+    for (t, signal) in [(&base, false), (&timed, true)] {
+        assert_eq!(t.zones().len(), 1);
+        assert!(t.paths()[1].clear_mm > t.paths()[1].exit_mm);
+        let mut w = TrafficWorld::install(input(t, set.clone(), 1)).unwrap();
+        let routes = register(&mut w, t);
+        let cars = [
+            spawn(&mut w, routes[0], bus, 35_990, 150),
+            spawn(&mut w, routes[1], 1 - bus, 14_000, 10_000),
+        ];
+        let bodies = [sweep::BUS, sweep::SMALL];
+        let tracks = [0, 1].map(|i| sweep::Track::read(&w.revision(), &t.paths()[i], bodies[i]));
+        let position = |w: &TrafficWorld, i: usize| {
+            let v = w.vehicle(cars[i]).unwrap();
+            front(t, i, v) * 1_000 + i64::from(v.carry_um())
+        };
+        let mut other = matrix::resume_with(t, &w.capture_snapshot().unwrap(), set.clone());
+        let (mut release, mut entry) = (None, None);
+        let mut previous = w.capture_snapshot().unwrap();
+        for tick in 1..=12_000 {
+            let old = [0, 1].map(|i| position(&w, i));
+            let active = cars.map(|h| w.vehicle(h).unwrap().status() == VehicleStatus::Active);
+            for world in [&mut w, &mut other] {
+                world.step(TickInput::new(STEP)).unwrap();
+            }
+            let current = matrix::equal(&w, &other);
+            let now = [0, 1].map(|i| position(&w, i));
+            if active == [true, true] {
+                let swept = [0, 1].map(|i| tracks[i].sweep(bodies[i], old[i], now[i]));
+                assert!(sweep::separated(&swept[0], &swept[1]), "tick {tick}");
+            }
+            let held = cars.map(|h| w.conflict_reservation(h).is_some());
+            assert_eq!(held[0], now[0] < (t.paths()[0].clear_mm + 9900) * 1000);
+            assert_eq!(
+                held[1],
+                now[1] >= 1000 && now[1] < (t.paths()[1].clear_mm + 4500) * 1000
+            );
+            if held[0] {
+                assert!(now[1] <= 0 && !held[1]);
+                if signal {
+                    assert_eq!(
+                        w.state
+                            .clearance_windows(cars[0])
+                            .unwrap()
+                            .original
+                            .deadline_ms,
+                        725_000
+                    );
+                }
+            } else if release.is_none() {
+                assert!(tick < 7250);
+                release = Some(tick);
+                let mut last = matrix::resume_with(t, &previous, set.clone());
+                last.step(TickInput::new(STEP)).unwrap();
+                matrix::equal(&w, &last);
+                other = matrix::resume_with(t, &current, set.clone());
+            }
+            if held[1] && entry.is_none() {
+                assert!(tick > release.unwrap());
+                if signal {
+                    assert!(tick > 7250);
+                }
+                entry = Some(tick);
+            }
+            if [1, 450, 2167, 2210, 3000].contains(&tick) {
+                other = matrix::resume_with(t, &current, set.clone());
+            }
+            if cars
+                .iter()
+                .all(|&h| w.vehicle(h).unwrap().status() == VehicleStatus::Completed)
+            {
+                assert!(entry.is_some() && held == [false; 2]);
+                assert!(w.state.conflict_read().duties().is_empty());
+                eprintln!(
+                    "B1 signal={signal} release={} straight={} drained={tick}",
+                    release.unwrap(),
+                    entry.unwrap()
+                );
+                break;
+            }
+            previous = current;
+        }
+        assert!(
+            cars.iter()
+                .all(|&h| w.vehicle(h).unwrap().status() == VehicleStatus::Completed)
+        );
+    }
 }
 
 #[test]
@@ -350,7 +474,14 @@ fn input_step(
             .map(|&e| input.revision.identity().stable_id(e).unwrap())
             .collect::<Vec<_>>();
         let c = signal.clearance[trial.occurrence(&ids).unwrap()];
-        (u64::from(c.clear_ms), u64::from(c.distance_mm))
+        (
+            u64::from(c.clear_ms),
+            crate::kernel::clearance::Progress {
+                distance_mm: c.distance_mm,
+                lost_steps: c.lost_steps,
+                progress_mm: c.progress_mm,
+            },
+        )
     });
     input.source = input.source.with_borrowed_turn_evidence(Arc::new(evidence));
     input

@@ -194,6 +194,127 @@ pub(super) fn separated(a: &[Swept], b: &[Swept]) -> bool {
     a.iter().all(|x| b.iter().all(|y| x.apart(y)))
 }
 
+fn strict_overlap(a: &Swept, b: &Swept) -> bool {
+    [
+        a.direction,
+        b.direction,
+        side(a.direction),
+        side(b.direction),
+    ]
+    .into_iter()
+    .all(|axis| {
+        let (lo, hi) = a.project(axis);
+        let (l, h) = b.project(axis);
+        hi.min(h) - lo.max(l) > 2. * (a.error + b.error) + 1e-6
+    })
+}
+
+#[test]
+fn diverging_traffic_needs_exclusion_after_leaving_the_common_edge() {
+    let j = matrix::shared(true);
+    let t = compile(&j);
+    let [a, b] = t.paths() else { unreachable!() };
+    assert_eq!(a.maneuver_edges()[..2], b.maneuver_edges()[..2]);
+    assert_ne!(a.maneuver_edges()[2], b.maneuver_edges()[2]);
+    assert_ne!(a.maneuver_edges().last(), b.maneuver_edges().last());
+    let common = i64::from(j.roads[0].internal_mm);
+    let start = a.start_mm.max(b.start_mm) + 3750;
+    let end = a.clear_mm.min(b.clear_mm);
+    for order in [[0, 1], [1, 0]] {
+        let mut w = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
+        let routes = register(&mut w, &t);
+        let tracks = order.map(|i| Track::read(&w.revision(), &t.paths()[i], SMALL));
+        // 反事实只去掉互斥，允许不同出口的车在已分流的两条边上独立前进。
+        let contact = (start..end)
+            .step_by(50)
+            .find(|&s| {
+                let [leader, follower] = [s + 500, s].map(|m| m * 1000);
+                let x = tracks[0].sweep(SMALL, leader, leader);
+                let y = tracks[1].sweep(SMALL, follower, follower);
+                x.iter().any(|a| y.iter().any(|b| strict_overlap(a, b)))
+            })
+            .unwrap();
+        assert!(contact - 4500 > common);
+        let lead = spawn(&mut w, routes[order[0]], 0, 35_990, 4_000);
+        for _ in 0..100 {
+            w.step(TickInput::new(STEP)).unwrap();
+            if front(&t, order[0], w.vehicle(lead).unwrap()) >= contact {
+                break;
+            }
+        }
+        assert!(front(&t, order[0], w.vehicle(lead).unwrap()) - 4500 > common);
+        let follow = spawn(&mut w, routes[order[1]], 0, 36_000, 0);
+        let mut cold = matrix::resume(&t, &w.capture_snapshot().unwrap());
+        for world in [&mut w, &mut cold] {
+            world.step(TickInput::new(STEP)).unwrap();
+            assert!(world.conflict_reservation(lead).is_some());
+            assert!(world.conflict_reservation(follow).is_none());
+            assert!(
+                world
+                    .latest_conflict_decisions()
+                    .iter()
+                    .any(|d| d.vehicle() == follow
+                        && d.outcome()
+                            == crate::ConflictDecisionOutcome::NoGrant(
+                                crate::ConflictNoGrantReason::ConflictOccupied
+                            )),
+                "{:?}",
+                world.latest_conflict_decisions()
+            );
+        }
+        matrix::equal(&w, &cold);
+    }
+}
+
+#[test]
+fn the_ordinary_chain_would_enter_while_positive_gap_rectangles_still_overlap() {
+    let t = compile(&junction());
+    let p = &t.paths()[0];
+    let mut w = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
+    let route = register(&mut w, &t)[0];
+    let track = Track::read(&w.revision(), p, SMALL);
+    // 从同一份成品弦及切向寻找严格相交。把投影上加过的误差反向扣除，排除仅外包相交。
+    let mut found = None;
+    for s in (p.start_mm + 5_000..p.clear_mm.min(p.exit_mm) - 5_000).step_by(100) {
+        let cars = [s, s + 4501].map(|mm| track.sweep(SMALL, mm * 1000, mm * 1000));
+        if let ([a], [b]) = (cars[0].as_slice(), cars[1].as_slice())
+            && strict_overlap(a, b)
+        {
+            found = Some(s);
+            break;
+        }
+    }
+    let s = found.expect("strict overlap on the emitted bend");
+    let leader = spawn(&mut w, route, 0, 35_990, 4_000);
+    for _ in 0..150 {
+        if front(&t, 0, w.vehicle(leader).unwrap()) >= s {
+            break;
+        }
+        w.step(TickInput::new(STEP)).unwrap();
+    }
+    assert!(w.conflict_reservation(leader).is_some());
+    let follower = spawn(&mut w, route, 0, 36_000, 0);
+    let mut old = matrix::resume(&t, &w.capture_snapshot().unwrap());
+    // 仅在隔离副本上恢复旧跟入规则。LFCA、车辆、预约、来路和下游空间不变。
+    assert!(old.state.binding.turns.gates.is_empty());
+    old.state.binding.turns = Default::default();
+    for _ in 0..10 {
+        let tail = front(&t, 0, w.vehicle(leader).unwrap()) - 4500;
+        assert!(tail < p.clear_mm.min(p.exit_mm));
+        w.step(TickInput::new(STEP)).unwrap();
+        old.step(TickInput::new(STEP)).unwrap();
+        assert!(w.conflict_reservation(follower).is_none());
+        assert!(front(&t, 0, w.vehicle(follower).unwrap()) <= 0);
+        if old.conflict_reservation(follower).is_some() {
+            assert!(old.conflict_reservation(leader).is_some());
+            assert!(front(&t, 0, old.vehicle(follower).unwrap()) > 0);
+            eprintln!("same path gap=1mm contact_head={s} old_grant_tail={tail}mm");
+            return;
+        }
+    }
+    panic!("old chain also refused");
+}
+
 #[test]
 fn a_positive_bumper_gap_alone_allows_side_contact_on_the_same_arc() {
     // 半径 12 m 的圆弧段有足够跨度。后轴相距车长加 1 mm，按真实切向求矩形的投影。
