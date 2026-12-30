@@ -1,5 +1,6 @@
 //! 借道转弯的安装验收及清空期限。依据只在建立绑定和接管时使用。
 mod admission;
+mod isolation;
 mod progress;
 mod terminal;
 mod window;
