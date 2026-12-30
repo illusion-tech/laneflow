@@ -8,7 +8,7 @@ nominal_individuals = 2000
 fixed_step_ms = 16
 compile_limits = "LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES"
 format_limits = "FormatLimits::HARD"
-network_revision = "8bb1b6834b2b7c4fde97d2bcd0d9428447413a1cd92b907a64de353d82b82b6a"
+network_revision = "e1bb1ead365f4a0a99031c03bbadbf90b4dc4c694914318741b924d6c6ce9cc5"
 source_import_edges = ["workload/lf-cn-urban/v2 -> workload/lf-cn-urban/common/v2"]
 lir_logical_records = 85263
 compiler_output_logical_bytes = 2260391
@@ -41,7 +41,7 @@ max_scratch_bytes = 2147483648
 
 [files."common.lfre"]
 bytes = 640
-sha256 = "1fdb7c9ea2f742379722c2b1f65eccd893a751de9001b96e04cc49842fc45d01"
+sha256 = "1033fdd94eb88038338645692a63b71f33dcc0d57c5d608dab3bb048612e52f0"
 
 [files."config.toml"]
 bytes = 1970
@@ -49,11 +49,11 @@ sha256 = "e1ac2e880fe6335e6322741ee4bbcf4e2cb52e0067e2fa0bd873de0a6e022566"
 
 [files."genesis.lfsd"]
 bytes = 10165685
-sha256 = "e217658b58498c3f5b506319cd8502cd73d57bd2c249aa9884db30a1f6d4bb54"
+sha256 = "755f81581b1592e8f4cc0c9055ab4e151a9ac2f984c15fa67e63ac8fece7520d"
 
 [files."network.lfca"]
 bytes = 9507846
-sha256 = "60b17f078f713aaa43ab405ddeaa7e386e406864091199182f973d421005a5d0"
+sha256 = "277874d7073a4d76769b70ca343cb1891da53894ce3d119eff5a61ce20327848"
 
 [files."profiles.lfps"]
 bytes = 1631
@@ -61,15 +61,15 @@ sha256 = "24ea2dd5f8958107d87484c771f37fd30b01138911701b858a4eada3c97cba20"
 
 [files."routes.toml"]
 bytes = 377220
-sha256 = "dd52b326b7051f938b8e4e95a6629472d3400da0f6b71841e4c052ba05b18ac2"
+sha256 = "675671660f3585058efd66acabf03b34343fe01d52dee90030a0ba3aa33206b9"
 
 [files."source-map.lfsm"]
 bytes = 12553779
-sha256 = "766a42abae5319c5873fdf70969dd30b9243013fa5b9d127512d026ed8589326"
+sha256 = "2eec53fede21648d9534c8e85250c218d6fd5a6e5dc198832dcbf65879afa48c"
 
 [files."topology.lfre"]
 bytes = 1788128
-sha256 = "48eb18b6d5aeeefdebf989debf7516cef5292b5d5d85d059b892c1b9cc0c98a8"
+sha256 = "a6148e4939fa6cd362dad130810ad5013094a1a92f2d286ac3131f53b751bf15"
 
 [source_declarations]
 canonical-frame = 1

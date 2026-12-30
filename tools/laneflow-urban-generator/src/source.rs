@@ -175,8 +175,14 @@ fn generate_source_inner(
         let vehicle = re::vehicle_road_design(profile.length_meters, profile.geometry()?)?;
         design = Some(design.map_or(vehicle, |prior| prior.union(vehicle)));
     }
-    let design =
-        design.ok_or_else(|| crate::Error::Config("missing urban vehicle profiles".into()))?;
+    // 通行段从准入门或释放门覆盖到出口，不随车体前后尺寸变化，两项下限取合同允许的最小值。
+    let design = re::NetworkVehicleDesign {
+        minimums: laneflow_static_contract::VehicleMinimums {
+            front_mm: 1,
+            rear_mm: 0,
+        },
+        ..design.ok_or_else(|| crate::Error::Config("missing urban vehicle profiles".into()))?
+    };
     let mut common = builder(
         design,
         COMMON_NAMESPACE,

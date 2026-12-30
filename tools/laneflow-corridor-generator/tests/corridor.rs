@@ -132,6 +132,63 @@ fn default_corridor_locks_scope_counts_and_deterministic_bytes() {
     assert_eq!(lir.waiting_zones().len(), 0);
 }
 
+/// 尺寸范围属于道路：上限容得下公交车，两项下限不挡短车。
+#[test]
+fn roads_admit_short_cars_and_the_shuttle_bus() {
+    use laneflow_format::{FormatLimits, check_canonical_network_input};
+    use laneflow_static_contract::{
+        DesignVehicle, LaneEdgeOrdinal, ManeuverPathOrdinal, VehicleDimensions, VehicleMinimums,
+    };
+    use laneflow_static_network::{
+        SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+        build_shared_network_revision,
+    };
+
+    let generated = default_generated();
+    let revision = build_shared_network_revision(
+        check_canonical_network_input(generated.lfca_bytes(), FormatLimits::HARD).unwrap(),
+        SharedNetworkBuildOptions::new(
+            SpatialBuildOption::Omit,
+            SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 16 * 1_024 * 1_024),
+        ),
+    )
+    .unwrap();
+    let traffic = revision.traffic();
+    let minimums = traffic.vehicle_minimums();
+    assert_eq!(
+        minimums,
+        VehicleMinimums {
+            front_mm: 1,
+            rear_mm: 0
+        }
+    );
+    let edges = (0..66).map(|i| traffic.lane_design(LaneEdgeOrdinal::from_raw(i)).unwrap());
+    let paths = (0..32).map(|i| {
+        traffic
+            .path_design(ManeuverPathOrdinal::from_raw(i))
+            .unwrap()
+    });
+    for design in edges.chain(paths) {
+        assert_eq!(
+            design,
+            DesignVehicle {
+                width_mm: 2_500,
+                front_mm: 9_500,
+                rear_mm: 2_500,
+                length_mm: 12_000,
+            }
+        );
+        for (width, length, rear) in [
+            (1_600, 2_700, 400),
+            (1_800, 4_200, 800),
+            (2_500, 12_000, 2_500),
+        ] {
+            let body = VehicleDimensions::new(width, length, rear).unwrap();
+            design.admit(minimums, body).unwrap();
+        }
+    }
+}
+
 #[test]
 fn frame_key_is_checked_at_both_config_entry_points() {
     let cases: &[(&str, &[&str])] = &[

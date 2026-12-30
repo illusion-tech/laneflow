@@ -19,6 +19,7 @@ use laneflow_scenario::signalized_corridor::PROTECTED_ENTRY_POLICY_KEY;
 use laneflow_scenario::signalized_corridor::{
     AUTHORING_NAMESPACE, PASSENGER_CAR_PROFILE_KEY, SHUTTLE_BUS_PROFILE_KEY,
 };
+use laneflow_static_contract::{NetworkVehicleDesign, VehicleMinimums};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
@@ -46,7 +47,8 @@ pub(crate) fn compile_corridor(
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
             vehicle_design: {
-                // 本走廊同时容纳小客车和十二米公交车。
+                // 本走廊同时容纳小客车和十二米公交车。没有冲突通行段，
+                // 短车不影响任何占用范围，两项下限取合同允许的最小值。
                 use laneflow_compiler::road_editing::VehicleDimensions;
                 let car = VehicleDimensions::new(
                     1900,
@@ -55,7 +57,13 @@ pub(crate) fn compile_corridor(
                 )
                 .expect("fixed car");
                 let bus = VehicleDimensions::new(2500, 12000, 2500).expect("fixed bus");
-                car.design().union(bus.design())
+                NetworkVehicleDesign {
+                    minimums: VehicleMinimums {
+                        front_mm: 1,
+                        rear_mm: 0,
+                    },
+                    ..car.design().union(bus.design())
+                }
             },
             authoring_namespace_id: AUTHORING_NAMESPACE,
             source_document_key: SOURCE_DOCUMENT_KEY,

@@ -67,6 +67,7 @@ fn connected_fixture_delivers_repeatable_installable_artifacts_and_caller_routes
     ] {
         assert_eq!(frozen[field].as_integer(), Some(bytes as i64), "{field}");
     }
+    assert_roads_admit_short_cars(&std::fs::read(a.join("network.lfca")).unwrap());
     let second = generate(&config, Scale::Fixture, &b, None).unwrap();
     assert_eq!(first.network_revision, second.network_revision);
     compare_artifacts(&a, &b).unwrap();
@@ -127,6 +128,63 @@ fn connected_fixture_delivers_repeatable_installable_artifacts_and_caller_routes
                 anchor.virtual_anchor_index.is_some(),
                 target.kind == "virtual"
             );
+        }
+    }
+}
+
+/// 尺寸范围属于道路：上限取三款车型的包络，两项下限不挡短车。
+fn assert_roads_admit_short_cars(lfca: &[u8]) {
+    use laneflow_static_contract::{
+        DesignVehicle, EntityKind, LaneEdgeOrdinal, ManeuverPathOrdinal, VehicleDimensions,
+        VehicleMinimums,
+    };
+    use laneflow_static_network::{
+        FormatLimits, SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+        build_shared_network_revision,
+    };
+
+    let revision = build_shared_network_revision(
+        laneflow_format::check_canonical_network_input(lfca, FormatLimits::HARD).unwrap(),
+        SharedNetworkBuildOptions::new(
+            SpatialBuildOption::Omit,
+            SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 64 * 1_024 * 1_024),
+        ),
+    )
+    .unwrap();
+    let traffic = revision.traffic();
+    let minimums = traffic.vehicle_minimums();
+    assert_eq!(
+        minimums,
+        VehicleMinimums {
+            front_mm: 1,
+            rear_mm: 0,
+        }
+    );
+    let count = |kind| traffic.entity_counts().count(kind);
+    let edges = (0..count(EntityKind::LaneEdge))
+        .map(|i| traffic.lane_design(LaneEdgeOrdinal::from_raw(i)).unwrap());
+    let paths = (0..count(EntityKind::ManeuverPath)).map(|i| {
+        traffic
+            .path_design(ManeuverPathOrdinal::from_raw(i))
+            .unwrap()
+    });
+    for design in edges.chain(paths) {
+        assert_eq!(
+            design,
+            DesignVehicle {
+                width_mm: 2_050,
+                front_mm: 4_850,
+                rear_mm: 1_150,
+                length_mm: 6_000,
+            }
+        );
+        for (width, length, rear) in [
+            (1_600, 2_700, 400),
+            (1_700, 3_600, 600),
+            (2_050, 6_000, 1_150),
+        ] {
+            let body = VehicleDimensions::new(width, length, rear).unwrap();
+            design.admit(minimums, body).unwrap();
         }
     }
 }

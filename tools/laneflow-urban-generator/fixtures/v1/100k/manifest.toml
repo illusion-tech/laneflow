@@ -8,7 +8,7 @@ nominal_individuals = 100000
 fixed_step_ms = 33
 compile_limits = "LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES"
 format_limits = "FormatLimits::HARD"
-network_revision = "a9ee0bd1d50f22c81ef13ae9ffb158dcb83098606a3631673d6ad864d7eebd8c"
+network_revision = "a8c2b785d4e9f3185759c815630c26ae5c406cccfce37557a84b62003d9ca6a6"
 source_import_edges = ["workload/lf-cn-urban/v2 -> workload/lf-cn-urban/common/v2"]
 lir_logical_records = 4270379
 compiler_output_logical_bytes = 113119951
@@ -41,7 +41,7 @@ max_scratch_bytes = 2147483648
 
 [files."common.lfre"]
 bytes = 640
-sha256 = "1fdb7c9ea2f742379722c2b1f65eccd893a751de9001b96e04cc49842fc45d01"
+sha256 = "1033fdd94eb88038338645692a63b71f33dcc0d57c5d608dab3bb048612e52f0"
 
 [files."config.toml"]
 bytes = 1970
@@ -49,11 +49,11 @@ sha256 = "e1ac2e880fe6335e6322741ee4bbcf4e2cb52e0067e2fa0bd873de0a6e022566"
 
 [files."genesis.lfsd"]
 bytes = 509005773
-sha256 = "987b22e861468c0ea2cf4289b8e4af236af933a294899dc1fbd527a9ec25a16e"
+sha256 = "bab6b16fd207834384c31d1d0cb397d6412ef52243c6a2df52672c425ebc6f61"
 
 [files."network.lfca"]
 bytes = 475725578
-sha256 = "9615175d90be2f2c43229ef4b76bf4d5ebb1c62a94dd6a2dc518ac563760eecb"
+sha256 = "521f4cb229339fa84b780d118db2cf0d08aa75d24cdbebafe4fffb57377d2933"
 
 [files."profiles.lfps"]
 bytes = 1631
@@ -61,15 +61,15 @@ sha256 = "24ea2dd5f8958107d87484c771f37fd30b01138911701b858a4eada3c97cba20"
 
 [files."routes.toml"]
 bytes = 19325071
-sha256 = "f4461c8485dc11237cea7ab8eccbc3739e1f29d7803de3e0db508d4c8aee225a"
+sha256 = "c613ee4d981ea08140e88f3de6427dbc5d48e1ad2527566866e6ad948021e47f"
 
 [files."source-map.lfsm"]
 bytes = 628131905
-sha256 = "af5852516db467931c6f9822e077cefb921dfa9a9ee596d9e9f9d9c0c9e344cd"
+sha256 = "82985c2f2b4e1900d425d26959fe2aa9a36e6a9bb01469fbec8a10c2aa15f9c7"
 
 [files."topology.lfre"]
 bytes = 89393192
-sha256 = "556bf5fc960499d51de09d6a0ef74c1f4362af0f8688cc64acd704659b0c328b"
+sha256 = "92399397f051b13d57f28a0f6f8fd1fc239e0030f86d6a1666561d79ab9e6236"
 
 [source_declarations]
 canonical-frame = 1

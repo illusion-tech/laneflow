@@ -27,6 +27,13 @@ cargo run --locked -p laneflow-corridor-generator -- check --config examples/con
 车道边几何在该框架声明下编制，非法键在配置入口报告 `frame_id` 及原因。
 见[框架身份与配置规则][frame-identity]。
 
+## 道路的车体尺寸范围
+
+全部车道边和机动路径采用同一组上限，取小客车与十二米公交车的包络：车宽 2,500 mm，后轴到车头
+9,500 mm，后悬 2,500 mm，总长 12,000 mm。走廊没有冲突通行段，车体再短也不会改变占用范围，
+两项全网下限取合同允许的最小值，后轴到车头 1 mm，后悬 0 mm。字段含义见
+[车体尺寸范围][dimension-range]。
+
 ## 依赖与分发
 
 - `toml 1.1.4+spec-1.1.0` 只解析/序列化仓库内部配置与 catalog，许可证为 MIT OR Apache-2.0，MSRV 低于 workspace MSRV。
@@ -53,3 +60,4 @@ cargo run --locked -p laneflow-corridor-generator -- check --config examples/con
 
 [issue-475]: https://github.com/illusion-tech/laneflow/issues/475
 [frame-identity]: ../../docs/design/spatial-geometry.md#canonical-frame-identity
+[dimension-range]: ../../docs/design/participant-profile-set.md#dimension-range
