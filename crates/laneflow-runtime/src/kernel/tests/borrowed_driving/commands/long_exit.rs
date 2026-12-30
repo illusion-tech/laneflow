@@ -345,8 +345,12 @@ fn losing_a_required_leader_is_not_a_valid_cold_restore() {
 
 #[test]
 fn changing_the_signal_twice_protects_the_original_queue_until_release() {
+    check_two_switches(junction_with_room(ROOM));
+}
+
+pub(super) fn check_two_switches(base: Junction) {
     let trials = [100, 300, 200].map(|green| {
-        let mut j = junction_with_room(ROOM);
+        let mut j = base.clone();
         j.signal.as_mut().unwrap().phases_ms[0] = green;
         compile(&j)
     });

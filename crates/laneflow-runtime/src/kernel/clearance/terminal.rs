@@ -177,6 +177,7 @@ impl<'a> Branch<'a> {
         revision: &'a SharedNetworkRevision,
         gate: Gate,
         facilities: &Facilities,
+        shortest_mm: u64,
     ) -> Option<Self> {
         let traffic = revision.traffic();
         let relations = traffic.relations();
@@ -234,16 +235,18 @@ impl<'a> Branch<'a> {
             }
         }
         let road = Corridor::read(revision, gate).ok()?;
-        // 清空点和终点在同一条出口边，中途没有可截断路线的另一条边。
-        let (remaining, _) = road.exit?;
-        let end = road.length_mm.checked_add(u64::from(remaining))?;
-        (end <= 1_000_000).then_some(Self {
+        // §4.6。最短车清尾时车头也须到出口，取等对应出口零点。
+        // 授权、释放和分流让开仍以真实清空点为准。
+        if road.clear_mm.checked_add(shortest_mm)? < road.exit_mm || road.end_mm > 1_000_000 {
+            return None;
+        }
+        Some(Self {
             gate,
             path: g.path(),
             edges,
             road: Road {
-                clear: road.length_mm,
-                end,
+                clear: road.clear_mm,
+                end: road.end_mm,
             },
         })
     }
@@ -312,15 +315,17 @@ impl Road {
         revision: &SharedNetworkRevision,
         gate: Gate,
         facilities: &Facilities,
+        fleet: Fleet,
     ) -> Option<Self> {
-        let own = Branch::read(revision, gate, facilities)?;
+        let branch = |g| Branch::read(revision, g, facilities, fleet.shortest);
+        let own = branch(gate)?;
         let starts = revision
             .traffic()
             .maneuvers()
             .transition_candidates(own.edges[0])?;
         if starts.len() == 2 {
             let other = starts.iter().find(|m| m.maneuver_path() != own.path)?;
-            let peer = Branch::read(revision, other.maneuver_gate()?, facilities)?;
+            let peer = branch(other.maneuver_gate()?)?;
             own.check_split(revision, &peer)?;
         }
         Some(own.road)
