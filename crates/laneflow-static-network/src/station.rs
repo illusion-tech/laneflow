@@ -282,6 +282,12 @@ impl SharedStationMapping {
         &self.extents
     }
 
+    /// 当前修订是否允许跨越任一结构边界。缺少登记窗口不能代替静态许可检查。
+    #[must_use]
+    pub fn has_crossing_permits(&self) -> bool {
+        !self.permits.is_empty()
+    }
+
     /// 同一结构边界两个跨越方向的规范允许区间，按方向、低端站位排列。
     pub(crate) fn crossing_permits(
         &self,

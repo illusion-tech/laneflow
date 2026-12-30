@@ -11,7 +11,13 @@ pub(super) fn resume_with(
     snapshot: &crate::CapturedSnapshot,
     fleet: test_profiles::Profiles,
 ) -> TrafficWorld {
-    let fresh = input(trial, fleet, 3);
+    resume_input(snapshot, input(trial, fleet, 3))
+}
+
+pub(super) fn resume_input(
+    snapshot: &crate::CapturedSnapshot,
+    fresh: WorldInstallInput,
+) -> TrafficWorld {
     let state = crate::restore_lfrs(
         &crate::encode_lfrs(snapshot),
         fresh.revision,
@@ -51,6 +57,11 @@ pub(super) fn equal(a: &TrafficWorld, b: &TrafficWorld) -> crate::CapturedSnapsh
     compare_by_vehicle!(latest_conflict_decisions);
     compare_by_vehicle!(latest_transition_events);
     compare_by_vehicle!(latest_waiting_decisions);
+    equal_state(a, b)
+}
+
+// 冷恢复不重新发出上一拍的裁决和事件。首个新拍前比较已提交状态和事件游标。
+pub(super) fn equal_state(a: &TrafficWorld, b: &TrafficWorld) -> crate::CapturedSnapshot {
     assert_eq!(a.event_cursor(), b.event_cursor());
     let snapshot = a.capture_snapshot().unwrap();
     let other = b.capture_snapshot().unwrap();

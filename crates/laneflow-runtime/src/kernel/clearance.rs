@@ -1,6 +1,7 @@
 //! 借道转弯的安装验收及清空期限。依据只在建立绑定和接管时使用。
 mod admission;
 mod progress;
+mod terminal;
 mod window;
 
 use super::state::{CommittedWorldState, WorldBindingState, WorldState};
@@ -56,6 +57,24 @@ pub enum ClearanceError {
         phase: SignalPhaseOrdinal,
         /// 车型稳定标识。
         profile: VehicleProfileId,
+    },
+    /// 清空后剩余道路不满足终点前单辆前车的证明条件。
+    #[error(
+        "门 {gate:?} 相位 {phase:?} 车型 {profile:?} 清空后余长 {available_mm} mm，证明要求至少 {minimum_mm} mm 且小于 {exclusive_mm} mm"
+    )]
+    Downstream {
+        /// 目标修订内的门。
+        gate: ManeuverGateOrdinal,
+        /// 授权相位。
+        phase: SignalPhaseOrdinal,
+        /// 车型稳定标识。
+        profile: VehicleProfileId,
+        /// 按本车型清尾时的车头位置量到终点。
+        available_mm: u64,
+        /// 前车让开后仍能自由行驶的下界。
+        minimum_mm: u64,
+        /// 恰能放下两辆最短前车的长度，取等不予证明。
+        exclusive_mm: u64,
     },
     /// 最低进度在实际车型、限速与步长下无法兑现。
     #[error(

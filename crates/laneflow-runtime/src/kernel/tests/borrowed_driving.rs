@@ -10,6 +10,8 @@ use turn::{Heading, Junction, Movement, Rectangle, Road, Shape, Trial};
 
 #[path = "borrowed_driving/boundaries.rs"]
 mod boundaries;
+#[path = "borrowed_driving/commands.rs"]
+mod commands;
 #[path = "borrowed_driving/demand.rs"]
 mod demand;
 #[path = "borrowed_driving/matrix.rs"]
@@ -436,6 +438,21 @@ fn input_step(
     workers: u32,
     step_ms: u64,
 ) -> WorldInstallInput {
+    trial_input(trial, profiles, workers, step_ms, Timing::Simulation)
+}
+
+enum Timing {
+    Simulation,
+    Prove(Option<[u32; 2]>),
+}
+
+fn trial_input(
+    trial: &Trial,
+    profiles: test_profiles::Profiles,
+    workers: u32,
+    step_ms: u64,
+    timing: Timing,
+) -> WorldInstallInput {
     let (revision, geometry) = rebuild(trial);
     let origin = *revision.canonical_origin();
     let policy = RightOfWayPolicySetId::from_untyped(
@@ -458,7 +475,7 @@ fn input_step(
         world_id: WorldId::new(1_916),
         policy_selection: WorldPolicySelection::Pinned(PolicyPin { policy }),
     };
-    let evidence = BorrowedTurnEvidence::with_geometry(&input, geometry, |gate| {
+    let mut evidence = BorrowedTurnEvidence::with_geometry(&input, geometry, |gate| {
         // 用最终机动序列反查作者的行号，不能把规范序号当作输入行号。
         let signal = trial.signal().unwrap();
         assert_eq!(u64::from(signal.step_ms), step_ms);
@@ -483,6 +500,9 @@ fn input_step(
             },
         )
     });
+    if let Timing::Prove(lengths) = timing {
+        evidence.require_proof(lengths);
+    }
     input.source = input.source.with_borrowed_turn_evidence(Arc::new(evidence));
     input
 }

@@ -1,7 +1,7 @@
 //! 依据由受信编制工具封装。宿主只交付，不接受“已核对”开关或从流速反推的清空时间。
 use std::sync::Arc;
 
-use super::{ClearanceError, progress::Progress, window};
+use super::{ClearanceError, progress::Progress, terminal, window};
 use crate::kernel::design_vehicle::BodyBinding;
 use crate::kernel::policy::WorldPolicyBinding;
 use crate::{CommittedNetworkSource, RoadEditingState, VehicleHandle};
@@ -9,7 +9,8 @@ use ClearanceError::{Allocation, Policy, Source, Window};
 use laneflow_static_contract::{
     BorrowedSteering, EntityKind, GateInterpretation, GateProhibition, ManeuverGateOrdinal as Gate,
     ManeuverPathOrdinal as Path, ParticipantStreamOrdinal as Stream, RightOfWayPolicySetId,
-    StableId128, VehicleProfileContentDigest, VehicleProfileId, VehicleProfileOrdinal,
+    SignalPhaseOrdinal as Phase, StableId128, VehicleProfileContentDigest, VehicleProfileId,
+    VehicleProfileOrdinal,
 };
 #[cfg(not(test))]
 use laneflow_static_network::CheckedBorrowedTurns as Geometry;
@@ -60,16 +61,61 @@ struct Bound {
     clear_ms: u64,
     /// 只有独立窗口单测能省略行驶声明，最终制品重放必须保留完整输入。
     progress: Option<Progress>,
+    /// 下游所有前车的闭区间。省略时按整份受检车型集的实际极值核对。
+    leader_lengths_mm: Option<[u32; 2]>,
     /// 换用其他方案时，须另证目标规则下已越门的状态。不能沿用从进口起算的上界。
     continuation: Arc<[Continuation]>,
-    /// 已由编制工具验证的前提集合。每类均须覆盖，包括后续允许的命令。
-    covered: u8,
+    /// 旧窗口单测和隔离行驶允许注入待反驳的假设，不产生全状态证明。
+    #[cfg(test)]
+    assumption: Option<Assumption>,
 }
-const MOTION_AND_BRAKING: u8 = 1;
-const OCCUPIED_DOWNSTREAM: u8 = 2;
-const CLEARING_DUTIES: u8 = 4;
-const LEGAL_COMMANDS: u8 = 8;
-const ALL_STATES: u8 = MOTION_AND_BRAKING | OCCUPIED_DOWNSTREAM | CLEARING_DUTIES | LEGAL_COMMANDS;
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Assumption {
+    Simulation,
+    EmptyExit,
+}
+
+impl Bound {
+    fn prove(
+        &self,
+        road: Option<terminal::Road>,
+        fleet: Option<terminal::Fleet>,
+        gate: Gate,
+        phase: Phase,
+        car: &laneflow_static_network::CheckedVehicleProfile,
+    ) -> Result<(), ClearanceError> {
+        let profile = car.id();
+        let missing = ClearanceError::Missing {
+            gate,
+            phase,
+            profile,
+        };
+        #[cfg(test)]
+        match self.assumption {
+            Some(Assumption::Simulation) => return Ok(()),
+            Some(Assumption::EmptyExit) => return Err(missing),
+            None => {}
+        }
+        let fleet = fleet
+            .and_then(|f| f.covering(self.leader_lengths_mm))
+            .ok_or(missing)?;
+        let losses = road.ok_or(missing)?.loss_budget(fleet, gate, phase, car)?;
+        let p = self.progress.ok_or(missing)?;
+        if p.progress_mm != 1 || u64::from(p.lost_steps) < losses {
+            return Err(missing);
+        }
+        // 接管时即便剩余路程很短，也可能尚在等待最前面的车辆。
+        // 未单独推导较短的界时，只认可从头重算仍放得下的时间。
+        if self.continuation.iter().any(|row| {
+            row.through_mm > u64::from(p.distance_mm) || row.remaining_ms < self.clear_ms
+        }) {
+            return Err(missing);
+        }
+        Ok(())
+    }
+}
 
 /// 覆盖至多还需前行此距离的所有合法状态，包括未了的下游腾让义务。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,11 +205,12 @@ impl BorrowedTurnEvidence {
                         latest_entry_ms: i64::try_from(step).unwrap() - w.start,
                         clear_ms,
                         progress,
+                        leader_lengths_mm: None,
                         continuation: Arc::new([Continuation {
                             through_mm,
                             remaining_ms: clear_ms,
                         }]),
-                        covered: ALL_STATES,
+                        assumption: Some(Assumption::Simulation),
                     });
                 }
             }
@@ -196,7 +243,13 @@ impl BorrowedTurnEvidence {
     }
 
     pub(crate) fn assume_empty_exit(&mut self) {
-        self.bounds[0].covered &= !OCCUPIED_DOWNSTREAM;
+        self.bounds[0].assumption = Some(Assumption::EmptyExit);
+    }
+    pub(crate) fn require_proof(&mut self, leader_lengths_mm: Option<[u32; 2]>) {
+        for bound in &mut self.bounds {
+            bound.assumption = None;
+            bound.leader_lengths_mm = leader_lengths_mm;
+        }
     }
     pub(crate) fn certify_continuation(&mut self, ranges: &[(u64, u64)]) {
         for bound in &mut self.bounds {
@@ -617,6 +670,8 @@ impl TurnBinding {
     ) -> Result<(), ClearanceError> {
         let relations = revision.traffic().relations();
         let step = evidence.step_ms;
+        // 出口前车可以从本门以外放入。不能按本门的准入类别过滤。
+        let fleet = terminal::Fleet::read(profiles, step);
         let mut entrants = Vec::new();
         for &gate in &self.gates {
             let path = relations.maneuver_gate(gate).ok_or(Policy)?.path();
@@ -640,6 +695,7 @@ impl TurnBinding {
             if entrants.is_empty() {
                 continue;
             }
+            let terminal = terminal::Road::read(revision, gate);
             let group = relations.gate_signal_group(gate).ok_or(Policy)?;
             let controller = relations
                 .signal_controller(relations.signal_group(group).ok_or(Policy)?.controller())
@@ -689,7 +745,6 @@ impl TurnBinding {
                     };
                     let b = applicable.next().ok_or(missing)?;
                     if applicable.next().is_some()
-                        || b.covered != ALL_STATES
                         || b.clear_ms == 0
                         || b.continuation
                             .iter()
@@ -702,13 +757,10 @@ impl TurnBinding {
                     {
                         return Err(missing);
                     }
-                    match b.progress {
-                        Some(p) => p.check(revision, gate, phase, vehicle, step, b.clear_ms)?,
-                        #[cfg(test)]
-                        None => {}
-                        #[cfg(not(test))]
-                        None => return Err(missing),
+                    if let Some(p) = b.progress {
+                        p.check(revision, gate, phase, vehicle, step, b.clear_ms)?;
                     }
+                    b.prove(terminal, fleet, gate, phase, vehicle)?;
                     let shortfall = i128::from(b.latest_entry_ms)
                         + i128::from(b.clear_ms)
                         + i128::from(span.start)
