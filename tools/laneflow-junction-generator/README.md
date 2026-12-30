@@ -29,6 +29,13 @@ cargo run --locked -p laneflow-junction-generator -- check --config examples/con
 道路参考线和冲突区在该模块内引用这个框架，非法键在配置入口报告 `frame_id` 及原因。
 见[框架身份与配置规则][frame-identity]。
 
+## 道路的车体尺寸范围
+
+全部车道边和机动路径按普通小客车道路设置上限：后轴到车头 4,700 mm，后悬 1,400 mm，总长
+6,100 mm。配置中的车型超过某一项时，该项取车型的值。车宽上限取配置中的车型，默认 2,000 mm。
+冲突通行段从准入门覆盖到出口边界或出口之后的最小间距处，与车体前后尺寸无关，两项全网下限取
+合同允许的最小值，后轴到车头 1 mm，后悬 0 mm。字段含义见[车体尺寸范围][dimension-range]。
+
 ## 场景合同
 
 - 单四岔信号路口：主路东西向 2+2 车道，次路南北向 1+1 车道；路口中心至道路外端距离、路口半径、车道
@@ -119,3 +126,4 @@ cargo run --locked -p laneflow-junction-generator -- check --config examples/con
   `policy_selection` 传入唯一世界安装入口。
 
 [frame-identity]: ../../docs/design/spatial-geometry.md#canonical-frame-identity
+[dimension-range]: ../../docs/design/participant-profile-set.md#dimension-range

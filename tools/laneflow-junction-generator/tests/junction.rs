@@ -110,6 +110,78 @@ fn default_junction_locks_scope_counts_and_deterministic_bytes() {
     assert_eq!(lir.waiting_zones().len(), 1);
 }
 
+/// 尺寸范围属于道路：普通小客车都能通行，不止配置中的那一款；配置更大的车型时上限随之放宽。
+#[test]
+fn roads_admit_ordinary_passenger_cars_and_larger_configured_vehicles() {
+    use laneflow_format::{FormatLimits, check_canonical_network_input};
+    use laneflow_static_contract::{
+        DesignVehicle, LaneEdgeOrdinal, ManeuverPathOrdinal, VehicleDimensions, VehicleMinimums,
+    };
+    use laneflow_static_network::{
+        SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
+        build_shared_network_revision,
+    };
+
+    let assert_roads = |config: &JunctionConfig, expected: DesignVehicle, bodies: &[(u32, u32)]| {
+        let generated = generate(config).unwrap();
+        let revision = build_shared_network_revision(
+            check_canonical_network_input(generated.lfca_bytes(), FormatLimits::HARD).unwrap(),
+            SharedNetworkBuildOptions::new(
+                SpatialBuildOption::Omit,
+                SharedNetworkBuildLimits::new(64 * 1_024 * 1_024, 16 * 1_024 * 1_024),
+            ),
+        )
+        .unwrap();
+        let traffic = revision.traffic();
+        let minimums = traffic.vehicle_minimums();
+        assert_eq!(
+            minimums,
+            VehicleMinimums {
+                front_mm: 1,
+                rear_mm: 0,
+            }
+        );
+        let edges = (0..39).map(|i| traffic.lane_design(LaneEdgeOrdinal::from_raw(i)).unwrap());
+        let paths = (0..13).map(|i| {
+            traffic
+                .path_design(ManeuverPathOrdinal::from_raw(i))
+                .unwrap()
+        });
+        for design in edges.chain(paths) {
+            assert_eq!(design, expected);
+            for &(length, rear) in bodies {
+                let body = VehicleDimensions::new(expected.width_mm, length, rear).unwrap();
+                design.admit(minimums, body).unwrap();
+            }
+        }
+    };
+
+    let mut config = JunctionConfig::parse(CONFIG).unwrap();
+    let passenger = DesignVehicle {
+        width_mm: 2_000,
+        front_mm: 4_700,
+        rear_mm: 1_400,
+        length_mm: 6_100,
+    };
+    assert_roads(
+        &config,
+        passenger,
+        &[(2_700, 400), (4_200, 800), (4_500, 750), (5_000, 1_000)],
+    );
+
+    // 只有后轴到车头超过小客车道路，其余上限不变。
+    config.profile.length_meters = 5.75;
+    config.geometry.spawn_slot_pitch_meters = 11.5;
+    assert_roads(
+        &config,
+        DesignVehicle {
+            front_mm: 5_000,
+            ..passenger
+        },
+        &[(5_750, 750)],
+    );
+}
+
 #[test]
 fn frame_key_is_checked_at_both_config_entry_points() {
     let cases: &[(&str, &[&str])] = &[
