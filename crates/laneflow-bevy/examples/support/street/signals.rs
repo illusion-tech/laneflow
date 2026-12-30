@@ -1,18 +1,24 @@
-//! 信号灯：每条有信号的进口车道一个灯头，装在对面的灯架上，朝向来车。
+//! 信号灯：每道受信号控制的停止线各有自己的灯头，装在路口对面的灯架上，朝向来车。
+use std::{cmp::Reverse, collections::BTreeSet};
+
 use bevy_math::Vec3;
 
 use super::{
-    plan::{Arm, Junction, Plan},
+    line,
+    plan::{Arm, Go, Junction, Lane, Plan, Turn},
     roads::{Roads, WALK},
     surface::Surface,
 };
 
 const BEAM_Y: f32 = 6.5;
 const HEAD_Y: f32 = 5.4;
+/// 灯箱与指路牌的半宽、灯箱的半高（米）。
+const HALF_WIDTH: f32 = 0.31;
+const HALF_HEIGHT: f32 = 0.88;
 /// 灯架横杆与灯箱的半厚度（米）。
 const THIN: f32 = 0.08;
-/// 同一车道受两个信号组控制时，两个灯头的间隔（米）。
-const TWIN_GAP: f32 = 1.1;
+/// 相邻两个灯头至少隔开这么远（米）。
+const GAP: f32 = 1.1;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Head {
@@ -20,28 +26,92 @@ pub(crate) struct Head {
     /// 灯面朝向。
     pub facing: Vec3,
     pub group: u32,
-    /// 受它控制的车道。
+    /// 它控制的停止线在哪条车道的末端。
     pub lane: usize,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Signals {
     pub poles: Surface,
+    /// 指路牌上的箭头。
+    pub marks: Surface,
     pub heads: Vec<Head>,
+}
+
+/// 灯头在横杆上的位置。
+struct Slot<'a> {
+    lateral: f32,
+    lane: usize,
+    group: u32,
+    /// 从同一条车道出发要看几盏灯时，灯下挂一块牌，写明这一盏管哪里。
+    sign: Option<&'a BTreeSet<Go>>,
 }
 
 pub(crate) fn build(plan: &Plan, roads: &Roads, width: f32) -> Signals {
     let mut signals = Signals::default();
     for (junction, outline) in plan.junctions.iter().zip(&roads.outlines) {
         for arm in &junction.arms {
-            signals.mast(junction, arm, outline, width * 0.5);
+            let slots = slots(arm, &plan.lanes);
+            signals.mast(junction, arm, &slots, outline, width * 0.5);
         }
     }
     signals
 }
 
+/// 进口的灯头正对车道；等待区尽头的正对那道停止线，在进口车道靠路口中间的一侧。
+fn slots<'a>(arm: &'a Arm, lanes: &[Lane]) -> Vec<Slot<'a>> {
+    let mut slots: Vec<Slot> = Vec::new();
+    let sign = |signals: usize, goes| (signals > 1).then_some(goes);
+    for mouth in arm.entries() {
+        let mut own: Vec<_> = mouth.signals.iter().collect();
+        own.retain(|((stop, _), _)| *stop == mouth.lane);
+        // 管左转的在左边。
+        own.sort_by_key(|(_, goes)| Reverse(*goes));
+        let middle = own.len().saturating_sub(1) as f32 * 0.5;
+        for (index, (&(lane, group), goes)) in own.into_iter().enumerate() {
+            slots.push(Slot {
+                lateral: mouth.lateral + (index as f32 - middle) * GAP,
+                lane,
+                group,
+                sign: sign(mouth.signals.len(), goes),
+            });
+        }
+    }
+    for mouth in arm.entries() {
+        for (&(lane, group), goes) in &mouth.signals {
+            let is_placed = |slot: &Slot| (slot.lane, slot.group) == (lane, group);
+            if lane == mouth.lane || slots.iter().any(is_placed) {
+                continue;
+            }
+            let stop = &lanes[lane].line;
+            let mut lateral = stop[stop.len() - 1].dot(arm.right);
+            let aside = (lateral - mouth.lateral).signum();
+            while slots
+                .iter()
+                .any(|slot| (slot.lateral - lateral).abs() < GAP)
+            {
+                lateral += aside * 0.1;
+            }
+            slots.push(Slot {
+                lateral,
+                lane,
+                group,
+                sign: sign(mouth.signals.len(), goes),
+            });
+        }
+    }
+    slots
+}
+
 impl Signals {
-    fn mast(&mut self, junction: &Junction, arm: &Arm, outline: &[Vec3], half: f32) {
+    fn mast(
+        &mut self,
+        junction: &Junction,
+        arm: &Arm,
+        slots: &[Slot],
+        outline: &[Vec3],
+        half: f32,
+    ) {
         let signalled: Vec<_> = arm
             .entries()
             .filter(|mouth| !mouth.signals.is_empty())
@@ -65,10 +135,11 @@ impl Signals {
         let along = if has_road { end + 0.9 } else { end - 1.2 };
         // 灯杆立在来车一侧的路边。
         let [near, far] = arm.corners(half).map(|corner| corner.dot(arm.right));
+        let laterals = slots.iter().map(|slot| slot.lateral);
         let (outer, inner) = if (low - near).abs() < (high - far).abs() {
-            (near - WALK * 0.3, last.lateral)
+            (near - WALK * 0.3, laterals.fold(f32::MIN, f32::max))
         } else {
-            (far + WALK * 0.3, first.lateral)
+            (far + WALK * 0.3, laterals.fold(f32::MAX, f32::min))
         };
         let place = |lateral: f32, y: f32| {
             arm.right * lateral + arm.out * along + Vec3::Y * (first.at.y + y)
@@ -83,19 +154,56 @@ impl Signals {
             out * THIN,
             THIN * 2.0,
         );
-        for mouth in signalled {
-            let middle = (mouth.signals.len() - 1) as f32 * 0.5;
-            for (index, &group) in mouth.signals.iter().enumerate() {
-                let lateral = mouth.lateral + (index as f32 - middle) * TWIN_GAP;
-                let at = place(lateral, HEAD_Y);
+        for slot in slots {
+            let at = place(slot.lateral, HEAD_Y);
+            let mut boxed = |middle: Vec3, half_height: f32| {
+                let foot = middle - Vec3::Y * half_height;
                 self.poles
-                    .block(at - Vec3::Y * 0.88, right * 0.31, out * 0.15, 1.76);
-                self.heads.push(Head {
-                    at: at + out * 0.17,
-                    facing: out,
-                    group,
-                    lane: mouth.lane,
-                });
+                    .block(foot, right * HALF_WIDTH, out * 0.15, half_height * 2.0);
+            };
+            boxed(at, HALF_HEIGHT);
+            if let Some(goes) = slot.sign {
+                let middle = at - Vec3::Y * (HALF_HEIGHT + THIN + HALF_WIDTH);
+                boxed(middle, HALF_WIDTH);
+                self.sign(middle + out * 0.17, out, goes);
+            }
+            self.heads.push(Head {
+                at: at + out * 0.17,
+                facing: out,
+                group: slot.group,
+                lane: slot.lane,
+            });
+        }
+    }
+
+    /// 白色箭头，指放行之后的去向；只能开到等待区的，箭头前面有一道停止线。
+    fn sign(&mut self, middle: Vec3, facing: Vec3, goes: &BTreeSet<Go>) {
+        // 从车里看过去的右边。
+        let right = line::right_of(-facing);
+        let mut shape = |corners: &[[f32; 2]]| {
+            let corners = corners.iter();
+            let corners: Vec<_> = corners
+                .map(|[x, y]| middle + right * *x + Vec3::Y * *y)
+                .collect();
+            self.marks.polygon(&corners, facing);
+        };
+        shape(&[[-0.03, -0.24], [0.03, -0.24], [0.03, 0.0], [-0.03, 0.0]]);
+        for go in goes {
+            let (x, y) = match go {
+                Go::Turn(Turn::Left) => (-1.0, 0.0),
+                Go::Turn(Turn::Right) => (1.0, 0.0),
+                Go::Turn(Turn::Through) | Go::Wait => (0.0, 1.0),
+            };
+            let point = |along: f32, side: f32| [x * along + y * side, y * along + x.abs() * side];
+            shape(&[
+                point(-0.03, -0.03),
+                point(-0.03, 0.03),
+                point(0.08, 0.03),
+                point(0.08, -0.03),
+            ]);
+            shape(&[point(0.06, -0.1), point(0.06, 0.1), point(0.22, 0.0)]);
+            if *go == Go::Wait {
+                shape(&[[-0.14, 0.23], [0.14, 0.23], [0.14, 0.27], [-0.14, 0.27]]);
             }
         }
     }
