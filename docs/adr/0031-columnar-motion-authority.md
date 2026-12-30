@@ -3,10 +3,11 @@ schema_version = 1
 id = "adr-0031"
 kind = "adr"
 status = "accepted"
+revised_date = "2026-12-31"
 summary = "规定列式运动正本与独立 SIMD 数值边界。"
 scope = "规定列式运动正本与独立 SIMD 数值边界。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/814"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/814", "https://github.com/illusion-tech/laneflow/issues/1925"]
 related = ["design-traffic-runtime-columnar-execution"]
 +++
 
@@ -29,6 +30,7 @@ related = ["design-traffic-runtime-columnar-execution"]
 3. P2/P5 按真正的消费者共用基础查询；提案仅在所有输入一致时复用，新增停止约束从未量化提案重新执行后续投影。数值及量化顺序沿用 ADR 0028，不放宽交通精度来换 SIMD 覆盖。
 4. `laneflow-motion-kernel` 的 safe 切片接口隔离运行时 ISA 分发和 load/store。仅此 crate 采用窄 unsafe 例外：`unsafe_code = "allow"` 与 `unsafe_op_in_unsafe_fn = "forbid"`，所有不安全操作必须有显式 unsafe 块，源码中的单项或组级 lint 属性不得降低该约束；工作区及 Runtime 禁令保持。CPU/OS 特性、边界、尾部、独占和别名证明由该 crate 承担，后端不拥有交通正本。
 5. Current/Next 只包含热运动字段。验证完整后发布 Next，稳定上下文不逐拍复制；生命周期、日志和资源仍按原子阶段合同准备/发布。
+6. 运动行、行校验和跨块归并共用局部错误类型。段首错只增加定位检查所需的信息，不逐行携带公开诊断。协调器仍须按规范顺序接纳成功前缀，包括停车到达的实际增长，才能把选中的原因转成 `StepError`。详见[列式批量执行 §4][columnar-execution]。
 
 ## 取舍与范围
 
@@ -38,5 +40,8 @@ related = ["design-traffic-runtime-columnar-execution"]
 
 本决策接受目标架构，不等于生产实施、整拍收益或城市认证完成。具体实验、证据和进度留在 Issue/PR。
 
+[#1925][issue-1925] 将运动行已有的错误隔离延伸到校验与归并。这里接受这一边界，相关实现和验收另行交付。
+
 [issue-814]: https://github.com/illusion-tech/laneflow/issues/814
+[issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
 [columnar-execution]: ../design/traffic-runtime-columnar-execution.md

@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-phase-protocol"
 kind = "design"
 status = "active"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义串行阶段协议、状态分区与借用边界。"
 scope = "laneflow-runtime 的道路机动车固定步进、内部状态所有权与后续等价重构"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/580", "https://github.com/illusion-tech/laneflow/issues/581", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/580", "https://github.com/illusion-tech/laneflow/issues/581", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1874", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1925"]
 related = ["adr-0003", "adr-0020", "adr-0021", "adr-0025"]
 +++
 
@@ -17,6 +17,9 @@ related = ["adr-0003", "adr-0020", "adr-0021", "adr-0025"]
 ## 适用边界与依据
 
 本文定义五分区、嵌套聚合拆分与串行阶段借用边界。
+
+[#1925][issue-1925] 补充 P2 与 P3 的求值顺序、P5 停车到达的增长时机和错误转换
+边界。下文按目标设计描述这三项，生产实现和验收尚待交付。
 
 设计入口： [#580][issue-580]
 关联决策： [ADR 0003][adr-0003]、
@@ -54,8 +57,8 @@ P0～P8 表达逻辑依赖和访问权限，不要求九次遍历、九个模块
 ### 1.1 等价范围
 
 [单世界并行设计][parallel-execution]以本协议为串行语义基线，
-细化首版独立计算任务、P4 规范串行、逻辑首错与完整 join。该文已 Accepted，
-不改变本文现行串行合同。生产 worker 范围以该文与
+细化首版独立计算任务、P4 规范串行、逻辑首错与完整 join。串行与并行共用 §6 的
+首错规则。生产 worker 范围以该文与
 [执行配置][execution-config]为准。
 
 比较同一共享路网修订、配置、初始状态和命令/tick 序列，在同一运行环境中的已提交状态、
@@ -250,8 +253,12 @@ P0 的 Conflict 不变量与 Waiting 成员行完整校验移到入口：runtime
 1. P2 的预览只确定候选和有限 horizon；P5 从 C(T) 计算正式运动，不能在预览位置上
    再推进一次，也不能用前一辆车未提交位移作为后一辆车的前车正本。同拍从 C(T)
    计算的完整运动预览可按下述约束证明复用，不省略停车状态校验和资源裁决。
-2. Waiting 本地可行只产生预选；P4 以 C(T) 加较早成功 staged bundle 仲裁全部
-   Waiting、Conflict、downstream 资源。未完整取得资源就不能发布 `Granted`。
+2. P2 先按规范顺序完成全部预览检查。P3 再对实际预览逐项生成初始等待计划，按
+   业务键排序。若晚车预览出错，早车的计划检查尚未开始，先报告预览错误。
+   初始计划属于步进工作区，只在本次尝试有效。分段暂存不足时的续算见
+   [单世界并行设计 §4.1.2][waiting-plan-segments]。Waiting 本地可行只产生预选。
+   P4 以 C(T) 加较早成功 staged bundle 仲裁全部 Waiting、Conflict、downstream
+   资源。未完整取得资源就不能发布 `Granted`。
 3. 本拍释放不返还 Waiting capacity 给后续候选；Waiting cycle 预防和依赖图事务
    沿用联合合同。资源 slot、HashMap 遍历或执行完成顺序均不能选赢家。
 4. grant 只解除其精确 Gate，不能覆盖 leader、safe speed、RouteEnd、ParkingStop
@@ -484,8 +491,9 @@ P7 内允许按现行依赖先提交 Conflict 转移、移除 Waiting 旧 member
 不分配内存，也没有错误出口。
 
 新的 latest decisions/events、时钟与信号在 P7 作为一个结果切换。P8 只交付该结果，
-不能再排序、分配、校验、重新计算事件或推进游标。现行 `StepOutcome` 的停车到达
-观察载荷在 P5 准备，P8 移交已经准备好的载荷；不因本设计改动它的 API。
+不能再排序、分配、校验、重新计算事件或推进游标。P5 按规范顺序收集停车到达，
+必要时按横移后的最终运动重建。首条内联，余下的真实增长与失败均在 P5 处理完毕，
+见[停车系统 §6][parking-system]。P8 将已备妥的序列随 `StepOutcome` 移交给宿主。
 宿主另行请求的 full/delta observation export 仍由原有 session 管理，不自动每拍导出。
 
 ### 5.3 游标和管理数据
@@ -529,10 +537,19 @@ fresh replay 比较相同命令流产生的成功结果；经 snapshot 恢复的
 的 grant 保留为 normal outcome，不改成 `StepError`。联合合同定义资源拒绝归因的
 总序；它与使整个 step 失败的首错顺序不是同一排序。
 
-首错沿用现有逻辑检查先后和稳定车辆/路线/实体键。P0～P8 不是新错误代码排序表：
-不能把所有 invariant 前移到 P0，不能因函数提取、迭代器或并行完成顺序改变先前错误。
-同一阶段有多个合法检查次序时，选择现行总序；发现当前实现与规范合同不一致时
-先独立修复并更新预言机，不把问题掩盖成“等价重构”。
+首错按串行路径上实际发生的检查和稳定车辆、路线、实体键确定。§5.2 中首条到达
+不再分配，因此也没有相应的失败点。仍需增长时，先处理较早车辆的增长，再处理
+较晚车辆的运动错误。不同线程数和暂存回退都遵循此顺序。不得把所有不变量检查
+前移到 P0，或按阶段编号、错误枚举、任务完成顺序重排。
+
+逐车函数返回局部原因，阶段接口仍可返回 `StepError`。在规范消费处补齐更早的
+检查，收齐已分发任务并核实本次尝试和车辆身份，随后在清理前生成公开错误。
+清空期限按预约检查，`ClearanceDeadline(owner)` 必须保留该预约的完整所有者句柄。
+已有横移的证明失败与新申请未启动分别处理，不能把正常拒绝提升为步进失败。
+
+等待计划分段缓冲归步进工作区所有，按两层实际容量计入保留内存。高峰后只复用
+存储，不能保留第二份有效计划表。停车到达序列移交后由宿主持有，单独计入
+同帧多拍的结果成本。两者都不改变已提交状态、摘要编码或恢复输入。
 
 ## 7. 后续实现的验收
 
@@ -595,6 +612,7 @@ downstream 索引容量，Waiting 首尾数组在安装/切换准备时独立分
 领域设计并单独验证，不增加旧/新协议选择开关。
 
 [issue-580]: https://github.com/illusion-tech/laneflow/issues/580
+[issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
 [adr-0003]: ../adr/0003-runtime-tick-and-determinism.md
 [adr-0020]: ../adr/0020-compiler-owned-static-network-and-static-image.md
 [adr-0021]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
@@ -610,4 +628,5 @@ downstream 索引容量，Waiting 首尾数组在安装/切换准备时独立分
 [traffic-runtime-module-boundary]: traffic-runtime-module-boundary.md
 [execution-config]: traffic-runtime-execution-config.md
 [parallel-execution]: traffic-runtime-parallel-execution.md
+[waiting-plan-segments]: traffic-runtime-parallel-execution.md#waiting-plan-segments
 [runtime-profile-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-583-runtime-profile/README.md
