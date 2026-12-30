@@ -110,12 +110,27 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 ),
             ),
         };
+        let (leader, retain_gap) = if self.binding.has_borrowed_turns() {
+            let shared = self
+                .shared_motion_leader(state, compiled, horizon.bumper_gap_mm)
+                .ok()?;
+            let hold = shared
+                .is_some_and(|(distance, _, _)| leader.is_none_or(|(gap, _)| distance <= gap));
+            let leader = leader
+                .into_iter()
+                .chain(shared.map(|(gap, speed, _)| (gap, speed)))
+                .min();
+            (
+                leader,
+                hold || (leader.is_some()
+                    && self
+                        .borrowed_motion_scope(state, compiled, horizon.bumper_gap_mm)?
+                        .near()),
+            )
+        } else {
+            (leader, false)
+        };
         let leader_gap = leader.map(|(gap, _)| gap);
-        let retain_gap = leader_gap.is_some()
-            && self.binding.has_borrowed_turns()
-            && self
-                .borrowed_motion_scope(state, compiled, horizon.bumper_gap_mm)?
-                .near();
         let leader_speed_mm_s = leader.map_or(0, |(_, speed)| speed);
         let selected_handoff = self.selected_handoff(state.handle());
         let (route_end, parking, parking_brake, reservation_distance) = match selected_handoff {

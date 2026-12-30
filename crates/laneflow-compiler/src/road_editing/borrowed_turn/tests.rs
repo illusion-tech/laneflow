@@ -676,13 +676,38 @@ fn exterior_contact_is_not_truncated_at_the_exit() {
 }
 
 #[test]
-fn shared_ordinary_follower_cannot_be_assigned_the_borrowed_gap() {
+fn shared_ordinary_follower_needs_both_entry_spacing_and_post_gate_protection() {
     let mut j = junction();
     j.paths[1].entry = 0;
     j.roads.remove(2);
     j.roads[2].boundary_mm[0] = 0;
     j.paths[1].exit = 2;
-    assert!(matches!(solve(&j), Err(Failure::Following([0, 1]))));
+    for _ in 0..2 {
+        let t = solve(&j).unwrap();
+        let pair = t.pairs().iter().find(|p| p.pair == [0, 1]).unwrap();
+        assert!(pair.following);
+        let [zone] = t.zones() else {
+            panic!("missing exclusion")
+        };
+        assert_eq!(zone.first, [1; 2]);
+        for side in 0..2 {
+            assert!(zone.last[side] > 0 && zone.last[side] < zone.end[side]);
+        }
+        replay(&j, t.objects(), &profile(), t.counts().work).unwrap();
+        j.paths.reverse();
+    }
+}
+
+#[test]
+fn a_common_exit_does_not_give_an_ordinary_follower_the_entry_margin() {
+    let mut j = junction();
+    j.roads.pop();
+    j.roads[2] = road(3, [30_000, 0], Heading::West);
+    j.paths[1].exit = 1;
+    for _ in 0..2 {
+        assert!(matches!(solve(&j), Err(Failure::Following([0, 1]))));
+        j.paths.reverse();
+    }
 }
 
 #[test]

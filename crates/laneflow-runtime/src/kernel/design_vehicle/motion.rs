@@ -1,7 +1,8 @@
 //! 复核本拍实际行程，包括整毫米提交、余数、越过的短边和候选终速。
 //! 必须在提交前使用拍初占用。前车本拍驶离或交接不能增加后车的停车空间。
 
-use super::{CompiledRoute, Scope};
+use super::{CompiledRoute, Scope, Unresolved, VehicleDesignError};
+use crate::kernel::diverging::Body;
 use crate::kernel::motion_updates::MotionUpdates;
 use crate::kernel::phase::StepReadView;
 use crate::kernel::tick::{follower_safe_room_um, leader_query_horizon};
@@ -67,6 +68,85 @@ impl StepReadView<'_> {
         Some(MotionRange::Outside)
     }
 
+    /// 进口上查最近实车。车尾恰到门线时进口占用长度为零，还要查未释放的预约。
+    /// 保留准入试算中尚未落槽的新前车。更近的普通车仍按自己的间距判定。
+    pub(in crate::kernel) fn shared_motion_leader(
+        self,
+        state: impl MotionRead,
+        route: &CompiledRoute,
+        horizon_mm: u32,
+    ) -> Result<Option<(i64, u32, MotionRange)>, VehicleDesignError> {
+        let pos = state.position();
+        let body = Body::new(
+            route,
+            pos.route_edge_index,
+            pos.progress_mm,
+            state.length_mm(),
+        )
+        .ok_or(Unresolved)?;
+        // 没有借道进口落入制动前视时，不查询邻车和其他预约。
+        let moves = self.binding.revision.traffic().maneuvers();
+        let mut affected = false;
+        let mut near_gate = false;
+        for (offset, &edge) in body
+            .edges_within(i64::from(horizon_mm) + 1)
+            .iter()
+            .enumerate()
+        {
+            if moves
+                .transition_candidates(edge)
+                .ok_or(Unresolved)?
+                .iter()
+                .any(|m| {
+                    m.transition_index() == 0
+                        && self.binding.borrowed_steering(m.maneuver_path()).is_some()
+                })
+            {
+                affected = true;
+                let end = route.mileage_mm((body.cursor + offset + 1) as u32, 0);
+                near_gate |= end.is_some_and(|s| s - body.front_mm <= i64::from(horizon_mm));
+            }
+        }
+        if !affected {
+            return Ok(None);
+        }
+        let nearest = self.nearest_leader(state.handle(), body, horizon_mm);
+        let mut best: Option<(i64, u32, MotionRange)> = None;
+        let mut inspect = |v: VehicleState| -> Result<(), VehicleDesignError> {
+            if v.handle != state.handle()
+                && let Some(shared) =
+                    self.shared_entry_gap(body, self.body_of(&v).ok_or(Unresolved)?)?
+                && shared.gap_mm <= i64::from(horizon_mm)
+                && nearest.is_none_or(|n| n.gap_mm >= shared.gap_mm)
+            {
+                let range = if shared.to_entry_mm > 0 {
+                    MotionRange::Approaching(shared.to_entry_mm)
+                } else {
+                    MotionRange::Entered
+                };
+                if best.is_none_or(|(g, s, _)| (shared.gap_mm, v.speed_mm_s) < (g, s)) {
+                    best = Some((shared.gap_mm, v.speed_mm_s, range));
+                }
+            }
+            Ok(())
+        };
+        if let Some(n) = nearest {
+            let v = self
+                .new_vehicle
+                .filter(|new| new.state.handle == n.vehicle)
+                .map(|new| *new.state)
+                .or_else(|| self.vehicle_state(n.vehicle))
+                .ok_or(Unresolved)?;
+            inspect(v)?;
+        }
+        if near_gate {
+            for held in self.conflict_read().committed_reservations() {
+                inspect(self.vehicle_state(held.owner()).ok_or(Unresolved)?)?;
+            }
+        }
+        Ok(best)
+    }
+
     pub(in crate::kernel) fn validate_borrowed_motion(
         self,
         updates: &MotionUpdates,
@@ -79,22 +159,24 @@ impl StepReadView<'_> {
                 continue;
             }
             let route = self.compiled_route(before.route).ok_or(invalid)?;
-            if !route
-                .maneuvers
-                .iter()
-                .any(|m| self.binding.borrowed_steering(m.path).is_some())
-            {
-                continue;
-            }
             let profile = self.binding.profiles.get(before.profile).ok_or(invalid)?;
             let horizon =
                 leader_query_horizon(before.speed_mm_s, profile, delta_s).ok_or(invalid)?;
             let range = self
                 .borrowed_motion_scope(&before, route, horizon.bumper_gap_mm)
                 .ok_or(invalid)?;
-            if !range.near() {
-                continue;
-            }
+            let shared = self
+                .shared_motion_leader(&before, route, horizon.bumper_gap_mm)
+                .map_err(|_| invalid)?;
+            let scope = match (range, shared) {
+                (MotionRange::Outside, None) => continue,
+                (_, Some((_, _, MotionRange::Entered))) => MotionRange::Entered,
+                (MotionRange::Outside, Some((_, _, r))) => r,
+                (MotionRange::Approaching(d), Some((_, _, MotionRange::Approaching(e)))) => {
+                    MotionRange::Approaching(d.min(e))
+                }
+                _ => range,
+            };
             let start = route
                 .mileage_mm(before.route_edge_index, before.progress_mm)
                 .ok_or(invalid)?;
@@ -112,11 +194,19 @@ impl StepReadView<'_> {
                 .ok_or(invalid)?
                 .saturating_sub(u64::from(before.carry_um));
             // 前视只负责提前制动。未到进口且拍末仍能停在进口前时，普通前驱允许静止相切。
-            if let MotionRange::Approaching(distance) = range
+            if let MotionRange::Approaching(distance) = scope
                 && end - start < distance
                 && stop_distance_um(after.speed_mm_s, profile.emergency_decel())
                     <= follower_safe_room_um(distance - (end - start), 0, after.carry_um)
             {
+                continue;
+            }
+            if let Some((gap, _, _)) = shared
+                && !fits(gap, before.carry_um, travel, after.speed_mm_s, profile)
+            {
+                return Err(invalid);
+            }
+            if !range.near() {
                 continue;
             }
             let body = self.body_of(&before).ok_or(invalid)?;

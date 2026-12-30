@@ -20,6 +20,8 @@ mod matrix;
 mod parking;
 #[path = "borrowed_driving/revisions.rs"]
 mod revisions;
+#[path = "borrowed_driving/shared_entry.rs"]
+mod shared_entry;
 #[path = "borrowed_driving/support.rs"]
 mod support;
 #[path = "borrowed_driving/sweep.rs"]
