@@ -7,6 +7,7 @@ use laneflow_static_contract::{BorrowedSteering, LaneEdgeId};
 use std::sync::Arc;
 pub use sweep::{Correspondence, PairProof, PathProof, Zone};
 
+mod connected;
 mod curve;
 mod readback;
 mod source;
@@ -16,8 +17,8 @@ mod tests;
 
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
-// 规则 8 保留信号结构校验，时间声明改为独立验算。旧规则的重放记录不能冒充本轮输入。
-const RULE: u32 = 8;
+// 规则 9 将两端共用的物理边和路口归属纳入来源与重放。
+const RULE: u32 = 9;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -49,7 +50,7 @@ impl Heading {
 pub struct Road {
     /// 同一走廊的两个方向在全部边界同步分段。
     pub corridor: u32,
-    /// 所属路口。所有接入均须指向当前路口。
+    /// 本端所属的路口。
     pub junction: u32,
     /// 进口停止线或出口起点的中心坐标。
     pub boundary_mm: [i32; 2],
@@ -194,15 +195,26 @@ pub struct Clearance {
     pub progress_mm: u32,
 }
 
-/// 一次完整的作者调整。所有入口与出口都是封闭的直线道路，不接受导入路网。
+/// 两个路口间共用的有向车道。下标指向同一段外部道路的两个端点。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Connection {
+    /// 上游路口的出口。
+    pub exit: usize,
+    /// 下游路口的进口。
+    pub entry: usize,
+}
+
+/// 一次完整的作者调整。以指定路口为起点，明确列出所有相连路口和车道。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Junction {
-    /// 路口标识。
+    /// 用于核对连通性的起始路口。
     pub id: u32,
     /// 全网设计车辆。
     pub design: NetworkVehicleDesign,
-    /// 参与本路口的全部道路。
+    /// 路网中各路口的全部进出口。
     pub roads: Vec<Road>,
+    /// 连接车道。每个端点最多出现一次，空表表示单路口。
+    pub connections: Vec<Connection>,
     /// 全部机动。顺序给出稳定的局部身份。
     pub paths: Vec<Movement>,
     /// 手工提供的连接线，键是机动下标。只接受本工具能由道路与转向参数独立重建的程序。
@@ -270,6 +282,12 @@ pub enum Failure {
     Intrusion(usize, [i64; 2], u64),
     /// 同路径跟入或分流、汇入无法证明分离。
     Following([usize; 2]),
+    /// 连接道路的指定端缺少覆盖默认车型的机动。
+    ConnectionCoverage(usize),
+    /// 两个路口的机动在给定的后轴站位区间内无法证明分离。
+    CrossJunction([usize; 2], [[i64; 2]; 2]),
+    /// 门间净空不足，依次为上、下游机动，两端道路及缺少的毫米数。
+    GateSpace([usize; 2], [usize; 2], u64),
     /// 上游窗口、队列或下游净空不足。含道路和缺少的毫米数。
     Space(usize, u64),
     /// 同步切分后的道路段无法编译或放不下进口、出口跟车所需的车身及余量。
@@ -338,6 +356,14 @@ impl std::fmt::Display for Failure {
                 )
             }
             Self::Following(pair) => write!(f, "机动对 {pair:?} 缺少跟车分离证明"),
+            Self::ConnectionCoverage(road) => write!(f, "连接道路 {road} 缺少覆盖默认车型的机动"),
+            Self::CrossJunction(pair, ranges) => {
+                write!(f, "跨路口机动对 {pair:?} 在 {ranges:?} 毫米处未证分离")
+            }
+            Self::GateSpace(pair, roads, mm) => write!(
+                f,
+                "机动对 {pair:?} 经道路 {roads:?} 的门间净空还差 {mm} 毫米"
+            ),
             Self::Space(road, mm) => write!(f, "道路 {road} 可用空间还差 {mm} 毫米"),
             Self::ShortSection {
                 road,
@@ -559,10 +585,11 @@ impl Junction {
             || self.paths.len() > 32
             || self.authored_curves.len() > self.paths.len()
             || self.roads.len() > 64
+            || self.connections.len() > self.roads.len() / 2
             || !valid(&self.pavement)
             || self.obstacles.iter().any(|r| !valid(r))
         {
-            return Err(Failure::Missing("单路口规模或路面范围"));
+            return Err(Failure::Missing("路网规模或路面范围"));
         }
         for (&i, curve) in &self.authored_curves {
             let count = curve.segments().len();
@@ -594,7 +621,7 @@ impl Junction {
             budget.charge(0, pool.entries.len() as u64 + pool.exits.len() as u64)?;
         }
         for (i, r) in self.roads.iter().enumerate() {
-            if r.junction != self.id
+            if (self.connections.is_empty() && r.junction != self.id)
                 || r.outside_mm == 0
                 || r.outside_mm > 1_000_000
                 || r.internal_mm > 1_000_000
@@ -691,7 +718,15 @@ pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result
         }
         if n > 0 {
             let prev = &rounds[n - 1];
-            if prev.id != j.id || prev.roads.len() != j.roads.len() {
+            if prev.id != j.id
+                || prev.roads.len() != j.roads.len()
+                || prev.connections != j.connections
+                || prev
+                    .roads
+                    .iter()
+                    .zip(&j.roads)
+                    .any(|(a, b)| a.junction != b.junction)
+            {
                 return Err(Failure::Missing("调整前后的道路身份"));
             }
             for (r, (a, b)) in prev.roads.iter().zip(&j.roads).enumerate() {
@@ -714,6 +749,9 @@ pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result
             | Err(
                 Failure::Adjust(_)
                 | Failure::Space(..)
+                | Failure::ConnectionCoverage(_)
+                | Failure::GateSpace(..)
+                | Failure::CrossJunction(..)
                 | Failure::ShortSection { .. }
                 | Failure::Speed(..)
                 | Failure::Intrusion(..)

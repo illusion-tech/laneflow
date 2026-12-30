@@ -102,6 +102,8 @@ pub struct PairProof {
     pub separation_um: Option<u64>,
     /// 是否在同一直线上使用了借道跟车的 1 mm 净距。
     pub following: bool,
+    /// 两路口共用车道上的普通纵向占用。可相切，不计作正净距。
+    pub shared_lane: bool,
     /// 其余位置的车头下界和车尾闭上界，分别对两侧量取。
     pub contacts: Option<[[i64; 2]; 2]>,
 }
@@ -511,8 +513,82 @@ fn following(leader_tail: i64, follower_head: i64, c: i64, e: i64) -> bool {
     follower_head > 0 && leader_tail < c.min(e)
 }
 
+// 两侧都完整检查本地机动。仅在比较不同路口时，按连接段中点分配重复的直线扫过。
+// 仍可能伸入原路口的车身不得删去。跨过中点的闭区间在两侧同时保留。
+fn local_span(j: &Junction, layout: &Layout, i: usize, exit: i64) -> [i64; 2] {
+    let m = j.paths[i];
+    let half = |r: usize| i64::from(j.roads[r].outside_mm.div_ceil(2));
+    let lo = if layout.links.shared(m.entry) {
+        -half(m.entry).max(i64::from(m.vehicle.front_mm))
+    } else {
+        i64::MIN
+    };
+    let hi = if layout.links.shared(m.exit) {
+        exit + half(m.exit).max(i64::from(m.vehicle.rear_mm))
+    } else {
+        i64::MAX
+    };
+    [lo, hi]
+}
+
+// 只有整车落在同一条已核对的有向直线上才交给普通纵向占用。
+// 任一端的外摆、另一车道或反向车道都不能靠这项排除。
+fn shared_lane(
+    j: &Junction,
+    layout: &Layout,
+    indices: [usize; 2],
+    exits: [i64; 2],
+    cells: [&Cell; 2],
+) -> bool {
+    if !cells.iter().all(|c| c.aligned) || cells[0].tangent != cells[1].tangent {
+        return false;
+    }
+    (0..2).any(|a| {
+        let b = 1 - a;
+        let road = j.paths[indices[a]].exit;
+        if layout.links.destination(road) != j.paths[indices[b]].entry {
+            return false;
+        }
+        let len = i64::from(j.roads[road].outside_mm);
+        [(cells[a], exits[a]), (cells[b], -len)]
+            .into_iter()
+            .all(|(c, start)| {
+                c.range[0] - i64::from(c.car.rear_mm) >= start
+                    && c.range[1] + i64::from(c.car.front_mm) <= start + len
+            })
+    })
+}
+
+// 若整车仍在连接直线内，另一端的每个本地机动已同该直线完整复核。
+// 只消去对同一外部边的重复核对。与该边直接相接的走法仍须检查交接。
+fn covered_at_other_end(
+    j: &Junction,
+    layout: &Layout,
+    i: usize,
+    other: usize,
+    exit: i64,
+    c: &Cell,
+) -> bool {
+    let m = j.paths[i];
+    let p = j.paths[other];
+    let head = c.range[1] + i64::from(c.car.front_mm);
+    let tail = c.range[0] - i64::from(c.car.rear_mm);
+    let upstream = layout.links.origin(m.entry);
+    let downstream = layout.links.destination(m.exit);
+    c.aligned
+        && ((j.roads[upstream].junction == j.owner(other)
+            && p.exit != upstream
+            && tail >= -i64::from(j.roads[m.entry].outside_mm)
+            && head <= 0)
+            || (j.roads[downstream].junction == j.owner(other)
+                && p.entry != downstream
+                && tail >= exit
+                && head <= exit + i64::from(j.roads[m.exit].outside_mm)))
+}
+
 fn pair(
     j: &Junction,
+    layout: &Layout,
     indices: [usize; 2],
     exits: [i64; 2],
     a: &[Cell],
@@ -528,15 +604,34 @@ fn pair(
     let min = j.design.minimums;
     let mut lower = u64::MAX;
     let mut following = false;
+    let mut shared = false;
+    let different = j.owner(i) != j.owner(k);
+    let spans = [0, 1].map(|n| local_span(j, layout, indices[n], exits[n]));
+    let outside = |c: &Cell, n: usize| c.range[1] < spans[n][0] || c.range[0] > spans[n][1];
     budget.counts.pairs += 1;
     for (n, x) in a.iter().enumerate() {
         let start = if i == k { n } else { 0 };
         budget.charge(i, (b.len() - start) as u64)?;
         for y in &b[start..] {
+            if different && (outside(x, 0) || outside(y, 1)) {
+                continue;
+            }
             let gap = x.separation_um(y);
             if gap > 0 {
                 lower = lower.min(gap);
                 continue;
+            }
+            if different {
+                if shared_lane(j, layout, indices, exits, [x, y]) {
+                    shared = true;
+                    continue;
+                }
+                if covered_at_other_end(j, layout, i, k, exits[0], x)
+                    || covered_at_other_end(j, layout, k, i, exits[1], y)
+                {
+                    continue;
+                }
+                return Err(Failure::CrossJunction(indices, [x.range, y.range]));
             }
             let merge = common_straight(x, y, false, shared_exit);
             if merge || common_straight(x, y, shared_entry, false) {
@@ -598,6 +693,7 @@ fn pair(
         coverage: indices.map(|p| j.paths[p].vehicle.coverage(min, PassageOrigin::Tool)),
         separation_um: (lower != u64::MAX).then_some(lower),
         following,
+        shared_lane: shared,
         contacts: (first[0] != i64::MAX).then_some([first, last]),
     })
 }
@@ -698,7 +794,7 @@ pub(super) fn prove(
             }
             let indices = [i, k];
             let exits = indices.map(|n| paths[n].exit_mm);
-            let proof = pair(j, indices, exits, &cells[i], &cells[k], budget)?;
+            let proof = pair(j, layout, indices, exits, &cells[i], &cells[k], budget)?;
             let contacts = proof.contacts;
             pairs.push(proof);
             let Some([first, last]) = contacts else {
@@ -801,6 +897,29 @@ pub(super) fn prove(
             p.exit_mm,
         ) {
             return Err(Failure::Following([i, i]));
+        }
+    }
+    // 本工具的连接段仅有普通后继。下一道门恰在整段的末端，短分段不能截断门距。
+    for (i, p) in paths.iter().enumerate() {
+        let road = j.paths[i].exit;
+        let next = layout.links.destination(road);
+        if next == road || p.clear_mm == 0 {
+            continue;
+        }
+        let distance = *p.stations_mm.last().ok_or(Failure::Stale)?;
+        let need = p.clear_mm + i64::from(p.max_length_mm);
+        budget.charge(i, j.paths.len() as u64)?;
+        if need > distance {
+            let k = j
+                .paths
+                .iter()
+                .position(|m| m.entry == next)
+                .ok_or(Failure::Stale)?;
+            return Err(Failure::GateSpace(
+                [i, k],
+                [road, next],
+                (need - distance) as u64,
+            ));
         }
     }
     for (i, p) in paths.iter().enumerate() {
