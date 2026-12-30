@@ -66,6 +66,8 @@ fn junction() -> Junction {
         obstacles: vec![],
         grade_rate: 0.,
         accesses: vec![],
+        parking: None,
+        crossing: None,
         signal: None,
         gaps_ms: [1_000, 1_000, 100],
         speed_margin_mm_s: 200,
@@ -211,6 +213,8 @@ fn strict_setback_and_author_rounds() {
 fn signal() -> Signal {
     Signal {
         phases_ms: [20_000, 5_000, 20_000],
+        path_groups: vec![0, 0],
+        offset_ms: 0,
         step_ms: 100,
         clearance: vec![
             Clearance {
@@ -222,6 +226,36 @@ fn signal() -> Signal {
             };
             2
         ],
+    }
+}
+
+#[test]
+fn staggered_groups_have_independent_all_red_and_non_aligned_offsets() {
+    let mut j = junction();
+    let mut s = signal();
+    s.path_groups = vec![1, 0];
+    s.offset_ms = 101;
+    j.signal = Some(s.clone());
+    assert!(matches!(solve(&j), Err(Failure::Timing(_, 1))));
+    for c in &mut s.clearance {
+        c.entry_ms += 1;
+    }
+    j.signal = Some(s.clone());
+    assert!(matches!(solve(&j), Err(Failure::Timing(_, 1))));
+    s.phases_ms[2] += 100;
+    j.signal = Some(s.clone());
+    let proof = solve(&j).unwrap();
+    replay(&j, proof.objects(), &profile(), proof.counts().work).unwrap();
+    s.path_groups.swap(0, 1);
+    j.signal = Some(s.clone());
+    assert!(matches!(
+        replay(&j, proof.objects(), &profile(), u64::MAX),
+        Err(Failure::Stale)
+    ));
+    for groups in [vec![], vec![1, 1], vec![0, 2], vec![0, 1, 0]] {
+        s.path_groups = groups;
+        j.signal = Some(s.clone());
+        assert!(matches!(solve(&j), Err(Failure::Missing(_))));
     }
 }
 
@@ -723,6 +757,62 @@ fn both_sides_of_a_passage_must_match_the_proof() {
             sweep::prove(&j, surface, &layout, &routes, &mut budget).unwrap(),
             altered
         );
+    }
+}
+
+#[test]
+fn losing_either_side_of_the_swing_or_the_exterior_part_is_detected() {
+    let mut swing = junction();
+    swing.roads[2] = road(3, [2_010, -30_000], Heading::North);
+    swing.roads[3] = road(4, [2_010, 30_000], Heading::North);
+    swing.roads.push(road(5, [12_000, 2_060], Heading::West));
+    swing.roads.push(road(6, [-12_000, 2_060], Heading::West));
+    swing.paths.push(Movement {
+        entry: 4,
+        exit: 5,
+        ..swing.paths[1]
+    });
+    let mut exterior = junction();
+    for road in &mut exterior.roads[2..] {
+        road.boundary_mm[0] = -30_000;
+    }
+    for (j, removed) in [
+        (&swing, Some([0, 1])),
+        (&swing, Some([0, 2])),
+        (&exterior, None),
+    ] {
+        let mut budget = Budget {
+            limit: u64::MAX,
+            counts: Counts::default(),
+        };
+        let surface = curve::Surface::new(j).unwrap();
+        let layout = source::Layout::build(j, surface, &mut budget).unwrap();
+        let limits = layout.profile(profile());
+        let good = solve(j).unwrap();
+        let mut changed = solve(j).unwrap().proof;
+        if let Some(pair) = removed {
+            assert_eq!(changed.zones.len(), 3);
+            changed.zones.retain(|z| z.pair != pair);
+            assert_eq!(changed.zones.len(), 2);
+        } else {
+            let exit = changed.paths[0].exit_mm;
+            assert!(changed.zones[0].last[0] > exit);
+            changed.zones[0].end[0] = exit;
+        }
+        // 两侧一同删改、重建引用和优先级，不能只靠悬空引用或旧摘要发现漏保。
+        let source = layout.write(j, Some(&changed), &limits).unwrap();
+        let (output, native) =
+            readback::compile(&layout, &limits, source.as_bytes(), &mut budget).unwrap();
+        let network = output.canonical_artifact().bytes();
+        assert!(matches!(
+            readback::read(j, &layout, network, &native, Some(&good.proof), &mut budget),
+            Err(Failure::Stale)
+        ));
+        let routes =
+            readback::read(j, &layout, network, &native, Some(&changed), &mut budget).unwrap();
+        let replayed = sweep::prove(j, surface, &layout, &routes, &mut budget).unwrap();
+        assert_eq!(replayed, good.proof);
+        assert_ne!(replayed.zones, changed.zones);
     }
 }
 

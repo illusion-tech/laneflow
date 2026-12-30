@@ -320,7 +320,9 @@ fn frozen_phase_preimage(
 }
 
 /// 捕获路径的规范原像字节；摘要 = BLAKE3-256(原像)。
-fn canonical_state_preimage(snapshot: &CapturedSnapshot) -> Result<Vec<u8>, SnapshotDigestError> {
+pub(crate) fn canonical_state_preimage(
+    snapshot: &CapturedSnapshot,
+) -> Result<Vec<u8>, SnapshotDigestError> {
     let mut canonical =
         assemble_captured_preimage(snapshot, canonical_vehicle_record, canonical_route_record)?;
     push_captured_duties(&mut canonical, snapshot)?;

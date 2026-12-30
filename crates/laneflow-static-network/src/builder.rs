@@ -309,8 +309,14 @@ pub(crate) fn build_trial(
     let invalid = |_| BuildError::InputInvariant {
         structure: BuildStructure::ManeuverCandidates,
     };
-    laneflow_format::verify_borrowed_turn_bundle(lfca, map, diff, FormatLimits::HARD)
-        .map_err(invalid)?;
+    laneflow_format::verify_borrowed_turn_bundle(
+        lfca,
+        map,
+        diff,
+        laneflow_format::ExpectedSemanticDiffBase::Genesis,
+        FormatLimits::HARD,
+    )
+    .map_err(invalid)?;
     let view = laneflow_format::inspect_borrowed_turns(lfca, FormatLimits::HARD).map_err(|_| {
         BuildError::InputInvariant {
             structure: BuildStructure::ManeuverCandidates,

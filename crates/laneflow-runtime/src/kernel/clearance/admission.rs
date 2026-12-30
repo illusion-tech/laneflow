@@ -1,7 +1,7 @@
 //! 依据由受信编制工具封装。宿主只交付，不接受“已核对”开关或从流速反推的清空时间。
 use std::sync::Arc;
 
-use super::{ClearanceError, window};
+use super::{ClearanceError, progress::Progress, window};
 use crate::kernel::design_vehicle::BodyBinding;
 use crate::kernel::policy::WorldPolicyBinding;
 use crate::{CommittedNetworkSource, RoadEditingState, VehicleHandle};
@@ -58,6 +58,8 @@ struct Bound {
     content: VehicleProfileContentDigest,
     latest_entry_ms: i64,
     clear_ms: u64,
+    /// 只有独立窗口单测能省略行驶声明，最终制品重放必须保留完整输入。
+    progress: Option<Progress>,
     /// 换用其他方案时，须另证目标规则下已越门的状态。不能沿用从进口起算的上界。
     continuation: Arc<[Continuation]>,
     /// 已由编制工具验证的前提集合。每类均须覆盖，包括后续允许的命令。
@@ -104,13 +106,24 @@ impl BorrowedTurnEvidence {
         let geometry =
             laneflow_static_network::borrowed_turn_fixtures::issue(revision, source, turns)
                 .expect("工具通行段与隔离路口应通过共享路网证明重放");
-        Self::with_geometry(input, geometry, |_| (clear_ms, u64::MAX))
+        Self::for_windows(input, geometry, |_| (clear_ms, None))
     }
 
     pub(crate) fn with_geometry(
         input: &crate::WorldInstallInput,
         geometry: Geometry,
-        clearance: impl Fn(Gate) -> (u64, u64),
+        clearance: impl Fn(Gate) -> (u64, Progress),
+    ) -> Self {
+        Self::for_windows(input, geometry, |gate| {
+            let (ms, progress) = clearance(gate);
+            (ms, Some(progress))
+        })
+    }
+
+    fn for_windows(
+        input: &crate::WorldInstallInput,
+        geometry: Geometry,
+        clearance: impl Fn(Gate) -> (u64, Option<Progress>),
     ) -> Self {
         let revision = &input.revision;
         let step = input.config.fixed_delta_time_ms();
@@ -126,7 +139,8 @@ impl BorrowedTurnEvidence {
             let Some(group) = relations.gate_signal_group(gate) else {
                 continue;
             };
-            let (clear_ms, through_mm) = clearance(gate);
+            let (clear_ms, progress) = clearance(gate);
+            let through_mm = progress.map_or(u64::MAX, |p| u64::from(p.distance_mm));
             let controller = relations
                 .signal_controller(relations.signal_group(group).unwrap().controller())
                 .unwrap();
@@ -144,6 +158,7 @@ impl BorrowedTurnEvidence {
                         content: p.content_digest(),
                         latest_entry_ms: i64::try_from(step).unwrap() - w.start,
                         clear_ms,
+                        progress,
                         continuation: Arc::new([Continuation {
                             through_mm,
                             remaining_ms: clear_ms,
@@ -686,6 +701,13 @@ impl TurnBinding {
                         || i128::from(b.latest_entry_ms) < i128::from(step) - i128::from(span.start)
                     {
                         return Err(missing);
+                    }
+                    match b.progress {
+                        Some(p) => p.check(revision, gate, phase, vehicle, step, b.clear_ms)?,
+                        #[cfg(test)]
+                        None => {}
+                        #[cfg(not(test))]
+                        None => return Err(missing),
                     }
                     let shortfall = i128::from(b.latest_entry_ms)
                         + i128::from(b.clear_ms)

@@ -99,11 +99,12 @@ pub(super) fn compile(
     let mut reader = RoadEditingCurveReader::try_new(input, limits)?;
     for (i, c) in layout.connectors.iter().enumerate() {
         budget.charge(i, 1)?;
+        let Some(curve) = &c.curve else { continue };
         require(
             reader
                 .read(RoadEditingCurveOwner::ExplicitEdge(&c.key))?
                 .as_ref()
-                == Some(&c.curve),
+                == Some(curve),
         )?;
     }
     let mut builder = CompilationUnitBuilder::new(limits.clone());
@@ -150,10 +151,50 @@ pub(super) fn compile(
         candidate.canonical_artifact().bytes(),
         candidate.source_map().bytes(),
         candidate.semantic_diff().bytes(),
+        laneflow_format::ExpectedSemanticDiffBase::Genesis,
         FormatLimits::HARD,
     )
     .map_err(Failure::Read)?;
     Ok((candidate, native))
+}
+
+impl Trial {
+    /// 从目标来源重编，生成以前一份已重放制品为基线的 LFSD。只供隔离切换验收。
+    ///
+    /// # Errors
+    /// 实际基线、目标 LFCA、LFSM 或绑定与编制结果不一致时拒绝。
+    pub fn diff_from(&self, previous: &Trial) -> Result<Vec<u8>> {
+        let [source, network, map, _] = self.objects();
+        let input =
+            RoadEditingModuleInput::try_new(DOCUMENT, source, None).map_err(|_| Failure::Stale)?;
+        let mut builder = CompilationUnitBuilder::new(self.limits.clone());
+        builder.add_road_editing_module(input)?;
+        let output = Compiler::new().compile(builder.build()?)?;
+        let base =
+            laneflow_format::inspect_borrowed_turns(previous.objects()[1], FormatLimits::HARD)
+                .map_err(|_| Failure::Stale)?;
+        let candidate = crate::emit_portable_candidate(
+            &output,
+            &PortableEmissionProvenance::try_new(TOOL).map_err(Failure::Emit)?,
+            FormatLimits::HARD,
+            PortableDiffBase::Artifact(base),
+        )
+        .map_err(Failure::Emit)?;
+        require(
+            candidate.canonical_artifact().bytes() == network
+                && candidate.source_map().bytes() == map,
+        )?;
+        let diff = candidate.semantic_diff().bytes();
+        laneflow_format::verify_borrowed_turn_bundle(
+            network,
+            map,
+            diff,
+            candidate.expected_semantic_diff_base(),
+            FormatLimits::HARD,
+        )
+        .map_err(Failure::Read)?;
+        Ok(diff.to_vec())
+    }
 }
 
 fn geometry(
@@ -250,7 +291,7 @@ pub(super) fn read(
             .ok_or(Failure::Stale)
     };
     let entity = |t| table(2, t);
-    signals(j, entity(10)?, entity(11)?, entity(12)?)?;
+    let groups = signals(j, entity(10)?, entity(11)?, entity(12)?)?;
     let header = table(0, 0)?.row(0).ok_or(Failure::Stale)?;
     require(
         number(header, 7)? == j.design.minimums.front_mm
@@ -288,6 +329,74 @@ pub(super) fn read(
             .map(|n| n as u32)
             .ok_or(Failure::Stale)
     };
+    // 不能仅由两条边的中心线推断相邻许可。核对实际所属区段、成员顺序和两个站位。
+    let extents = table(8, 6)?;
+    let rules = table(8, 9)?;
+    let count = u32::from(j.crossing.is_some());
+    require(extents.row_count() == count && rules.row_count() == count)?;
+    if let Some(access) = j.crossing {
+        let [(left, low, high), (right, ..)] =
+            j.accesses.get(access).ok_or(Failure::Stale)?.sides[..]
+        else {
+            return Err(Failure::Stale);
+        };
+        let extent = extents.row(0).ok_or(Failure::Stale)?;
+        let rule = rules.row(0).ok_or(Failure::Stale)?;
+        require(
+            matches!(field(extent, 1)?, V::U16(2))
+                && number(extent, 3)? == 0
+                && number(extent, 4)? == 1
+                && matches!(field(extent, 5)?, V::Utf8("cross"))
+                && number(rule, 1)? == 0
+                && number(rule, 2)? == 3
+                && number(rule, 3)? == 1,
+        )?;
+        let section = number(extent, 2)?;
+        let members = ordinals(entity(1)?.row(section).ok_or(Failure::Stale)?, 5)?;
+        require(members.len() == 2)?;
+        for (lane, road) in members.into_iter().zip([left, right]) {
+            let r = entity(2)?.row(lane).ok_or(Failure::Stale)?;
+            require(
+                number(r, 3)? == section && ordinals(r, 4)? == [index(layout.roads[road][0].id)?],
+            )?;
+        }
+        let anchors = table(8, 1)?;
+        let inward = layout.entry[left];
+        let bounds = if inward { [high, low] } else { [low, high] };
+        for (tag, offset) in [6, 7].into_iter().zip(bounds) {
+            let row = anchors.row(number(extent, tag)?).ok_or(Failure::Stale)?;
+            let station = time(row, 1)?;
+            let expected = if inward {
+                i64::from(j.roads[left].outside_mm) - i64::from(offset)
+            } else {
+                i64::from(offset)
+            };
+            require(i64::try_from(station) == Ok(expected))?;
+        }
+    }
+    let facilities = entity(13)?;
+    require(
+        facilities.row_count() == u32::from(j.parking.is_some()) && entity(14)?.row_count() == 0,
+    )?;
+    if let Some(pool) = &j.parking {
+        let row = facilities.row(0).ok_or(Failure::Stale)?;
+        require(number(row, 4)? == pool.capacity && ordinals(row, 3)?.is_empty())?;
+        for (tag, points) in [(5, &pool.entries), (6, &pool.exits)] {
+            let mut actual = records(row, tag)?
+                .map(|r| Ok((number(r, 1)?, number(r, 2)?)))
+                .collect::<Result<Vec<_>>>()?;
+            let mut expected = points
+                .iter()
+                .map(|&p| {
+                    let (part, mm) = layout.parking_point(j, p)?;
+                    Ok((index(part.id)?, mm))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            actual.sort_unstable();
+            expected.sort_unstable();
+            require(actual == expected)?;
+        }
+    }
     let mut chains = Vec::new();
     for (road, parts) in layout.roads.iter().enumerate() {
         let chain = parts
@@ -295,7 +404,24 @@ pub(super) fn read(
             .map(|p| index(p.id))
             .collect::<Result<Vec<_>>>()?;
         for (n, &edge) in chain.iter().enumerate() {
-            require(next[edge as usize].as_slice() == chain.get(n + 1).copied().as_slice())?;
+            let mut expected = Vec::new();
+            if let Some(&successor) = chain.get(n + 1) {
+                expected.push(successor);
+            } else {
+                for m in j.paths.iter().filter(|m| m.entry == road) {
+                    let a = &j.roads[road];
+                    let b = &j.roads[m.exit];
+                    if m.shape == Shape::Straight
+                        && a.internal_mm == 0
+                        && b.internal_mm == 0
+                        && a.boundary_mm == b.boundary_mm
+                    {
+                        expected.push(index(layout.roads[m.exit][0].id)?);
+                    }
+                }
+                expected.sort_unstable();
+            }
+            require(next[edge as usize] == expected)?;
             let actual = &edges[edge as usize];
             let [a, b] = parts[n].stations;
             let r = &j.roads[road];
@@ -334,9 +460,13 @@ pub(super) fn read(
             Ok(())
         };
         internal(m.entry, &mut sequence)?;
-        let connector = index(layout.connectors[i].id)?;
-        require(edges[connector as usize].speed == m.speed_mm_s)?;
-        sequence.push(connector);
+        if layout.connectors[i].curve.is_some() {
+            let connector = index(layout.connectors[i].id)?;
+            require(edges[connector as usize].speed == m.speed_mm_s)?;
+            sequence.push(connector);
+        } else {
+            require(index(layout.connectors[i].id).is_err())?;
+        }
         internal(m.exit, &mut sequence)?;
         let exit = sequence.len();
         for &edge in &sequence[entry + 1..exit] {
@@ -367,6 +497,15 @@ pub(super) fn read(
                     && ordinals(stop, 4)?.contains(&g)
                     && number(gate, 6)? == u32::from(j.signal.is_some()),
             )?;
+            if let Some(plan) = &j.signal {
+                let group = groups[usize::from(plan.path_groups[i])];
+                require(
+                    number(gate, 7)? == group
+                        && ordinals(entity(10)?.row(group).ok_or(Failure::Stale)?, 4)?.contains(&g),
+                )?;
+            } else {
+                require(gate.field_by_tag(7).is_none())?;
+            }
             let v = m.vehicle;
             require(
                 [number(p, 7)?, number(p, 8)?, number(p, 9)?, number(p, 10)?]
@@ -474,36 +613,57 @@ fn signals(
     groups: Table<'_>,
     controllers: Table<'_>,
     phases: Table<'_>,
-) -> Result<()> {
-    let count = u32::from(j.signal.is_some());
+) -> Result<Vec<u32>> {
+    let count = j.signal.as_ref().map_or(0, Signal::groups) as u32;
     require(
         groups.row_count() == count
-            && controllers.row_count() == count
+            && controllers.row_count() == u32::from(j.signal.is_some())
             && phases.row_count() == 3 * count,
     )?;
+    let mut group_ids = Vec::new();
     if let Some(plan) = &j.signal {
+        // 组号是作者的放行顺序。规范序号按身份排列，不能当成放行顺序。
+        for g in 0..plan.groups() {
+            let id = crate::derive_canonical_stable_id_v1(
+                laneflow_static_contract::EntityKind::SignalGroup,
+                DOCUMENT,
+                &Signal::group_key(g),
+            )
+            .map_err(|_| Failure::Stale)?;
+            let row = groups
+                .rows()
+                .find(|&row| matches!(field(row,2), Ok(V::StableId128(got)) if got == id))
+                .ok_or(Failure::Stale)?;
+            require(number(row, 3)? == 0)?;
+            group_ids.push(number(row, 1)?);
+        }
         let controller = controllers.row(0).ok_or(Failure::Stale)?;
+        let mut owned = ordinals(controller, 5)?;
+        owned.sort_unstable();
         require(
-            time(controller, 3)? == 0
-                && time(controller, 4)? == plan.phases_ms.into_iter().map(u64::from).sum::<u64>()
-                && ordinals(controller, 5)? == [0],
+            time(controller, 3)? == u64::from(plan.offset_ms)
+                && time(controller, 4)? == plan.cycle_ms()
+                && owned.into_iter().eq(0..count),
         )?;
         let order = ordinals(controller, 6)?;
-        require(order.len() == 3)?;
+        require(order.len() == 3 * plan.groups())?;
         for (n, phase) in order.into_iter().enumerate() {
             let row = phases.row(phase).ok_or(Failure::Stale)?;
-            let mut states = records(row, 5)?;
-            let state = states.next().ok_or(Failure::Stale)?;
-            require(
-                number(row, 3)? == 0
-                    && time(row, 4)? == u64::from(plan.phases_ms[n])
-                    && states.next().is_none()
-                    && number(state, 1)? == 0
-                    && number(state, 2)? == [2, 1, 0][n],
-            )?;
+            require(number(row, 3)? == 0 && time(row, 4)? == u64::from(plan.phases_ms[n % 3]))?;
+            let mut seen = std::collections::BTreeSet::new();
+            for state in records(row, 5)? {
+                let g = number(state, 1)?;
+                let expected = if g == group_ids[n / 3] {
+                    [2, 1, 0][n % 3]
+                } else {
+                    0
+                };
+                require(g < count && seen.insert(g) && number(state, 2)? == expected)?;
+            }
+            require(seen.len() == plan.groups())?;
         }
     }
-    Ok(())
+    Ok(group_ids)
 }
 
 fn policies(

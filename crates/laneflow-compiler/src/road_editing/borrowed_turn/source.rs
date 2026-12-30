@@ -13,6 +13,12 @@ type Builder<'a> = RoadEditingSourceModuleBuilder<'a>;
 // 与发射的等宽车道共用同一尺寸。
 const LANE_HALF_WIDTH_MM: i64 = 1_750;
 
+struct Crossing {
+    left: usize,
+    right: usize,
+    stations: [u32; 2],
+}
+
 pub(super) struct Layout {
     pub roads: Vec<Vec<Part>>,
     pub connectors: Vec<Connector>,
@@ -200,6 +206,86 @@ impl Layout {
         shortage.map_or(Ok(()), Err)
     }
 
+    pub(super) fn parking_point(&self, j: &Junction, p: ParkingPoint) -> Result<(&Part, u32)> {
+        let a = j
+            .accesses
+            .get(p.access)
+            .filter(|a| a.parking)
+            .ok_or(Failure::Missing("停车出入轨迹"))?;
+        let [(road, lo, hi)] = a.sides[..] else {
+            return Err(Failure::Stale);
+        };
+        let r = &j.roads[road];
+        let inward = self.entry[road];
+        // 车头到后轴的合法范围必须全部落在同一包络。不能只用当前 LFPS 样车。
+        let front = i64::from(p.front_mm);
+        let min = i64::from(j.design.minimums.front_mm);
+        let max = i64::from(j.design.default_vehicle.front_mm);
+        let (from, to) = if inward {
+            (front + min, front + max)
+        } else {
+            (front - max, front - min)
+        };
+        if from < i64::from(lo) || to > i64::from(hi) || j.grade_rate != 0. {
+            return Err(Failure::Missing("停车锚点后轴包络或平面站位"));
+        }
+        let axis = usize::from(r.heading.vector()[0] == 0.);
+        let dir = r.heading.vector()[axis] as i64;
+        let at = i64::from(r.boundary_mm[axis]) + if inward { -dir } else { dir } * front;
+        for part in &self.roads[road] {
+            let [start, end] = part.stations;
+            if start.min(end) < at && at < start.max(end) {
+                return Ok((
+                    part,
+                    u32::try_from(at.abs_diff(start)).map_err(|_| Failure::Stale)?,
+                ));
+            }
+        }
+        Err(Failure::Missing("停车锚点所在的完整道路段"))
+    }
+
+    fn crossing(&self, j: &Junction) -> Result<Option<Crossing>> {
+        let Some(index) = j.crossing else {
+            return Ok(None);
+        };
+        let access = j
+            .accesses
+            .get(index)
+            .filter(|a| !a.parking)
+            .ok_or(Failure::Missing("指定的横移包络"))?;
+        let [(left, l, h), (right, lo, hi)] = access.sides[..] else {
+            return Err(Failure::Stale);
+        };
+        let a = &j.roads[left];
+        let b = &j.roads[right];
+        // 只支持两条等长、对齐的直线道路。不得用错位分段另一侧的许可填补断点。
+        let [dx, dz] = a.heading.vector();
+        if j.grade_rate != 0.
+            || self.entry[left] != self.entry[right]
+            || a.outside_mm != b.outside_mm
+            || self.roads[left].len() != 1
+            || self.roads[right].len() != 1
+            || [l, h] != [lo, hi]
+            || l >= h
+            || i64::from(b.boundary_mm[0]) - i64::from(a.boundary_mm[0])
+                != -dz as i64 * 2 * LANE_HALF_WIDTH_MM
+            || i64::from(b.boundary_mm[1]) - i64::from(a.boundary_mm[1])
+                != dx as i64 * 2 * LANE_HALF_WIDTH_MM
+        {
+            return Err(Failure::Topology(right));
+        }
+        let stations = if self.entry[left] {
+            [a.outside_mm - h as u32, a.outside_mm - l as u32]
+        } else {
+            [l as u32, h as u32]
+        };
+        Ok(Some(Crossing {
+            left,
+            right,
+            stations,
+        }))
+    }
+
     fn boundary(&self, i: usize) -> &str {
         let chain = &self.roads[i];
         &chain[if self.entry[i] { chain.len() - 1 } else { 0 }].key
@@ -217,6 +303,7 @@ impl Layout {
     }
 
     fn roads(&self, j: &Junction, b: &mut Builder<'_>) -> Result<()> {
+        let crossing = self.crossing(j)?;
         let lane_width = (LANE_HALF_WIDTH_MM * 2) as f64 / 1_000.;
         let mut boundary = Vec::new();
         let mut internal = Vec::new();
@@ -231,7 +318,28 @@ impl Layout {
             for (n, part) in parts.iter().enumerate() {
                 let key = &part.key;
                 let [a, z] = part.stations.map(pos);
-                // 隔离路网不颁发横移许可。被切开的各车道单独成段，不能推导跨缺口的邻接。
+                let mut next = Vec::new();
+                if let Some(part) = parts.get(n + 1) {
+                    next.push(LaneEdgeReference::local(&part.key)?);
+                } else if self.entry[i] {
+                    // 经过内部边的跳转由机动路径给出，普通直连还须在车道图中声明。
+                    for (path, connector) in j.paths.iter().zip(&self.connectors) {
+                        if path.entry == i && connector.curve.is_none() {
+                            next.push(LaneEdgeReference::local(self.boundary(path.exit))?);
+                        }
+                    }
+                }
+                let paired = crossing.as_ref().filter(|c| c.left == i);
+                if crossing.as_ref().is_some_and(|c| c.right == i) {
+                    // 车道和区段随左侧走向一起编制，边仍用自己的身份、限速及机动。
+                    b.add_declaration(D::LaneEdge(LaneEdgeInput::try_new(
+                        key,
+                        metres(r.speed_mm_s),
+                        next,
+                        None,
+                    )?))?;
+                    continue;
+                }
                 let section = RoadSectionReference::owner_scoped(vec![key.clone()], "section")?;
                 let lane = AuthoringLaneReference::owner_scoped(
                     vec![key.clone(), "section".into()],
@@ -242,7 +350,7 @@ impl Layout {
                     CanonicalFrameReference::local("frame")?,
                     line(a, z)?,
                 )?)?;
-                b.add_declaration(D::RoadCorridor(RoadCorridorInput::try_new(
+                let mut corridor = RoadCorridorInput::try_new(
                     key,
                     RoadAlignmentReference::try_new(key)?,
                     0.,
@@ -250,27 +358,60 @@ impl Layout {
                     section.clone(),
                     lane.clone(),
                     vec![RoadEditingCorridorElement::RoadSection(section.clone())],
-                )?))?;
-                b.add_declaration(D::RoadSection(RoadSectionInput::try_new(
-                    "section",
-                    "motorLane",
-                    vec![lane],
-                    RoadCorridorReference::local(key)?,
-                )?))?;
-                b.add_declaration(D::AuthoringLane(AuthoringLaneInput::try_new(
-                    "lane",
-                    LaneEdgeReference::local(key)?,
-                    RoadEditingLaneDirection::Forward,
-                    LinearWidthProfile::try_new(lane_width, lane_width)?,
-                    None,
-                    section,
-                )?))?;
-                let next = parts
-                    .get(n + 1)
-                    .map(|next| LaneEdgeReference::local(&next.key))
-                    .transpose()?
-                    .into_iter()
-                    .collect();
+                )?;
+                let mut lanes = vec![lane.clone()];
+                let mut boundaries = Vec::new();
+                if let Some(pair) = paired {
+                    let right = AuthoringLaneReference::owner_scoped(
+                        vec![key.clone(), "section".into()],
+                        "right",
+                    )?;
+                    lanes.push(right.clone());
+                    let [low, high] = pair.stations.map(|s| BoundaryStation::Fixed(metres(s)));
+                    boundaries.push(BoundaryExtentInput {
+                        left: BoundaryMemberInput::AuthoringLane(lane),
+                        right: BoundaryMemberInput::AuthoringLane(right),
+                        kind: BoundaryExtentKind::Rule,
+                        local_key: "cross".into(),
+                        low,
+                        high,
+                        payload: Some(BoundaryPayloadInput::CrossingRule {
+                            directions: 3,
+                            effect: 1,
+                        }),
+                        canvas_selection: None,
+                    });
+                    corridor = corridor.with_cross_section(CrossSectionCoverage::Complete, vec![]);
+                }
+                b.add_declaration(D::RoadCorridor(corridor))?;
+                b.add_declaration(D::RoadSection(
+                    RoadSectionInput::try_new(
+                        "section",
+                        "motorLane",
+                        lanes,
+                        RoadCorridorReference::local(key)?,
+                    )?
+                    .with_boundary_extents(boundaries),
+                ))?;
+                let mut add_lane = |name: &str, edge: &str| -> Result<()> {
+                    let mut input = AuthoringLaneInput::try_new(
+                        name,
+                        LaneEdgeReference::local(edge)?,
+                        RoadEditingLaneDirection::Forward,
+                        LinearWidthProfile::try_new(lane_width, lane_width)?,
+                        None,
+                        section.clone(),
+                    )?;
+                    if paired.is_some() {
+                        input = input.with_wheel_support(Some(true));
+                    }
+                    b.add_declaration(D::AuthoringLane(input))?;
+                    Ok(())
+                };
+                add_lane("lane", key)?;
+                if let Some(pair) = paired {
+                    add_lane("right", self.boundary(pair.right))?;
+                }
                 b.add_declaration(D::LaneEdge(LaneEdgeInput::try_new(
                     key,
                     metres(r.speed_mm_s),
@@ -300,11 +441,12 @@ impl Layout {
             }
         }
         for (i, c) in self.connectors.iter().enumerate() {
+            let Some(curve) = &c.curve else { continue };
             b.add_declaration(D::LaneEdge(LaneEdgeInput::try_new(
                 &c.key,
                 metres(j.paths[i].speed_mm_s),
                 vec![],
-                Some(c.curve.clone()),
+                Some(curve.clone()),
             )?))?;
             internal.push(LaneEdgeReference::local(&c.key)?);
         }
@@ -347,6 +489,27 @@ impl Layout {
             "motor",
         )?))?;
         self.roads(j, &mut b)?;
+        if let Some(pool) = &j.parking {
+            let anchors = |points: &[ParkingPoint]| {
+                points
+                    .iter()
+                    .map(|&p| {
+                        let (part, mm) = self.parking_point(j, p)?;
+                        Ok(ParkingLaneAnchor::try_new(
+                            LaneEdgeReference::local(&part.key)?,
+                            metres(mm),
+                        )?)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            };
+            b.add_declaration(D::ParkingFacility(
+                ParkingFacilityInput::try_new("parking")?.with_virtual_capacity(
+                    pool.capacity,
+                    anchors(&pool.entries)?,
+                    anchors(&pool.exits)?,
+                ),
+            ))?;
+        }
         if let Some(signal) = &j.signal {
             add_signal(&mut b, signal)?;
         }
@@ -385,7 +548,9 @@ impl Layout {
             if j.roads[m.entry].internal_mm != 0 {
                 inside.push(LaneEdgeReference::local(format!("inside-{}", m.entry))?);
             }
-            inside.push(LaneEdgeReference::local(&self.connectors[i].key)?);
+            if self.connectors[i].curve.is_some() {
+                inside.push(LaneEdgeReference::local(&self.connectors[i].key)?);
+            }
             if j.roads[m.exit].internal_mm != 0 {
                 inside.push(LaneEdgeReference::local(format!("inside-{}", m.exit))?);
             }
@@ -399,8 +564,9 @@ impl Layout {
                 )?
                 .with_design_vehicle(m.vehicle),
             ))?;
-            let control = if j.signal.is_some() {
-                RoadEditingSignalControl::SignalGroup(SignalGroupReference::local("go")?)
+            let control = if let Some(plan) = &j.signal {
+                let key = Signal::group_key(plan.path_groups[i].into());
+                RoadEditingSignalControl::SignalGroup(SignalGroupReference::local(key)?)
             } else {
                 RoadEditingSignalControl::None
             };
@@ -503,30 +669,40 @@ fn stream(i: usize) -> Result<ParticipantStreamReference> {
     )?)
 }
 fn add_signal(b: &mut Builder<'_>, plan: &Signal) -> Result<()> {
-    let group = SignalGroupReference::local("go")?;
-    b.add_declaration(D::SignalGroup(SignalGroupInput::try_new("go")?))?;
+    let mut groups = Vec::new();
+    for g in 0..plan.groups() {
+        let key = Signal::group_key(g);
+        groups.push(SignalGroupReference::local(key.clone())?);
+        b.add_declaration(D::SignalGroup(SignalGroupInput::try_new(key)?))?;
+    }
     let mut phases = Vec::new();
-    for (i, aspect) in [SignalAspect::Green, SignalAspect::Yellow, SignalAspect::Red]
-        .into_iter()
-        .enumerate()
-    {
+    for i in 0..3 * groups.len() {
+        let aspect = [SignalAspect::Green, SignalAspect::Yellow, SignalAspect::Red][i % 3];
         let key = format!("phase-{i}");
         phases.push(SignalPhaseReference::owner_scoped(
             vec!["signal".into()],
             &key,
         )?);
-        let state = RoadEditingSignalPhaseState::try_new(group.clone(), aspect)?;
+        let mut states = Vec::new();
+        for (g, group) in groups.iter().enumerate() {
+            let value = if i / 3 == g {
+                aspect
+            } else {
+                SignalAspect::Red
+            };
+            states.push(RoadEditingSignalPhaseState::try_new(group.clone(), value)?);
+        }
         b.add_declaration(D::SignalPhase(SignalPhaseInput::try_new(
             key,
-            plan.phases_ms[i].into(),
-            vec![state],
+            plan.phases_ms[i % 3].into(),
+            states,
             SignalControllerReference::local("signal")?,
         )?))?;
     }
     b.add_declaration(D::SignalController(SignalControllerInput::try_new(
         "signal",
-        0,
-        vec![group],
+        plan.offset_ms.into(),
+        groups,
         phases,
     )?))?;
     Ok(())
@@ -605,12 +781,26 @@ impl Junction {
                 fields!(r as u64, start, end);
             }
         }
+        fields!(self.crossing.map_or(u64::MAX, |index| index as u64));
+        fields!(u8::from(self.parking.is_some()));
+        if let Some(pool) = &self.parking {
+            fields!(pool.capacity);
+            for points in [&pool.entries, &pool.exits] {
+                fields!(points.len() as u64);
+                for p in points {
+                    fields!(p.access as u64, p.front_mm);
+                }
+            }
+        }
         fields!(u8::from(self.signal.is_some()));
         if let Some(s) = &self.signal {
             for x in s.phases_ms {
                 fields!(x);
             }
-            fields!(s.step_ms, s.clearance.len() as u64);
+            fields!(s.offset_ms, s.step_ms, s.clearance.len() as u64);
+            for &g in &s.path_groups {
+                fields!(g);
+            }
             for c in &s.clearance {
                 fields!(
                     c.entry_ms,

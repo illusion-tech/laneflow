@@ -16,7 +16,7 @@ mod tests;
 
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
-const RULE: u32 = 4;
+const RULE: u32 = 5;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -119,15 +119,56 @@ pub struct Access {
     pub parking: bool,
 }
 
-/// 作者的共用许可相位及各门的清空依据。时间均为毫秒。
+/// 虚拟停车设施的一处入口或出口。车头锚点不能替代后轴轨迹包络。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParkingPoint {
+    /// 对应的停车出入包络下标。
+    pub access: usize,
+    /// 沿该道路从路口边界向外量取的车头站位。
+    pub front_mm: u32,
+}
+
+/// 由作者明确绑定到已核对包络的虚拟停车设施。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParkingPool {
+    /// 可同时占用的泊位数。
+    pub capacity: u32,
+    /// 允许驶入的位置。
+    pub entries: Vec<ParkingPoint>,
+    /// 允许重新入流的位置。
+    pub exits: Vec<ParkingPoint>,
+}
+
+/// 作者的许可相位、各门的信号组与清空依据。时间均为毫秒。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signal {
-    /// 绿、黄、全红的持续时间。
+    /// 每组依次执行同样长的绿、黄、全红，其他组保持红。
     pub phases_ms: [u32; 3],
+    /// 按机动顺序列出所属组。组号从零连续编号，组号顺序即放行顺序。
+    pub path_groups: Vec<u8>,
+    /// 控制器周期内偏移，允许不对齐步长。
+    pub offset_ms: u32,
     /// 各机动的最晚越门时间和越门后的清空上界。
     pub clearance: Vec<Clearance>,
     /// 固定步长。
     pub step_ms: u32,
+}
+
+impl Signal {
+    fn groups(&self) -> usize {
+        self.path_groups
+            .iter()
+            .max()
+            .map_or(0, |&v| usize::from(v) + 1)
+    }
+
+    fn cycle_ms(&self) -> u64 {
+        self.phases_ms.into_iter().map(u64::from).sum::<u64>() * self.groups() as u64
+    }
+
+    fn group_key(group: usize) -> String {
+        format!("go-{group}")
+    }
 }
 
 /// 同一步长与策略下，信号方案对合法入场、最不利减速及下游腾让给出的清空包络。
@@ -164,6 +205,10 @@ pub struct Junction {
     pub grade_rate: f64,
     /// 编制时已知的相邻窗口和设施。
     pub accesses: Vec<Access>,
+    /// 可选的虚拟停车设施。只给出出入轨迹不自动生成停车设施。
+    pub parking: Option<ParkingPool>,
+    /// 明确要求编制为双向跨越许可的横移包络下标。两侧须按走向从左到右排列。
+    pub crossing: Option<usize>,
     /// 许可相位，缺席为无信号。
     pub signal: Option<Signal>,
     /// 借道流独立的提前、滞后及缓冲毫秒数。
@@ -380,6 +425,7 @@ impl Declarations {
 /// 完整重放通过的隔离结果。只提供只读字节，不发放生产导入或安装凭据。
 pub struct Trial {
     source: OwnedRoadEditingSourceBuffer,
+    limits: CompileProfile,
     output: PortablePublicationCandidate,
     proof: sweep::Protection,
     counts: Counts,
@@ -496,9 +542,21 @@ impl Junction {
                     .phases_ms
                     .iter()
                     .any(|&ms| ms == 0 || !ms.is_multiple_of(signal.step_ms))
-                || signal.clearance.len() != self.paths.len())
+                || signal.clearance.len() != self.paths.len()
+                || signal.path_groups.len() != self.paths.len()
+                || !(0..signal.groups()).all(|g| signal.path_groups.contains(&(g as u8)))
+                || u64::from(signal.offset_ms) >= signal.cycle_ms())
         {
-            return Err(Failure::Missing("相位、步长或逐门配时依据"));
+            return Err(Failure::Missing("信号组、相位、偏移、步长或逐门配时依据"));
+        }
+        if let Some(signal) = &self.signal {
+            budget.charge(0, 3 * (signal.groups() as u64).pow(2))?;
+        }
+        if let Some(pool) = &self.parking {
+            if pool.capacity == 0 || pool.entries.is_empty() || pool.exits.is_empty() {
+                return Err(Failure::Missing("停车容量或进出锚点"));
+            }
+            budget.charge(0, pool.entries.len() as u64 + pool.exits.len() as u64)?;
         }
         for (i, r) in self.roads.iter().enumerate() {
             if r.junction != self.id
@@ -565,6 +623,7 @@ impl Junction {
                 }
                 return Ok(Trial {
                     source,
+                    limits,
                     output,
                     proof: current,
                     counts: budget.counts,

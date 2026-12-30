@@ -576,10 +576,10 @@ impl Signal {
             .get(i)
             .ok_or(Failure::Missing("黄灯清空依据"))?;
         let [_, yellow, red] = self.phases_ms;
-        // 单组、零偏移，周期及各相位均对齐步长。黄灯最后一拍仍可能在拍末越门，
-        // 同一份依据也覆盖较早的绿灯越门。越门拍本身不计入清空行程。
-        if c.entry_ms < yellow {
-            return Err(Failure::Timing(i, u64::from(yellow - c.entry_ms)));
+        // 每组的黄灯后只计紧邻的全红。偏移会让最晚授权拍末落入全红。
+        let latest = u64::from(yellow) + u64::from(self.offset_ms % self.step_ms);
+        if u64::from(c.entry_ms) < latest {
+            return Err(Failure::Timing(i, latest - u64::from(c.entry_ms)));
         }
         let distance = i64::from(c.distance_mm);
         if distance < path.clear_mm + i64::from(path.max_length_mm)

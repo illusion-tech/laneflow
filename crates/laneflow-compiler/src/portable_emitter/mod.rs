@@ -224,6 +224,19 @@ fn emit_to_staging(
     )
 }
 
+// 只有目标编制时携带重放声明，才能按隔离规则检查两侧。独立策略检查仍走普通入口。
+fn inspect_artifact<'a>(
+    _output: Option<&CompilationOutput>,
+    bytes: &'a [u8],
+    limits: FormatLimits,
+) -> Result<ValueCheckedObjectView<'a>, FormatError> {
+    #[cfg(any(test, feature = "borrowed-turn-verification"))]
+    if _output.is_some_and(|output| output.compile_limits().turns.is_some()) {
+        return laneflow_format::inspect_borrowed_turns(bytes, limits);
+    }
+    preflight_object_values(bytes, PortableObjectKind::CanonicalArtifact, limits)
+}
+
 fn emit_portable_candidate_with(
     output: &CompilationOutput,
     provenance: &PortableEmissionProvenance,
@@ -240,8 +253,7 @@ fn emit_portable_candidate_with(
         if base.registry_view().kind() != PortableObjectKind::CanonicalArtifact {
             return Err(PortableEmissionError::InvalidDiffBaseKind);
         }
-        let view =
-            preflight_object_values(base.bytes(), PortableObjectKind::CanonicalArtifact, limits)?;
+        let view = inspect_artifact(Some(output), base.bytes(), limits)?;
         admission::admit_canonical_view(
             view.registry_view(),
             capacity,
@@ -268,24 +280,16 @@ fn emit_portable_candidate_with(
         single,
     )?;
     let preliminary_lfca = emit_object(&lfca, single, ("lfca-lowering", "lfca-encode"))?;
-    fn inspect<'a>(
-        _output: &CompilationOutput,
-        bytes: &'a [u8],
-        limits: FormatLimits,
-    ) -> Result<ValueCheckedObjectView<'a>, FormatError> {
-        #[cfg(any(test, feature = "borrowed-turn-verification"))]
-        if _output.compile_limits().turns.is_some() {
-            return laneflow_format::inspect_borrowed_turns(bytes, limits);
-        }
-        preflight_object_values(bytes, PortableObjectKind::CanonicalArtifact, limits)
-    }
-    let network_revision =
-        network_revision_from_checked(inspect(output, preliminary_lfca.bytes(), limits)?)?;
+    let network_revision = network_revision_from_checked(inspect_artifact(
+        Some(output),
+        preliminary_lfca.bytes(),
+        limits,
+    )?)?;
     drop(preliminary_lfca);
     set_lfca_tree_revision(&mut lfca, network_revision)?;
     let canonical_artifact = emit_object(&lfca, single, ("lfca-lowering", "lfca-encode"))?;
     drop(lfca);
-    let checked = inspect(output, canonical_artifact.bytes(), limits)?;
+    let checked = inspect_artifact(Some(output), canonical_artifact.bytes(), limits)?;
     let canonical_view = checked.registry_view();
     // 两侧规范统计逐角色一致：LFCA 一侧只借用受检视图，不分配，在建立索引前执行。
     if canonical_usage::lfca_statistics(
@@ -337,7 +341,15 @@ fn emit_portable_candidate_with(
         PortableObjectKind::SemanticDiff,
         limits,
     )?;
-    check_policy_diff(diff, base, checked, semantic_diff.bytes(), limits, capacity)?;
+    check_policy_diff(
+        diff,
+        base,
+        checked,
+        semantic_diff.bytes(),
+        limits,
+        capacity,
+        Some(output),
+    )?;
 
     // 候选携带的编译器构建标识副本同样在返回点转交宿主。
     let metadata = single.admit(
