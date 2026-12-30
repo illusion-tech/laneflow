@@ -28,7 +28,7 @@ fn q(um: u64) -> u64 {
     um.min(1_000_000).div_ceil(10) + um.saturating_sub(1_000_000).div_ceil(1_000)
 }
 
-fn rank(w: &TrafficWorld, t: &Trial, i: usize) -> u64 {
+pub(super) fn rank(w: &TrafficWorld, t: &Trial, i: usize) -> u64 {
     let owner = owner(w);
     if w.conflict_reservation(owner).is_none() {
         return 0;
@@ -120,7 +120,13 @@ fn start(t: &Trial, i: usize, extra: i64, speed: u32) -> TrafficWorld {
     w
 }
 
-fn populate(w: &mut TrafficWorld, t: &Trial, i: usize, extra: i64, speed: u32) -> Vec<RouteHandle> {
+pub(super) fn populate(
+    w: &mut TrafficWorld,
+    t: &Trial,
+    i: usize,
+    extra: i64,
+    speed: u32,
+) -> Vec<RouteHandle> {
     let p = &t.paths()[i];
     let routes = register(w, t);
     let r = routes[i];
@@ -132,7 +138,7 @@ fn populate(w: &mut TrafficWorld, t: &Trial, i: usize, extra: i64, speed: u32) -
     routes
 }
 
-fn resume(t: &Trial, w: &TrafficWorld) -> TrafficWorld {
+pub(super) fn resume(t: &Trial, w: &TrafficWorld) -> TrafficWorld {
     matrix::resume_input(&w.capture_snapshot().unwrap(), checked(t, profiles(), 3))
 }
 

@@ -4,7 +4,10 @@ use super::{ClearanceError, isolation::Facilities, progress::Corridor};
 use crate::kernel::state::WorldState;
 use crate::kernel::tick::{rests_behind_leader, stack_gap_of};
 use crate::{VehicleHandle, VehicleStatus};
-use laneflow_static_contract::{ManeuverGateOrdinal as Gate, SignalPhaseOrdinal as Phase};
+use laneflow_static_contract::{
+    LaneEdgeOrdinal, ManeuverGateOrdinal as Gate, ManeuverPathOrdinal as Path,
+    SignalPhaseOrdinal as Phase,
+};
 use laneflow_static_network::{
     CheckedVehicleProfile, ResolvedVehicleProfiles, SharedNetworkRevision,
 };
@@ -161,9 +164,17 @@ impl Budget {
     }
 }
 
-impl Road {
-    pub(super) fn read(
-        revision: &SharedNetworkRevision,
+/// 每条路径单独核对。只有共用进口的后继集合留给两条分支一起判断。
+struct Branch<'a> {
+    gate: Gate,
+    path: Path,
+    edges: &'a [LaneEdgeOrdinal],
+    road: Road,
+}
+
+impl<'a> Branch<'a> {
+    fn read(
+        revision: &'a SharedNetworkRevision,
         gate: Gate,
         facilities: &Facilities,
     ) -> Option<Self> {
@@ -178,16 +189,36 @@ impl Road {
         {
             return None;
         }
-        // 同时检查物理前后继与机动出现。共享后继、分叉、环、另一个门及出口
-        // 之后的可选延续都会破坏对最前一辆车的推理。全程同速，无降限目标。
+        // 后继与机动出现都要唯一。即使首跳分开，之后重新汇合也会多出前驱。
         let edges = path.edges();
+        let (&entry, &first) = (edges.first()?, edges.get(1)?);
+        let starts = maneuvers.transition_candidates(entry)?;
+        let next = traffic.successors(entry)?;
+        if !(1..=2).contains(&starts.len())
+            || starts.len() != next.len()
+            || !next.contains(&first)
+            || !starts.iter().any(|m| {
+                m.maneuver_path() == g.path()
+                    && m.transition_index() == 0
+                    && m.successor() == first
+                    && m.maneuver_gate() == Some(gate)
+            })
+        {
+            return None;
+        }
         for (i, &edge) in edges.iter().enumerate() {
             facilities.check_edge(revision, edge, i > 0 && i + 1 < edges.len())?;
             if traffic.lane_speed_limits_millimetres_per_second()[edge.index()] != SPEED_MM_S
                 || traffic.lane_lengths_millimetres()[edge.index()] > 1_000_000
                 || traffic.predecessors(edge)? != &edges[i.saturating_sub(1)..i]
-                || traffic.successors(edge)? != &edges[i + 1..(i + 2).min(edges.len())]
-                || (i > 0 && relations.stop_line_for_edge(edge).is_some())
+            {
+                return None;
+            }
+            if i == 0 {
+                continue;
+            }
+            if traffic.successors(edge)? != &edges[i + 1..(i + 2).min(edges.len())]
+                || relations.stop_line_for_edge(edge).is_some()
             {
                 return None;
             }
@@ -198,7 +229,7 @@ impl Road {
                     if m.maneuver_path() == g.path()
                         && m.successor() == next
                         && m.transition_index() as usize == i
-                        && m.maneuver_gate() == (i == 0).then_some(gate) => {}
+                        && m.maneuver_gate().is_none() => {}
                 _ => return None,
             }
         }
@@ -207,9 +238,92 @@ impl Road {
         let (remaining, _) = road.exit?;
         let end = road.length_mm.checked_add(u64::from(remaining))?;
         (end <= 1_000_000).then_some(Self {
-            clear: road.length_mm,
-            end,
+            gate,
+            path: g.path(),
+            edges,
+            road: Road {
+                clear: road.length_mm,
+                end,
+            },
         })
+    }
+
+    /// 限时清空 §4.5。两门共用冲突资源，直至本门最后一段清空才释放整份预约。
+    fn check_split(&self, revision: &SharedNetworkRevision, peer: &Self) -> Option<()> {
+        let traffic = revision.traffic();
+        let relations = traffic.relations();
+        let gate = relations.maneuver_gate(self.gate)?;
+        let other = relations.maneuver_gate(peer.gate)?;
+        let junction =
+            |p| relations.movement_junction(traffic.maneuvers().maneuver_path(p)?.movement());
+        if self.edges[0] != peer.edges[0]
+            || self.edges[1] == peer.edges[1]
+            || gate.stop_line() != other.stop_line()
+            || gate.signal_group().is_none()
+            || other.signal_group().is_none()
+            || junction(self.path)? != junction(peer.path)?
+        {
+            return None;
+        }
+
+        let conflicts = revision.conflict();
+        let passages = |p| {
+            let &[stream] = conflicts.maneuver_path_participant_streams(p)? else {
+                return None;
+            };
+            Some(conflicts.participant_stream(stream)?.passages())
+        };
+        let ours = passages(self.path)?;
+        let theirs = passages(peer.path)?;
+        if !ours.iter().any(|a| {
+            a.admission_gate() == self.gate
+                && theirs.iter().any(|b| {
+                    b.admission_gate() == peer.gate && a.conflict_zone() == b.conflict_zone()
+                })
+        }) {
+            return None;
+        }
+
+        // 让开位置按前车路线计量，不能借用反向关系或投影提前量。分流点就是门。
+        let rows = traffic.diverging_branches().branches(self.edges[0]);
+        if rows.len() != 2 {
+            return None;
+        }
+        for (leader, follower) in [(self, peer), (peer, self)] {
+            let row = traffic
+                .diverging_branches()
+                .branches(self.edges[0])
+                .find(|r| {
+                    !r.leader_branch().is_empty()
+                        && !r.follower_branch().is_empty()
+                        && leader.edges[1..].starts_with(r.leader_branch())
+                        && follower.edges[1..].starts_with(r.follower_branch())
+                })?;
+            if u64::from(row.clearance_millimetres()) > leader.road.clear {
+                return None;
+            }
+        }
+        Some(())
+    }
+}
+
+impl Road {
+    pub(super) fn read(
+        revision: &SharedNetworkRevision,
+        gate: Gate,
+        facilities: &Facilities,
+    ) -> Option<Self> {
+        let own = Branch::read(revision, gate, facilities)?;
+        let starts = revision
+            .traffic()
+            .maneuvers()
+            .transition_candidates(own.edges[0])?;
+        if starts.len() == 2 {
+            let other = starts.iter().find(|m| m.maneuver_path() != own.path)?;
+            let peer = Branch::read(revision, other.maneuver_gate()?, facilities)?;
+            own.check_split(revision, &peer)?;
+        }
+        Some(own.road)
     }
 
     /// 限时清空 §4.1 至 §4.3。用最短组合求最多可能计入的前车数，再按最长
