@@ -101,7 +101,7 @@ footer 使用 `Refs: #<id>`；标题带 `!` 时必须有 `BREAKING CHANGE:`。�
 
 ### 提交前核对身份
 
-只核对身份时，无论遥测开关如何，都可以用 [ART 0.12.0 的离线查询][art-identity]。
+只核对身份时，无论遥测开关如何，都可以用 [ART 0.13.0 的离线查询][art-identity]。
 无需初始化、读取日志、启动 Run、克隆 ART 或另行下载目录。以下示例适用于
 T3 Code 桌面端通过 Codex 使用该模型的情形，实际提交时按已核实的身份替换。
 
@@ -174,4 +174,4 @@ git config core.hooksPath .githooks
 - PR 合并路径（默认 Merge Queue）与 `H_pr` / `H_mg` 检查
 - 还有哪些必须在 GitHub 上手动完成的设置
 
-[art-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/SKILL.md#check-identity-offline
+[art-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/SKILL.md#check-identity-offline

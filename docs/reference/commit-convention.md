@@ -3,7 +3,7 @@ schema_version = 1
 id = "reference-commit-convention"
 kind = "reference"
 status = "active"
-revised_date = "2026-12-29"
+revised_date = "2026-12-30"
 summary = "规定提交标题、正文、关联议题和工具归属格式。"
 scope = "LaneFlow 的本地提交、AI Agent 提交说明、PR commit 审查"
 +++
@@ -321,7 +321,8 @@ ID 采用 `<实验室>/<模型标识>`，例如 `anthropic/claude-opus-5-5`；�
 
 ### 6.3 使用新 ID
 
-xtask 通过 crate `agent-run-registry` 在编译时嵌入两份目录，版本由 `Cargo.lock` 固定。
+`xtask` 在编译时嵌入 `Cargo.lock` 固定的 `agent-run-registry` 0.13.0。
+例如 `aleph-alpha/bienenelfe-1` 已登记，短名 `bienenelfe-1` 仍不合规。
 本地 hook 与 CI 使用当前检出版本固定的同一份目录，校验时不联网，也不读取用户自行
 配置的目录。可按[治理 Skill][governance-skill]用 `art` 查询候选和预检规范 ID。
 `art` 为可选工具，查询和预检只反映它报告的 `registry_version`。若与本工作树锁定
@@ -398,6 +399,6 @@ git config core.hooksPath .githooks
 ```
 
 [conventional-commits]: https://www.conventionalcommits.org/zh-hans/v1.0.0/
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/registry.md
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/registry.md
 [governance-skill]: ../../.agents/skills/laneflow-governance/SKILL.md
 [agent-run-telemetry]: ../design/agent-run-telemetry.md

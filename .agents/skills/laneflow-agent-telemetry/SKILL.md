@@ -8,7 +8,7 @@ description: LaneFlow 的可选 AI Agent 运行遥测（art）。开工前检查
 本 Skill 只写 LaneFlow 的约定和容易出错的要点。命令的完整参数与前置核对以 ART
 自带的 Skill 为准：
 
-- [ART Skill][art-skill]（面向 `art 0.12.0`）、[导入指南与来源索引][art-ingestion]、
+- [ART Skill][art-skill]（面向 `art 0.13.0`）、[导入指南与来源索引][art-ingestion]、
   [桌面会话定位][art-locating]、[核对指南][art-reconciliation]
 - `docs/design/agent-run-telemetry.md`：数据契约、Agent 运行的边界、工作项关联、
   `run_id` 语法、脱敏要求与仓库边界
@@ -80,14 +80,15 @@ git config --bool --get laneflow.telemetry.enabled
 
 然后依次执行：
 
-1. **核对工具版本**。用 `art --version` 和子命令的 `--help` 确认能力。下文按
-   `art 0.12.0` 与同版 ART Skill 编写。`art --version` 在版本号后附构建来源，如
-   `art 0.12.0 (crates.io)`。脚本读取 `art --json version` 的 `version` 与 `source`，
-   不拿整行与版本号比较。安装时固定已验收版本。需要保留已有安装时，用 `--root`
-   单独安装并指定新程序路径。
+1. **先核对数据仓的版本**。公开数据仓以远端默认分支的 `art-version.json` 为准。
+   更新远端跟踪分支后，比对版本、标签指向的完整提交和 `art --json version` 报告的
+   `version`、`source` 及可用的提交信息。`xtask` 的锁文件只约束提交校验。
+   下文示例适用于 0.13.0。数据仓仍固定旧版时，采集与发布沿用该版工具和配套 Skill，
+   不把新版参数套到旧版上。来源或版本无法确认时，保留本地证据，暂停相关写入。
+   如需保留既有安装，用 `--root` 单独安装并指定程序路径。
 
    ```powershell
-   cargo install agent-run-tracker --version '=0.12.0' --locked
+   cargo install agent-run-tracker --version '=0.13.0' --locked
    ```
 
    crates.io 上的包由 ART 的发布工作流经可信发布上传，来源提交见对应版本的 GitHub
@@ -95,14 +96,14 @@ git config --bool --get laneflow.telemetry.enabled
    `x86_64` / `aarch64`（glibc 2.35 起），可以代替从源码编译：
 
    ```powershell
-   cargo binstall --strategies crate-meta-data agent-run-tracker@0.12.0
+   cargo binstall --strategies crate-meta-data agent-run-tracker@0.13.0
    ```
 
-   macOS 没有预编译程序，只能用前面的 `cargo install` 命令从源码安装。
+   ART 正式支持 Linux 和 Windows。macOS 无预编译程序，获准后可尝试源码构建。
 
    `cargo binstall` 不核对 GitHub 构建来源证明，安装后按
    [ART 的预编译程序说明][art-binary]用 `gh attestation verify` 核对。须从核对过的提交
-   构建时，按 [ART Skill][art-skill] 检出 `v0.12.0` 标签指向的提交再安装。`0.5` 起只读写
+   构建时，按 [ART Skill][art-skill] 检出 `v0.13.0` 标签指向的提交再安装。`0.5` 起只读写
    Schema 3：由 `0.4` 开始、尚未结束的 Run，先按 [ART 的转换说明][art-schema-v3]转换为
    Schema 3 再继续写入。
 
@@ -110,10 +111,9 @@ git config --bool --get laneflow.telemetry.enabled
    锁定版本。有专用 SQLite 缓存时，按[升级说明][art-upgrade]重建，先核实 `$cache`
    可丢弃且未与他人共用。保留原始 Run 文件。无需为本次升级重写历史数据。
 
-   数据仓用 `art-version.json` 锁定校验所用的 ART 版本。本机构建与它不一致或无法确认时，
-   `run start`、`publish` 和 `report doctor` 在 `art_pin` 中报告，只提示、不拒绝执行。
-   `run start` 与 `report doctor` 读取数据仓上次拉取的远端默认分支。见到 `mismatched`、
-   `unconfirmed` 或 `invalid` 时告知开发人员，不自行替换本机的 `art`。
+   `run start`、`publish` 和 `report doctor` 的 `art_pin` 仅提供诊断。`run start`
+   和 `report doctor` 读取上次拉取的远端默认分支。遇到 `mismatched`、`unconfirmed`
+   或 `invalid` 时说明原因，核实后再继续，不自行替换本机的 `art`。
 2. **准备数据仓**：目录不存在时克隆
    `https://github.com/illusion-tech/laneflow-agent-runs`，或按开发人员指定的路径初始化。
    数据仓须含数据集声明 `data/v1/datasets.json`；公开数据仓已声明 `laneflow` 数据集，
@@ -182,14 +182,25 @@ art --json --repo laneflow --data-repo "$data" run backfill --evidence-file "$re
 
 ### 3.2 开工
 
-1. **查询本机能力**。按治理 Skill 核实主会话入口，将规范 ID 赋给 `$harness`。
+1. **预检工作树并查询能力**。按治理 Skill 核实主会话入口 `$harness`。已知工作项时，
+   将一个完整工作项 ID 保存为 `$task`。按第 2 节核对指针，在业务工作树分别执行。
+   T3 的前两条命令都加 `--runtime` 和实际引擎 ID。工作项未定时跳过第一条。
 
    ```powershell
+   art --json --repo laneflow --data-repo "$data" preflight --task "$task" --harness "$harness"
    art --json ingest capabilities --harness "$harness"
+   art --json describe run end
    ```
 
-   T3 还要传 `--runtime` 并核对引擎与时间线能力。核对 `art_version`、`registry_version`
-   和 `harness_id`。成功返回 `supported: false` 时转第 4 节，跳过来源选择和预览。
+   [预检][art-preflight]不读取原生日志。退出码为零也可能要求停止。核对 `preflight_schema_version`、
+   `decision`、`reasons` 和 `actions[].requires`。只有 `start` 才继续新建。核实已有 Run 时用
+   原回执的 `--expect-run "$run" --year-month "$month"` 重查。`resume_candidate`
+   仍需核实会话与角色，其他结果先处理归属、交接、清理或阻塞原因，未知值停止。
+   用 `describe` 核对命令参数和副作用。需要分段续采时给能力查询加
+   `--workflow incremental-replay`，核对对应来源的条件。
+
+   核对 `art_version`、`registry_version` 和 `harness_id`。T3 还要核对引擎与时间线能力。
+   成功返回 `supported: false` 时转第 4 节，跳过来源选择和预览。
    未登记或拼写不规范时按提交规范
    §6 核对，工具过旧或查询失败时按第 2 节处理，均不据此建单。
    `supported: true` 只说明本机工具支持读取某些格式，不会查找文件或证明日志可用。
@@ -206,18 +217,27 @@ art --json --repo laneflow --data-repo "$data" run backfill --evidence-file "$re
    `null` 时查看 `identity.version_reason`，无可靠证据就省略 `--harness-version`，
    不用客户端、另装的 CLI 或协议版本代填。T3 的 `--harness-version` 只填已核实的宿主
    版本，`--runtime-version` 只填已核实的原生引擎版本，未知的版本分别省略。
-4. **启动**。只获准预览时不启动 Run。获准采集后，先按第 2 节第 4 步核对活动
-   指针，再调用 `run status`。仅当查询成功且 `active` 为 `null` 时才启动，保存返回的
-   `run_id`。已有活跃 Run 时核对身份与工作项，有冲突或无法核实时停止遥测。
-   同一个 Run 可关联多个工作项，`run start` 为每个已知工作项各传一次 `--task`。
+4. **启动**。只获准预览时不启动 Run。获准采集后，按第 2 节第 4 步核对指针，
+   再调用 `run status`。确认查询成功且 `active` 为 `null`，为每个已知工作项各传一次
+   `--task`。保存启动回执的 `run_id` 和 `year_month` 为 `$run` 和 `$month`。
+   启动结果不明时先核实原回执与指针，不重试创建或把当前 ID 当作归属证据。
 
    ```powershell
    art --json run status
-   art --json --repo laneflow --data-repo "$data" run start --task gh:illusion-tech/laneflow#<issue> [--task gh:illusion-tech/laneflow#<issue> ...] --role <implementation|review|research|verification|triage> --harness <harness_id> [--harness-version <version>] [--runtime <runtime_id> [--runtime-version <version>]]
    ```
 
-   T3 按实际引擎传 `--runtime`。开工时还没有对应的 Issue 时，可以先不带 `--task` 启动，
-   按第 3.3 节补充关联。
+   下例为直接入口、单个工作项。将 `$role` 设为本次实际角色。
+
+   ```powershell
+   art --json --repo laneflow --data-repo "$data" run start --task "$task" --role "$role" --harness "$harness"
+   ```
+
+   T3 按实际引擎传 `--runtime`。尚无 Issue 时可以先省略 `--task`，按第 3.3 节补关联。
+
+   对支持保护参数的活动 Run 写入从首次调用就传原 ID 的 `--expect-run`，重试也保持不变。若活动
+   指针已切换，先核实接手者。处理已交接或结束的 Run 时，显式传原数据仓、数据集和
+   `--run "$run" --year-month "$month"`，不与 `--expect-run` 并用。显式指定 Run
+   不会清理活动指针。
 
 ### 3.3 关联工作项
 
@@ -228,11 +248,15 @@ art --json --repo laneflow --data-repo "$data" run backfill --evidence-file "$re
   加入新的工作项时同样补充：
 
   ```powershell
-  art --json --repo laneflow --data-repo "$data" run link-task --task gh:illusion-tech/laneflow#<issue>
+  art --json --repo laneflow --data-repo "$data" run link-task --expect-run "$run" --task "$task"
   ```
 
 - 关联只增不删；Run 结束后不能再补充。
-- 没有关联工作项的 Run 无法结束（`run_without_work_item`），也不得发布。
+- 没有关联工作项的 Run 无法结束或发布。若工作确实搁置或取消，核实工作已停止、
+  工作项列表为空且原执行者同意相应处置，在原工作树按[本地草稿][art-drafts]预览
+  `run shelve --expect-run "$run"` 或 `run abandon --expect-run "$run"`。两次都指定
+  数据仓和数据集，核对预览后追加 `--expect-selection "$selection"` 确认。两者均保留
+  本地证据并释放指针，不写正式收尾。用 `run drafts` 核查，恢复时重新预览 `run resume`。
 
 ### 3.4 提交
 
@@ -248,7 +272,9 @@ Refs: #<issue>
 ```
 
 ```powershell
-art --json --repo laneflow --data-repo "$data" run link-commit
+$oid = git rev-parse --verify 'HEAD^{commit}'
+if ($LASTEXITCODE -ne 0) { throw '无法核实提交' }
+art --json --repo laneflow --data-repo "$data" run link-commit --expect-run "$run" --oid "$oid"
 ```
 
 rebase 后提交 ID 改变时，对新提交再关联一次，并在本机保留旧提交及其父提交，合并后接上
@@ -341,12 +367,32 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
    [来源说明][art-events]。
 3. 检查来源声明的 `pending_fields`、`incomplete_tail` 和 `gap_reasons`。文件增长后
    重新预览最终区间。**只获准预览时到此停止，不写入 Run。**
-4. **获准导入后**，按第 2 节第 4 步重新核对活动指针，再用 `run status` 核实 Run 和工作项。
-   `--located-stdin` 仅供预览。定位后须按上述读取权限用显式 `--file` 重做同范围预览，
-   核对结果一致。导入时从文件预览命令中去掉 `inspect`，加上
-   `--repo laneflow --data-repo "$data"`，保持适配器、文件、会话、执行 ID、上下界
-   与选项一致。核对 `run_id`、`events_written` 和 `events_skipped_duplicate`。
-   归属冲突时停止，不放宽范围。
+4. **获准导入后，先绑定目标再确认**。定位快照与列轮结果只用于选择范围。按授权用
+   显式文件和已核实的参数做[目标预览][art-preview]。重新核对上述各项，确认目标 Run、
+   月份和数据集，保留非空的顶层 `selection` 为 `$selection`，只存于本地。
+   下面以 Codex Desktop 为例。两条命令之间须完成核对，预览失败或缺少确认值时停止。
+
+   ```powershell
+   $target = @('--json', '--repo', 'laneflow', '--data-repo', $data)
+   $batch = @('--file', $log, '--from-ordinal', $first, '--to-ordinal', $last, '--year-month', $month)
+   art @target ingest inspect codex @batch --run "$run"
+   ```
+
+   审阅通过后，按第 2 节核实活动指针，检查 `run status` 和工作项，再写入。
+
+   ```powershell
+   art @target ingest codex @batch --expect-run "$run" --expect-selection "$selection"
+   ```
+
+   显式补导旧 Run 时，写入仍用预览的 `--run "$run"` 替代 `--expect-run "$run"`。
+   文件、范围、会话、执行 ID 和选项保持一致。核对返回的 `run_id`、`selection`、
+   `events_written` 和 `events_skipped_duplicate`。`stale_selection` 时重做预览，
+   归属冲突时核实原记录，不扩大范围或移除确认参数。
+5. **分批续采**。Codex Desktop 或 T3 时间线有明确完整边界时，可在每批预览与确认
+   都加 `--checkpoint FIRST LAST`，用同一组获准的闭区间端点。每批只选其中一段。
+   续采前用 `art --json --repo laneflow --data-repo "$data" run checkpoints --run "$run"`
+   查已确认区间、待重放批次和缺口。
+   [检查点][art-checkpoints]留在原工作树，不证明日志覆盖完整，也不替代读写授权。
 
 - **续接的执行框架会话**：Run 在上下文用尽后的续接执行框架会话中继续时，上一执行
   框架会话的文件按它自己的区间导入；新文件从它自己写入的首条提示开始。
@@ -374,9 +420,9 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
      `partial` 和 `uncollected_tail` 收尾，记下返回的 `ended_at_ms`。
   3. 在下一轮把事件重新存到同一路径，在原来的列轮命令上加 `--until-ms "$run_ended_at"`
      重新列出各轮，再按上文另写预览命令。
-  4. 从预览命令中去掉 `inspect`，加上 `--run "$run" --year-month "$month"` 和原来的 `--repo`、
-     `--data-repo` 导入，核对返回的 `run_id`，并确认记录写入原来的 Run 文件。省略
-     `--year-month` 时 ART 取当前 UTC 月份，跨月后会以 `run_recorded_elsewhere` 拒绝。
+   4. 按上文第 4 步，以原数据仓、数据集和 `--run "$run" --year-month "$month"`
+      重新预览并补导。写入须传本次 `--expect-selection "$selection"`，
+      核对回执与原 Run 文件，跨月仍用原存储月份。
 
   补导与首次导入需要同样的授权。它只补上属于原 Run 的各轮，每轮按整轮计，包括收尾之后同一
   轮里的工作。它不重新开启 Run，也不使用当前的活动 Run。
@@ -411,9 +457,24 @@ art --json ingest inspect claude-code-events --file "$events" --turns --since-ms
 晚到工具结果重导**原 Run 的发起区间**，不重新发起工具，也不归给接手方。保留首次
 收尾声明。工具结局未知不能推出模型用量缺失。
 
-收尾时分别给出 Agent 运行的结果（`--status`）与遥测完整度（`--completeness`）。成功、
-失败、取消都要收尾。`art run end` 默认 `--completeness complete`，不会因缺少用量
-自动降级。仅在确认所有区间覆盖完整后使用 `complete`。
+先用[收尾检查][art-end]核对能否结束和能否声明完整。下例针对活动 Run。使用检查点时，
+两条命令都为每份获准的原生文件各加一次 `--checkpoint-source "$log"`，供 ART 复核。
+
+```powershell
+art --json --repo laneflow --data-repo "$data" run readiness --run "$run" --year-month "$month"
+```
+
+核实下列条件后再结束。下例仅适用于工作成功、已采到用量且工具结果仍不完整的情形。
+
+```powershell
+art --json --repo laneflow --data-repo "$data" run end --expect-run "$run" --require-ready --status succeeded --completeness partial --gap-reason unresolved_tool_results
+```
+
+退出码为零仍要读 `can_end`、`can_declare_complete`、`blockers` 和 `needs_confirmation`。
+无法结束时先处理阻塞。按真实结果选 `--status`，再结合 `suggested_declaration` 和原始
+证据决定完整度。只有独立确认所有区间均已覆盖才能声明 `complete`。`partial` 要写明
+缺口，未测得用量时注明 `missing_usage`。遇到 `run_not_ready` 时核实缺口，不移除
+`--require-ready`。分别核对回执中的 `declaration` 与 `coverage`，已有声明不会被改写。
 
 ART 按同一工作树的 Claude Code 导入结果核对待定项。区间有待定记录、未经确认或已过时
 时不得声明完整。`uncollected_tail` 要求每份区间都已确认，且所有待定项都在末尾。
@@ -423,7 +484,7 @@ ART 按同一工作树的 Claude Code 导入结果核对待定项。区间有待
 停止写入后再补导末尾并结束，步骤见 [ART 的延后结束说明][art-defer]：
 
 ```powershell
-art --json --repo laneflow --data-repo "$data" run defer --status <结果> [--gap-reason <原因>]
+art --json --repo laneflow --data-repo "$data" run defer --expect-run "$run" --status <结果> [--gap-reason <原因>]
 art --json --repo laneflow --data-repo "$data" run finalize --run "$run"
 art --json run deferred
 ```
@@ -450,7 +511,7 @@ art --json run deferred
 ### 3.6 按需查询
 
 按第 2 节核对 `$data` 和数据集，再核对缓存路径。报告可能重建旧版专用 SQLite 缓存
-（0.12.0 使用布局 55）。无默认数据库时可用内存。已有配置时按[核对指南][art-reconciliation]
+（0.13.0 使用布局 56）。无默认数据库时可用内存。已有配置时按[核对指南][art-reconciliation]
 为每次查询指定已核实、可丢弃的专用 `--db`，不指向源数据或共享数据库。
 
 给人看用默认 Pretty。Agent 快速浏览已核实的工作项 `$task` 时可用 Compact。
@@ -523,12 +584,21 @@ art --repo laneflow --data-repo "$data" report task "$task" --compact
 
 **发布前预览。** 用 `git config --get laneflow.telemetry.publish` 核对发布方式，
 未设置时询问并写入。`local` 不发布。其他方式先确认本机远端跟踪分支已更新，
-将选定的 `pr` 或 `push` 保存为 `$via`，预览全部待共享文件。已回填 PR 时，确认按
-所属工作项预览包含对应的 `pr-<编号>.json`。若只有共享 Run 而缺少预期 PR，停止发布。
+将选定的 `pr` 或 `push` 保存为 `$via`。按目标仓核实远端名 `$remote` 和基线分支 `$base`。
+已回填 PR 时，确认预览包含对应的 `pr-<编号>.json`。若只有共享 Run 而缺少预期 PR，
+停止发布。用同一组参数预览和确认，默认保留数据 PR 供审阅。
 
 ```powershell
-art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$via" --dry-run
+$publishArgs = @('--json', '--repo', 'laneflow', '--data-repo', $data, 'publish',
+                 '--task', $task, '--via', $via, '--remote', $remote, '--base-branch', $base)
+# 仅当采用 pr 且自动合并已获授权时，在预览前执行下一行。
+# $publishArgs += '--auto-merge'
+art @publishArgs --dry-run
 ```
+
+先检查退出码与 `base_current`。文件全为 `unchanged` 时无需实推。有变更时，保存顶层
+`selection` 为 `$scope`，只留在本地。确认值覆盖全部选中文件（含未变文件）、基线、
+目标分支、读写地址和合并选项。它只用于核对范围，不能代替发布授权。
 
 按工作项发布会带上该工作项的可选关联文件 `links-<编号>.json`。共享前须确认
 数据仓的读取、校验和发布工具均已支持该格式，并另获共享授权。条件未满足时保留
@@ -550,20 +620,21 @@ art --json --repo laneflow --data-repo "$data" publish --task "$task" --via "$vi
 | Claude Code 会话事件的用量                                            | `0.11.0` |
 | 用 `--rewrite` 写入 `commit_rewrites` 的 PR 记录                      | `0.11.0` |
 | T3 绑定、交接、补登记、工具补证或分项 `tool_gaps` 等新版记录          | `0.12.0` |
+| `codex_child_history`、T3 委派的 Claude Code Run 或宿主压缩记录       | `0.13.0` |
 
 公开数据仓以远端默认分支的 `art-version.json` 为准，自建的数据仓由其维护者确认。条件未确认
 时仅留本机，不发布这些记录。
 
-**每次实推前核对。** 推送到已有分支，会更新以它为来源的全部打开的 PR。`art 0.10.0`
-起，`--via pr` 在推送前自行检查，遇到下列情况以退出码 `1` 停止，不推送：
+**每次实推前核对。** 推送到已有分支会更新以它为来源的全部打开的 PR。两种发布方式均要求
+推送和读取地址指向同一仓库。`--via pr` 还会在以下情况下以退出码 `1` 停止推送。
 
 - 远端地址不是 SSH 或默认端口的 HTTPS，或推送地址与读取地址不属于同一仓库；
 - 推送会更新已有分支，而数据仓中以它为来源的某个 PR 已打开自动合并开关或已入队（带
   `--auto-merge` 时，合入默认分支的那个 PR 除外），或读不到它的合并队列状态；
 - 推送会更新已有分支，而数据仓是 fork。
 
-ART 看不到合入其他仓库的 PR，不核对共享的内容和授权，`--via push` 也没有这项检查。因此
-每次可能写入远端前，包括重试，仍依次完成下列核对，步骤见 [ART 的发布说明][art-publish]：
+ART 看不到合入其他仓库的 PR，也不核对共享内容与授权。`push` 不检查 PR 状态。
+每次可能写入远端前，包括重试，依次完成下列核对，步骤见 [ART 的发布说明][art-publish]。
 
 1. **实际内容**。预览的 `base_current` 须为 `true`，否则先 `git fetch` 数据仓再重新预览。
    逐个查看 `status` 不是 `unchanged` 的文件改了什么。
@@ -586,19 +657,16 @@ ART 看不到合入其他仓库的 PR，不核对共享的内容和授权，`--v
      `--auto-merge` 不会关闭已有的开关。未经同意不改动 PR 或远端的设置。
    - `push` 直接写入默认分支，授权须包括这一点。
 
-核对通过后，保持数据仓、数据集、工作项和发布方式与预览一致。以下命令适用于
-普通发布。涉及 `member_scope` 的变更，须取得整个范围的授权，从本次预览取
-`member_scope.selection` 作为 `$scope`，在选定命令末尾追加 `--expect-scope "$scope"`。
-文件、范围、远端、基线或 PR 状态有变化时重新预览并核对授权。只执行对应的一条命令。
+核对并获准后，对所有有变更的发布，均将原预览的 `--dry-run` 换成
+`--expect-scope "$scope"`。普通工作项、单个 Run 和涉及 `member_scope` 的发布都用
+同一个顶层字段。不得省略确认值，或在实推时才加 `--auto-merge`。
 
 ```powershell
-# pr，授权不包括合并
-art --json --repo laneflow --data-repo "$data" publish --task "$task" --via pr
-# pr，授权明确包括合并
-art --json --repo laneflow --data-repo "$data" publish --task "$task" --via pr --auto-merge
-# push
-art --json --repo laneflow --data-repo "$data" publish --task "$task" --via push
+art @publishArgs --expect-scope "$scope"
 ```
+
+文件、范围、远端、基线、合并选项或 PR 状态变化时，重新预览并核对授权。
+`publication_scope_changed` 或 `member_scope_changed` 时同样处理。
 
 `art publish` 选出关联该工作项的全部 Run（包括同时关联其他工作项的
 Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓的远端基线校验后提交，不改动
@@ -631,14 +699,10 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 - **推送被拒**：提示分支已被另一次发布更新，或 `push` 方式下默认分支已前进时，不直接重跑。
   回到预览，从第 1 步起重新核对内容、受影响的 PR 和授权。
 
-**自动合并开关的两条规定。** `docs/governance/development-gates.md` §6.3 规定检查未
-全部通过时不得打开 PR 的自动合并开关，这条只适用于 LaneFlow 主仓的 PR：主仓入队前
-还要处理评审讨论。数据仓的数据 PR 没有评审环节，授权包括合并时，由
-`art publish --auto-merge` 在开出 PR 后打开该开关，数据仓的必需检查通过后经合并队列合入。
-需要开发人员先查看的数据，发布时不带 `--auto-merge`。数据 PR 的自动合并开关一经打开就
-保持打开。之后再次发布同一工作项，内容有变化而要更新已有分支时，不带 `--auto-merge` 会在
-推送前停止，带上则新内容也会随之合入，因此每次都要重新核对授权。分支已持有相同文件时不会
-推送，只读回已有的 PR（没有时补开）；不带 `--auto-merge` 时，已有 PR 的开关保持原样。
+**区分两仓的合并权限。** LaneFlow 主仓按 `docs/governance/development-gates.md` §6.3
+先完成检查与评审。公开数据仓允许维护者的数据 PR 经检查和队列自动合入。只有获准合并
+才在预览与确认时都带 `--auto-merge`。重用已有 PR 时，省略选项不会关闭已开启的自动合并。
+对方要求先审阅时，先核对已有状态。发布后跟踪实际合并结果，并对照远端主干复核文件。
 
 ## 4. 无适配器的 Harness
 
@@ -673,29 +737,34 @@ Run）及其 PR、Task 和关联记录，在临时 worktree 中对照数据仓�
 
 [finish]: #finish
 [t3-guide]: references/t3.md
-[art-scope]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/cli-design.md#member-attribution-and-corrections
-[art-upgrade]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/CHANGELOG.md#upgrading
-[art-handoff]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md#transfer-control-or-register-missed-work
-[art-finish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md#finish-once
-[art-meter]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/cli-design.md#verified-codex-process-metering
+[art-preflight]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/preflight.md
+[art-drafts]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/runs.md#local-drafts
+[art-preview]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/preview.md#confirm-a-direct-import
+[art-checkpoints]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/checkpoints.md
+[art-end]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/end.md
+[art-scope]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/members.md#member-attribution-and-corrections
+[art-upgrade]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/CHANGELOG.md#upgrading
+[art-handoff]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/ingestion.md#transfer-control-or-register-missed-work
+[art-finish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/ingestion.md#finish-once
+[art-meter]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/meter.md#verified-codex-process-metering
 [report-guide]: references/reports.md
 [agent-run-tracker]: https://github.com/illusion-tech/agent-run-tracker
-[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.12.0
-[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/SKILL.md
-[art-binary]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/SKILL.md#install-a-prebuilt-binary
-[art-locating]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/locating.md
-[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md
-[art-defer]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md#defer-the-end
-[art-claude]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md
-[art-events]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/sources/claude_code_session_events.md
-[art-copilot]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/sources/copilot_otel.md
-[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
-[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
-[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/reconciliation.md
-[art-rewrite]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/reconciliation.md#a-merged-pull-request
-[art-publish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/reconciliation.md#publish-authorized-records
-[art-pr-check]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/reconciliation.md#check-the-affected-pull-requests
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/registry.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/architecture.md#67-schema-version-and-existing-data
+[art-release]: https://github.com/illusion-tech/agent-run-tracker/releases/tag/v0.13.0
+[art-skill]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/SKILL.md
+[art-binary]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/installation.md#install-a-prebuilt-binary
+[art-locating]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/locating.md
+[art-ingestion]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/ingestion.md
+[art-defer]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/ingestion.md#defer-the-end
+[art-claude]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md
+[art-events]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/sources/claude_code_session_events.md
+[art-copilot]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/sources/copilot_otel.md
+[art-minimax]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/sources/minimax_code_session_jsonl.md
+[art-codex]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/sources/codex_desktop_jsonl.md
+[art-reconciliation]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/reconciliation.md
+[art-rewrite]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/reconciliation.md#a-merged-pull-request
+[art-publish]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/publication.md#publish-authorized-records
+[art-pr-check]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/publication.md#check-the-affected-pull-requests
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/registry.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/architecture/formats.md#67-schema-version-and-existing-data
 [contract-run-boundaries]: ../../../docs/design/agent-run-telemetry.md#run-boundaries
 [contract-mapping]: ../../../docs/design/agent-run-telemetry.md

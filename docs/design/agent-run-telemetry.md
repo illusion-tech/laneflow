@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-agent-run-telemetry"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-29"
+revised_date = "2026-12-30"
 summary = "定义 AI Agent 运行归因与可信采集的数据契约：实体模型、Agent 运行边界与工作项关联、Agent-Run ID 格式、指标定义、去重不变量与主仓边界。"
 scope = "LaneFlow 提交运行引用（Agent-Run）与仓库外 Agent 运行采集、去重及按工作项/PR 汇总契约；不涉及交通仿真运行时。"
 applicability = "#applicability"
@@ -13,6 +13,7 @@ issues = [
   "https://github.com/illusion-tech/laneflow/issues/1742",
   "https://github.com/illusion-tech/laneflow/issues/1826",
   "https://github.com/illusion-tech/laneflow/issues/1927",
+  "https://github.com/illusion-tech/laneflow/issues/1931",
 ]
 related = [
   "reference-commit-convention",
@@ -138,6 +139,10 @@ flowchart LR
 控制权，才能把指针交给新 `Run`。旧日志仍可写完，原段由原 `Run` 收尾。并行工作的
 执行者使用独立工作树。交接本身不产生父子关系，只有可核实的委派才建立该关系。
 
+**委派与继承。** 原生子 Agent 日志如含父段副本，只计已核实的子段新增请求。
+独立委派须有发起方凭据与匹配的父子身份。T3 委派的 Claude Code 线程归子 `Run`，
+父段不得重复申报子段用量或压缩调用。缺少归属证据时保留缺口。
+
 **收尾与补证。** 已结束的 `Run` 不再承担新工作。原区间的晚到结果、用量与归属证据
 可按原身份幂等补入，保留既有收尾声明。漏登记的历史工作在核实工作项、原生会话和
 来源区间后可单独登记，保持当前活动指针与 Git 历史不变。已知原 `run_id` 时保留原身份。
@@ -154,10 +159,10 @@ flowchart LR
 <a id="work-item-links"></a>
 ### 2.3 工作项关联与汇总
 
-- `Run` 与工作项为多对多关系：一个 `Run` 关联一个或多个工作项，一个工作项可以有多个
-  `Run`。
-- 关联可以在开工时声明，也可以在 `Run` 结束前补充；关联只增不删。
-- 发布到数据仓的 `Run` 必须至少关联一个工作项。
+- `Run` 与工作项为多对多关系。开工时可以暂未关联工作项，关联只增不删。
+- 正式结束和发布前至少关联一个工作项。没有对应 Issue 或 PR 且工作已停止时，
+  经确认可暂存或在本地放弃，保留未结束的草稿和原证据，释放工作树。草稿不纳入
+  常规汇总或发布，不计作已取消的工作项。
 - 工作项必须属于数据集所属的仓库：LaneFlow 数据集只接受 `illusion-tech/laneflow` 的
   Issue，或没有对应 Issue 的 PR（如 Dependabot PR）。其他仓库工作项的 `Run` 不记入
   LaneFlow 数据集。
@@ -488,8 +493,8 @@ $$
      JSONL 存放在独立 Git 数据仓（不依赖云端数据库服务）；本地 SQLite（`telemetry.db`）
      仅作为被 `.gitignore` 忽略的派生查询索引，可随时从 JSONL 幂等重建。
   2. **一 Run 一文件防冲突布局**：按年月分目录、以全局唯一 `run_id` 命名单个文件（如
-     `runs/YYYY-MM/<run_id>.jsonl` 与 `prs/<pr_number>.json`），不同机器与并发 Agent
-     各自写入独立文件，天然避免 Git 合并冲突。
+      `runs/YYYY-MM/<run_id>.jsonl` 与 `prs/<分桶>/pr-<编号>.json`）。各 `Run` 分开写入。
+      共享 PR 记录更新前须保留既有映射，合入前核对远端基线。
   3. **公开仓库强制脱敏红线**：若数据仓对外公开，采集器在落盘前必须强制剥离对话正文、
      Prompt、shell 命令参数原文、本机绝对路径、账号标识与个人实付账单（公开记录仅保留
      结构化元数据、计数与公开价目表估算）；不愿公开个人开发时段的协作者可使用同一开源工具
@@ -500,23 +505,27 @@ $$
      宣称为官方认证。可选支持通过本地 `git notes` 挂载只读 `Run` 摘要视图，但不以
      `git notes` 作为主存储。
 
+数据仓远端默认分支的 `art-version.json` 规定采集、校验与发布所用版本。主仓的
+`Cargo.lock` 只固定提交校验使用的目录。读取私有来源、写入本地记录、发布与自动合并
+分别核对授权。发布前审阅所有选中文件、目标、基线和合并选项，实推时核对同一范围。
+检查点、选择摘要与草稿凭据仅留本地。
+
 <a id="applicability"></a>
 ## 7. 适用与实现边界
 
 [初始契约][issue-1682]、[外部采集验证][issue-1683]与[主仓接入][issue-1684]已完成。
 [工作项关联][issue-1742]与[计量去重][issue-1826]的既有规则继续适用，身份依据见
 [ART 的 Schema 3 说明][art-schema-v3]。
-[本次修订][issue-1927]对齐 ART 0.12.0 的[多引擎采集][art-t3]、
-[交接与补登记][art-handoff]及分指标报告。保留既有身份和已发布记录。按新证据规则
-重算时，历史报告中的精确值可能变为下界或未知。
+[ART 0.13.0 接入][issue-1931]保留[多引擎采集][art-t3]与[交接][art-handoff]的原有
+身份，按来源补证。历史记录无需重写。按新证据规则重算时，精确值可能变为下界或未知。
 
 `Agent-Run:` 仍为可选字段。采集覆盖率、`tok/s`、费用或外部数据仓上传均不作为
 LaneFlow PR 或合并队列的阻断检查。
 
-[issue-1927]: https://github.com/illusion-tech/laneflow/issues/1927
-[art-t3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md#collect-a-t3-task-across-engines
-[art-handoff]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/ingestion.md#transfer-control-or-register-missed-work
-[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/registry.md
+[issue-1931]: https://github.com/illusion-tech/laneflow/issues/1931
+[art-t3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/t3.md#collect-a-t3-task-across-engines
+[art-handoff]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/ingestion.md#transfer-control-or-register-missed-work
+[art-registry]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/registry.md
 [commit-convention]: ../reference/commit-convention.md
 [documentation-policy]: ../governance/documentation-policy.md
 [glossary]: ../reference/glossary.md
@@ -525,5 +534,5 @@ LaneFlow PR 或合并队列的阻断检查。
 [issue-1684]: https://github.com/illusion-tech/laneflow/issues/1684
 [issue-1742]: https://github.com/illusion-tech/laneflow/issues/1742
 [issue-1826]: https://github.com/illusion-tech/laneflow/issues/1826
-[art-source-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/sources/identity.md
-[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/architecture.md#6-identity-and-write-model-schema-v3
+[art-source-identity]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/sources/identity.md
+[art-schema-v3]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/architecture/execution.md#6-identity-and-write-model-schema-v3
