@@ -2,18 +2,26 @@
 use super::*;
 use turn::Connection;
 
+#[path = "connected/combined.rs"]
+pub(super) mod combined;
 #[path = "connected/repeated.rs"]
 mod repeated;
 
 fn circuit() -> Junction {
+    let mut j = loop_roads(junction(), 120_000, 60_000);
+    // B 旁边的同向车道到上游只延伸 36 m。同步截面把 A→B 切成 24 m 和 36 m。
+    j.roads[6].corridor = j.roads[1].corridor;
+    j
+}
+
+fn loop_roads(base: Junction, spacing: i32, link: u32) -> Junction {
     use Heading::*;
-    let base = junction();
     let mut j = base.clone();
     j.pavement.min = [-250_000; 2];
     j.paths.clear();
     j.roads.clear();
     for n in 0..4 {
-        let [x, z] = [[0, 0], [-120_000, 0], [-120_000, -120_000], [0, -120_000]][n];
+        let [x, z] = [[0, 0], [-spacing, 0], [-spacing, -spacing], [0, -spacing]][n];
         for (r, mut road) in base.roads.iter().cloned().enumerate() {
             let [mut a, mut b] = road.boundary_mm;
             for _ in 0..n {
@@ -33,7 +41,7 @@ fn circuit() -> Junction {
                 _ => (4 * n + r + 4) as u32,
             };
             if r < 2 {
-                road.outside_mm = 60_000;
+                road.outside_mm = link;
             }
             j.roads.push(road);
         }
@@ -47,8 +55,6 @@ fn circuit() -> Junction {
             entry: 4 * ((n + 1) % 4),
         });
     }
-    // B 旁边的同向车道到上游只延伸 36 m。同步截面把 A→B 切成 24 m 和 36 m。
-    j.roads[6].corridor = j.roads[1].corridor;
     j
 }
 

@@ -90,7 +90,7 @@ fn setup(t: &Trial, workers: u32) -> WorldInstallInput {
     handoff_input(input(t, vehicles(), workers))
 }
 
-fn window(
+pub(super) fn window(
     w: &TrafficWorld,
     edge: laneflow_static_contract::LaneEdgeOrdinal,
     source_index: u32,
