@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-parking-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-31"
 summary = "定义停车资源、预留、停入、离场与车辆移除。"
 scope = "ParkingFacility / ParkingSpace 静态模型、显式与虚拟停车资源、 Traffic Runtime 生命周期、快照/修订切换、Spatial/Adapter 和复杂度边界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1904", "https://github.com/illusion-tech/laneflow/issues/540"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/1904", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1925"]
 related = ["adr-0010", "adr-0025", "adr-0036", "design-adapter-api", "design-borrowed-lane-turns", "design-chinese-style-city-workload", "design-network-compiler", "design-participant-profile-set", "design-portable-canonical-artifact", "design-shared-static-network", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot"]
 +++
 
@@ -20,7 +20,10 @@ related = ["adr-0010", "adr-0025", "adr-0036", "design-adapter-api", "design-bor
 
 [#1904][issue-1904] 接受对 §5.6 停车路线重绑的补充检查（[ADR 0036][adr-0036]），尚未实现。
 届时车身占用相同也须保留仍受尺寸约束的原机动路径及其出现位置，见[参与者配置集与设计车辆][parking-rebind]
-§5.3。在此之前，本文仍指当前生产合同。
+§5.3。在此之前，路线重绑仍执行现行生产检查。
+
+[#1925][issue-1925] 补充 §6 的停车到达结果存储与失败规则，尚待实施和验收。
+它改变第一条观测的分配行为，不改变到达判据或停车命令。
 
 [借道转弯设计][borrowed-lane-turns] §2.3 限制开放借道的路口内部边及邻接位置的停车接入，
 尚未实现。现行普通路口的停车锚点仍按本文检查。
@@ -593,6 +596,29 @@ reserve/rebind 的成功 record、输入命令日志与 replay payload 都保存
   observation。同步 typed command result 与 step/observation cursor 按各自既有合同输出，
   不能把两条顺序轴混成延迟 backlog。
 
+<a id="parking-arrivals"></a>
+### 6.1 停车到达结果的所有权与增长
+
+`StepOutcome` 拥有本拍的停车到达序列。`parking_arrivals()` 按稳定车辆顺序返回
+`&[ParkingArrivalObservation]`，借用期只依赖这份结果。这样，宿主在同一帧内多次
+步进仍能读取每一拍。比较和克隆按逻辑内容处理，存储形式、容量和重建过程不参与
+相等判断。结果不进世界快照。
+
+P5 在每次步进开始收集时使用空序列。按规范顺序接纳每条到达，依次使用三种私有表示。
+
+1. 空序列返回空切片。第一条记录直接放入结果，单条切片借用该值。这两种状态都
+   无需为到达记录申请堆空间。
+2. 第二条记录到达时，先确保向量能容纳两条。新向量执行可失败的
+   `try_reserve(2)`，已有缓冲足够时直接复用。准备成功后再依次移入首条和第二条，
+   切换到多条表示。
+3. 后续只在容量不足时按当前追加需求增长。不得按预约总数预分配。真实增长失败
+   在该条记录的位置返回 `ParkingObservationAllocFailed`，整拍不发布任何更新。
+
+横移修正改变到达集合时，清空本次暂存的逻辑内容。按最终运动重新检查拍初与拍末
+的到达状态，仍在横移中的车辆不能报到达。按同一顺序和增长规则重建，允许复用本次
+已取得的向量容量。最终为空或单条时按相应形式交付，不能据此推断重建前没有发生
+过增长。重建本身也须在提交前完成，失败时不交付原序列或部分重建结果。
+
 ## 7. Snapshot、回放与修订切换
 
 ### 7.1 Runtime Snapshot
@@ -792,6 +818,13 @@ Active 插入/删除仍有 `O(A_i)` 查找或连续内存移动。位置表保�
   facility + route occurrence 的输入在类型/校验边界不可表达；
 - arrival 必须覆盖路线出现位置、整数毫米入口与零速的单项反例，并覆盖
   `SignalStop -> ParkingStop -> RouteEnd` exact-tie attribution；
+- 用同拍到达不同目标的车辆覆盖空、单条、第二条和越过已有容量的后续增长。
+  注入只命中真实增长。有余量或只有一条时不能屏蔽较晚的运动错误。第二条增长
+  失败先于晚车运动错误，解除增长故障后须能观察到该运动错误。清除全部故障后
+  同拍重试结果与独立无故障执行一致。整拍转移后的测试注入不能代替真实增长用例。
+- 横移重建覆盖空与单条、单条与多条的双向转换，以及长度不变但车辆或目标不同的
+  情形。逐项核对身份、目标、顺序、克隆与相等性。在同帧多拍及一次失败后复查
+  先前保留的结果。
 - reserve/rebind 拒绝已驶过的出现位置与同一出现位置上已驶过的毫米；
   相同入口毫米取 `carry_um` 为 0、1 或 999 时，到位和可达结果相同；
 - park 前未到达、重复 park、错误 target、stale handle；
@@ -848,6 +881,7 @@ Active 插入/删除仍有 `O(A_i)` 查找或连续内存移动。位置表保�
 [active-order-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-696-active-order/README.md
 [chinese-style-city-workload]: chinese-style-city-workload.md
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [parking-rebind]: participant-profile-set.md#parking-rebind
 [borrowed-lane-turns]: borrowed-lane-turns.md

@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-agent-development-guide"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-14"
+revised_date = "2026-12-31"
 summary = "规定 Agent 开发工作流与交付要求。"
 scope = "使用 AI Agent 参与 LaneFlow 的设计、开发、测试、文档和治理工作"
 +++
@@ -73,6 +73,8 @@ Agent 不得用实现方便、临时用途或 G1 不适用自行豁免。
 - Traffic Runtime 应以确定性 runtime 行为为优先目标。
 - Traffic Runtime API 变更需要同步更新 design 文档。
 - 破坏性 Traffic Runtime API 变更需要 ADR 或明确的 design 决策。
+- 新增或调整公开步进错误时，按[逐车成功路径的回归检查][step-success-checks]核对
+  逐车类型、诊断转换、分配和首错，区分机制验证和整拍计量。
 - 路线、车道图、信号灯、避让、停车等核心规则应尽量有单元测试。
 
 ## 5. Data Spec 开发规则
@@ -154,3 +156,4 @@ GitHub Actions App `integration_id=15368`。
 
 [code-language-policy]: code-language-policy.md
 [branch-cleanup]: github-workflow.md
+[step-success-checks]: ../design/traffic-runtime-parallel-execution.md#step-success-checks

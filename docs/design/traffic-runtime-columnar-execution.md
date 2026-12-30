@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-columnar-execution"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-24"
+revised_date = "2026-12-31"
 summary = "定义列式批量执行、共享输入和稀疏资源控制。"
 scope = "定义列式批量执行、共享输入和稀疏资源控制。"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/814"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/196", "https://github.com/illusion-tech/laneflow/issues/1272", "https://github.com/illusion-tech/laneflow/issues/814", "https://github.com/illusion-tech/laneflow/issues/1925"]
 related = ["adr-0031", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-phase-protocol"]
 +++
 
@@ -17,6 +17,8 @@ related = ["adr-0031", "design-traffic-runtime-integer-geometry", "design-traffi
 ## 适用边界与依据
 
 §2 共享输入遵循停止目标的拍内输入时序。
+
+[#1925][issue-1925] 补充 §4 的行校验、首错归并及到达增长规则，仍需实施与验收。
 
 设计入口： [#814][issue-814]
 关联决策： [ADR 0031][adr-0031]
@@ -103,7 +105,16 @@ join。领取粒度按本拍 Active 数和参与线程数选择，避免稀疏�
 任务；128 行存储、块内数值公式和复杂路径判定保持独立。暂存票据使用固定数组，
 不在求值阶段增加可失败的堆分配。
 
-计算失败附规范逻辑位置和车内检查位置；完整 join 后，协调器在既有真实 reserve、资源检查与运动检查的位置消费。不能按完成顺序、错误枚举或 `min(rank)` 直接返回；较早真实停车预留失败仍可优先于较晚预计算错误。发现更早未完成义务时须补齐或报执行不变量违例，禁止跳过成功值前缀。
+运动行用 `MotionRowError` 区分非有限运动、停车不变量、等待不变量和冲突不变量。
+`MotionRowReport::validate` 先核对完成标记和规范位置，再读取行内首错，只有成功
+才要求抵达最终检查点。位置、完成标记或成功检查点不符按冲突不变量处理。
+行内较早失败不得被后续数值结果覆盖。`AdoptStats` 和 `ParallelAdopt` 的
+`first_bad` 只记录规范位置和同一种局部原因，三个层次都不嵌入 `StepError`。
+
+完整 join 后，协调器按规范位置消费首个不合格行之前的成功前缀，包括到达与完成行。
+遇到缺失的必需回报须先补齐或报告执行不变量违例。仅按最小位置归并运动错误会
+遗漏穿插其中的输出增长。停车到达首条内联，前缀中第二条确需增长且失败时，
+该错误仍先于后面的行内错误。详见[精确并行 §4.2][parallel-execution]。
 
 P6 完成验证、生命周期及全部必要容量准备后，CommitPlan 接收完整 Next 运动列与稀疏副作用。P7 发布已验证列所有权并更新目录、资源、日志、事件、时钟和游标，无新增可恢复错误/必要增长。稳定上下文不随运动列交换；P7 资源义务仍有成本，不声明整个提交 O(1)。
 
@@ -145,6 +156,7 @@ P1 occupancy 保留精确区间、循环 occurrence、跨边车身、零进度�
 十万总车辆的短窗不等于持续十万 Active 或 #707 达标。16 ms 是原目标；70% 覆盖/2.5 倍的成本模型是假设，不能写成收益。
 
 [issue-814]: https://github.com/illusion-tech/laneflow/issues/814
+[issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
 [adr-0031]: ../adr/0031-columnar-motion-authority.md
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
 [parallel-execution]: traffic-runtime-parallel-execution.md

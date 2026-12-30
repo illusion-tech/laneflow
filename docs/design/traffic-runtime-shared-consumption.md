@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-shared-consumption"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义运行时对共享静态路网的消费合同。"
 scope = "laneflow-runtime / TrafficWorld 对共享路网修订的消费，以及 SpatialSession 绑定"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/301", "https://github.com/illusion-tech/laneflow/issues/469"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/301", "https://github.com/illusion-tech/laneflow/issues/469", "https://github.com/illusion-tech/laneflow/issues/1925"]
 related = ["adr-0003", "adr-0017", "adr-0018", "adr-0020", "adr-0021", "adr-0025", "adr-0026", "adr-0028", "adr-0029", "design-adapter-api", "design-network-compiler", "design-parking-system", "design-portable-canonical-artifact", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-execution-config", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-snapshot"]
 +++
 
@@ -324,7 +324,13 @@ TrafficWorld::step(TickInput) -> Result<StepOutcome, StepError>
   **T**；算完再原子提交 **T + D**（时间、pose、占用、信号 snapshot）。同 tick 内
   不得把未提交位移当成其他车的正本前车。相位边界落在 `[T, T + D)` 时，该拍车辆
   仍用 snapshot(T) 的灯色，不得提前用 T + D。
-- 失败不推进时间，不留下半更新；成功 tick 不因错误边界新分配诊断。
+- 失败不推进时间，不留下半更新。成功步进不为诊断分配或重分配内存，也不预先
+  格式化错误文本。按 [#1925][issue-1925] 的设计，普通步进和带横移申请的步进
+  共用[局部错误与规范消费规则][row-errors]，相应实现与验收仍待交付。
+- `StepOutcome::parking_arrivals()` 借用结果自身的有序切片。宿主可同时保留多拍
+  结果，后续步进或失败不会覆盖旧结果。按[停车系统 §6][parking-arrivals]，
+  单条到达本身不再触发分配失败。多条到达确需增长时仍可能使整拍失败。
+  该变更不需要适配器新增输出缓冲，也不改变快照和回放输入格式。
 - 不把 `CoreEvent` 搬进本部分。跟车/信号遵守用已提交 pose 进度与信号组 aspect
   观察。
 - `committed_pose_sources()`：稳定顺序的 `(VehicleHandle, PoseSource)`。车道用
@@ -423,7 +429,9 @@ Runtime 原生测试必须覆盖下列合同。不用第二套运行时轨迹作
   `install` 以可区分错误失败（短于一步 / 不能整除）；
 
 - 安装/步进/命令失败原子性（失败不留下半个 world 或已提交半更新）；
-- 成功 tick 不因错误边界新分配诊断，也不要求诊断类型满足固定字节布局；
+- 新增或修改公开错误时，复核所有逐车返回值、嵌套回报及段首错，用 Rust 测试约束
+  局部类型和可达原因的完整映射。分别统计成功步进中的分配与重分配，区分诊断、
+  工作区增长和宿主输出。诊断类型不要求固定尺寸、对齐、判别值宽度或内联策略。
 - 路线注册与编译 occurrence（`register_route` / `remove_route`，ADR 0017 / 0029；
   tick 只读本世界 occurrence 表；不含走廊级人口与回流）；
 - spawn 绑定期准入（按 ADR 0018 `(ParticipantClass, Route)` 后缀拒绝，失败不留车）；
@@ -457,6 +465,9 @@ Runtime 原生测试必须覆盖下列合同。不用第二套运行时轨迹作
 [vehicle-placement]: traffic-runtime-vehicle-placement.md
 [vehicle-following-admission-index]: vehicle-following.md#74-道路准入候选索引
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
+[issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
+[parking-arrivals]: parking-system.md#parking-arrivals
+[row-errors]: traffic-runtime-parallel-execution.md#row-errors
 [parallel-execution]: traffic-runtime-parallel-execution.md
 [columnar-kernel]: traffic-runtime-columnar-execution.md#3-内核和-isa
 [architecture-crates]: ../architecture.md#3-crate-依赖与所有权
