@@ -72,12 +72,50 @@ fn junction() -> Junction {
         parking: None,
         crossing: None,
         signal: None,
+        ordinary_streams: vec![],
+        gap_overrides: Default::default(),
         gaps_ms: [1_000, 1_000, 100],
         speed_margin_mm_s: 200,
     }
 }
 fn solve(j: &Junction) -> Result<Trial> {
     verify(std::slice::from_ref(j), &profile(), u64::MAX)
+}
+
+#[test]
+fn ordinary_groups_cover_real_zones_and_cannot_override_borrowing() {
+    let mut j = junction();
+    j.ordinary_streams.push(OrdinaryStream {
+        path: 1,
+        partners: vec![0],
+        yield_to: vec![],
+        priority: 2,
+    });
+    j.gap_overrides.insert(0, [5_000, 1_000, 100]);
+    let t = solve(&j).unwrap();
+    assert_eq!(t.proof.flows[0].targets, [1]);
+    for f in [
+        (|j: &mut Junction| j.ordinary_streams[0].path = 0) as fn(&mut Junction),
+        |j| j.ordinary_streams[0].partners[0] = 1,
+        |j| j.ordinary_streams[0].yield_to.push(0),
+        |j| j.ordinary_streams.push(j.ordinary_streams[0].clone()),
+        |j| {
+            j.gap_overrides.insert(1, j.gaps_ms);
+        },
+    ] {
+        let mut bad = j.clone();
+        f(&mut bad);
+        assert!(matches!(solve(&bad), Err(Failure::Missing(_))));
+    }
+    for f in [
+        (|j: &mut Junction| j.ordinary_streams[0].priority += 1) as fn(&mut Junction),
+        |j| j.gap_overrides.get_mut(&0).unwrap()[0] += 1,
+    ] {
+        let mut changed = j.clone();
+        f(&mut changed);
+        assert_ne!(changed.digest(), j.digest());
+        assert!(replay(&changed, t.objects(), &profile(), u64::MAX).is_err());
+    }
 }
 
 #[test]
@@ -913,6 +951,7 @@ fn losing_either_side_of_the_swing_or_the_exterior_part_is_detected() {
             assert_eq!(changed.zones.len(), 3);
             changed.zones.retain(|z| z.pair != pair);
             assert_eq!(changed.zones.len(), 2);
+            changed.flows = streams::build(j, &changed.zones, &mut budget).unwrap();
         } else {
             let exit = changed.paths[0].exit_mm;
             assert!(changed.zones[0].last[0] > exit);

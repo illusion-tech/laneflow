@@ -542,7 +542,7 @@ impl Layout {
         }
         let mut gates = Vec::new();
         let mut streams = Vec::new();
-        let mut gaps = Vec::new();
+        let mut gaps = BTreeMap::new();
         if let Some(p) = protection {
             for (z, zone) in p.zones.iter().enumerate() {
                 let [a, b_owner] = zone.pair.map(|i| j.owner(i));
@@ -626,16 +626,10 @@ impl Layout {
                 ban,
                 vec!["basis".into()],
             )?);
-            let mut passages = Vec::new();
-            let mut targets = Vec::new();
-            for (z, zone) in p.zones.iter().enumerate() {
-                if let Some(side) = zone.pair.iter().position(|k| *k == i) {
-                    let partner = zone.pair[1 - side];
-                    if self.connectors[i].turn().is_some()
-                        && self.connectors[partner].turn().is_none()
-                    {
-                        targets.push(stream(&owner, partner)?);
-                    }
+            for flow in p.flows.iter().filter(|flow| flow.path == i) {
+                let mut passages = Vec::new();
+                for &(z, side) in &flow.passages {
+                    let zone = &p.zones[z];
                     passages.push(ConflictPassageInput::new(
                         m.vehicle.coverage(j.design.minimums, PassageOrigin::Tool),
                         ConflictZoneReference::owner_scoped(
@@ -646,30 +640,35 @@ impl Layout {
                         p.paths[i].anchor(zone.end[side])?,
                     ));
                 }
+                let targets = flow
+                    .targets
+                    .iter()
+                    .map(|&peer| stream(&owner, &p.flows[peer]))
+                    .collect::<Result<Vec<_>>>()?;
+                let gap = flow.gap();
+                if let Some(key) = &gap {
+                    let [a, c, d] = j.gap(i).map(u64::from);
+                    gaps.insert(
+                        key.clone(),
+                        PolicyGapProfileInput::try_new(key, "1", a, c, d)?,
+                    );
+                }
+                b.add_declaration(D::ParticipantStream(ParticipantStreamInput::try_new(
+                    flow.key(),
+                    junction.clone(),
+                    path.clone(),
+                    passages,
+                )?))?;
+                streams.push(PolicyStreamRuleInput::try_new(
+                    format!("rule-{i}-{}", flow.local),
+                    stream(&owner, flow)?,
+                    None,
+                    flow.priority,
+                    targets,
+                    gap,
+                    vec!["basis".into()],
+                )?);
             }
-            if passages.is_empty() {
-                continue;
-            }
-            let gap = (!targets.is_empty()).then(|| "borrow".to_owned());
-            if gap.is_some() && gaps.is_empty() {
-                let [a, c, d] = j.gaps_ms.map(u64::from);
-                gaps.push(PolicyGapProfileInput::try_new("borrow", "1", a, c, d)?);
-            }
-            b.add_declaration(D::ParticipantStream(ParticipantStreamInput::try_new(
-                format!("flow-{i}"),
-                junction,
-                path,
-                passages,
-            )?))?;
-            streams.push(PolicyStreamRuleInput::try_new(
-                format!("rule-{i}"),
-                stream(&owner, i)?,
-                None,
-                i32::from(self.connectors[i].turn().is_none()),
-                targets,
-                gap,
-                vec!["basis".into()],
-            )?);
         }
         if protection.is_some() {
             let basis = PolicyEvidenceInput::try_new(
@@ -681,7 +680,7 @@ impl Layout {
                 "rules",
                 RegulationIdentity::try_new("engineering", "borrowed-right-1")?,
                 vec![basis],
-                gaps,
+                gaps.into_values().collect(),
                 streams,
                 gates,
             )?))?;
@@ -694,10 +693,10 @@ impl Layout {
     }
 }
 use sha2::Digest;
-fn stream(owner: &str, i: usize) -> Result<ParticipantStreamReference> {
+fn stream(owner: &str, flow: &streams::Flow) -> Result<ParticipantStreamReference> {
     Ok(ParticipantStreamReference::owner_scoped(
         vec![owner.into()],
-        format!("flow-{i}"),
+        flow.key(),
     )?)
 }
 fn add_signal(b: &mut Builder<'_>, id: usize, plan: &Controller, count: usize) -> Result<()> {
@@ -837,6 +836,20 @@ impl Junction {
                     fields!(p.access as u64, p.front_mm);
                 }
             }
+        }
+        fields!(self.ordinary_streams.len() as u64);
+        for s in &self.ordinary_streams {
+            fields!(s.path as u64, s.priority);
+            for ids in [&s.partners, &s.yield_to] {
+                fields!(ids.len() as u64);
+                for &i in ids {
+                    fields!(i as u64);
+                }
+            }
+        }
+        fields!(self.gap_overrides.len() as u64);
+        for (&i, &[a, b, c]) in &self.gap_overrides {
+            fields!(i as u64, a, b, c);
         }
         fields!(u8::from(self.signal.is_some()));
         if let Some(s) = &self.signal {
