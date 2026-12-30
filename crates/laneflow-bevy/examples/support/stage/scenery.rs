@@ -49,6 +49,7 @@ pub(super) fn build(
         (Tint::Walk, street.roads.walks),
         (Tint::Island, street.roads.islands),
         (Tint::Marking, street.roads.paint),
+        (Tint::Marking, street.signals.marks),
     ] {
         commands.spawn((place(tint, surface), NotShadowCaster));
     }

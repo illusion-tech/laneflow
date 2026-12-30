@@ -17,7 +17,7 @@ use super::{
         cars::Garage,
         look::{Look, Palette, Tint},
     },
-    street::Street,
+    street::{Street, plan::Mouth},
 };
 
 const HINTS: &str = "F freeze view    1 junction    2 district    N light or dark    drag to pan, right-drag to turn, scroll to zoom";
@@ -46,7 +46,7 @@ fn central_junction(street: &Street) -> Vec3 {
             && one
                 .arms
                 .iter()
-                .any(|arm| arm.entries().any(|mouth| !mouth.signals.is_empty()))
+                .any(|arm| arm.entries().any(Mouth::is_signalled))
     };
     junctions
         .filter(is_crossroads)

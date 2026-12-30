@@ -8,6 +8,11 @@
 
 #[path = "junction_debug_scene.rs"]
 mod junction_debug_scene;
+#[path = "random.rs"]
+#[allow(dead_code)]
+mod random;
+#[path = "street/mod.rs"]
+mod street;
 
 use std::{collections::BTreeSet, time::Duration};
 
@@ -540,4 +545,91 @@ fn waiting_left_enters_on_through_and_clears_before_secondary_green() {
         previous = occupancy;
     }
     assert!(saw_waiting_on_red && saw_green_release && saw_secondary);
+}
+
+/// 画面上的灯与放行一致：车越过停止线时，那道停止线总有一盏灯不是红的。
+/// 等待区的进口与尽头不同时放行，灯接到了别的停止线上，就会看到车闯红灯。
+#[test]
+fn no_vehicle_passes_a_stop_line_while_all_its_lamps_are_red() {
+    use laneflow_static_contract::SignalAspect;
+    use laneflow_static_network::PoseSource;
+    let scene = junction_debug_scene::build().expect("reference scene");
+    let revision = scene.session.world().revision();
+    let waiting_left = scene
+        .spawned
+        .iter()
+        .find(|spawned| spawned.role == junction_debug_scene::VehicleRole::WaitingLeft)
+        .unwrap()
+        .vehicle;
+    let street = street::Street::read(&revision, 3.5).unwrap();
+    let heads = &street.signals.heads;
+    // 待转车先看进口的灯进等待区，再看尽头的灯离开。
+    let arms = street.plan.junctions.iter().flat_map(|one| &one.arms);
+    let (entry, release) = arms
+        .flat_map(|arm| arm.entries())
+        .find_map(|mouth| {
+            let mut lamps = mouth.signals.iter();
+            let (entry, _) = lamps.find(|(_, goes)| goes.contains(&street::plan::Go::Wait))?;
+            let mut stops = mouth.signals.keys();
+            let release = stops.find(|(stop, _)| *stop != mouth.lane)?;
+            Some((*entry, *release))
+        })
+        .expect("复杂路口有一个等待区");
+    let mut app = App::new();
+    app.add_plugins((TimePlugin, LaneFlowPlugin));
+    app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        16,
+    )));
+    app.insert_resource(scene.session);
+    let observe = |app: &App| {
+        let world = app.world().resource::<LaneFlowSession>().world();
+        let edges: std::collections::HashMap<_, _> = world
+            .committed_pose_sources()
+            .filter_map(|(vehicle, source)| match source {
+                PoseSource::Lane { edge, .. } => Some((vehicle, edge.index())),
+                PoseSource::Parking { .. } => None,
+            })
+            .collect();
+        let signals = world.committed_signal_groups();
+        let open: BTreeSet<u32> = signals
+            .as_slice()
+            .iter()
+            .filter(|(_, aspect)| *aspect != SignalAspect::Red)
+            .map(|(group, _)| group.raw())
+            .collect();
+        (edges, open)
+    };
+    let mut passed = 0;
+    let mut entered_before_release = false;
+    let mut released = false;
+    let (mut edges, mut open) = observe(&app);
+    for _ in 0..5_600 {
+        app.update();
+        let (now, shown) = observe(&app);
+        for (vehicle, &from) in &edges {
+            if now.get(vehicle) == Some(&from) {
+                continue;
+            }
+            let is_waiting_left = *vehicle == waiting_left;
+            // 进口另有直行的灯，待转车只看写着“开到等待区”的那一盏。
+            let is_entering = is_waiting_left && from == entry.0;
+            let mut lamps = heads
+                .iter()
+                .filter(|head| head.lane == from)
+                .filter(|head| !is_entering || head.group == entry.1)
+                .peekable();
+            if lamps.peek().is_none() {
+                continue;
+            }
+            assert!(
+                lamps.any(|head| open.contains(&head.group)),
+                "车辆越过车道 {from} 的停止线时，这道停止线的灯全是红的"
+            );
+            passed += 1;
+            entered_before_release |= is_entering && !open.contains(&release.1);
+            released |= is_waiting_left && from == release.0;
+        }
+        (edges, open) = (now, shown);
+    }
+    assert!(passed >= 4 && entered_before_release && released);
 }

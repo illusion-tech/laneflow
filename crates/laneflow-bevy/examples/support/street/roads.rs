@@ -9,7 +9,7 @@ use bevy_math::{IVec2, Vec3};
 
 use super::{
     line,
-    plan::{Arm, Junction, Lane, Plan, Turn},
+    plan::{Arm, Junction, Lane, Mouth, Plan, Turn},
     surface::Surface,
 };
 
@@ -449,7 +449,7 @@ impl Roads {
             .entries()
             .any(|mouth| mouth.turns.contains(&Turn::Through));
         for mouth in arm.entries() {
-            if !mouth.signals.is_empty() {
+            if mouth.is_signalled() {
                 self.bar(mouth.at + arm.out * 0.4, -arm.out, width * 0.5 - 0.1, 0.4);
             } else if is_side_road {
                 for depth in [0.2, 0.6] {
@@ -481,7 +481,7 @@ impl Roads {
             .flat_map(|other| other.corners(half))
             .map(|corner| corner.dot(arm.out))
             .fold(f32::MIN, f32::max);
-        if arm.entries().all(|mouth| mouth.signals.is_empty()) || mouth - TO < crossing + 2.0 {
+        if !arm.entries().any(Mouth::is_signalled) || mouth - TO < crossing + 2.0 {
             return;
         }
         let place = |lateral: f32, depth: f32| {
