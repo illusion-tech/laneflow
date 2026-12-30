@@ -252,6 +252,8 @@ StableId 序列、边长和终点坐标。随后依次验证目标单车净空�
   义务；只有车辆被移除时，两类义务才都结束；
 - 各车到位后能否为后车留足间距，按联合设计 §6.11 用世界绑定的车长和叠放间距核对。其他车辆是否造成新的妨碍，按
   同节的规则分别在源、目标修订中判定。Prepare 和静默点使用同一规则，各以当时的源世界为准。
+  [限时清空][timed-clearance]涉及的门另按新旧路线各自的单车
+  间距或叠放间距核对，保留原授权时刻，并按最早绝对期限验证所有未到位成员的剩余预算。
   拒绝以后旧世界不变，义务兑现、车辆驶离后可以再次尝试；
 - 每份增量的长度按它实际携带的项数受检累加，计入日志的字节上界。超出时按日志溢出放弃候选，源世界不变；
 - 静默点从源世界独立推导的期望状态包含各项义务，与候选的摘要对拍。
@@ -652,6 +654,7 @@ entry exact 重绑；capacity increase/safe decrease/unsafe decrease；target mi
 spawn/despawn 的增量追赶；任一失败保全旧 world/snapshot 且零发布。explicit entry 前移且
 仍前向可达的放行、移到 cursor 后方的拒绝继续属于完整回归矩阵。
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#restore
 [adr-0020]: ../adr/0020-compiler-owned-static-network-and-static-image.md
 [adr-0021]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
 [adr-0025]: ../adr/0025-checked-canonical-network-and-shared-static-network.md

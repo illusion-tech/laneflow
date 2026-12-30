@@ -25,6 +25,8 @@ related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-b
 仅凭当前信号方案无法重建这些历史事实。窗口进入预约的规范摘要，验收用的外部证明不进入逐拍状态。
 无论来源为发布资产还是可编辑路网，`CapturedSnapshot::source()` 和 LFRS 均不交付证明。
 恢复时由宿主随来源重新提供，当前世界已核对的来源保持不变。
+按[限时清空][timed-clearance]从门、目标、车型、步长及授权终点
+重建空间保护。即使腾让义务已全部兑现也不能把叠放改为单车，不从当前队列推测原有义务。
 捕获和恢复还须按该设计 §4.3、§5.3 核对借道跟车的正净距与制动可行性。借道路线仅用于隔离验收，生产入口仍保持关闭。
 隔离恢复从同一轮最终制品重建共享修订。逐拍对照规范状态、摘要、裁决和事件，并在
 部分通行段已清空、最后释放前后分别恢复。恢复时允许重新分配句柄和快照局部标识。
@@ -726,6 +728,7 @@ Waiting traversal/membership/counter、Conflict eligibility/reservation/lag、di
 | Conflict 持久状态           | 已覆盖：firstEligibleTick 的 None/tick 0 区分、Clearing owner/passages 与可重建 downstream 物理并集往返、预约终点越界拒绝、ActualClear tick 0、cleared cell 历史类别闭合、悬空 locator/错误 occurrence/重复及 future history 拒绝；same-revision 原样保持，cross-revision 使用最终 T_commit floor 并在连续再次切换时保留原基准 |
 | 快照五维预算                | Published 初值与 editable load 初值均已登记于 §8                                                                                                                                                                                                                                                                               |
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#restore
 [adr-0020]: ../adr/0020-compiler-owned-static-network-and-static-image.md
 [adr-0021]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
 [adr-0028]: ../adr/0028-integer-millimeter-traffic-geometry.md

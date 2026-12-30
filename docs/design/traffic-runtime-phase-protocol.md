@@ -335,7 +335,8 @@ membership 均保持完整预览。省略的运动仍由 P5 在 C(T) 与最终�
   §6.11 跟入的同链持有不计，跟入截断计入；门后空间不满足同节的空间条件或限时驶离条件时计入，不论
   冲突区是否空闲（#1874））、横移保护、停车入口、有限路终——在窗内即参与归约，与本拍位移无关。尚未申请且无
   已知阻塞的入口不因「没有 grant」自行制造停止目标；前视停止目标随其源事实失效（资源释放、授权
-  变化后不得作为承诺保留）。
+  变化后不得作为承诺保留）。[限时清空][timed-clearance]涉及的门在
+  P2、P4、P5 使用同一单车间距与叠放判定。正式申请和运动还须计入当拍已获准的声明。
 - **位置截断类裁剪**仍用本拍位移上界：`hard_room` 的许可读取、够不着即
   不影响本拍位移的屏障跳过。
 
@@ -636,6 +637,7 @@ downstream 索引容量，Waiting 首尾数组在安装/切换准备时独立分
 顺序与失败边界必须保持。1.0 前只保留一套当前合同；确需变更语义时直接修订对应
 领域设计并单独验证，不增加旧/新协议选择开关。
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#grant
 [issue-580]: https://github.com/illusion-tech/laneflow/issues/580
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
 [adr-0003]: ../adr/0003-runtime-tick-and-determinism.md

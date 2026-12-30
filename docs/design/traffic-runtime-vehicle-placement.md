@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-30"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
@@ -157,6 +157,8 @@ aspect 解释求值，**不适用**黄灯困境区逐拍许可——困境区许
   限制，该车须能独立到达这一 `requiredFront`，否则拒绝 `UnsafeFollower`。前方包括同一路线和双方都未
   让开的其他分支。独立到达和 `requiredFront` 见同文 §6.6 与 §6.11。按叠放取得的预约，持有者和为它腾让的
   车辆还要求新车的车尾在这一 `requiredFront` 之后至少一个叠放间距（同文 §6.11，#1874）。
+  [限时清空][timed-clearance]涉及的单车预约须留足按目标位置
+  计算的独立到达间距。放入试算对尚未过门的候选沿用相同的放行和制动判定。
   哪些车辆负有义务、所需位置在哪里，按随预约保存的记录判断（#1898）；授权以后才从其他来路
   驶到持有者前方的车辆不负义务，不因此受检。有多辆不能满足时，返回更新次序最小的一辆。
 - 上一条的受检车辆按剩余路程取全，不受本拍跟车窗限制；该车与新车之间另有更近的前车时也要检查。只检查
@@ -413,6 +415,7 @@ Bevy 适配器只把当前停车约束、前车和后车映射成可重试。这
 
 实际交付的验证见研究记录第 3 节；变异检查中让填桶不写入车辆，两个直接相关的测试失败。
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#grant
 [shared-consumption]: traffic-runtime-shared-consumption.md
 [vehicle-following]: vehicle-following.md
 [parking-system]: parking-system.md

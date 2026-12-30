@@ -27,7 +27,9 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0009", "adr-0017
 的期望速度、起步加速和逐门最低进度。出口有足够空间时另对照同型前车从静止起步的情形，
 检查跟车时距造成的起步损失。通过两项对照后，仍须证明占用下游、
 履行腾让义务和执行后续合法命令时也能按期清空。出口直达终点时的一组充分条件，
-以及反复替换第二辆前车导致超期的反例，见[借道转弯设计][borrowed-lane-turns] §5.3.1。
+以及反复替换第二辆前车导致超期的反例，见[借道转弯设计][borrowed-lane-turns] §5.3.1 至 §5.3.2。
+借道和同路口受约束的普通流按[限时清空][timed-clearance]检查
+单车与叠放空间。相位、颜色和清空证明均不改变所需间距。
 若模拟签发的依据失实，期限拍末仍未清空时以
 `StepError::ClearanceDeadline` 拒绝整拍，保留原预约和事件游标。
 
@@ -440,6 +442,7 @@ debug surface 仍独立交付，不能由运行时实现替代。
 group-controlled entry ManeuverGate 和 authoring compatibility matrix。该 profile
 不扩展 SignalController runtime authority。
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#grant
 [parking-system]: parking-system.md
 [junction-observation]: junction-observation-and-validation.md
 [waiting-zone]: waiting-zone-conflict-right-of-way.md
