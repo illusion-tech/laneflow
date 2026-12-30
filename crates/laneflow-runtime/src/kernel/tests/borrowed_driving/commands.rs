@@ -5,6 +5,8 @@ use boundaries::at;
 
 #[path = "commands/long_exit.rs"]
 mod long_exit;
+#[path = "commands/split.rs"]
+mod split;
 
 const LENGTH: i64 = 4_500;
 const GAP: i64 = 2_000;
