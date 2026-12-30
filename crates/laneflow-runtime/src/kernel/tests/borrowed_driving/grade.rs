@@ -119,15 +119,50 @@ fn grade_trace_catches_a_hole_strictly_between_two_ticks() {
     assert!(wheel.y[0] <= 0. && wheel.y[1] >= 0.000_25);
 }
 
+// 作者给出完整的五段程序。按两段 10 m 回旋线与半径 24 m 圆弧的对称切线长
+// 布置入口。两端各去掉路口内部的 2 m 直线，程序不带任何冲突区间。
+fn authored_turn() -> laneflow_compiler::road_editing::RoadEditingCurveProgram {
+    use laneflow_compiler::road_editing::{
+        RoadEditingCurveProgram, RoadEditingCurveSegment as Segment, RoadEditingPoint3,
+    };
+    let point = |x, z| RoadEditingPoint3::try_new(x, 0., z).unwrap();
+    let k = -1. / 24.;
+    RoadEditingCurveProgram::try_new(
+        point(0., -53.),
+        vec![
+            Segment::line(point(0., -29.166_117_163_057_613)),
+            Segment::clothoid(10., 0., k, 0.)
+                .unwrap()
+                .with_smooth_entry(true),
+            Segment::circular_arc(12. * std::f64::consts::PI - 10., -24., 0.)
+                .unwrap()
+                .with_smooth_entry(true),
+            Segment::clothoid(10., k, 0., 0.)
+                .unwrap()
+                .with_smooth_entry(true),
+            Segment::line(point(-53., 0.)).with_smooth_entry(true),
+        ],
+    )
+    .unwrap()
+}
+
 #[test]
 fn both_grades_cover_each_wheel_every_tick_through_completion() {
-    for h in [0.0005, -0.0005] {
+    for (h, authored) in [
+        (0.0005, false),
+        (-0.0005, false),
+        (0.0005, true),
+        (-0.0005, true),
+    ] {
         let mut j = bus_junction();
         j.grade_rate = h;
         j.obstacles.push(Rectangle {
             min: [2_000, -61_000],
             max: [2_100, -60_000],
         });
+        if authored {
+            j.authored_curves.insert(0, authored_turn());
+        }
         let t = compile(&j);
         let fleet = fleet();
         let bus = fleet
@@ -181,7 +216,7 @@ fn both_grades_cover_each_wheel_every_tick_through_completion() {
                 .all(|&a| w.vehicle(a).unwrap().status() == VehicleStatus::Completed)
             {
                 eprintln!(
-                    "grade={h} chords={} pieces={counts:?} completed={tick}",
+                    "grade={h} authored={authored} chords={} pieces={counts:?} completed={tick}",
                     visits.len()
                 );
                 break;

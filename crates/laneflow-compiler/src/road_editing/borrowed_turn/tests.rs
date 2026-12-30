@@ -64,6 +64,7 @@ fn junction() -> Junction {
             max: [100_000; 2],
         },
         obstacles: vec![],
+        authored_curves: Default::default(),
         grade_rate: 0.,
         accesses: vec![],
         parking: None,
@@ -912,4 +913,60 @@ fn insufficient_queue_or_downstream_space_is_not_a_successful_candidate() {
         j.roads[r].reserve_mm = 20_000;
         assert!(matches!(solve(&j),Err(Failure::Space(k,n)) if k==r && n>0));
     }
+}
+
+#[test]
+fn authored_program_is_rebuilt_before_admitting_its_sweep() {
+    use RoadEditingCurveSegment as Segment;
+    let mut j = junction();
+    let automatic = solve(&j).unwrap();
+    let point = |x, z| RoadEditingPoint3::try_new(x, 0., z).unwrap();
+    // 两段 4 m 回旋线、半径 12 m，切入点由对称缓和曲线的切线长确定。
+    let manual = |direct: bool, smooth: bool| {
+        let mut segments = vec![Segment::line(point(0., -14.053_650_049_772_372))];
+        if direct {
+            segments.push(
+                Segment::circular_arc(6. * std::f64::consts::PI, -12., 0.)
+                    .unwrap()
+                    .with_smooth_entry(true),
+            );
+        } else {
+            segments.extend([
+                Segment::clothoid(4., 0., -1. / 12., 0.)
+                    .unwrap()
+                    .with_smooth_entry(smooth),
+                Segment::circular_arc(6. * std::f64::consts::PI - 4., -12., 0.)
+                    .unwrap()
+                    .with_smooth_entry(true),
+                Segment::clothoid(4., -1. / 12., 0., 0.)
+                    .unwrap()
+                    .with_smooth_entry(true),
+            ]);
+        }
+        segments.push(Segment::line(point(-28., 0.)).with_smooth_entry(true));
+        RoadEditingCurveProgram::try_new(point(0., -28.), segments).unwrap()
+    };
+    j.authored_curves.insert(0, manual(false, true));
+    let mut work = Budget {
+        counts: Counts::default(),
+        limit: u64::MAX,
+    };
+    let c = curve::connect(&j, curve::Surface::new(&j).unwrap(), 0, &mut work).unwrap();
+    assert_eq!(c.curve.as_ref(), j.authored_curves.get(&0));
+    let authored = solve(&j).unwrap();
+    assert_eq!(automatic.paths(), authored.paths());
+    assert_eq!(automatic.zones(), authored.zones());
+    assert_eq!(automatic.pairs(), authored.pairs());
+    assert!(matches!(
+        replay(&j, automatic.objects(), &profile(), u64::MAX),
+        Err(Failure::Stale)
+    ));
+    replay(&j, authored.objects(), &profile(), authored.counts().work).unwrap();
+    for wrong in [manual(true, true), manual(false, false)] {
+        j.authored_curves.insert(0, wrong);
+        assert!(matches!(solve(&j), Err(Failure::Geometry(0))));
+    }
+    j.authored_curves.clear();
+    j.authored_curves.insert(2, manual(false, true));
+    assert!(matches!(solve(&j), Err(Failure::Geometry(2))));
 }

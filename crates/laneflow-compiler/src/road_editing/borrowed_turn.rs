@@ -16,7 +16,7 @@ mod tests;
 
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
-const RULE: u32 = 6;
+const RULE: u32 = 7;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -204,6 +204,9 @@ pub struct Junction {
     pub roads: Vec<Road>,
     /// 全部机动。顺序给出稳定的局部身份。
     pub paths: Vec<Movement>,
+    /// 手工提供的连接线，键是机动下标。只接受本工具能由道路与转向参数独立重建的程序。
+    /// 缺席的连接线由工具生成。两种来源共用全部编制、冲突和读回检查。
+    pub authored_curves: std::collections::BTreeMap<usize, RoadEditingCurveProgram>,
     /// 可用路面。
     pub pavement: Rectangle,
     /// 路缘、隔离物、孔洞等禁入区域。
@@ -537,11 +540,19 @@ impl Junction {
         let valid = |r: &Rectangle| (0..2).all(|d| r.min[d] < r.max[d]);
         if self.paths.is_empty()
             || self.paths.len() > 32
+            || self.authored_curves.len() > self.paths.len()
             || self.roads.len() > 64
             || !valid(&self.pavement)
             || self.obstacles.iter().any(|r| !valid(r))
         {
             return Err(Failure::Missing("单路口规模或路面范围"));
+        }
+        for (&i, curve) in &self.authored_curves {
+            let count = curve.segments().len();
+            budget.charge(i, 1 + count as u64)?;
+            if i >= self.paths.len() || count > 5 {
+                return Err(Failure::Geometry(i));
+            }
         }
         if let Some(signal) = &self.signal
             && (signal.step_ms == 0
