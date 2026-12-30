@@ -549,9 +549,10 @@ fn waiting_left_enters_on_through_and_clears_before_secondary_green() {
 
 /// 画面上的灯与放行一致：车越过停止线时，那道停止线总有一盏灯不是红的。
 /// 等待区的进口与尽头不同时放行，灯接到了别的停止线上，就会看到车闯红灯。
+/// 哪些停止线该有灯，直接取自全部机动门；少了灯同样失败。
 #[test]
 fn no_vehicle_passes_a_stop_line_while_all_its_lamps_are_red() {
-    use laneflow_static_contract::SignalAspect;
+    use laneflow_static_contract::{ManeuverPathOrdinal, SignalAspect};
     use laneflow_static_network::PoseSource;
     let scene = junction_debug_scene::build().expect("reference scene");
     let revision = scene.session.world().revision();
@@ -563,18 +564,35 @@ fn no_vehicle_passes_a_stop_line_while_all_its_lamps_are_red() {
         .vehicle;
     let street = street::Street::read(&revision, 3.5).unwrap();
     let heads = &street.signals.heads;
-    // 待转车先看进口的灯进等待区，再看尽头的灯离开。
-    let arms = street.plan.junctions.iter().flat_map(|one| &one.arms);
-    let (entry, release) = arms
-        .flat_map(|arm| arm.entries())
-        .find_map(|mouth| {
-            let mut lamps = mouth.signals.iter();
-            let (entry, _) = lamps.find(|(_, goes)| goes.contains(&street::plan::Go::Wait))?;
-            let mut stops = mouth.signals.keys();
-            let release = stops.find(|(stop, _)| *stop != mouth.lane)?;
-            Some((*entry, *release))
-        })
-        .expect("复杂路口有一个等待区");
+    let traffic = revision.traffic();
+    let paths = (0..traffic.maneuvers().maneuver_path_count()).map(|raw| {
+        let path = ManeuverPathOrdinal::from_raw(raw);
+        traffic.maneuvers().maneuver_path(path).unwrap()
+    });
+    let stops = |path: &laneflow_static_network::ManeuverPathView| -> Vec<(usize, u32)> {
+        let relations = traffic.relations();
+        let gates = path.maneuver_gates().iter();
+        gates
+            .filter_map(|&gate| {
+                let group = relations.gate_signal_group(gate)?;
+                let line = relations.maneuver_gate(gate)?.stop_line();
+                Some((relations.stop_line(line)?.edge().index(), group.raw()))
+            })
+            .collect()
+    };
+    let controlled: BTreeSet<usize> = paths
+        .clone()
+        .flat_map(|path| stops(&path))
+        .map(|(lane, _)| lane)
+        .collect();
+    // 待转车依次越过进口、等待区入口和等待区尽头三道停止线。
+    let waiting_path = paths
+        .clone()
+        .find(|path| !path.waiting_zones().is_empty())
+        .unwrap();
+    let to_cross = stops(&waiting_path);
+    assert_eq!(to_cross.len(), 3);
+    let release = to_cross[2].1;
     let mut app = App::new();
     app.add_plugins((TimePlugin, LaneFlowPlugin));
     app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -601,35 +619,35 @@ fn no_vehicle_passes_a_stop_line_while_all_its_lamps_are_red() {
     };
     let mut passed = 0;
     let mut entered_before_release = false;
-    let mut released = false;
+    let mut crossed = Vec::new();
     let (mut edges, mut open) = observe(&app);
     for _ in 0..5_600 {
         app.update();
         let (now, shown) = observe(&app);
         for (vehicle, &from) in &edges {
-            if now.get(vehicle) == Some(&from) {
+            if now.get(vehicle) == Some(&from) || !controlled.contains(&from) {
                 continue;
             }
-            let is_waiting_left = *vehicle == waiting_left;
-            // 进口另有直行的灯，待转车只看写着“开到等待区”的那一盏。
-            let is_entering = is_waiting_left && from == entry.0;
+            // 进口另有别的灯，待转车只看管它这条路径的那一盏。
+            let own = to_cross
+                .iter()
+                .find(|(lane, _)| *vehicle == waiting_left && *lane == from);
             let mut lamps = heads
                 .iter()
-                .filter(|head| head.lane == from)
-                .filter(|head| !is_entering || head.group == entry.1)
-                .peekable();
-            if lamps.peek().is_none() {
-                continue;
-            }
+                .filter(|head| head.stops.contains(&from))
+                .filter(|head| own.is_none_or(|(_, group)| *group == head.group));
             assert!(
                 lamps.any(|head| open.contains(&head.group)),
-                "车辆越过车道 {from} 的停止线时，这道停止线的灯全是红的"
+                "车辆越过车道 {from} 的停止线时，这道停止线没有灯，或灯全是红的"
             );
             passed += 1;
-            entered_before_release |= is_entering && !open.contains(&release.1);
-            released |= is_waiting_left && from == release.0;
+            if let Some(&stop) = own {
+                entered_before_release |= stop.1 != release && !open.contains(&release);
+                crossed.push(stop);
+            }
         }
         (edges, open) = (now, shown);
     }
-    assert!(passed >= 4 && entered_before_release && released);
+    assert_eq!(crossed, to_cross);
+    assert!(passed > crossed.len() && entered_before_release);
 }

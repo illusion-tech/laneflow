@@ -161,12 +161,29 @@ fn vehicles_always_drive_on_asphalt_and_never_over_kerbs_or_islands() {
 /// 上一项只沿车道取点；转弯时后轮走内侧，整个车身扫过的地方更宽。
 /// 这里让一辆 4.5 米的车开过每条机动路径，朝向与画面上的车用同一套推算，每走 1 米查一次车身
 /// （不含后视镜，三款模型的半宽都不到 0.91 米）。
-/// 信号走廊的右转半径只有 5.25 米，车身内侧会越过路缘，不到 0.25 米。
+/// 信号走廊的右转半径只有 5.25 米，车身内侧会越过路缘，不到 0.25 米；这一容差只用在这些弯上。
 #[test]
 fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
     const LENGTH: f32 = 4.5;
     const HALF: f32 = 0.91;
-    for (drawn, over) in DRAWN.iter().zip([0.0, 0.0, 0.25]) {
+    // 半径不到 6 米的弯，以及出弯后车身还没摆正的 6 米。
+    let tight = |way: &[Vec3]| -> Vec<bool> {
+        let mut left = 0.0;
+        let mut marks = vec![false];
+        for index in 1..way.len() {
+            let to = (index..way.len()).find(|&to| way[to].distance(way[index]) >= 1.0);
+            let turned = to.map_or(1.0, |to| {
+                line::heading(way, index).dot(line::heading(way, to))
+            });
+            left -= way[index].distance(way[index - 1]);
+            if libm::acosf(turned.clamp(-1.0, 1.0)) > 1.0 / 6.0 {
+                left = 6.0;
+            }
+            marks.push(left > 0.0);
+        }
+        marks
+    };
+    for drawn in &*DRAWN {
         let asphalt = Cover::new(&[&drawn.roads.asphalt]);
         let raised = Cover::new(&[&drawn.roads.walks, &drawn.roads.islands]);
         let maneuvers = drawn.revision.traffic().maneuvers();
@@ -178,6 +195,7 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
                 .collect();
             way.dedup_by(|a, b| a.distance(*b) < 1.0e-3);
             let way = line::resample(&way, 0.25);
+            let tight = tight(&way);
             let mut body = VehicleBody::new(LENGTH);
             for (index, &front) in way.iter().enumerate() {
                 let ahead = body.follow(front, line::heading(&way, index));
@@ -185,6 +203,8 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
                 if index % 4 != 0 || index < 20 {
                     continue;
                 }
+                let is_over = drawn.name == "corridor" && tight[index];
+                let over = if is_over { 0.25 } else { 0.0 };
                 let side = line::right_of(ahead) * (HALF - over);
                 for step in 0..=9 {
                     let middle = front - ahead * (0.02 + (LENGTH - 0.02) * step as f32 / 9.0);
@@ -235,97 +255,100 @@ fn every_junction_in_the_data_gets_one_closed_outline() {
     assert_eq!(arms(&DRAWN[2]), [4, 4]);
 }
 
-/// 每条机动路径依次经过的灯：停止线所在的车道，和控制它的信号组。同组相连的只算第一盏。
-fn lamps_along_each_path(revision: &SharedNetworkRevision) -> Vec<Vec<(usize, u32)>> {
+/// 每条机动路径依次经过的停止线：在哪条车道的末端，归哪个信号组管。直接取自全部机动门，不做合并。
+fn stop_lines_along_each_path(revision: &SharedNetworkRevision) -> Vec<Vec<(usize, u32)>> {
     let traffic = revision.traffic();
     let relations = traffic.relations();
     let along = |raw| {
         let path = traffic
             .maneuvers()
             .maneuver_path(ManeuverPathOrdinal::from_raw(raw));
-        let mut lamps: Vec<(usize, u32)> = Vec::new();
-        for &gate in path.unwrap().maneuver_gates() {
-            let Some(group) = relations.gate_signal_group(gate) else {
-                continue;
-            };
-            if lamps.last().is_some_and(|(_, last)| *last == group.raw()) {
-                continue;
-            }
-            let line = relations.maneuver_gate(gate).unwrap().stop_line();
-            let edge = (0..traffic.lane_edge_count())
-                .map(LaneEdgeOrdinal::from_raw)
-                .find(|&edge| relations.stop_line_for_edge(edge) == Some(line));
-            lamps.push((edge.unwrap().index(), group.raw()));
-        }
-        lamps
+        let gates = path.unwrap().maneuver_gates().iter();
+        gates
+            .filter_map(|&gate| {
+                let group = relations.gate_signal_group(gate)?;
+                let line = relations.maneuver_gate(gate)?.stop_line();
+                let edge = (0..traffic.lane_edge_count())
+                    .map(LaneEdgeOrdinal::from_raw)
+                    .find(|&edge| relations.stop_line_for_edge(edge) == Some(line))?;
+                Some((edge.index(), group.raw()))
+            })
+            .collect()
     };
     (0..traffic.maneuvers().maneuver_path_count())
         .map(along)
         .collect()
 }
 
-/// 灯头不多不少：每道停止线由数据里的哪些信号组控制，就有哪些灯头。
+/// 灯不多不少：每道停止线与控制它的每个信号组，都恰好由一个灯头管。
 #[test]
 fn every_stop_line_has_the_lamps_that_control_it() {
     for drawn in &*DRAWN {
-        let paths = lamps_along_each_path(&drawn.revision);
+        let paths = stop_lines_along_each_path(&drawn.revision);
         let expected: BTreeSet<_> = paths.iter().flatten().copied().collect();
         let heads = &drawn.signals.heads;
-        let found: BTreeSet<_> = heads.iter().map(|head| (head.lane, head.group)).collect();
+        let shown = heads
+            .iter()
+            .flat_map(|head| head.stops.iter().map(|&lane| (lane, head.group)));
+        let found: BTreeSet<_> = shown.clone().collect();
         assert_eq!(found, expected, "{}", drawn.name);
-        assert_eq!(heads.len(), expected.len(), "{}", drawn.name);
-        for head in heads {
-            let lane = &drawn.plan.lanes[head.lane];
-            let end = lane.line[lane.line.len() - 1];
-            // 灯在停止线前方，面向来车；同一灯架上的灯头不重叠。
-            assert!((head.at - end).dot(-head.facing) > 5.0, "{}", drawn.name);
-            if !lane.is_inner {
-                let ahead = line::heading(&lane.line, lane.line.len() - 1);
-                assert!(head.facing.dot(ahead) < -0.99, "{}", drawn.name);
+        assert_eq!(shown.count(), expected.len(), "{}", drawn.name);
+        for (index, head) in heads.iter().enumerate() {
+            for &lane in &head.stops {
+                let lane = &drawn.plan.lanes[lane];
+                let end = lane.line[lane.line.len() - 1];
+                // 灯在它管的每道停止线前方，面向来车。
+                assert!((head.at - end).dot(-head.facing) > 5.0, "{}", drawn.name);
+                if !lane.is_inner {
+                    let ahead = line::heading(&lane.line, lane.line.len() - 1);
+                    assert!(head.facing.dot(ahead) < -0.99, "{}", drawn.name);
+                }
             }
-            for other in heads {
-                let is_same = (other.lane, other.group) == (head.lane, head.group);
-                assert!(
-                    is_same || other.at.distance(head.at) > 0.7,
-                    "{}",
-                    drawn.name
-                );
+            // 同一灯架上的灯头不重叠。
+            for other in &heads[..index] {
+                assert!(other.at.distance(head.at) > 0.7, "{}", drawn.name);
             }
         }
     }
 }
 
-/// 等待区有两盏灯：进口的只放车进等待区，尽头的才放车转弯，位置和牌子都分得开。
+/// 经过等待区要过三道停止线、看两盏灯：前两道归准入信号组，共用一盏；尽头那道归放行信号组。
 #[test]
 fn a_waiting_area_has_its_own_lamp_apart_from_the_one_at_the_entry() {
     for (drawn, count) in DRAWN.iter().zip([4, 1, 0]) {
-        let mut paths = lamps_along_each_path(&drawn.revision);
-        paths.retain(|lamps| lamps.len() > 1);
+        let mut paths = stop_lines_along_each_path(&drawn.revision);
+        paths.retain(|stops| stops.len() > 1);
         assert_eq!(paths.len(), count, "{}", drawn.name);
-        for lamps in &paths {
-            let [entry, release] = lamps[..] else {
-                panic!("{} {lamps:?}", drawn.name);
+        for stops in &paths {
+            let &[entry, admission, release] = &stops[..] else {
+                panic!("{} {stops:?}", drawn.name);
             };
+            assert_eq!(entry.1, admission.1);
             assert_ne!(entry.1, release.1);
             assert!(!drawn.plan.lanes[entry.0].is_inner);
+            assert!(drawn.plan.lanes[admission.0].is_inner);
             assert!(drawn.plan.lanes[release.0].is_inner);
             let mouths = drawn.plan.junctions.iter().flat_map(|one| &one.arms);
             let mouth = mouths
                 .flat_map(|arm| &arm.mouths)
                 .find(|mouth| mouth.is_entry && mouth.lane == entry.0)
                 .unwrap();
-            assert!(mouth.signals[&entry].contains(&Go::Wait));
+            assert!(mouth.signals[&entry].goes.contains(&Go::Wait));
             assert_eq!(
-                mouth.signals[&release],
+                mouth.signals[&release].goes,
                 BTreeSet::from([Go::Turn(Turn::Left)])
             );
-            let head = |lamp: (usize, u32)| {
+            let head = |(lane, group): (usize, u32)| {
                 let mut heads = drawn.signals.heads.iter();
-                heads.find(|head| (head.lane, head.group) == lamp).unwrap()
+                heads
+                    .position(|head| head.group == group && head.stops.contains(&lane))
+                    .unwrap()
             };
+            assert_eq!(head(entry), head(admission));
             // 尽头的灯在进口那盏的左边，正对等待区。
-            let left = -line::right_of(-head(entry).facing);
-            assert!((head(release).at - head(entry).at).dot(left) > 1.0);
+            let [entry, release] = [entry, release].map(|one| &drawn.signals.heads[head(one)]);
+            let left = -line::right_of(-entry.facing);
+            assert!((release.at - entry.at).dot(left) > 1.0);
         }
         assert_eq!(
             drawn.signals.marks.indices.is_empty(),
