@@ -1,12 +1,10 @@
 //! 终点前只有一条无分支道路时的充分条件。推导见借道转弯 §5.3.1、限时清空 §4。
 //! 全部输入来自目标修订与 LFPS，不读取当前车数、当前灯色或出口是否空闲。
-use super::{ClearanceError, progress::Corridor};
+use super::{ClearanceError, isolation::Facilities, progress::Corridor};
 use crate::kernel::state::WorldState;
 use crate::kernel::tick::{rests_behind_leader, stack_gap_of};
 use crate::{VehicleHandle, VehicleStatus};
-use laneflow_static_contract::{
-    EntityKind, ManeuverGateOrdinal as Gate, SignalPhaseOrdinal as Phase,
-};
+use laneflow_static_contract::{ManeuverGateOrdinal as Gate, SignalPhaseOrdinal as Phase};
 use laneflow_static_network::{
     CheckedVehicleProfile, ResolvedVehicleProfiles, SharedNetworkRevision,
 };
@@ -164,7 +162,11 @@ impl Budget {
 }
 
 impl Road {
-    pub(super) fn read(revision: &SharedNetworkRevision, gate: Gate) -> Option<Self> {
+    pub(super) fn read(
+        revision: &SharedNetworkRevision,
+        gate: Gate,
+        facilities: &Facilities,
+    ) -> Option<Self> {
         let traffic = revision.traffic();
         let relations = traffic.relations();
         let maneuvers = traffic.maneuvers();
@@ -173,8 +175,6 @@ impl Road {
         if g.transition_index() != 0
             || path.maneuver_gates() != [gate]
             || !path.waiting_zones().is_empty()
-            || traffic.entity_counts().count(EntityKind::ParkingFacility) != 0
-            || revision.station_mapping().has_crossing_permits()
         {
             return None;
         }
@@ -182,6 +182,7 @@ impl Road {
         // 之后的可选延续都会破坏对最前一辆车的推理。全程同速，无降限目标。
         let edges = path.edges();
         for (i, &edge) in edges.iter().enumerate() {
+            facilities.check_edge(revision, edge, i > 0 && i + 1 < edges.len())?;
             if traffic.lane_speed_limits_millimetres_per_second()[edge.index()] != SPEED_MM_S
                 || traffic.lane_lengths_millimetres()[edge.index()] > 1_000_000
                 || traffic.predecessors(edge)? != &edges[i.saturating_sub(1)..i]

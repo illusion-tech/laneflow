@@ -1,6 +1,9 @@
 //! 最终制品中的双前车及命令序列。按限时清空 §4 独立计算目标和逐拍剩余上界。
 use super::*;
 
+#[path = "long_exit/isolation.rs"]
+mod isolation;
+
 const STRIDE: i64 = LENGTH + GAP + 5;
 const ROOM: i64 = 19_500;
 
@@ -112,15 +115,21 @@ fn a_new_profile_can_make_a_third_leader_possible_before_it_drives() {
 }
 
 fn start(t: &Trial, i: usize, extra: i64, speed: u32) -> TrafficWorld {
-    let p = &t.paths()[i];
     let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
-    let r = register(&mut w, t)[i];
-    spawn(&mut w, r, 0, 36_000, speed);
+    populate(&mut w, t, i, extra, speed);
+    w
+}
+
+fn populate(w: &mut TrafficWorld, t: &Trial, i: usize, extra: i64, speed: u32) -> Vec<RouteHandle> {
+    let p = &t.paths()[i];
+    let routes = register(w, t);
+    let r = routes[i];
+    spawn(w, r, 0, 36_000, speed);
     let station = p.clear_mm + 2 * LENGTH + GAP + extra;
     for pos in [station, station + LENGTH + GAP] {
         w.spawn_vehicle(at(p, r, pos, 0)).unwrap();
     }
-    w
+    routes
 }
 
 fn resume(t: &Trial, w: &TrafficWorld) -> TrafficWorld {
@@ -590,43 +599,4 @@ fn time_alone_cannot_cover_a_merge_or_an_upstream_parking_pool() {
         );
         eprintln!("terminal excluded={label} room={ROOM} lost_steps=1500000");
     }
-}
-
-#[test]
-fn a_distant_crossing_permit_is_not_covered_by_the_terminal_proof() {
-    let mut j = junction_with_room(ROOM);
-    for x in [50_000, 46_500] {
-        let entry = j.roads.len();
-        j.roads.push(road(4, [x, -30_000], Heading::North));
-        j.roads.push(road(4, [x, 30_000], Heading::North));
-        j.paths.push(Movement {
-            entry,
-            exit: entry + 1,
-            ..j.paths[1]
-        });
-        let signal = j.signal.as_mut().unwrap();
-        signal.path_groups.push(0);
-        signal.clearance.push(signal.clearance[1]);
-    }
-    j.accesses.push(turn::Access {
-        sides: vec![(4, 14_000, 15_000), (6, 14_000, 15_000)],
-        trace: Rectangle {
-            min: [46_400, -45_000],
-            max: [50_100, -44_000],
-        },
-        parking: false,
-    });
-    let baseline = compile(&j);
-    assert_eq!(baseline.zones().len(), 1);
-    TrafficWorld::install(checked(&baseline, profiles(), 1)).unwrap();
-    j.crossing = Some(0);
-    let trial = compile(&j);
-    assert_eq!(trial.paths(), baseline.paths());
-    assert_eq!(trial.zones(), baseline.zones());
-    assert_eq!(trial.signal(), baseline.signal());
-    TrafficWorld::install(input(&trial, profiles(), 1)).unwrap();
-    assert!(matches!(
-        TrafficWorld::install(checked(&trial, profiles(), 1)),
-        Err(InstallError::Clearance(ClearanceError::Missing { .. }))
-    ));
 }

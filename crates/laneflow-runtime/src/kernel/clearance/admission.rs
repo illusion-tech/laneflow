@@ -673,6 +673,7 @@ impl TurnBinding {
         let step = evidence.step_ms;
         // 出口前车可以从本门以外放入。不能按本门的准入类别过滤。
         let fleet = terminal::Fleet::read(profiles, step);
+        let facilities = super::isolation::Facilities::read(revision)?;
         let mut entrants = Vec::new();
         for &gate in &self.gates {
             let path = relations.maneuver_gate(gate).ok_or(Policy)?.path();
@@ -696,7 +697,7 @@ impl TurnBinding {
             if entrants.is_empty() {
                 continue;
             }
-            let terminal = terminal::Road::read(revision, gate);
+            let terminal = terminal::Road::read(revision, gate, &facilities);
             let group = relations.gate_signal_group(gate).ok_or(Policy)?;
             let controller = relations
                 .signal_controller(relations.signal_group(group).ok_or(Policy)?.controller())
