@@ -31,7 +31,14 @@ fn prepare(
     next: &Trial,
     diff: &[u8],
 ) -> Result<crate::CutoverTransaction<'static>, crate::CutoverError> {
-    let target = input(next, vehicles(), 1);
+    prepare_input(w, input(next, vehicles(), 1), diff)
+}
+
+pub(super) fn prepare_input(
+    w: &mut TrafficWorld,
+    target: WorldInstallInput,
+    diff: &[u8],
+) -> Result<crate::CutoverTransaction<'static>, crate::CutoverError> {
     let descriptor = crate::NetworkRevisionCutoverDescriptor::new(
         crate::LfcaOriginBinding::from_canonical_origin(*w.revision().canonical_origin()),
         crate::LfcaOriginBinding::from_canonical_origin(*target.revision.canonical_origin()),

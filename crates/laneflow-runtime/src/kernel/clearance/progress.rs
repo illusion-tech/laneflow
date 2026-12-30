@@ -14,15 +14,18 @@ pub(crate) struct Progress {
     pub(crate) progress_mm: u32,
 }
 
-struct Corridor {
-    length_mm: u64,
+pub(super) struct Corridor {
+    pub(super) length_mm: u64,
     limit_mm_s: u32,
     // 清空点已在出口边时，保留其下游长度和实际限速。
-    exit: Option<(u32, u32)>,
+    pub(super) exit: Option<(u32, u32)>,
 }
 
 impl Corridor {
-    fn read(revision: &SharedNetworkRevision, gate: Gate) -> Result<Self, ClearanceError> {
+    pub(super) fn read(
+        revision: &SharedNetworkRevision,
+        gate: Gate,
+    ) -> Result<Self, ClearanceError> {
         let traffic = revision.traffic();
         let view = traffic.relations().maneuver_gate(gate).ok_or(Source)?;
         let path = view.path();

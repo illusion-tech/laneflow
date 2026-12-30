@@ -3,6 +3,9 @@
 
 use super::*;
 
+#[path = "grade.rs"]
+mod grade;
+
 #[derive(Clone, Copy)]
 pub(super) struct Body {
     pub front: f64,
