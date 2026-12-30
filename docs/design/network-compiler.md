@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-network-compiler"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-30"
+revised_date = "2026-12-31"
 summary = "定义静态路网编译架构、实体身份和规范化。"
 scope = "正本来源模块图（Authoritative Source Module Graph）、编译器中间表示 （Compiler IR）、静态路网编译裁决方、标识派生、可移植规范制品（Portable Canonical Artifact）、共享静态路网（Shared Static Network）、源映射（Source Map）、语义差异 （Semantic Diff）、compiler 后发射检查、交通运行时（Traffic Runtime）命名、 静态执行约束（Static Execution Constraints）、不可变路网修订 （Immutable Network Revision）"
 applicability = "#applicability"
@@ -28,7 +28,7 @@ related = ["adr-0003", "adr-0005", "adr-0007", "adr-0008", "adr-0013", "adr-0015
 
 [借道转弯设计][borrowed-lane-turns] §3 至 §5、§8 的字段和来源核对已接入隔离测试。
 正式编译只允许普通路径，不能以完整转向字段或通行段工具证明开启借道。
-隔离重放保留工具与规则版本、逐门配时声明和两种边序列。全路线与站位、行程比逐项
+隔离重放保留工具与规则版本、可选的逐门时间声明和两种边序列。全路线与站位、行程比逐项
 对应，机动匹配只取进口至出口。两端的道路延续可以因停止线错位而另有切分。
 隔离编制入口 `road_editing::borrowed_turn::verify` 在单路口内从道路生成连续右转，
 普通直连还须从车道后继核对进口和出口。连续修订以实际前版 LFCA 核对语义差异基线。
