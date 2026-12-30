@@ -408,8 +408,9 @@ pub(super) fn read(
             if let Some(&successor) = chain.get(n + 1) {
                 expected.push(successor);
             } else {
-                for m in j.paths.iter().filter(|m| m.entry == road) {
-                    let a = &j.roads[road];
+                let inlet = layout.links.destination(road);
+                for m in j.paths.iter().filter(|m| m.entry == inlet) {
+                    let a = &j.roads[inlet];
                     let b = &j.roads[m.exit];
                     if m.shape == Shape::Straight
                         && a.internal_mm == 0
@@ -435,6 +436,35 @@ pub(super) fn read(
         }
         chains.push(chain);
     }
+    for c in &j.connections {
+        require(chains[c.entry] == chains[c.exit])?;
+    }
+    // 路口的规范序号由稳定身份决定，和作者输入次序无关。
+    let junctions = entity(4)?;
+    let movements = entity(5)?;
+    let mut junction_ids = std::collections::BTreeMap::new();
+    for road in &j.roads {
+        if junction_ids.contains_key(&road.junction) {
+            continue;
+        }
+        budget.charge(0, junctions.row_count().into())?;
+        let id = crate::derive_canonical_stable_id_v1(
+            laneflow_static_contract::EntityKind::Junction,
+            DOCUMENT,
+            &Junction::key(road.junction),
+        )
+        .map_err(|_| Failure::Stale)?;
+        let row = junctions
+            .rows()
+            .find(|&r| matches!(field(r,2),Ok(V::StableId128(got)) if got==id))
+            .ok_or(Failure::Stale)?;
+        junction_ids.insert(road.junction, number(row, 1)?);
+    }
+    require(
+        junction_ids.len() == junctions.row_count() as usize
+            && movements.row_count() as usize == j.paths.len(),
+    )?;
+    let owner = |i: usize| junction_ids.get(&j.owner(i)).copied().ok_or(Failure::Stale);
     let paths = entity(6)?;
     require(
         paths.row_count() as usize == j.paths.len()
@@ -443,7 +473,7 @@ pub(super) fn read(
     )?;
     let mut routes = Vec::new();
     let mut owners = vec![None; j.paths.len()];
-    let mut inside = std::collections::BTreeSet::new();
+    let mut inside = std::collections::BTreeMap::new();
     for (i, m) in j.paths.iter().enumerate() {
         let a = &chains[m.entry];
         let b = &chains[m.exit];
@@ -471,7 +501,12 @@ pub(super) fn read(
         let exit = sequence.len();
         for &edge in &sequence[entry + 1..exit] {
             require(next[edge as usize].is_empty())?;
-            inside.insert(edge);
+            let expected = owner(i)?;
+            require(
+                inside
+                    .insert(edge, expected)
+                    .is_none_or(|old| old == expected),
+            )?;
         }
         sequence.extend_from_slice(b);
         let mut matched = false;
@@ -481,6 +516,14 @@ pub(super) fn read(
                 continue;
             }
             let n = number(p, 1)?;
+            let parent = number(p, 3)?;
+            let movement = movements.row(parent).ok_or(Failure::Stale)?;
+            let junction = junctions.row(owner(i)?).ok_or(Failure::Stale)?;
+            require(
+                number(movement, 3)? == owner(i)?
+                    && ordinals(movement, 6)? == [n]
+                    && ordinals(junction, 3)?.contains(&parent),
+            )?;
             let slot = owners.get_mut(n as usize).ok_or(Failure::Stale)?;
             require(!matched && slot.replace(i).is_none() && ordinals(p, 6)?.is_empty())?;
             matched = true;
@@ -539,12 +582,22 @@ pub(super) fn read(
     let internal = table(3, 0)?;
     require(
         internal.row_count() as usize == inside.len()
-            && inside.len() + chains.iter().map(Vec::len).sum::<usize>() == edges.len(),
+            && inside.len()
+                + chains
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| layout.links.origin(*i) == *i)
+                    .map(|(_, chain)| chain.len())
+                    .sum::<usize>()
+                == edges.len(),
     )?;
     for row in internal.rows() {
-        require(number(row, 2)? == 0 && inside.remove(&number(row, 1)?))?;
+        require(inside.remove(&number(row, 1)?) == Some(number(row, 2)?))?;
     }
     if let Some(p) = protection {
+        // 注册表按实际表序排列，编号 0x0014 留空，0x0015 的下标是 19。
+        let zones = entity(19)?;
+        require(zones.row_count() as usize == p.zones.len())?;
         let mut streams = vec![None; p.paths.len()];
         let mut actual = vec![Vec::new(); p.zones.len()];
         for stream in entity(21)?.rows() {
@@ -554,11 +607,14 @@ pub(super) fn read(
                 .copied()
                 .flatten()
                 .ok_or(Failure::Stale)?;
-            require(streams[i].replace(number(stream, 1)?).is_none() && number(stream, 3)? == 0)?;
+            require(
+                streams[i].replace(number(stream, 1)?).is_none() && number(stream, 3)? == owner(i)?,
+            )?;
             let gate = ordinals(paths.row(ordinal).ok_or(Failure::Stale)?, 5)?[0];
             for passage in records(stream, 5)? {
                 budget.charge(i, 1)?;
                 let zone = number(passage, 1)? as usize;
+                require(number(zones.row(zone as u32).ok_or(Failure::Stale)?, 3)? == owner(i)?)?;
                 let v = j.paths[i].vehicle;
                 require(
                     number(passage, 2)? == 0

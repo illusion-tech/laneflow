@@ -2,6 +2,7 @@ use super::*;
 use laneflow_static_contract::VehicleMinimums;
 mod adjustments;
 mod boundaries;
+mod connected;
 mod geometry;
 
 fn profile() -> CompileProfile {
@@ -38,6 +39,7 @@ fn junction() -> Junction {
     };
     Junction {
         id: 1,
+        connections: vec![],
         design,
         roads: vec![
             road(1, [0, -30_000], North),

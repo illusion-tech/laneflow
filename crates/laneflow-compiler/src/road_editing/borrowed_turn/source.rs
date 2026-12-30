@@ -22,6 +22,7 @@ struct Crossing {
 pub(super) struct Layout {
     pub roads: Vec<Vec<Part>>,
     pub connectors: Vec<Connector>,
+    pub links: connected::Links,
     pub entry: Vec<bool>,
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -65,7 +66,7 @@ impl Layout {
                     return Err(Failure::Topology(i));
                 }
             }
-            if j.paths[..i].contains(m) {
+            if j.roads[m.entry].junction != j.roads[m.exit].junction || j.paths[..i].contains(m) {
                 return Err(Failure::Topology(i));
             }
         }
@@ -73,6 +74,7 @@ impl Layout {
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .ok_or(Failure::Missing("未编制的接入车道"))?;
+        let links = connected::Links::build(j, &entry, budget)?;
         let mut roads = Vec::new();
         for (i, r) in j.roads.iter().enumerate() {
             budget.charge(i, j.roads.len() as u64)?;
@@ -108,7 +110,7 @@ impl Layout {
             }
             let mut parts = Vec::new();
             for (n, ab) in ordered.windows(2).enumerate() {
-                let key = format!("road-{i}-{n}");
+                let key = format!("road-{}-{n}", links.origin(i));
                 parts.push(Part {
                     id: edge_id(&key)?,
                     key,
@@ -153,6 +155,7 @@ impl Layout {
             return Err(Failure::Missing("借道右转"));
         }
         Ok(Self {
+            links,
             roads,
             connectors,
             entry,
@@ -315,8 +318,7 @@ impl Layout {
     fn roads(&self, j: &Junction, b: &mut Builder<'_>) -> Result<()> {
         let crossing = self.crossing(j)?;
         let lane_width = (LANE_HALF_WIDTH_MM * 2) as f64 / 1_000.;
-        let mut boundary = Vec::new();
-        let mut internal = Vec::new();
+        let mut junctions = BTreeMap::<_, (Vec<_>, Vec<_>)>::new();
         for (i, parts) in self.roads.iter().enumerate() {
             let r = &j.roads[i];
             let axis = usize::from(r.heading.vector()[0] == 0.);
@@ -325,16 +327,23 @@ impl Layout {
                 p[axis] = station as f64 / 1_000.;
                 p
             };
-            for (n, part) in parts.iter().enumerate() {
+            let inlet = self.links.destination(i);
+            // 共用车道的进口只声明本端停止线、边界和内部边。
+            let external = if self.links.origin(i) == i {
+                parts.as_slice()
+            } else {
+                &[]
+            };
+            for (n, part) in external.iter().enumerate() {
                 let key = &part.key;
                 let [a, z] = part.stations.map(pos);
                 let mut next = Vec::new();
                 if let Some(part) = parts.get(n + 1) {
                     next.push(LaneEdgeReference::local(&part.key)?);
-                } else if self.entry[i] {
+                } else if self.entry[inlet] {
                     // 经过内部边的跳转由机动路径给出，普通直连还须在车道图中声明。
                     for (path, connector) in j.paths.iter().zip(&self.connectors) {
-                        if path.entry == i && connector.curve.is_none() {
+                        if path.entry == inlet && connector.curve.is_none() {
                             next.push(LaneEdgeReference::local(self.boundary(path.exit))?);
                         }
                     }
@@ -436,6 +445,7 @@ impl Layout {
                     edge.clone(),
                 )?))?;
             }
+            let (boundary, internal) = junctions.entry(r.junction).or_default();
             boundary.push(edge);
             if r.internal_mm > 0 {
                 let key = format!("inside-{i}");
@@ -458,11 +468,16 @@ impl Layout {
                 vec![],
                 Some(curve.clone()),
             )?))?;
+            let (_, internal) = junctions.get_mut(&j.owner(i)).ok_or(Failure::Stale)?;
             internal.push(LaneEdgeReference::local(&c.key)?);
         }
-        b.add_declaration(D::Junction(JunctionInput::try_new(
-            "junction", boundary, internal,
-        )?))?;
+        for (owner, (boundary, internal)) in junctions {
+            b.add_declaration(D::Junction(JunctionInput::try_new(
+                Junction::key(owner),
+                boundary,
+                internal,
+            )?))?;
+        }
         Ok(())
     }
 
@@ -526,19 +541,24 @@ impl Layout {
         let mut gates = Vec::new();
         let mut streams = Vec::new();
         let mut gaps = Vec::new();
-        let junction = JunctionReference::local("junction")?;
         if let Some(p) = protection {
-            for z in 0..p.zones.len() {
+            for (z, zone) in p.zones.iter().enumerate() {
+                let [a, b_owner] = zone.pair.map(|i| j.owner(i));
+                if a != b_owner {
+                    return Err(Failure::Stale);
+                }
                 b.add_declaration(D::ConflictZone(ConflictZoneInput::try_new(
                     format!("zone-{z}"),
-                    junction.clone(),
+                    JunctionReference::local(Junction::key(a))?,
                 )?))?;
             }
         }
         for (i, m) in j.paths.iter().enumerate() {
+            let owner = Junction::key(j.owner(i));
+            let junction = JunctionReference::local(&owner)?;
             let movement = format!("movement-{i}");
             let key = format!("path-{i}");
-            let owners = vec!["junction".into(), movement.clone()];
+            let owners = vec![owner.clone(), movement.clone()];
             let path = ManeuverPathReference::owner_scoped(owners, &key)?;
             let direction = if self.connectors[i].bend.is_some() {
                 ManeuverDirection::Right
@@ -567,7 +587,7 @@ impl Layout {
             b.add_declaration(D::ManeuverPath(
                 ManeuverPathInput::try_new(
                     &key,
-                    MovementReference::owner_scoped(vec!["junction".into()], &movement)?,
+                    MovementReference::owner_scoped(vec![owner.clone()], &movement)?,
                     LaneEdgeReference::local(self.boundary(m.entry))?,
                     inside,
                     LaneEdgeReference::local(self.boundary(m.exit))?,
@@ -588,10 +608,8 @@ impl Layout {
                 control,
             )?))?;
             let Some(p) = protection else { continue };
-            let gate = ManeuverGateReference::owner_scoped(
-                vec!["junction".into(), movement, key],
-                "admit",
-            )?;
+            let gate =
+                ManeuverGateReference::owner_scoped(vec![owner.clone(), movement, key], "admit")?;
             let (kind, ban) = if j.signal.is_some() {
                 (GateInterpretation::PermissiveGroup, GateProhibition::OnRed)
             } else {
@@ -613,12 +631,12 @@ impl Layout {
                     if self.connectors[i].turn().is_some()
                         && self.connectors[partner].turn().is_none()
                     {
-                        targets.push(stream(partner)?);
+                        targets.push(stream(&owner, partner)?);
                     }
                     passages.push(ConflictPassageInput::new(
                         m.vehicle.coverage(j.design.minimums, PassageOrigin::Tool),
                         ConflictZoneReference::owner_scoped(
-                            vec!["junction".into()],
+                            vec![owner.clone()],
                             format!("zone-{z}"),
                         )?,
                         PathAnchorInput::gate(gate.clone()),
@@ -636,13 +654,13 @@ impl Layout {
             }
             b.add_declaration(D::ParticipantStream(ParticipantStreamInput::try_new(
                 format!("flow-{i}"),
-                junction.clone(),
+                junction,
                 path,
                 passages,
             )?))?;
             streams.push(PolicyStreamRuleInput::try_new(
                 format!("rule-{i}"),
-                stream(i)?,
+                stream(&owner, i)?,
                 None,
                 i32::from(self.connectors[i].turn().is_none()),
                 targets,
@@ -673,9 +691,9 @@ impl Layout {
     }
 }
 use sha2::Digest;
-fn stream(i: usize) -> Result<ParticipantStreamReference> {
+fn stream(owner: &str, i: usize) -> Result<ParticipantStreamReference> {
     Ok(ParticipantStreamReference::owner_scoped(
-        vec!["junction".into()],
+        vec![owner.into()],
         format!("flow-{i}"),
     )?)
 }
@@ -741,6 +759,10 @@ impl Junction {
             .chain(self.gaps_ms)
         {
             fields!(x);
+        }
+        fields!(self.connections.len() as u64);
+        for c in &self.connections {
+            fields!(c.exit as u64, c.entry as u64);
         }
         fields!(self.roads.len() as u64);
         for r in &self.roads {

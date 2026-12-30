@@ -12,6 +12,8 @@ use turn::{Heading, Junction, Movement, Rectangle, Road, Shape, Trial};
 mod boundaries;
 #[path = "borrowed_driving/commands.rs"]
 mod commands;
+#[path = "borrowed_driving/connected.rs"]
+mod connected;
 #[path = "borrowed_driving/demand.rs"]
 mod demand;
 #[path = "borrowed_driving/matrix.rs"]
@@ -113,6 +115,7 @@ fn junction() -> Junction {
     Junction {
         id: 1,
         design,
+        connections: vec![],
         roads: vec![
             road(1, [0, -30_000], North),
             road(2, [-30_000, 0], West),
