@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-lane-change-minimal-contract"
 kind = "design"
 status = "accepted"
-revised_date = "2026-11-28"
+revised_date = "2026-12-30"
 decision_date = "2026-10-31"
 summary = "规定同向相邻车道动态交接的让行、竞争、制动和清尾行为验收。"
 scope = "道路机动车在登记窗口内的 R1a、R1b、R2、R3 和平行分岔验收，含生成负载、Routing 及宿主的跨层边界"
@@ -18,6 +18,10 @@ related = ["design-cross-section-access", "design-cross-section-stationing-and-l
 ## 适用边界与依据
 
 道路机动车通过路线中登记的有向边出现对和走廊站位窗口换道。申请提交给固定步进，世界按整车轨迹、净空限速和两侧进入者裁决。已取得的空间保护持续到车尾清空。连接道、匝道和路口机动按其实际道路边、后继与机动门运行。[交接与占用设计][handoff]
+
+涉及[限时清空][timed-clearance]时，换道保护与下游声明的相邻间距
+按该预约的取得方式确定。已获准的换道约束随后放行，已越门的预约约束随后换道。
+不得使制动前视内停不住的候选失去原有空间。
 
 ## 必验交通行为
 
@@ -35,6 +39,7 @@ LF-SYNTH L1 由有向出现对和窗口发起实际申请，逐车核对进入�
 
 v0.10 的固定过渡负载和测量属于当时的实现。动态负载须绑定各自的输入、执行配置与运行记录。[历史验收范围][roadmap]
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#grant
 [handoff]: cross-section-stationing-and-lateral-geometry.md#41-从换道意图到一次路线交接
 [parallel]: https://github.com/illusion-tech/laneflow/issues/1271
 [four]: ../../crates/laneflow-runtime/tests/support/route_handoff/road_safety.rs

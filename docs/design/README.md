@@ -39,7 +39,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 - [Agent 运行归因与可信采集契约][doc-design-agent-run-telemetry] — 已接受；无生效取代。定义 AI Agent 运行归因与可信采集的数据契约：实体模型、Agent 运行边界与工作项关联、Agent-Run ID 格式、指标定义、去重不变量与主仓边界。
 - [Bevy Reference Adapter][doc-design-bevy-reference-adapter] — 已接受；无生效取代。定义 Bevy 参考适配器的接入与生命周期。
 - [借道转弯的几何准入、冲突保护与放行][doc-design-borrowed-lane-turns] — 已接受；无生效取代。定义借道转弯的路口划分、几何证明、停止线、车型绑定、冲突放行和选路条件。
-- [借道路口的限时清空与长出口排队][doc-design-borrowed-turn-timed-clearance] — 草案；无生效取代。提出借道路口受清空期限约束的单车放行、叠放与后续空间保障规则，并给出长出口的逐拍时间上界推导。
+- [借道路口的限时清空与长出口排队][doc-design-borrowed-turn-timed-clearance] — 已接受；无生效取代。规定借道路口受清空期限约束的单车放行、叠放与后续空间保障规则，并给出长出口的逐拍时间上界推导。
 - [中国特色城市工作负载 v1][doc-design-chinese-style-city-workload] — 已接受；无生效取代。定义城市工作负载、需求计划与有限验证范围。
 - [CI 受影响验证计划][doc-design-ci-affected-verification-plan] — 已接受；无生效取代。定义按变更影响生成 CI 验证计划的合同：影响模型、变更三态归类、可靠性规则、全量时机与过渡策略。
 - [已提交位姿缓冲与按需提取][doc-design-committed-pose-extraction] — 已接受；无生效取代。定义已提交位姿来源借用、缓冲交换与按需提取。

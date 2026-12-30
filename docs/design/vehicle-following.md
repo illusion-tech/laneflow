@@ -28,6 +28,8 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036
 拍内速度按经过的每条边核对。沿路线的保险杠净距不能直接当作弯道上两车车身的距离。
 该文 §4.3 在后车本次借道期间另要求提前建立并持续满足 §10.2 的跟车可行条件，保留严格正的
 纵向净距。仅有 §11.2 的拍末不重叠不能排除相切。普通路线仍可使用零最小车距。
+[限时清空][timed-clearance]的单车间距只作用于门后空间及其保护，
+不改变实际跟车间距。制动前视不得在原最小车距处截断对门后前车的查询。
 运动求解把硬投影的前车可用距离限制在拍初净距减 1 mm 以内。§10.2 的停车界已扣同一份
 容差。提交前按拍初占用复算已提交候选的整毫米进度差和余数差，再加候选末速所需的紧急
 停车距离。即使前车本拍驶离也不能预支其行程。未到进口且拍末仍能停在进口前时，普通
@@ -920,6 +922,7 @@ Private：
 - speed-limit transition metadata 按 route 共享；无 transition 时 fast reject，steady tick 不做 per-vehicle heap allocation。
 - 一万到十万不得呈现 `O(V^2)` 趋势。
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#grant
 [diverging-branch-format]: portable-canonical-artifact.md#diverging-branch-format
 [adr-0019]: ../adr/0019-waiting-zone-conflict-right-of-way-authority.md
 [placement]: traffic-runtime-vehicle-placement.md

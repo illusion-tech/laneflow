@@ -29,6 +29,8 @@ related = ["adr-0010", "adr-0025", "adr-0036", "design-adapter-api", "design-bor
 单路口隔离编制先核对外部停车锚点和进出轨迹的占用范围。仅当作者另行指定平面虚拟停车池时，
 才编制容量和进出口，按完整前伸量范围核对后轴位置。离场仍须通过实际入流检查，出口被占
 时保留原停车状态。生产入口仍拒绝借道。现行普通路口的停车锚点仍按本文检查。
+涉及[限时清空][timed-clearance]时，预约和改绑不得缩短固定目标、
+所需间距及依赖的共同路段。驶离时按全部未兑现义务和各自受益预约重新检查。
 
 实现状态： 当前实现已以 `ParkingFacility + ParkingSpace`、tagged
 `ExplicitSpace | VirtualPool` 和按车辆下标、句柄代际读取的私有 binding 槽位表完成 clean break；旧
@@ -915,6 +917,7 @@ Active 插入/删除仍有 `O(A_i)` 查找或连续内存移动。位置表保�
 #542 的正式拓扑生成、#544 的车辆运行或 #545 的跨层取证；#543 的研究容量报告也不
 代替这些交付。#304 整体 G1 接受不等于工作负载已经交付或达到 Product Pass。
 
+[timed-clearance]: borrowed-turn-timed-clearance.md#grant
 [parking-commands-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-678-parking-commands/README.md
 [active-order-readme]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-696-active-order/README.md
 [chinese-style-city-workload]: chinese-style-city-workload.md
