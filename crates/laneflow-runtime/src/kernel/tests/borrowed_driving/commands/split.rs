@@ -196,8 +196,10 @@ pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
         }
         previous = saved;
         if drained(&w) {
+            let exit = |i: usize| t.paths()[i].maneuver_edges().last();
+            let case = if exit(0) == exit(1) { "merge" } else { "split" };
             eprintln!(
-                "split straight={straight} room={room} lead={i} partial={partial} blocked={blocked} release={released:?} grant={granted:?} drained={tick}"
+                "{case} straight={straight} room={room} lead={i} partial={partial} blocked={blocked} release={released:?} grant={granted:?} drained={tick}"
             );
             assert_eq!(partial, common < clear);
             if common < clear {
@@ -208,10 +210,10 @@ pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
             return;
         }
     }
-    panic!("split never drained")
+    panic!("two approaches never drained")
 }
 
-fn rejected(t: &Trial) {
+pub(super) fn rejected(t: &Trial) {
     TrafficWorld::install(input(t, profiles(), 1)).unwrap();
     assert!(matches!(
         TrafficWorld::install(checked(t, profiles(), 1)),
@@ -241,7 +243,7 @@ fn a_shared_first_hop_or_a_second_merge_is_not_an_immediate_split() {
     rejected(&t);
 }
 
-fn parked_branch(j: &Junction, exit: usize) -> Junction {
+pub(super) fn parked_branch(j: &Junction, exit: usize) -> Junction {
     let mut parked = j.clone();
     let z = j.roads[exit].boundary_mm[1];
     parked.accesses.push(turn::Access {

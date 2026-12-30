@@ -87,7 +87,7 @@ fn at_exit(t: &Trial, offset: i64) -> crate::CapturedSnapshot {
     snapshot
 }
 
-fn lead(w: &mut TrafficWorld, t: &Trial, from: usize, head: i64) -> VehicleSpawnInput {
+pub(super) fn lead(w: &mut TrafficWorld, t: &Trial, from: usize, head: i64) -> VehicleSpawnInput {
     if from < 2 {
         let p = &t.paths()[from];
         return boundaries::at(p, register(w, t)[from], p.exit_mm + head, 0);

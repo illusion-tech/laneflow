@@ -4,7 +4,7 @@ use super::*;
 #[path = "long_exit/isolation.rs"]
 mod isolation;
 
-const STRIDE: i64 = LENGTH + GAP + 5;
+pub(super) const STRIDE: i64 = LENGTH + GAP + 5;
 const ROOM: i64 = 19_500;
 
 fn junction_with_room(room: i64) -> Junction {
@@ -37,20 +37,23 @@ pub(super) fn rank(w: &TrafficWorld, t: &Trial, i: usize) -> u64 {
     let target = p.clear_mm + LENGTH;
     let mut total = 0;
     let mut stopped = false;
-    let mut add = |h: VehicleHandle, pos: i64| {
+    let mut add = |h: VehicleHandle, remaining: i64| {
         let v = w.vehicle(h).unwrap();
-        let d = 1_000 * (pos - front(t, i, v)) - i64::from(v.carry_um());
+        let d = 1_000 * remaining - i64::from(v.carry_um());
         assert!(d > 0);
         total += 2 * q(d as u64);
         stopped = v.speed_mm_s() == 0;
     };
-    add(owner, target);
+    add(owner, target - front(t, i, w.vehicle(owner).unwrap()));
     for duty in w.state.conflict_read().duties() {
         assert_eq!(duty.beneficiary, owner);
         let point = duty.required;
-        let pos = p.stations_mm[point.route_edge_index() as usize] + i64::from(point.progress_mm());
-        assert!([target + STRIDE, target + 2 * STRIDE].contains(&pos));
-        add(duty.vehicle, pos);
+        // 本组的前车已在出口上。它可能来自另一侧，或只登记出口这一条边。
+        let v = w.vehicle(duty.vehicle).unwrap();
+        assert_eq!(v.route_edge_index(), point.route_edge_index());
+        let pos = i64::from(point.progress_mm());
+        assert!([target + STRIDE, target + 2 * STRIDE].contains(&(p.exit_mm + pos)));
+        add(duty.vehicle, pos - i64::from(v.progress_mm()));
     }
     total - u64::from(stopped)
 }
@@ -188,7 +191,7 @@ fn stationary_first_leader_must_leave_room_to_start_independently() {
     }
 }
 
-fn drain(
+pub(super) fn drain(
     t: &Trial,
     w: &mut TrafficWorld,
     cold: &mut TrafficWorld,
@@ -349,14 +352,21 @@ fn changing_the_signal_twice_protects_the_original_queue_until_release() {
 }
 
 pub(super) fn check_two_switches(base: Junction) {
+    check_queued_switches(base, |t| {
+        let mut w = start(t, 0, 0, 1_000);
+        w.step(TickInput::new(STEP)).unwrap();
+        w
+    });
+}
+
+pub(super) fn check_queued_switches(base: Junction, queued: impl Fn(&Trial) -> TrafficWorld) {
     let trials = [100, 300, 200].map(|green| {
         let mut j = base.clone();
         j.signal.as_mut().unwrap().phases_ms[0] = green;
         compile(&j)
     });
     for (a, b) in [(0, 1), (1, 0)] {
-        let mut w = start(&trials[a], 0, 0, 1_000);
-        w.step(TickInput::new(STEP)).unwrap();
+        let mut w = queued(&trials[a]);
         let h = owner(&w);
         let earliest = u64::from(trials[0].signal().unwrap().phases_ms[2]) + 200;
         let initial = w.state.clearance_windows(h).unwrap().original;
@@ -561,7 +571,7 @@ fn a_mixed_slow_queue_keeps_the_bound_through_every_stop() {
 }
 
 #[test]
-fn time_alone_cannot_cover_a_merge_or_an_upstream_parking_pool() {
+fn time_alone_cannot_cover_a_split_then_merge_or_an_upstream_parking_pool() {
     let control = junction_with_room(ROOM);
     let baseline = compile(&control);
     TrafficWorld::install(checked(&baseline, profiles(), 1)).unwrap();
@@ -573,17 +583,13 @@ fn time_alone_cannot_cover_a_merge_or_an_upstream_parking_pool() {
     assert_eq!(parking_trial.paths(), baseline.paths());
     assert_eq!(parking_trial.zones(), baseline.zones());
     assert_eq!(parking_trial.signal(), baseline.signal());
-    for (label, mut j) in [
-        ("parking", parked),
-        ("merge", shared_exit::merge()),
-        ("both", shared_exit::alternatives()),
-    ] {
+    for (label, mut j) in [("parking", parked), ("both", shared_exit::alternatives())] {
         if j.signal.is_none() {
             j.roads[1].outside_mm = (LENGTH + ROOM) as u32;
             let plain = compile(&j);
             j.signal = Some(conservative_signal(&plain));
         }
-        // 给每条流远多于两辆前车所需的损失拍。两组共用出口与基准的出口余量相同。
+        // 给每条流远多于两辆前车所需的损失拍。先分流再汇入的出口余量仍与基准相同。
         let signal = j.signal.as_mut().unwrap();
         signal.phases_ms[0] = 120_000;
         for c in &mut signal.clearance {
