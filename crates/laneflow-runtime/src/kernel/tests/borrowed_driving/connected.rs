@@ -2,6 +2,9 @@
 use super::*;
 use turn::Connection;
 
+#[path = "connected/repeated.rs"]
+mod repeated;
+
 fn circuit() -> Junction {
     use Heading::*;
     let base = junction();
