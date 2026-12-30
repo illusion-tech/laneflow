@@ -7,6 +7,8 @@ use boundaries::at;
 mod before_exit;
 #[path = "commands/long_exit.rs"]
 mod long_exit;
+#[path = "commands/merge.rs"]
+mod merge;
 #[path = "commands/split.rs"]
 mod split;
 
