@@ -682,6 +682,9 @@ fn model_registration_applies_to_file_and_range_validation() {
     let path = temp_message_path("registered-model");
     for (value, accepted) in [
         ("openai/gpt-6.1-sol", true),
+        ("aleph-alpha/bienenelfe-1", true),
+        ("bienenelfe-1", false),
+        ("ALEPH-ALPHA/BIENENELFE-1", false),
         ("gpt-6.1-sol", false),
         ("openai/unregistered-model", false),
     ] {

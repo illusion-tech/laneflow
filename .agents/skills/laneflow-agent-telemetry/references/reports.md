@@ -15,9 +15,20 @@ art --json --minify --repo laneflow --data-repo "$data" report task "$task"
 art --json --minify --repo laneflow --data-repo "$data" report runs "$task" --run "$run"
 ```
 
-工作项总量取 `task`。已知 Run 时直接用 `runs`。查覆盖缺口或失败、取消、中止时，
-分别用 `--incomplete` 或 `--failed-or-cancelled` 替换 `--run "$run"`。组合条件取交集。
-`matched_runs` 为零就停止。直接记录与子树记录可能重叠，不能逐行累加还原总量。
+工作项总量取 `task`。只取关键字段或按页核对 Run 时，分别使用以下查询。
+
+```powershell
+art --json --repo laneflow --data-repo "$data" report task "$task" --fields total_runs,total_tokens,metric_coverage.total_tokens
+art --json --repo laneflow --data-repo "$data" report task "$task" --fields total_runs,runs --limit 20 --offset 0
+```
+
+每次只对一个集合分页。保持同一份数据和查询条件，用 `page.next_offset` 继续，直至
+返回 `null`。`total_runs` 是工作项总数。`total_tokens` 为 `null` 时，按覆盖状态解释
+`metric_coverage.total_tokens`，不能把下界当作精确总量。
+
+已知 Run 时直接用 `runs`。把 `--run "$run"` 换成 `--unmeasured` 查没有用量证据的 Run，
+即使它曾声明完整。另用 `--incomplete` 或 `--failed-or-cancelled` 查缺口或失败、取消。
+组合条件取交集。`matched_runs` 为零就停止。直接记录与子树记录可能重叠，不能逐行累加。
 
 ## 先核对每项指标能回答什么
 
@@ -48,6 +59,8 @@ art --json --minify --repo laneflow --data-repo "$data" report doctor
 `doctor` 覆盖整个数据集。同时看 `lower_bound_runs` 与 `completeness_gaps`，另查
 `open_runs` 中超过一天未结束的 Run。Claude Code 转录的 `coverage_checks` 见
 [来源说明][art-coverage]。补导前按遥测 Skill 第 3.5 节核对授权。
+对 `unresolved_commits` 中的重写失败，按原 Run 核对整条链和 `unresolved_reason`。
+最终 PR 提交全部映射成功，仍可能有旧关联无法解析。
 
 ## 哪个引擎、执行者和模型承担了工作
 
@@ -82,8 +95,9 @@ art --json --minify --repo laneflow --data-repo "$data" report breakdown "$task"
   并行时长不能推算节省的时间，Run 墙钟之和也不能代替交付历时。补登记时区分登记、
   请求观测、工具活动、工作与交付时间，先看 `timing.backfill_coverage.unverified_records`。
   无时间戳的原生请求可计次数，耗时仍未知。
-- **费用**。`agent-run-registry` `0.12.0` 内置 `2026-12-29` 参考价表，覆盖 27 个模型、32 条价格
-  记录。用 `art registry pricelist` 离线查看。查询阶段只读重算，不改写 Run
+- **费用**。`agent-run-registry` `0.13.0` 内置 `2026-12-30` 参考价表。用
+  `art registry pricelist` 离线查看。已登记的模型可能没有公开价格，此时不能按零计价。
+  查询阶段只读重算，不改写 Run
   JSONL 或 v1 Task link 文件。价格表更新后，同一批记录的估算可能变化，比较两份报告前先
   核对价格表版本。按提示长度分档计价的模型只用基础单价，长提示的估算可能偏低。
   原生请求费用优先。不同 `cost_basis`（`sdk_estimated`、`pricelist_recomputed`、
@@ -128,11 +142,11 @@ Token 口径、独立验收证据、观察窗口和截止点冻结的数据。�
   不将单价变化误判为效率变化。
 - **交付**。使用已核实的开始和验收时间。分别报告质量、投入和交付历时，不合成总分。
 
-[metrics]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/cli-design.md#effective-coverage
+[metrics]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/coverage.md#effective-coverage
 [telemetry]: ../SKILL.md
 [contract]: ../../../../docs/design/agent-run-telemetry.md
-[art-breakdown]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/cli-design.md#work-item-breakdown
-[art-coverage]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md#reach-exact-totals
-[art-links]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/cli-design.md#repair-and-retry-evidence
-[art-link-write]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/skills/agent-run-tracker/references/reconciliation.md#record-a-verified-link
-[art-compare]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.12.0/docs/cli-design.md#comparing-work-items
+[art-breakdown]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/coverage.md#work-item-breakdown
+[art-coverage]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/sources/claude_code_transcript.md#reach-exact-totals
+[art-links]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/compare.md#repair-and-retry-evidence
+[art-link-write]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/skills/agent-run-tracker/references/reconciliation.md#record-a-verified-link
+[art-compare]: https://github.com/illusion-tech/agent-run-tracker/blob/v0.13.0/docs/cli/compare.md#comparing-work-items
