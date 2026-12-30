@@ -67,6 +67,13 @@ fn all_possible_members_and_the_last_loss_tick_are_counted() {
     }
     for i in [0, 1] {
         let mut j = junction_with_room(ROOM);
+        let mut short = j.clone();
+        short.signal.as_mut().unwrap().clearance[i].clear_ms -= 1;
+        let limits = CompileProfile::single_network_1m_stable_entities();
+        assert!(matches!(
+            turn::verify(&[short], &limits, u64::MAX),
+            Err(turn::Failure::Timing(path, 1)) if path == i
+        ));
         let c = &mut j.signal.as_mut().unwrap().clearance[i];
         c.lost_steps -= 1;
         c.clear_ms -= 100;
@@ -74,6 +81,33 @@ fn all_possible_members_and_the_last_loss_tick_are_counted() {
             TrafficWorld::install(checked(&compile(&j), profiles(), 1)),
             Err(InstallError::Clearance(ClearanceError::Missing { .. }))
         ));
+    }
+}
+
+#[test]
+fn a_new_profile_can_make_a_third_leader_possible_before_it_drives() {
+    let t = compile(&junction_with_room(ROOM));
+    // 最短车自己申请时余长还要增加。4,497 mm 时 19,503 < 3 × 6,502，
+    // 4,496 mm 时 19,504 >= 3 × 6,501。另单独改变最小车距。
+    for (length, gap, allowed) in [
+        (4_497, 2_000, true),
+        (4_496, 2_000, false),
+        (4_500, 1_996, true),
+        (4_500, 1_995, false),
+    ] {
+        let mut car = test_profiles::car("second", "motor");
+        car.iidm.length_meters = f64::from(length) / 1_000.;
+        car.iidm.min_gap_meters = f64::from(gap) / 1_000.;
+        let fleet = test_profiles::compile(MODULE, &[car, test_profiles::car("car", "motor")]);
+        let result = TrafficWorld::install(checked(&t, fleet, 1));
+        if allowed {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(InstallError::Clearance(ClearanceError::Downstream { .. }))
+            ));
+        }
     }
 }
 
