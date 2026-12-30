@@ -86,16 +86,7 @@ fn crossing() -> Junction {
     j
 }
 
-#[test]
-fn a_real_handoff_blocks_cutover_and_a_registered_window_needs_sources() {
-    use crate::{RouteHandoffOccurrence, RouteHandoffRequest};
-    use laneflow_static_network::{BoundaryOwner, vehicle::GeometryWorkLimits};
-    let mut j = crossing();
-    let t = compile(&j);
-    j.paths[0].speed_mm_s -= 100;
-    let next = compile(&j);
-    let diff = next.diff_from(&t).unwrap();
-    let mut setup = input(&t, vehicles(), 1);
+pub(super) fn handoff_input(mut setup: WorldInstallInput) -> WorldInstallInput {
     setup.config = setup
         .config
         .with_handoff_driving(crate::HandoffDrivingConfig {
@@ -113,6 +104,19 @@ fn a_real_handoff_blocks_cutover_and_a_registered_window_needs_sources() {
             max_span_mm: NonZeroU32::new(3000).unwrap(),
             travel_tolerance_mm: NonZeroU32::new(5).unwrap(),
         });
+    setup
+}
+
+#[test]
+fn a_real_handoff_blocks_cutover_and_a_registered_window_needs_sources() {
+    use crate::{RouteHandoffOccurrence, RouteHandoffRequest};
+    use laneflow_static_network::{BoundaryOwner, vehicle::GeometryWorkLimits};
+    let mut j = crossing();
+    let t = compile(&j);
+    j.paths[0].speed_mm_s -= 100;
+    let next = compile(&j);
+    let diff = next.diff_from(&t).unwrap();
+    let setup = handoff_input(input(&t, vehicles(), 1));
     let mut w = TrafficWorld::install(setup).unwrap();
     let root = w.revision();
     let relations = root.traffic().relations();

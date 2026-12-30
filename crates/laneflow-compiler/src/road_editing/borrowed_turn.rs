@@ -16,7 +16,7 @@ mod tests;
 
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
-const RULE: u32 = 5;
+const RULE: u32 = 6;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -86,7 +86,14 @@ pub struct Movement {
 pub enum Shape {
     /// 普通直行。
     Straight,
-    /// 回旋线、圆弧、回旋线。两侧按相同水平长度过渡。
+    /// 普通右转。计入几何和冲突检查，不签发借道转向条件。
+    OrdinaryRight {
+        /// 圆弧半径。
+        radius_mm: u32,
+        /// 单段回旋线长度。
+        transition_mm: u32,
+    },
+    /// 借道右转。回旋线、圆弧、回旋线。两侧按相同水平长度过渡。
     Right {
         /// 圆弧半径。
         radius_mm: u32,
@@ -261,7 +268,7 @@ pub enum Failure {
     Following([usize; 2]),
     /// 上游窗口、队列或下游净空不足。含道路和缺少的毫米数。
     Space(usize, u64),
-    /// 同步切分后的道路段无法编译或放不下进口跟车所需的完整车身。
+    /// 同步切分后的道路段无法编译或放不下进口、出口跟车所需的车身及余量。
     ShortSection {
         /// 需要调整的道路。
         road: usize,

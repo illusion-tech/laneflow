@@ -699,15 +699,66 @@ fn shared_ordinary_follower_needs_both_entry_spacing_and_post_gate_protection() 
 }
 
 #[test]
-fn a_common_exit_does_not_give_an_ordinary_follower_the_entry_margin() {
+fn a_common_exit_requires_exclusion_until_both_paths_reach_the_merge() {
     let mut j = junction();
     j.roads.pop();
     j.roads[2] = road(3, [30_000, 0], Heading::West);
     j.paths[1].exit = 1;
     for _ in 0..2 {
-        assert!(matches!(solve(&j), Err(Failure::Following([0, 1]))));
+        let t = solve(&j).unwrap();
+        let pair = t.pairs().iter().find(|p| p.pair == [0, 1]).unwrap();
+        assert!(pair.following);
+        let [zone] = t.zones() else {
+            panic!("missing merge protection")
+        };
+        for (i, path) in t.paths().iter().enumerate() {
+            assert!(zone.end[i] >= path.exit_mm);
+            assert!(zone.last[i] < zone.end[i]);
+        }
+        replay(&j, t.objects(), &profile(), t.counts().work).unwrap();
         j.paths.reverse();
     }
+}
+
+#[test]
+fn a_shared_exit_cannot_substitute_for_stop_line_or_continuation_space() {
+    let mut j = junction();
+    j.roads.pop();
+    j.roads[2] = road(3, [-22_000, 0], Heading::West);
+    j.paths[1].exit = 1;
+    assert!(matches!(solve(&j), Err(Failure::Adjust(ref needs))
+        if needs.iter().any(|d| d.road == 2 && d.pair == [0, 1])));
+    j.roads[2].boundary_mm[0] = 30_000;
+    j.roads[1].outside_mm = j.design.default_vehicle.length_mm;
+    let short = solve(&j).err().expect("one more millimetre is needed");
+    assert!(
+        matches!(
+            short,
+            Failure::ShortSection {
+                road: 1,
+                need_mm: 1,
+                ..
+            }
+        ),
+        "{short:?}"
+    );
+    j.roads[1].outside_mm += 1;
+    // 1 mm 只解决出口交接。作者单独要求的 1 m 余量仍须保留。
+    assert!(matches!(solve(&j), Err(Failure::Space(1, 999))));
+    j.roads[1].reserve_mm = 1;
+    solve(&j).unwrap();
+}
+
+#[test]
+fn an_ordinary_bend_is_not_a_borrowing_declaration() {
+    let mut j = junction();
+    let borrowed = solve(&j).unwrap();
+    j.paths[0].shape = Shape::OrdinaryRight {
+        radius_mm: 12_000,
+        transition_mm: 4_000,
+    };
+    assert!(matches!(solve(&j), Err(Failure::Missing("借道右转"))));
+    assert!(replay(&j, borrowed.objects(), &profile(), u64::MAX).is_err());
 }
 
 #[test]

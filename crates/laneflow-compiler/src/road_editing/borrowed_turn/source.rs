@@ -139,7 +139,7 @@ impl Layout {
             }
         }
         Shortfall::check(missing)?;
-        if connectors.iter().all(|c| c.turn.is_none()) {
+        if connectors.iter().all(|c| c.turn().is_none()) {
             return Err(Failure::Missing("借道右转"));
         }
         Ok(Self {
@@ -296,7 +296,7 @@ impl Layout {
             self.connectors
                 .iter()
                 .enumerate()
-                .filter_map(|(i, c)| c.turn.map(|t| (format!("path-{i}"), c.id, t)))
+                .filter_map(|(i, c)| c.turn().map(|t| (format!("path-{i}"), c.id, t)))
                 .collect(),
         )));
         limits
@@ -530,7 +530,7 @@ impl Layout {
             let key = format!("path-{i}");
             let owners = vec!["junction".into(), movement.clone()];
             let path = ManeuverPathReference::owner_scoped(owners, &key)?;
-            let direction = if self.connectors[i].turn.is_some() {
+            let direction = if self.connectors[i].bend.is_some() {
                 ManeuverDirection::Right
             } else {
                 ManeuverDirection::Straight
@@ -600,7 +600,8 @@ impl Layout {
             for (z, zone) in p.zones.iter().enumerate() {
                 if let Some(side) = zone.pair.iter().position(|k| *k == i) {
                     let partner = zone.pair[1 - side];
-                    if self.connectors[i].turn.is_some() && self.connectors[partner].turn.is_none()
+                    if self.connectors[i].turn().is_some()
+                        && self.connectors[partner].turn().is_none()
                     {
                         targets.push(stream(partner)?);
                     }
@@ -633,7 +634,7 @@ impl Layout {
                 format!("rule-{i}"),
                 stream(i)?,
                 None,
-                i32::from(self.connectors[i].turn.is_none()),
+                i32::from(self.connectors[i].turn().is_none()),
                 targets,
                 gap,
                 vec!["basis".into()],
@@ -754,6 +755,10 @@ impl Junction {
             }
             match m.shape {
                 Shape::Straight => fields!(0_u8),
+                Shape::OrdinaryRight {
+                    radius_mm,
+                    transition_mm,
+                } => fields!(2_u8, radius_mm, transition_mm),
                 Shape::Right {
                     radius_mm,
                     transition_mm,

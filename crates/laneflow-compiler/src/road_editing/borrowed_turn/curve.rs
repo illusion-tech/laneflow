@@ -112,9 +112,17 @@ pub(super) struct Connector {
     pub curve: Option<RoadEditingCurveProgram>,
     /// 连接线首尾直线在来源上的水平长度上界（米）。直行时两者指同一段。
     pub straight_m: [f64; 2],
-    pub turn: Option<BorrowedSteering>,
+    /// 所有曲线都要计算曲率上界。只有借道才向静态制品声明转向条件。
+    pub bend: Option<BorrowedSteering>,
+    borrowed: bool,
     pub key: String,
     pub id: LaneEdgeId,
+}
+
+impl Connector {
+    pub fn turn(&self) -> Option<BorrowedSteering> {
+        self.bend.filter(|_| self.borrowed)
+    }
 }
 
 pub(super) fn edge_id(key: &str) -> Result<LaneEdgeId> {
@@ -150,12 +158,15 @@ pub(super) fn connect(
     let key = format!("connector-{i}");
     let id = edge_id(&key)?;
     let fail = || Failure::Geometry(i);
-    let Shape::Right {
+    let (Shape::Right {
         radius_mm,
         transition_mm,
-        verified_mm_s,
         ..
-    } = m.shape
+    }
+    | Shape::OrdinaryRight {
+        radius_mm,
+        transition_mm,
+    }) = m.shape
     else {
         if u == v
             && entry.boundary_mm == exit.boundary_mm
@@ -167,7 +178,8 @@ pub(super) fn connect(
             return Ok(Connector {
                 curve: None,
                 straight_m: [0.; 2],
-                turn: None,
+                bend: None,
+                borrowed: false,
                 key,
                 id,
             });
@@ -178,7 +190,8 @@ pub(super) fn connect(
         return Ok(Connector {
             curve: Some(line(a, b)?),
             straight_m: [length(a.map(s), b); 2],
-            turn: None,
+            bend: None,
+            borrowed: false,
             key,
             id,
         });
@@ -241,11 +254,16 @@ pub(super) fn connect(
     segments.extend(native.map(|seg| seg.with_smooth_entry(true)));
     segments.push(Segment::line(point(b)?).with_smooth_entry(true));
     let curve = RoadEditingCurveProgram::try_new(point(a)?, segments)?;
-    let turn = Some(surface.steering(m.vehicle, radius_mm, transition_mm, verified_mm_s)?);
+    let (borrowed, speed) = if let Shape::Right { verified_mm_s, .. } = m.shape {
+        (true, verified_mm_s)
+    } else {
+        (false, m.speed_mm_s)
+    };
     Ok(Connector {
         curve: Some(curve),
         straight_m,
-        turn,
+        bend: Some(surface.steering(m.vehicle, radius_mm, transition_mm, speed)?),
+        borrowed,
         key,
         id,
     })

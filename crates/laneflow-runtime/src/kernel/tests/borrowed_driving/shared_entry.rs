@@ -44,7 +44,7 @@ fn staggered_gate_is_recompiled_with_the_shared_straight_path() {
     }
 }
 
-fn zero_gap() -> test_profiles::Profiles {
+pub(super) fn zero_gap() -> test_profiles::Profiles {
     let mut car = test_profiles::car("car", "motor");
     car.iidm.min_gap_meters = 0.;
     car.iidm.emergency_deceleration_meters_per_second_squared = 6.;

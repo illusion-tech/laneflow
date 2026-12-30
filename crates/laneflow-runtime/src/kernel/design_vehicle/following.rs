@@ -4,24 +4,113 @@ use super::{Unresolved, VehicleDesignError, VehicleDesignTarget, target};
 use crate::kernel::diverging::{self, Body, Standing};
 use crate::kernel::phase::StepReadView;
 use crate::kernel::state::WorldState;
-use crate::kernel::tables::occupancy_front_gap;
+use crate::kernel::tables::{for_each_occupancy_interval, occupancy_front_gap};
 use crate::kernel::tick::{follower_feasible, follower_safe_room_um};
 use crate::{ConflictPassageRange, VehicleState, VehicleStatus};
 
-/// 两车在同一进口边上的实际相对位置。以该边起点为共同原点，不能用两条路线
-/// 的游标相减。车尾恰到门时，正长占用可能已经转到不同分支。
-pub(super) struct EntryGap {
+/// 以共同边为原点沿后车路线量取。两车的路线可以有不同的起点。
+pub(super) struct LocalGap {
     pub(super) target: VehicleDesignTarget,
     pub(super) gap_mm: i64,
     pub(super) to_entry_mm: i64,
 }
 
 impl StepReadView<'_> {
-    pub(super) fn shared_entry_gap(
+    pub(super) fn longitudinal_gap(self, a: Body<'_>, b: Body<'_>) -> Option<i64> {
+        occupancy_front_gap(
+            self.binding.revision.traffic().lane_lengths_millimetres(),
+            &a.route.edges,
+            a.cursor,
+            a.progress_mm,
+            &b.route.edges,
+            b.cursor,
+            b.progress_mm,
+            b.length_mm,
+        )
+    }
+
+    /// 按后车本次出现定位出口，不依赖前车来路或预约。前车横跨接缝时，
+    /// 同路后车量到实际车尾，另一来路上的后车量到汇入点。
+    fn shared_exit_gap(
         self,
         a: Body<'_>,
         b: Body<'_>,
-    ) -> Result<Option<EntryGap>, VehicleDesignError> {
+        gap_mm: i64,
+    ) -> Result<Option<LocalGap>, VehicleDesignError> {
+        let contact = a.front_mm + gap_mm;
+        let moves = self.binding.revision.traffic().maneuvers();
+        for m in &a.route.maneuvers {
+            let index = m.exit_route_edge_index;
+            if (index as usize) < a.cursor {
+                continue;
+            }
+            let exit = a.route.mileage_mm(index, 0).ok_or(Unresolved)?;
+            if contact + i64::from(b.length_mm) <= exit {
+                break;
+            }
+            let edge = a.route.edges[index as usize];
+            let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
+            if a.front_mm - i64::from(a.length_mm) >= exit
+                || contact - exit >= i64::from(lengths[edge.index()])
+                || self.binding.borrowed_steering(m.path).is_some()
+            {
+                continue;
+            }
+            if contact < exit {
+                // 共用边后的分支可能不再汇入，不能从车长推断出口已经被占用。
+                let mut on_exit = false;
+                for_each_occupancy_interval(
+                    lengths,
+                    &b.route.edges,
+                    b.cursor,
+                    b.progress_mm,
+                    b.length_mm,
+                    |part, _, _| on_exit |= part == edge,
+                )
+                .ok_or(Unresolved)?;
+                if !on_exit {
+                    continue;
+                }
+            }
+            for path in self.binding.borrowed_paths() {
+                if moves.maneuver_path(path).ok_or(Unresolved)?.edges().last() == Some(&edge) {
+                    let start = a
+                        .route
+                        .mileage_mm(m.entry_route_edge_index, 0)
+                        .ok_or(Unresolved)?;
+                    return Ok(Some(LocalGap {
+                        target: target(&self.binding.revision, m).ok_or(Unresolved)?,
+                        gap_mm,
+                        to_entry_mm: start - a.front_mm,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn shared_gap(
+        self,
+        a: Body<'_>,
+        b: Body<'_>,
+        ordinary: Option<i64>,
+    ) -> Result<Option<LocalGap>, VehicleDesignError> {
+        let entry = self.shared_entry_gap(a, b)?;
+        if let Some(gap) = ordinary
+            && entry.as_ref().is_none_or(|g| g.gap_mm > gap)
+            && let Some(exit) = self.shared_exit_gap(a, b, gap)?
+        {
+            return Ok(Some(exit));
+        }
+        Ok(entry)
+    }
+
+    /// 车尾恰到门时，正长占用可能已经转到不同分支。
+    fn shared_entry_gap(
+        self,
+        a: Body<'_>,
+        b: Body<'_>,
+    ) -> Result<Option<LocalGap>, VehicleDesignError> {
         let tail = b.front_mm - i64::from(b.length_mm);
         for lead in &b.route.maneuvers {
             let index = lead.entry_route_edge_index;
@@ -51,7 +140,7 @@ impl StepReadView<'_> {
             } else {
                 continue;
             };
-            return Ok(Some(EntryGap {
+            return Ok(Some(LocalGap {
                 target: target(&self.binding.revision, borrowed).ok_or(Unresolved)?,
                 gap_mm,
                 to_entry_mm: distance,
@@ -151,7 +240,8 @@ impl WorldState {
         let traffic = self.binding.revision.traffic();
         let a = read.body_of(&follower).ok_or(Unresolved)?;
         let b = read.body_of(&leader).ok_or(Unresolved)?;
-        if let Some(shared) = read.shared_entry_gap(a, b)? {
+        let ordinary = read.longitudinal_gap(a, b);
+        if let Some(shared) = read.shared_gap(a, b, ordinary)? {
             let profile = self
                 .binding
                 .profiles
@@ -170,16 +260,6 @@ impl WorldState {
         let Some(target) = own else {
             return Ok(());
         };
-        let ordinary = occupancy_front_gap(
-            traffic.lane_lengths_millimetres(),
-            &a.route.edges,
-            a.cursor,
-            a.progress_mm,
-            &b.route.edges,
-            b.cursor,
-            b.progress_mm,
-            b.length_mm,
-        );
         let branch = diverging::stands(traffic, a, b).map(|standing| match standing {
             Standing::Leads(link) => link.gap_mm,
             Standing::Level => 0,

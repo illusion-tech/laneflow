@@ -89,10 +89,10 @@ pub enum VehicleDesignError {
     MissingApproach(VehicleDesignTarget),
     /// 后车没有保留 1 mm 净距，或不能在既有跟车停车界内停住。
     #[error(
-        "借道机动 {target:?} 跟车不可行，前车 {leader:?}，后车 {follower:?}，间隙 {gap_mm} mm，后车余数 {carry_um} µm"
+        "机动 {target:?} 跟车不可行，前车 {leader:?}，后车 {follower:?}，间隙 {gap_mm} mm，后车余数 {carry_um} µm"
     )]
     BorrowedGap {
-        /// 要求保留净距的借道机动出现。共用进口的普通后车由前车的借道出现确定。
+        /// 要求保留净距的机动出现。普通后车在共用进口取前车的借道出现，在共用出口取自身出现。
         target: VehicleDesignTarget,
         /// 前车，放入试算时可能为尚未入槽的新车。
         leader: crate::VehicleHandle,
