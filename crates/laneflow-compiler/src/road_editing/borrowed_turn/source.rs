@@ -133,7 +133,17 @@ impl Layout {
                 .check_tightening(j.design.minimums, m.vehicle)
                 .map_err(|_| Failure::Geometry(i))?;
             match curve::connect(j, surface, i, budget) {
-                Ok(c) => connectors.push(c),
+                Ok(mut c) => {
+                    if let Some(authored) = j.authored_curves.get(&i) {
+                        // 位置、切向、曲率、过渡、接缝标志及全部端点须与独立求解相符。
+                        // 此后实际写入作者的程序。两遍编制都从 LFRE 回读并逐弦检查。
+                        if c.curve.as_ref() != Some(authored) {
+                            return Err(Failure::Geometry(i));
+                        }
+                        c.curve = Some(authored.clone());
+                    }
+                    connectors.push(c);
+                }
                 Err(Failure::Adjust(mut d)) => missing.append(&mut d),
                 Err(e) => return Err(e),
             }
@@ -772,6 +782,11 @@ impl Junction {
                     verified_mm_s
                 ),
             }
+        }
+        // 合法程序由上面的道路、机动与本规则版本唯一确定，另绑定输入来源。
+        fields!(self.authored_curves.len() as u64);
+        for &i in self.authored_curves.keys() {
+            fields!(i as u64);
         }
         fields!(self.obstacles.len() as u64, self.accesses.len() as u64);
         for r in std::iter::once(&self.pavement)
