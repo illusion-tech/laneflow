@@ -1,18 +1,13 @@
 //! 窗口部分：搭街景、摆车辆，把提取结果映射成可见性。
-use bevy::{
-    camera::{CameraProjection, visibility::VisibilitySystems},
-    prelude::*,
-    window::PrimaryWindow,
-};
+use bevy::{camera::visibility::VisibilitySystems, prelude::*, window::PrimaryWindow};
 
 use super::{
     culling_cli::CameraPreset,
     culling_host::{Culling, Fleet, Present, Summary, VehicleSlot, ViewControl},
-    culling_view::ViewVolume,
-    orbit::{FOV, Orbit, Shot},
+    culling_view::{Eye, Held, ViewVolume},
+    orbit::{Orbit, Shot},
     stage::{
         self,
-        camera::NEAR,
         caption::Caption,
         cars::Garage,
         look::{Look, Palette, Tint},
@@ -31,10 +26,6 @@ struct Shots {
     district: Shot,
     preset: CameraPreset,
 }
-
-/// 冻结时的机位与画面宽高比。
-#[derive(Resource, Default)]
-struct Held(Option<(Transform, f32)>);
 
 /// 离城区中央最近、有信号灯的十字路口。
 fn central_junction(street: &Street) -> Vec3 {
@@ -96,17 +87,6 @@ fn aspect(window: &Window) -> f32 {
     window.width() / window.height()
 }
 
-fn view_volume(transform: &Transform, aspect_ratio: f32) -> ViewVolume {
-    let clip_from_view = PerspectiveProjection {
-        fov: FOV,
-        near: NEAR,
-        aspect_ratio,
-        ..default()
-    }
-    .get_clip_from_view();
-    ViewVolume::from_clip_from_world(clip_from_view * transform.to_matrix().inverse())
-}
-
 #[allow(clippy::too_many_arguments)]
 fn setup(
     mut commands: Commands,
@@ -117,7 +97,6 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut gizmos: ResMut<GizmoConfigStore>,
-    mut view: ResMut<ViewVolume>,
     mut control: ResMut<ViewControl>,
     mut held: ResMut<Held>,
 ) -> Result {
@@ -139,11 +118,11 @@ fn setup(
     // 视域的轮廓不被楼挡住。
     config.depth_bias = -1.0;
     if shots.preset == CameraPreset::Frozen {
-        let transform = shots.junction.transform();
-        let aspect = aspect(window.single()?);
-        *view = view_volume(&transform, aspect);
         control.frozen = true;
-        held.0 = Some((transform, aspect));
+        held.0 = Some(Eye {
+            transform: shots.junction.transform(),
+            aspect: aspect(window.single()?),
+        });
     }
     Ok(())
 }
@@ -175,31 +154,19 @@ fn update_view(
     let (Ok(window), Ok(transform)) = (window.single(), cameras.single()) else {
         return;
     };
-    if control.frozen {
-        held.0.get_or_insert((*transform, aspect(window)));
-        return;
-    }
-    held.0 = None;
-    *view = view_volume(transform, aspect(window));
+    let now = Eye {
+        transform: *transform,
+        aspect: aspect(window),
+    };
+    view.set_if_neq(held.follow(now, control.frozen).volume());
 }
 
 /// 冻结后画出选择视域落在地面上的范围。
 fn outline(held: Res<Held>, look: Res<Look>, mut gizmos: Gizmos) {
-    let Some((eye, aspect)) = held.0 else {
+    let Some(eye) = held.0 else {
         return;
     };
-    let half = libm::tanf(FOV * 0.5) * Vec2::new(aspect, 1.0);
-    let corner = |x: f32, y: f32| {
-        let ray = eye.rotation * Vec3::new(x * half.x, y * half.y, -1.0);
-        // 接近水平的视线到不了地面，画到有限远为止。
-        let reach = if ray.y < 0.0 {
-            eye.translation.y / -ray.y
-        } else {
-            f32::MAX
-        };
-        eye.translation + ray * reach.min(4_000.0)
-    };
-    let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y));
+    let corners = eye.footprint();
     let color = Tint::Accent.color(*look, 0.0);
     gizmos.linestrip(corners.into_iter().chain([corners[0]]), color);
 }
@@ -239,7 +206,7 @@ mod tests {
     use std::time::Duration;
 
     use bevy::{
-        camera::visibility::VisibilityPlugin,
+        camera::{CameraProjection, visibility::VisibilityPlugin},
         ecs::schedule::Schedules,
         mesh::skinning::SkinnedMeshInverseBindposes,
         time::{TimePlugin, TimeUpdateStrategy},
@@ -325,5 +292,75 @@ mod tests {
         };
         assert!(build(&mut ordered));
         assert!(!build(&mut reversed));
+    }
+
+    /// 冻结那一帧镜头还在动、窗口也在变形，选车的视域和轮廓也必须来自同一个机位。
+    #[test]
+    fn freezing_mid_flight_keeps_the_selection_and_the_outline_together() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ViewControl>()
+            .init_resource::<Held>()
+            .insert_resource(ViewVolume::ALL)
+            .add_systems(Update, update_view);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let shot = Shot::near(Vec3::ZERO);
+        let camera = app
+            .world_mut()
+            .spawn((Orbit::new(shot, Vec2::ZERO, Vec2::ONE), shot.transform()))
+            .id();
+        let mut frozen = None;
+        for frame in 0..9_u8 {
+            let width = 800.0 + f32::from(frame) * 60.0;
+            let shot = Shot::near(Vec3::X * f32::from(frame) * 20.0);
+            let world = app.world_mut();
+            world
+                .get_mut::<Window>(window)
+                .unwrap()
+                .resolution
+                .set(width, 600.0);
+            *world.get_mut::<Transform>(camera).unwrap() = shot.transform();
+            let mut keys = world.resource_mut::<ButtonInput<KeyCode>>();
+            keys.release(KeyCode::KeyF);
+            keys.clear();
+            if frame == 3 || frame == 7 {
+                keys.press(KeyCode::KeyF);
+            }
+            app.update();
+            let now = Eye {
+                transform: shot.transform(),
+                aspect: width / 600.0,
+            };
+            let is_frozen = (3..7).contains(&frame);
+            let expected = if is_frozen {
+                *frozen.get_or_insert(now)
+            } else {
+                now
+            };
+            let world = app.world();
+            assert_eq!(world.resource::<ViewControl>().frozen, is_frozen);
+            assert_eq!(
+                *world.resource::<ViewVolume>(),
+                expected.volume(),
+                "{frame}"
+            );
+            assert_eq!(world.resource::<Held>().0, is_frozen.then_some(expected));
+            // 选车用的透视与镜头的一致。
+            let projection = PerspectiveProjection {
+                fov: crate::orbit::FOV,
+                near: crate::orbit::NEAR,
+                aspect_ratio: expected.aspect,
+                ..default()
+            };
+            let clip_from_world =
+                projection.get_clip_from_view() * expected.transform.to_matrix().inverse();
+            assert_eq!(
+                ViewVolume::from_clip_from_world(clip_from_world),
+                expected.volume()
+            );
+        }
     }
 }

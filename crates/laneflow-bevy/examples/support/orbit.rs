@@ -5,6 +5,8 @@ use bevy_transform::components::Transform;
 
 /// 垂直视角（弧度）。视角窄，画面接近沙盘。
 pub(crate) const FOV: f32 = 0.42;
+/// 比这更近的东西不画（米）。
+pub(crate) const NEAR: f32 = 1.0;
 const CLOSEST: f32 = 40.0;
 /// 手动操作时镜头跟得紧，飞往另一处时慢慢加速、慢慢停下。
 const HAND: f32 = 16.0;

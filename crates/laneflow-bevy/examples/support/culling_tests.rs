@@ -22,8 +22,9 @@ use super::{
     culling_cli::{self, CameraPreset, Cli},
     culling_host as host,
     culling_scene::{self as scene, SceneConfig},
-    culling_view::{LaneChunks, ViewVolume},
+    culling_view::{Eye, Held, LaneChunks, ViewVolume},
     district::{self, District, Size},
+    orbit::Shot,
 };
 
 const DELTA: Duration = Duration::from_millis(16);
@@ -573,4 +574,42 @@ fn chunks_report_lanes_outside_the_table_and_clamp_progress_to_the_last_chunk() 
     assert_eq!(chunks.is_visible(edge, 0), Some(true));
     assert_eq!(chunks.is_visible(edge, 59_000), Some(false));
     assert!(LaneChunks::build(&lanes, &[], 1.0).is_err());
+}
+
+/// 选车的视域与画出来的轮廓是同一个：轮廓往里一点的地面在视域内，往外一点的在视域外。
+fn assert_same_view(view: &ViewVolume, corners: &[Vec3; 4]) {
+    let is_inside = |at: Vec3| view.intersects(at, at);
+    let middle = corners.iter().sum::<Vec3>() * 0.25;
+    for (index, &corner) in corners.iter().enumerate() {
+        let edge = corner.midpoint(corners[(index + 1) % 4]);
+        for at in [corner, edge] {
+            assert!(at.y.abs() < 0.1, "轮廓落在地面上：{at}");
+            assert!(is_inside(middle.lerp(at, 0.99)), "{at}");
+            assert!(!is_inside(middle.lerp(at, 1.01)), "{at}");
+        }
+    }
+}
+
+/// 镜头移动和窗口变形的同时冻结：视域与轮廓都停在冻结那一帧，解冻后回到当前机位。
+#[test]
+fn a_view_frozen_while_the_camera_moves_matches_its_outline() {
+    let eye = |frame: u8| Eye {
+        transform: Shot {
+            focus: Vec3::new(f32::from(frame) * 30.0, 0.0, f32::from(frame) * -12.0),
+            distance: 200.0 + f32::from(frame) * 9.0,
+            yaw: f32::from(frame) * 0.2,
+            elevation: 0.8,
+        }
+        .transform(),
+        aspect: 1.0 + f32::from(frame) * 0.1,
+    };
+    let mut held = Held::default();
+    for frame in 0..9 {
+        let is_frozen = (3..7).contains(&frame);
+        let view = held.follow(eye(frame), is_frozen).volume();
+        let expected = eye(if is_frozen { 3 } else { frame });
+        assert_eq!(view, expected.volume(), "{frame}");
+        assert_eq!(held.0, is_frozen.then_some(expected), "{frame}");
+        assert_same_view(&view, &expected.footprint());
+    }
 }

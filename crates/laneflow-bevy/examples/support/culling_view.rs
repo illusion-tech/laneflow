@@ -1,7 +1,10 @@
 //! 不依赖渲染器的宿主视域与车道分块；GUI 与 headless 走同一判定。
 use bevy_ecs::resource::Resource;
-use bevy_math::{Mat4, Vec3, Vec4};
+use bevy_math::{Mat4, Vec2, Vec3, Vec4, proj};
+use bevy_transform::components::Transform;
 use laneflow_static_contract::LaneEdgeOrdinal;
+
+use super::orbit::{FOV, NEAR};
 
 const CHUNK_MM: u32 = 25_000;
 
@@ -33,6 +36,52 @@ impl ViewVolume {
             let farthest = Vec3::select(normal.cmpge(Vec3::ZERO), max, min);
             normal.dot(farthest) + plane.w >= 0.0
         })
+    }
+}
+
+/// 一个机位。选车的视域和它落在地面上的轮廓都只由它推出，两者才对得上。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Eye {
+    pub transform: Transform,
+    /// 画面宽高比。
+    pub aspect: f32,
+}
+
+impl Eye {
+    pub fn volume(&self) -> ViewVolume {
+        let clip_from_view = proj::perspective_infinite_reverse(FOV, self.aspect, NEAR);
+        ViewVolume::from_clip_from_world(clip_from_view * self.transform.to_matrix().inverse())
+    }
+
+    /// 视域四角的视线落在地面上的点，首尾相接成一圈。
+    pub fn footprint(&self) -> [Vec3; 4] {
+        let half = libm::tanf(FOV * 0.5) * Vec2::new(self.aspect, 1.0);
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| {
+            let from = self.transform.translation;
+            let ray = self.transform.rotation * Vec3::new(x * half.x, y * half.y, -1.0);
+            // 接近水平的视线到不了地面，画到有限远为止。
+            let reach = if ray.y < 0.0 {
+                from.y / -ray.y
+            } else {
+                f32::MAX
+            };
+            from + ray * reach.min(4_000.0)
+        })
+    }
+}
+
+/// 视域冻结在哪个机位；没有冻结时为空。
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub(super) struct Held(pub Option<Eye>);
+
+impl Held {
+    /// 这一帧选车用的机位：冻结之后一直是冻结那一帧的，否则就是当前的。
+    pub fn follow(&mut self, now: Eye, is_frozen: bool) -> Eye {
+        if !is_frozen {
+            self.0 = None;
+            return now;
+        }
+        *self.0.get_or_insert(now)
     }
 }
 

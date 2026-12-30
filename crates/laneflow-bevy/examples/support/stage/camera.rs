@@ -8,9 +8,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 
-use super::super::orbit::{FOV, Orbit};
-
-pub(crate) const NEAR: f32 = 1.0;
+use super::super::orbit::{FOV, NEAR, Orbit};
 
 pub(super) fn spawn(commands: &mut Commands, orbit: Orbit) {
     commands.spawn((
