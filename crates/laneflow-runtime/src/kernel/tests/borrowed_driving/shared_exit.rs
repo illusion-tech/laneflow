@@ -1,7 +1,7 @@
 //! 出口按后车本次出现交接，前车不需要保留到来路径。
 use super::*;
 
-fn merge() -> Junction {
+pub(super) fn merge() -> Junction {
     let mut j = junction();
     j.roads.pop();
     j.roads[2] = road(3, [30_000, 0], Heading::West);
@@ -9,7 +9,7 @@ fn merge() -> Junction {
     j
 }
 
-fn alternatives() -> Junction {
+pub(super) fn alternatives() -> Junction {
     let mut j = junction();
     j.roads.truncate(2);
     j.paths[1] = Movement {
