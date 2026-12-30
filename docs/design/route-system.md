@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-route-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-30"
 summary = "定义每世界路线、注册与车辆跟随。"
 scope = "route definition、route validation、route lifecycle 和 simple route following 边界"
 related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
@@ -44,6 +44,8 @@ related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036
 车身伸出路线起点且该起点可能是借道出口时，缺少来路须拒绝。从进口边开始，直到车尾到达
 出口且通行段和预约都已清空，另按后车本次经过检查 1 mm 净距和跟车停车界。跟入使用
 前车本次经过的出口和拍初已提交的车尾位置。
+错位停止线切出的上游和下游边均保留在注册路线中，以便恢复车身和限速。识别机动时
+只匹配从该机动进口边到出口边的全序列，不能把额外切段计为新的机动或省去共用部分。
 
 ### 与停车的关系
 

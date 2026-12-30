@@ -384,9 +384,22 @@ pub struct Trial {
     proof: sweep::Protection,
     counts: Counts,
     design: NetworkVehicleDesign,
+    signal: Option<Signal>,
 }
 
 impl Trial {
+    /// 与最终来源模块一致的工具标识和规则版本。
+    #[must_use]
+    pub const fn provenance(&self) -> (&'static str, u32) {
+        (TOOL, RULE)
+    }
+
+    /// 重放时核对的逐门配时声明。不会由此签发世界安装凭据。
+    #[must_use]
+    pub fn signal(&self) -> Option<&Signal> {
+        self.signal.as_ref()
+    }
+
     /// 同一轮的 LFRE、LFCA、LFSM 和 LFSD。
     #[must_use]
     pub fn objects(&self) -> [&[u8]; 4] {
@@ -431,7 +444,7 @@ impl Trial {
             .paths()
             .iter()
             .enumerate()
-            .filter(|(_, p)| p.edges == edges);
+            .filter(|(_, p)| p.maneuver_edges() == edges);
         let (i, _) = matches.next().ok_or(Failure::Stale)?;
         if matches.next().is_some() {
             return Err(Failure::Topology(i));
@@ -556,6 +569,7 @@ impl Junction {
                     proof: current,
                     counts: budget.counts,
                     design: self.design,
+                    signal: self.signal.clone(),
                 });
             }
             proof = Some(current);

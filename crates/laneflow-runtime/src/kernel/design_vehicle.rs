@@ -1,4 +1,4 @@
-//! 只在绑定时按路线出现次序检查车体。沿用运动内核的车尾位置和冲突清空边界。
+//! 绑定时按路线出现次序检查车体，步进时核对借道跟车与限速。共用车尾位置和冲突清空边界。
 
 use laneflow_static_contract::{
     DesignVehicle, DimensionError, LaneEdgeId, LaneEdgeOrdinal, ManeuverPathId, VehicleDimensions,
@@ -12,6 +12,7 @@ use crate::{RouteHandle, VehicleState, VehicleStatus};
 
 mod approach;
 mod following;
+mod motion;
 mod preference;
 mod steering;
 pub use preference::RouteDisplayPreference;

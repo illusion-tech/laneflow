@@ -339,6 +339,8 @@ struct MotionInputs {
     comfort_decel: f32,
     emergency_decel: f32,
     leader_gap: Option<i64>,
+    /// 借道跟车不得用最后的 1 mm 吸收硬投影。停车界已含同一份容差。
+    retain_gap: bool,
     /// 前车拍初已提交速度；只供 IDM 接近速度项（vehicle-following §9）。
     leader_speed_mm_s: u32,
     /// 本车拍初微米余数；进入 §10.2 整数停车界。
@@ -575,10 +577,18 @@ impl MotionInputs {
         {
             stop = Some(brake);
         }
+        let hard_room_mm = if self.retain_gap {
+            ordinary_room.min(
+                self.leader_gap
+                    .map_or(u32::MAX, |gap| snapshot_leader_room_mm(gap, 1)),
+            )
+        } else {
+            ordinary_room
+        };
         MotionLimits {
             stop,
             barrier: barrier.map(|b| b.distance),
-            hard_room_mm: ordinary_room,
+            hard_room_mm,
         }
     }
 
@@ -1418,6 +1428,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         );
         self.workspace.handoff_buffers.slots = slots;
         *changed_handoffs = staged?;
+        if self.binding.has_borrowed_turns() {
+            self.read_view()
+                .validate_borrowed_motion(updates, delta_s)?;
+        }
         #[cfg(test)]
         drop(motion_timer);
         #[cfg(feature = "execution-evidence")]

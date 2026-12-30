@@ -131,6 +131,9 @@ pub enum StepError {
     /// 本拍提交将违反清空期限。失败后原预约和占用保持有效。
     #[error("车辆 {0:?} 未能在预约期限内清空")]
     ClearanceDeadline(crate::VehicleHandle),
+    /// 借道跟车、拍内限速或所需的路径出现无法核实，整拍未提交。
+    #[error("车辆 {0:?} 的借道行驶约束不成立")]
+    BorrowedMotion(crate::VehicleHandle),
     /// 调用方 delta 与 world 固定步长不一致。
     #[error("tick delta 与 fixed_delta_time_ms 不一致")]
     DeltaMismatch {

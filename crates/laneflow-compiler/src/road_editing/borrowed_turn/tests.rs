@@ -414,9 +414,9 @@ fn full_occurrences_and_all_partners_are_recomputed() {
     let proof = verify(&[before, after], &profile(), u64::MAX).unwrap();
     assert_eq!(proof.counts().pairs, 16);
     assert!(proof.zones().iter().any(|z| z.pair == [0, 2]));
-    let mut mixed = proof.paths()[0].edges.clone();
+    let mut mixed = proof.paths()[0].maneuver_edges().to_vec();
     assert_eq!(proof.occurrence(&mixed).unwrap(), 0);
-    mixed[2] = proof.paths()[1].edges[2];
+    mixed[2] = proof.paths()[1].maneuver_edges()[2];
     assert!(proof.occurrence(&mixed).is_err());
     assert!(proof.occurrence(&mixed[1..]).is_err());
     assert!(
@@ -434,6 +434,12 @@ fn opposing_corridor_keeps_the_other_stop_and_reverse_progress() {
     j.roads[3] = road(1, [-10_000, -36_000], Heading::South);
     let proof = solve(&j).unwrap();
     assert_eq!(&proof.paths()[0].stations_mm[..3], &[-20_000, -6_000, 0]);
+    for (i, path) in proof.paths().iter().enumerate() {
+        assert_eq!(path.route_edges().len(), path.ratio_ppm.len());
+        assert_eq!(path.route_edges().len() + 1, path.stations_mm.len());
+        assert_eq!(proof.occurrence(path.maneuver_edges()).unwrap(), i);
+        assert!(proof.occurrence(path.route_edges()).is_err());
+    }
     let stations = &proof.paths()[1].stations_mm;
     assert_eq!(
         stations[stations.len() - 1] - stations[stations.len() - 2],
@@ -474,7 +480,7 @@ fn two_turns_sharing_a_branch_keep_independent_gates_and_coverage() {
         let proof = solve(&j).unwrap();
         assert_eq!(proof.zones().len(), 1);
         assert_eq!(proof.counts().pairs, 6);
-        let [a, b] = [&proof.paths()[0].edges, &proof.paths()[1].edges];
+        let [a, b] = [0, 1].map(|i| proof.paths()[i].maneuver_edges());
         let n = if entry { 1 } else { 3 };
         assert_eq!(a[n], b[n]);
         assert_ne!(a[2], b[2]);

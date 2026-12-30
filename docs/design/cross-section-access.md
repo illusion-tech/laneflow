@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-cross-section-access"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-30"
 summary = "定义横断面、所有者与准入覆盖规则。"
 scope = "#234 冻结的多模式道路横断面 owner、RoadSection/LaneGroup/LaneEdge/设施带关系、FacilityKind/ParticipantClass/AccessRule 分层、时间/地区 overlay、identity、authority 与 validation"
 applicability = "#applicability"
@@ -23,8 +23,9 @@ related = ["adr-0001", "adr-0005", "adr-0007", "adr-0008", "adr-0009", "adr-0013
 尚未实现。尺寸届时由车道边和机动路径上的车体尺寸上限表达，不属于参与者分类的维度，见
 [参与者配置集与设计车辆][participant-profile-set] §3.7。在此之前，§5.2 仍指当前生产合同。
 
-停止线错开时走廊与方向区段的切分、换道窗口的保留条件见[借道转弯设计][borrowed-lane-turns] §2，
-尚未实现。
+停止线错开时走廊与方向区段的切分、换道窗口的保留条件见[借道转弯设计][borrowed-lane-turns] §2。
+隔离编制按各方向的真实停止线同步切段，核对相邻窗口和整车外包。行驶使用切分后的
+完整路线。工具不自动生成横移许可，生产入口仍拒绝借道。
 
 关联文档：
 

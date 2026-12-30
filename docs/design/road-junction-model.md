@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-road-junction-model"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-27"
+revised_date = "2026-12-30"
 summary = "定义道路、路口、通行流向与机动路径模型。"
 scope = "长期 Road/Junction/Maneuver 分层、最小静态产品 profile、ManeuverGate、Route occurrence、确定性与性能边界"
 related = ["adr-0003", "adr-0005", "adr-0008", "adr-0009", "adr-0013", "adr-0017", "adr-0018", "adr-0036", "architecture", "design-borrowed-lane-turns", "design-cross-section-access", "design-example-scenarios", "design-lane-graph", "design-participant-profile-set", "design-route-system", "design-signal-system", "design-signalized-corridor-protected-turning", "design-spatial-geometry", "design-vehicle-following", "roadmap"]
@@ -208,7 +208,8 @@ ManeuverPathInput
 的规则；完整边序列相同的机动路径仍只能有一条，见[参与者配置集与设计车辆][participant-profile-set] §3.7。
 
 [借道转弯设计][borrowed-lane-turns] §2、§3、§8 规定被借路段的内部边归属、出口与回正终点的
-位置关系和路径标记，尚未实现。其中的最小后轴半径只用于转向检查，机动路径仍不保存圆弧几何。
+位置关系和路径标记。隔离编制与行驶从同一份 LFCA 读回双方通行段和转向声明。
+最小后轴半径只用于转向检查，机动路径仍不保存圆弧几何。生产路口仍拒绝借道。
 
 长期静态模型不全局禁止同一 Junction 内多个 path 共享 internal edge，也不禁止
 有限 repeated edge。v0.9 protected intersection profile 由 #196 进一步限制为简单、

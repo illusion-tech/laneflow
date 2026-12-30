@@ -269,40 +269,109 @@ where
 {
     #[cfg(test)]
     let input = crate::attestation::test_injection::BuilderInput::new(input);
+    build_from_view(
+        || input.value_checked_view(),
+        |contracts| {
+            CanonicalNetworkOrigin::new(
+                input.canonical_artifact_digest(),
+                input.canonical_artifact_byte_length(),
+                input.network_revision(),
+                contracts,
+            )
+        },
+        options,
+        Declarations::Ordinary,
+    )
+}
+
+enum Declarations {
+    Ordinary,
+    #[cfg(feature = "attestation-fixtures")]
+    Trial(
+        Vec<(
+            ManeuverPathOrdinal,
+            laneflow_static_contract::BorrowedSteering,
+        )>,
+    ),
+}
+
+#[cfg(feature = "attestation-fixtures")]
+pub(crate) fn build_trial(
+    objects: [&[u8]; 3],
+    options: SharedNetworkBuildOptions<'_>,
+) -> Result<Arc<SharedNetworkRevision>, BuildError> {
+    use laneflow_format::FormatLimits;
+    use laneflow_static_contract::{ExactByteLength, Sha256Digest};
+    use sha2::{Digest, Sha256};
+
     check_cancelled(options)?;
-    let mut counts = count_and_preflight(input.value_checked_view(), options)?;
+    let [lfca, map, diff] = objects;
+    let invalid = |_| BuildError::InputInvariant {
+        structure: BuildStructure::ManeuverCandidates,
+    };
+    laneflow_format::verify_borrowed_turn_bundle(lfca, map, diff, FormatLimits::HARD)
+        .map_err(invalid)?;
+    let view = laneflow_format::inspect_borrowed_turns(lfca, FormatLimits::HARD).map_err(|_| {
+        BuildError::InputInvariant {
+            structure: BuildStructure::ManeuverCandidates,
+        }
+    })?;
+    let revision = view
+        .checked_network_revision()
+        .map_err(|_| BuildError::InputInvariant {
+            structure: BuildStructure::ManeuverCandidates,
+        })?;
+    build_from_view(
+        || view,
+        |contracts| {
+            CanonicalNetworkOrigin::new(
+                Sha256Digest::from_bytes(Sha256::digest(lfca).into()),
+                ExactByteLength::new(lfca.len() as u64),
+                revision,
+                contracts,
+            )
+        },
+        options,
+        Declarations::Trial(Vec::new()),
+    )
+}
+
+fn build_from_view<'a>(
+    read: impl Fn() -> ValueCheckedObjectView<'a>,
+    origin: impl FnOnce(StaticContractVersions) -> CanonicalNetworkOrigin,
+    options: SharedNetworkBuildOptions<'_>,
+    mut declarations: Declarations,
+) -> Result<Arc<SharedNetworkRevision>, BuildError> {
+    check_cancelled(options)?;
+    let mut counts = count_and_preflight(read(), options)?;
     check_scratch_budget(counts, options)?;
     counts.relation_payloads = crate::relations_build::finish_relation_payloads(
-        input.value_checked_view(),
+        read(),
         &counts.entity_counts,
         counts.relation_payloads,
         options,
     )?;
-    let topology = build_topology_plan(input.value_checked_view(), &counts, options)?;
+    let topology = build_topology_plan(read(), &counts, options)?;
     check_retained_budget(counts, topology.successor_count()?, options)?;
     check_cancelled(options)?;
 
     let mut forward_identity = allocate_forward_identity(&counts.entity_counts)?;
-    fill_identity(
-        input.value_checked_view(),
-        &counts,
-        &mut forward_identity,
-        options,
-    )?;
+    fill_identity(read(), &counts, &mut forward_identity, options)?;
     let identity_order = build_identity_order(&forward_identity, || check_cancelled(options))?;
 
     check_cancelled(options)?;
     let traffic = build_traffic(
-        input.value_checked_view(),
+        read(),
         &counts,
         &forward_identity,
         topology,
         options,
+        &mut declarations,
     )?;
     let identity =
         SharedIdentityIndex::from_parts(seal_forward_identity(forward_identity), identity_order);
     let conflict = crate::conflict::build_conflict(
-        input.value_checked_view(),
+        read(),
         &traffic,
         &identity,
         counts.conflict_passage_count,
@@ -310,7 +379,7 @@ where
     )?;
     let planning_hints =
         PartitionPlanningHints::from_traffic(&traffic, |ordinal| poll_cancelled(options, ordinal))?;
-    let spatial = build_spatial(input.value_checked_view(), &counts, &traffic, options)?;
+    let spatial = build_spatial(read(), &counts, &traffic, options)?;
 
     let prior_retained = size_of::<SharedNetworkRevision>() as u64
         + traffic.retained_logical_bytes()
@@ -320,15 +389,10 @@ where
         + spatial
             .as_ref()
             .map_or(0, SharedSpatialNetwork::retained_logical_bytes);
-    let station = crate::station::build(
-        input.value_checked_view(),
-        &traffic,
-        prior_retained,
-        options,
-    )?;
+    let station = crate::station::build(read(), &traffic, prior_retained, options)?;
     let prior_retained = prior_retained + station.retained_logical_bytes();
     let policy = crate::policy_build::build(
-        input.value_checked_view(),
+        read(),
         &traffic,
         &conflict,
         &identity,
@@ -337,12 +401,7 @@ where
     )?;
 
     check_cancelled(options)?;
-    let origin = CanonicalNetworkOrigin::new(
-        input.canonical_artifact_digest(),
-        input.canonical_artifact_byte_length(),
-        input.network_revision(),
-        counts.contracts,
-    );
+    let origin = origin(counts.contracts);
     let revision = SharedNetworkRevision {
         origin,
         traffic,
@@ -356,7 +415,18 @@ where
         borrowed_turns: Box::default(),
     };
     #[cfg(feature = "attestation-fixtures")]
-    let revision = crate::borrowed_turn_fixtures::read_declarations(revision)?;
+    let revision = match declarations {
+        Declarations::Ordinary => crate::borrowed_turn_fixtures::read_declarations(revision)?,
+        Declarations::Trial(turns) if !turns.is_empty() => SharedNetworkRevision {
+            borrowed_turns: turns.into(),
+            ..revision
+        },
+        Declarations::Trial(_) => {
+            return Err(BuildError::InputInvariant {
+                structure: BuildStructure::ManeuverCandidates,
+            });
+        }
+    };
     let retained = revision.retained_logical_bytes();
     if retained > options.limits.max_retained_bytes {
         return Err(BuildError::BudgetExceeded {
@@ -2341,7 +2411,10 @@ fn fill_identity(
     Ok(())
 }
 
-fn require_ordinary_path(row: RegistryCheckedRowView<'_>) -> Result<(), BuildError> {
+fn read_declaration(
+    row: RegistryCheckedRowView<'_>,
+    declarations: &mut Declarations,
+) -> Result<(), BuildError> {
     let structure = BuildStructure::ManeuverCandidates;
     let invalid = || BuildError::InputInvariant { structure };
     let number = |tag| match row.field_by_tag(tag) {
@@ -2363,8 +2436,19 @@ fn require_ordinary_path(row: RegistryCheckedRowView<'_>) -> Result<(), BuildErr
             .transpose()?,
     );
     // 不因上游已完成格式检查而默认拥有编制依据。
-    match steering {
-        Ok(None) => Ok(()),
+    match (steering, declarations) {
+        (Ok(None), _) => Ok(()),
+        #[cfg(feature = "attestation-fixtures")]
+        (Ok(Some(turn)), Declarations::Trial(turns)) => {
+            turns
+                .try_reserve(1)
+                .map_err(|_| BuildError::AllocationFailure { structure })?;
+            turns.push((
+                ManeuverPathOrdinal::from_raw(checked_u32(row, 1, structure)?),
+                turn,
+            ));
+            Ok(())
+        }
         _ => Err(invalid()),
     }
 }
@@ -2500,6 +2584,7 @@ fn build_traffic(
     forward_identity: &[Vec<StableId128>; ENTITY_KIND_COUNT],
     topology: TopologyPlan,
     options: SharedNetworkBuildOptions<'_>,
+    declarations: &mut Declarations,
 ) -> Result<SharedTrafficNetwork, BuildError> {
     let lane_count = counts.entity_counts.count(EntityKind::LaneEdge);
     let mut lane_lengths = allocate_vec(lane_count, BuildStructure::LaneEdge)?;
@@ -2573,7 +2658,7 @@ fn build_traffic(
                 )?);
             } else if entity_kind == EntityKind::ManeuverPath {
                 let structure = BuildStructure::ManeuverCandidates;
-                require_ordinary_path(row)?;
+                read_declaration(row, declarations)?;
                 path_designs.push(read_design(row, 7, minimums, structure)?);
             }
         }
@@ -4063,7 +4148,7 @@ mod tests {
         .to_vec();
         let (base, table) = paths(&bytes);
         let row = table.row(0).unwrap();
-        require_ordinary_path(row).unwrap();
+        read_declaration(row, &mut Declarations::Ordinary).unwrap();
         let mark = row.field_by_tag(11).unwrap().value_bytes();
         let mark_index = mark.as_ptr().addr() - bytes.as_ptr().addr();
         let old = table.chunk_digest(0).unwrap();
@@ -4075,7 +4160,7 @@ mod tests {
         bytes[digest_index..digest_index + 32].copy_from_slice(&digest);
         let (_, table) = paths(&bytes);
         assert!(matches!(
-            require_ordinary_path(table.row(0).unwrap()),
+            read_declaration(table.row(0).unwrap(), &mut Declarations::Ordinary),
             Err(BuildError::InputInvariant {
                 structure: BuildStructure::ManeuverCandidates
             })

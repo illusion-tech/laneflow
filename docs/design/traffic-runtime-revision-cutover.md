@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-revision-cutover"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-29"
+revised_date = "2026-12-30"
 summary = "定义在线路网修订切换事务与失败原子性。"
 scope = "在线路网修订切换的设计原则、切换描述符、迁移策略、失败关闭语义与 G1 预算"
 applicability = "#applicability"
@@ -30,6 +30,8 @@ related = ["adr-0020", "adr-0021", "adr-0025", "adr-0029", "adr-0036", "design-b
 上重查跟车条件和配时。未清空预约的原窗口保持不变，有效期限只取更早者。这是 §3 额外
 允许的规范化。准备、增量追赶与静默提交均须处理这些记录，按最终源状态独立核对目标期限
 和摘要，计入日志及预留预算。失配时放弃候选，源世界不变。
+连续切换后按原越门拍核对各方案对应的绝对期限。例如 14、16、15 秒与 16、14、15 秒
+两种顺序都须保留 14 秒。中途冷恢复不能丢掉第二种顺序中收紧期限的窗口。
 
 关联文档：
 [`../adr/0020-compiler-owned-static-network-and-static-image.md`][adr-0020]、
