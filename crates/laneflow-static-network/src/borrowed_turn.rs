@@ -101,7 +101,7 @@ struct Pair {
     // 没有分配给共同区间的剩余位置均须分离，按两种先后顺序保留下界。
     // 涵盖门前、出口外、分流及可能再汇入的交接点；同路径也不能省略。
     separation_um: [u64; 2],
-    // 下标为后车一侧。只可在已建立纵向跟车、且该次借道仍有效的部分扣除。
+    // 下标为后车一侧。普通后车仅在与借道前车共用的进口按 §4.2 扣除。
     following_gap_mm: [u32; 2],
 }
 
@@ -348,15 +348,26 @@ impl Replay<'_> {
                 {
                     return Err(Error::Geometry(other));
                 }
+                // §4.2 仅允许同进口分流。普通后车的净距不能用到汇入或门后，
+                // 还须实际存在双方的共同保护，其范围随后按 contacts 逐项重放。
+                if pair.following_gap_mm[1] != 0
+                    && turns
+                        .binary_search_by_key(&other.raw(), |t| t.0.raw())
+                        .is_err()
+                {
+                    let own = traffic.maneuvers().maneuver_path(path).ok_or(error)?;
+                    if pair.following_gap_mm != [1; 2]
+                        || own.edges().first() != view.edges().first()
+                        || own.edges().last() == view.edges().last()
+                        || !self.common_zone(path, other)?
+                    {
+                        return Err(error);
+                    }
+                }
                 self.hash.update(b"pair");
                 for (side, &participant) in pair.paths.iter().enumerate() {
                     let gap = pair.following_gap_mm[side];
-                    if gap > 1
-                        || (gap > 0
-                            && turns
-                                .binary_search_by_key(&participant.raw(), |t| t.0.raw())
-                                .is_err())
-                    {
+                    if gap > 1 {
                         return Err(error);
                     }
                     self.hash.update(participant.raw().to_le_bytes());
@@ -370,6 +381,37 @@ impl Replay<'_> {
             return Err(Error::Path(path));
         }
         Ok(())
+    }
+
+    fn common_zone(&mut self, path: Path, other: Path) -> Result<bool, Error> {
+        let error = Error::Pair(path, other);
+        let network = self.root.conflict();
+        let streams = network
+            .maneuver_path_participant_streams(path)
+            .ok_or(error)?;
+        self.charge(streams.len())?;
+        for &stream in streams {
+            let passages = network.participant_stream(stream).ok_or(error)?.passages();
+            self.charge(passages.len())?;
+            for passage in passages {
+                let members = network
+                    .conflict_zone(passage.conflict_zone())
+                    .ok_or(error)?
+                    .participant_streams();
+                self.charge(members.len())?;
+                for &peer in members {
+                    if network
+                        .participant_stream(peer)
+                        .ok_or(error)?
+                        .maneuver_path()
+                        == other
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        Ok(false)
     }
 
     // 按网络编译器 §4.1 使用本路径全部工具通行段范围的交集。

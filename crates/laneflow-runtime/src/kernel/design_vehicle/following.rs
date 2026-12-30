@@ -1,14 +1,65 @@
 //! 借道的跟入条件使用拍初已提交的出现位置，不预支本拍拟取得或拟释放的预约。
 
 use super::{Unresolved, VehicleDesignError, VehicleDesignTarget, target};
-use crate::kernel::diverging::{self, Standing};
+use crate::kernel::diverging::{self, Body, Standing};
 use crate::kernel::phase::StepReadView;
 use crate::kernel::state::WorldState;
 use crate::kernel::tables::occupancy_front_gap;
 use crate::kernel::tick::{follower_feasible, follower_safe_room_um};
 use crate::{ConflictPassageRange, VehicleState, VehicleStatus};
 
+/// 两车在同一进口边上的实际相对位置。以该边起点为共同原点，不能用两条路线
+/// 的游标相减。车尾恰到门时，正长占用可能已经转到不同分支。
+pub(super) struct EntryGap {
+    pub(super) target: VehicleDesignTarget,
+    pub(super) gap_mm: i64,
+    pub(super) to_entry_mm: i64,
+}
+
 impl StepReadView<'_> {
+    pub(super) fn shared_entry_gap(
+        self,
+        a: Body<'_>,
+        b: Body<'_>,
+    ) -> Result<Option<EntryGap>, VehicleDesignError> {
+        let tail = b.front_mm - i64::from(b.length_mm);
+        for lead in &b.route.maneuvers {
+            let index = lead.entry_route_edge_index;
+            if index as usize > b.cursor {
+                break;
+            }
+            let start = b.route.mileage_mm(index, 0).ok_or(Unresolved)?;
+            if tail < start || tail > b.route.mileage_mm(index + 1, 0).ok_or(Unresolved)? {
+                continue;
+            }
+            let edge = b.route.edges[index as usize];
+            let Some(offset) = a.route.edges[a.cursor..].iter().position(|&e| e == edge) else {
+                continue;
+            };
+            let at = (a.cursor + offset) as u32;
+            let distance = a.route.mileage_mm(at, 0).ok_or(Unresolved)? - a.front_mm;
+            let gap_mm = distance + (tail - start);
+            if gap_mm < 0 {
+                continue;
+            }
+            let borrowed = if self.binding.borrowed_steering(lead.path).is_some() {
+                lead
+            } else if let Some(m) = a.route.maneuvers.iter().find(|m| {
+                m.entry_route_edge_index == at && self.binding.borrowed_steering(m.path).is_some()
+            }) {
+                m
+            } else {
+                continue;
+            };
+            return Ok(Some(EntryGap {
+                target: target(&self.binding.revision, borrowed).ok_or(Unresolved)?,
+                gap_mm,
+                to_entry_mm: distance,
+            }));
+        }
+        Ok(None)
+    }
+
     /// `acquired` 仅在复核已经形成的链时给出；同拍取得的两份借道预约不能成链。
     pub(in crate::kernel) fn borrowed_leader_exited(
         self,
@@ -93,13 +144,32 @@ impl WorldState {
     fn check_borrowed_pair(
         &self,
         follower: VehicleState,
-        target: VehicleDesignTarget,
+        own: Option<VehicleDesignTarget>,
         leader: VehicleState,
     ) -> Result<(), VehicleDesignError> {
         let read = self.read_view();
         let traffic = self.binding.revision.traffic();
         let a = read.body_of(&follower).ok_or(Unresolved)?;
         let b = read.body_of(&leader).ok_or(Unresolved)?;
+        if let Some(shared) = read.shared_entry_gap(a, b)? {
+            let profile = self
+                .binding
+                .profiles
+                .get(follower.profile)
+                .ok_or(Unresolved)?;
+            if shared.to_entry_mm <= 0
+                || !follower_feasible(
+                    follower.speed_mm_s,
+                    profile.emergency_decel(),
+                    follower_safe_room_um(shared.to_entry_mm, 0, follower.carry_um),
+                )
+            {
+                self.require_gap(follower, shared.target, leader, shared.gap_mm)?;
+            }
+        }
+        let Some(target) = own else {
+            return Ok(());
+        };
         let ordinary = occupancy_front_gap(
             traffic.lane_lengths_millimetres(),
             &a.route.edges,
@@ -117,6 +187,17 @@ impl WorldState {
         let Some(gap_mm) = ordinary.into_iter().chain(branch).min() else {
             return Ok(());
         };
+        self.require_gap(follower, target, leader, gap_mm)
+    }
+
+    fn require_gap(
+        &self,
+        follower: VehicleState,
+        target: VehicleDesignTarget,
+        leader: VehicleState,
+        gap_mm: i64,
+    ) -> Result<(), VehicleDesignError> {
+        let read = self.read_view();
         // 1000g − c ≥ 1000。跟车停车界已扣 1 mm，此处只拒绝被截成零的相切状态。
         if gap_mm < 1 + i64::from(follower.carry_um != 0)
             || !read.stops_behind(&follower, gap_mm).ok_or(Unresolved)?
@@ -150,15 +231,12 @@ impl WorldState {
             if other.status != VehicleStatus::Active {
                 continue;
             }
-            if let Some(target) = own {
-                self.check_borrowed_pair(candidate, target, other)?;
-            }
+            self.check_borrowed_pair(candidate, own, other)?;
             let retained = self
                 .conflict_reservation(handle)
                 .map(|r| r.maneuver_occurrence_index());
-            if let Some(target) = self.borrowed_follower(other, retained)? {
-                self.check_borrowed_pair(other, target, candidate)?;
-            }
+            let target = self.borrowed_follower(other, retained)?;
+            self.check_borrowed_pair(other, target, candidate)?;
         }
         Ok(())
     }
@@ -176,9 +254,7 @@ impl WorldState {
             let held = self
                 .conflict_reservation(handle)
                 .map(|r| r.maneuver_occurrence_index());
-            let Some(target) = self.borrowed_follower(follower, held)? else {
-                continue;
-            };
+            let target = self.borrowed_follower(follower, held)?;
             for &other in self.live_vehicles() {
                 if other == handle {
                     continue;

@@ -537,10 +537,25 @@ fn pair(
                 continue;
             }
             if common_straight(x, y, shared_entry, shared_exit) {
-                // 不能给普通后车套用借道跟车的 1 mm。只要这种先后次序仍可到达，
-                // 门上或交接后就可能相切。禁止用门后的互斥补这段缺口。
-                if matches!(left.shape, Shape::Straight) || matches!(right.shape, Shape::Straight) {
-                    return Err(Failure::Following(indices));
+                let ordinary = [left, right].map(|m| matches!(m.shape, Shape::Straight));
+                if ordinary.contains(&true) {
+                    // §4.2 的补充只覆盖共用进口上跟随借道车的普通后车。
+                    // 仅共用出口或两车均普通时仍可能零净距相切。
+                    if !shared_entry || shared_exit || ordinary[0] == ordinary[1] {
+                        return Err(Failure::Following(indices));
+                    }
+                    // 门前（含门线）靠双方的跟车条件分离。两车均可越门时，
+                    // 从门后第一个整数站位起保护到这对直线区间的最晚车尾。
+                    // 不能按转弯部分的首次接触截掉分流前的共线段。
+                    if [x, y]
+                        .iter()
+                        .all(|c| c.range[1] + i64::from(c.car.front_mm) > 0)
+                    {
+                        for (side, c) in [x, y].into_iter().enumerate() {
+                            first[side] = first[side].min(1);
+                            last[side] = last[side].max(c.range[1] - i64::from(min.rear_mm));
+                        }
+                    }
                 }
                 // 两端各留 450 微米，余下 100 微米再扣两侧计算余量。
                 lower = lower.min(98);

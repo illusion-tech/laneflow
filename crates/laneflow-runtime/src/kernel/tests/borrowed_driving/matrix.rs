@@ -80,12 +80,19 @@ pub(super) fn equal_state(a: &TrafficWorld, b: &TrafficWorld) -> crate::Captured
     snapshot
 }
 
-fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
+pub(super) fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
     let t = compile(&j);
     let mut world = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
     let routes = register(&mut world, &t);
     let tracks = paths.map(|p| Track::read(&world.revision(), &t.paths()[p], SMALL));
-    let cars = [0, 1].map(|i| spawn(&mut world, routes[paths[i]], 0, starts[i], 3_000));
+    // 错位停止线可能切开进口。按整条路线的站位放车。
+    let cars = [0, 1].map(|i| {
+        let p = &t.paths()[paths[i]];
+        let start = p.stations_mm[0] + i64::from(starts[i]);
+        world
+            .spawn_vehicle(boundaries::at(p, routes[paths[i]], start, 3_000))
+            .unwrap()
+    });
     let mut other = resume(&t, &world.capture_snapshot().unwrap());
     let mut crossed = [false; 2];
     let mut released = [false; 2];

@@ -92,7 +92,7 @@ pub enum VehicleDesignError {
         "借道机动 {target:?} 跟车不可行，前车 {leader:?}，后车 {follower:?}，间隙 {gap_mm} mm，后车余数 {carry_um} µm"
     )]
     BorrowedGap {
-        /// 后车必须保持净距的机动出现。
+        /// 要求保留净距的借道机动出现。共用进口的普通后车由前车的借道出现确定。
         target: VehicleDesignTarget,
         /// 前车，放入试算时可能为尚未入槽的新车。
         leader: crate::VehicleHandle,
