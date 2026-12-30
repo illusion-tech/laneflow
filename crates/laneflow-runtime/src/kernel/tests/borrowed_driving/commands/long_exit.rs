@@ -540,3 +540,93 @@ fn a_mixed_slow_queue_keeps_the_bound_through_every_stop() {
     }
     panic!("slow mixed queue never drained")
 }
+
+#[test]
+fn time_alone_cannot_cover_a_merge_or_an_upstream_parking_pool() {
+    let control = junction_with_room(ROOM);
+    let baseline = compile(&control);
+    TrafficWorld::install(checked(&baseline, profiles(), 1)).unwrap();
+    let mut parked = control.clone();
+    let pool = parking::with_pool();
+    parked.accesses = pool.accesses;
+    parked.parking = pool.parking;
+    let parking_trial = compile(&parked);
+    assert_eq!(parking_trial.paths(), baseline.paths());
+    assert_eq!(parking_trial.zones(), baseline.zones());
+    assert_eq!(parking_trial.signal(), baseline.signal());
+    for (label, mut j) in [
+        ("parking", parked),
+        ("merge", shared_exit::merge()),
+        ("both", shared_exit::alternatives()),
+    ] {
+        if j.signal.is_none() {
+            j.roads[1].outside_mm = (LENGTH + ROOM) as u32;
+            let plain = compile(&j);
+            j.signal = Some(conservative_signal(&plain));
+        }
+        // 给每条流远多于两辆前车所需的损失拍。两组共用出口与基准的出口余量相同。
+        let signal = j.signal.as_mut().unwrap();
+        signal.phases_ms[0] = 120_000;
+        for c in &mut signal.clearance {
+            c.lost_steps = 1_500_000;
+            c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
+            signal.phases_ms[2] = signal.phases_ms[2].max(c.clear_ms);
+        }
+        let trial = compile(&j);
+        for path in trial.paths() {
+            assert_eq!(
+                *path.stations_mm.last().unwrap() - path.clear_mm - LENGTH,
+                ROOM
+            );
+        }
+        TrafficWorld::install(input(&trial, profiles(), 1)).unwrap();
+        let result = TrafficWorld::install(checked(&trial, profiles(), 1));
+        assert!(
+            matches!(
+                result,
+                Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+            ),
+            "{label}"
+        );
+        eprintln!("terminal excluded={label} room={ROOM} lost_steps=1500000");
+    }
+}
+
+#[test]
+fn a_distant_crossing_permit_is_not_covered_by_the_terminal_proof() {
+    let mut j = junction_with_room(ROOM);
+    for x in [50_000, 46_500] {
+        let entry = j.roads.len();
+        j.roads.push(road(4, [x, -30_000], Heading::North));
+        j.roads.push(road(4, [x, 30_000], Heading::North));
+        j.paths.push(Movement {
+            entry,
+            exit: entry + 1,
+            ..j.paths[1]
+        });
+        let signal = j.signal.as_mut().unwrap();
+        signal.path_groups.push(0);
+        signal.clearance.push(signal.clearance[1]);
+    }
+    j.accesses.push(turn::Access {
+        sides: vec![(4, 14_000, 15_000), (6, 14_000, 15_000)],
+        trace: Rectangle {
+            min: [46_400, -45_000],
+            max: [50_100, -44_000],
+        },
+        parking: false,
+    });
+    let baseline = compile(&j);
+    assert_eq!(baseline.zones().len(), 1);
+    TrafficWorld::install(checked(&baseline, profiles(), 1)).unwrap();
+    j.crossing = Some(0);
+    let trial = compile(&j);
+    assert_eq!(trial.paths(), baseline.paths());
+    assert_eq!(trial.zones(), baseline.zones());
+    assert_eq!(trial.signal(), baseline.signal());
+    TrafficWorld::install(input(&trial, profiles(), 1)).unwrap();
+    assert!(matches!(
+        TrafficWorld::install(checked(&trial, profiles(), 1)),
+        Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+    ));
+}

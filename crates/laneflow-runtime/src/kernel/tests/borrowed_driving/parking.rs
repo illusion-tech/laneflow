@@ -5,7 +5,7 @@ use crate::{
 };
 use laneflow_static_contract::ParkingFacilityOrdinal;
 
-fn with_pool() -> Junction {
+pub(super) fn with_pool() -> Junction {
     let mut j = matrix::shared(true);
     j.accesses.push(turn::Access {
         parking: true,
