@@ -166,6 +166,14 @@ pub(super) struct Swept {
 }
 
 impl Swept {
+    pub(super) fn bounds([x, z]: Point, [right, top]: Point) -> Self {
+        Self {
+            corners: vec![[x, z], [x, top], [right, z], [right, top]],
+            direction: [1., 0.],
+            error: 0.,
+        }
+    }
+
     fn project(&self, d: Point) -> (f64, f64) {
         let mut lo = f64::INFINITY;
         let mut hi = f64::NEG_INFINITY;
