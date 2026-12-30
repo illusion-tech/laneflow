@@ -58,7 +58,7 @@ fn terminal_junction(room: i64) -> Junction {
 
 fn conservative_signal(base: &Trial) -> turn::Signal {
     let mut s = matrix::signal();
-    s.phases_ms = [100, 100, 0];
+    s.controllers[0].phases_ms = [100, 100, 0];
     for (p, c) in base.paths().iter().zip(&mut s.clearance) {
         let target = p.clear_mm + LENGTH;
         let end = *p.stations_mm.last().unwrap();
@@ -69,7 +69,7 @@ fn conservative_signal(base: &Trial) -> turn::Signal {
         c.progress_mm = 1;
         c.entry_ms = 100;
         c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
-        s.phases_ms[2] = s.phases_ms[2].max(c.clear_ms);
+        s.controllers[0].phases_ms[2] = s.controllers[0].phases_ms[2].max(c.clear_ms);
     }
     s
 }
@@ -107,7 +107,7 @@ fn owner(w: &TrafficWorld) -> VehicleHandle {
 #[test]
 fn restoring_an_idle_short_vehicle_and_replacing_the_road_both_recheck_the_bound() {
     let mut j = terminal_junction(8_500);
-    j.signal.as_mut().unwrap().phases_ms[0] = 10_000;
+    j.signal.as_mut().unwrap().controllers[0].phases_ms[0] = 10_000;
     let t = compile(&j);
     let mut w = audited(input(&t, profiles(), 1)).unwrap();
     let r = register(&mut w, &t)[0];
@@ -159,7 +159,7 @@ fn restoring_an_idle_short_vehicle_and_replacing_the_road_both_recheck_the_bound
     assert_eq!(before, w.capture_snapshot().unwrap());
     assert_eq!(binding, w.world_binding());
     assert_eq!(events, w.latest_transition_events());
-    j.signal.as_mut().unwrap().phases_ms[0] = 12_000;
+    j.signal.as_mut().unwrap().controllers[0].phases_ms[0] = 12_000;
     let next = compile(&j);
     let mut tx = revisions::prepare_input(
         &mut w,
@@ -421,7 +421,7 @@ fn terminal_occupancy_and_repeated_legal_insertions_clear_before_the_bound() {
 #[test]
 fn a_slow_leader_really_owes_space_before_the_last_release() {
     let mut j = terminal_junction(8_500);
-    j.signal.as_mut().unwrap().phases_ms[0] = 600_000;
+    j.signal.as_mut().unwrap().controllers[0].phases_ms[0] = 600_000;
     let t = compile(&j);
     let mut slow = test_profiles::car("slow", "motor");
     slow.iidm.desired_speed_meters_per_second = 0.15;
@@ -487,7 +487,7 @@ fn original_long_exit() -> Junction {
     let mut j = crossing();
     j.roads[3].outside_mm = 50_000;
     let mut signal = matrix::signal();
-    signal.phases_ms = [100, 4_900, 40_000];
+    signal.controllers[0].phases_ms = [100, 4_900, 40_000];
     for c in &mut signal.clearance {
         c.entry_ms = 4_900;
         c.clear_ms = 40_000;
@@ -711,7 +711,7 @@ fn a_slow_car_keeps_its_reservation_and_reports_once_across_cold_restore() {
     let mut j = terminal_junction(8_500);
     let base = compile(&j);
     let mut signal = matrix::signal();
-    signal.phases_ms = [100, 100, 18_800];
+    signal.controllers[0].phases_ms = [100, 100, 18_800];
     for (c, p) in signal.clearance.iter_mut().zip(base.paths()) {
         c.entry_ms = 100;
         c.distance_mm = p.clear_mm as u32 + p.max_length_mm;

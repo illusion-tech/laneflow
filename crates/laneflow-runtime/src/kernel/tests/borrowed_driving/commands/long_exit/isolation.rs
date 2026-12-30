@@ -17,7 +17,7 @@ fn distant(mut j: Junction) -> Junction {
             ..j.paths[1]
         });
         let signal = j.signal.as_mut().unwrap();
-        signal.path_groups.push(0);
+        signal.path_groups.push((0, 0));
         signal.clearance.push(signal.clearance[1]);
     }
     j.accesses.push(turn::Access {
@@ -114,7 +114,7 @@ fn a_permit_touching_the_right_lane_invalidates_the_time_bound() {
         ..j.paths[1]
     });
     let signal = j.signal.as_mut().unwrap();
-    signal.path_groups.push(0);
+    signal.path_groups.push((0, 0));
     signal.clearance.push(signal.clearance[1]);
     j.accesses.push(turn::Access {
         sides: vec![(4, 14_000, 15_000), (0, 14_000, 15_000)],

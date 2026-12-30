@@ -14,7 +14,7 @@ fn junction_with_room(room: i64) -> Junction {
 pub(super) fn queue_timing(mut j: Junction) -> Junction {
     let t = compile(&j);
     let mut s = conservative_signal(&t);
-    s.phases_ms[0] = 120_000;
+    s.controllers[0].phases_ms[0] = 120_000;
     for (p, c) in t.paths().iter().zip(&mut s.clearance) {
         let target = p.clear_mm + LENGTH;
         let room = p.stations_mm.last().unwrap() - target;
@@ -23,7 +23,7 @@ pub(super) fn queue_timing(mut j: Junction) -> Junction {
             .sum::<u64>();
         c.lost_steps = losses.try_into().unwrap();
         c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
-        s.phases_ms[2] = s.phases_ms[2].max(c.clear_ms);
+        s.controllers[0].phases_ms[2] = s.controllers[0].phases_ms[2].max(c.clear_ms);
     }
     j.signal = Some(s);
     j
@@ -368,13 +368,13 @@ pub(super) fn check_two_switches(base: Junction) {
 pub(super) fn check_queued_switches(base: Junction, queued: impl Fn(&Trial) -> TrafficWorld) {
     let trials = [100, 300, 200].map(|green| {
         let mut j = base.clone();
-        j.signal.as_mut().unwrap().phases_ms[0] = green;
+        j.signal.as_mut().unwrap().controllers[0].phases_ms[0] = green;
         compile(&j)
     });
     for (a, b) in [(0, 1), (1, 0)] {
         let mut w = queued(&trials[a]);
         let h = owner(&w);
-        let earliest = u64::from(trials[0].signal().unwrap().phases_ms[2]) + 200;
+        let earliest = u64::from(trials[0].signal().unwrap().controllers[0].phases_ms[2]) + 200;
         let initial = w.state.clearance_windows(h).unwrap().original;
         assert_eq!(w.state.conflict_read().duties().len(), 2);
         let mut before_rank = rank(&w, &trials[a], 0);
@@ -593,7 +593,7 @@ fn time_alone_cannot_cover_an_upstream_parking_pool() {
     for c in &mut signal.clearance {
         c.lost_steps = 1_500_000;
         c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
-        signal.phases_ms[2] = signal.phases_ms[2].max(c.clear_ms);
+        signal.controllers[0].phases_ms[2] = signal.controllers[0].phases_ms[2].max(c.clear_ms);
     }
     let trial = compile(&parked);
     for path in trial.paths() {

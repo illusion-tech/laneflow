@@ -1,5 +1,37 @@
 use super::*;
 
+#[test]
+fn separate_controllers_own_their_local_groups_and_timing() {
+    let mut j = adjacent();
+    let mut s = signal();
+    s.controllers.push(Controller {
+        phases_ms: [13_000, 5_000, 20_000],
+        offset_ms: 101,
+    });
+    s.path_groups = vec![(1, 0), (1, 1), (0, 0), (0, 1)];
+    s.clearance.resize(4, s.clearance[0]);
+    j.signal = Some(s.clone());
+    let t = solve(&j).unwrap();
+    assert!(matches!(t.verify_timing(), Err(Failure::Timing(0, 1))));
+    s.controllers[1].offset_ms = 100;
+    j.signal = Some(s.clone());
+    let fresh = solve(&j).unwrap();
+    fresh.verify_timing().unwrap();
+    assert!(matches!(
+        replay(&j, t.objects(), &profile(), u64::MAX),
+        Err(Failure::Stale)
+    ));
+    for groups in [
+        [(0, 0), (0, 1), (0, 0), (0, 1)],
+        [(0, 0), (0, 1), (1, 1), (1, 1)],
+        [(2, 0), (1, 0), (0, 0), (0, 1)],
+    ] {
+        s.path_groups = groups.to_vec();
+        j.signal = Some(s.clone());
+        assert!(matches!(solve(&j), Err(Failure::Missing(_))));
+    }
+}
+
 fn adjacent() -> Junction {
     use Heading::*;
     let mut j = junction();
@@ -199,7 +231,7 @@ fn split_link_with_offset_reverse_connection_and_distinct_groups() {
         },
     ]);
     j.signal = Some(Signal {
-        path_groups: vec![0, 1, 1, 0, 1, 0],
+        path_groups: vec![(0, 0), (0, 1), (0, 1), (0, 0), (0, 1), (0, 0)],
         clearance: vec![],
         ..signal()
     });

@@ -39,8 +39,8 @@ pub(super) fn timed(mut j: Junction, room: i64) -> Junction {
         }
         if ready {
             let mut signal = matrix::signal();
-            signal.phases_ms = [120_000, 100, 0];
-            signal.path_groups = vec![0; t.paths().len()];
+            signal.controllers[0].phases_ms = [120_000, 100, 0];
+            signal.path_groups = vec![(0, 0); t.paths().len()];
             let mut c = signal.clearance[0];
             c.entry_ms = 100;
             c.progress_mm = 1;
@@ -51,7 +51,8 @@ pub(super) fn timed(mut j: Junction, room: i64) -> Junction {
                     .try_into()
                     .unwrap();
                 c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
-                signal.phases_ms[2] = signal.phases_ms[2].max(c.clear_ms);
+                signal.controllers[0].phases_ms[2] =
+                    signal.controllers[0].phases_ms[2].max(c.clear_ms);
                 signal.clearance.push(c);
             }
             j.signal = Some(signal);
@@ -334,7 +335,7 @@ fn a_change_on_either_exit_rechecks_both_branches() {
         let mut source = t;
         for duration in [120_100, 120_200] {
             let mut edited = j.clone();
-            edited.signal.as_mut().unwrap().phases_ms[0] = duration;
+            edited.signal.as_mut().unwrap().controllers[0].phases_ms[0] = duration;
             let target = compile(&edited);
             let diff = target.diff_from(&source).unwrap();
             let mut tx =

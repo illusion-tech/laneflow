@@ -186,9 +186,11 @@ pub(super) fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
 
 pub(super) fn signal() -> turn::Signal {
     turn::Signal {
-        phases_ms: [20_000, 5_000, 20_000],
-        path_groups: vec![0, 0],
-        offset_ms: 0,
+        controllers: vec![turn::Controller {
+            phases_ms: [20_000, 5_000, 20_000],
+            offset_ms: 0,
+        }],
+        path_groups: vec![(0, 0), (0, 0)],
         step_ms: 100,
         clearance: vec![
             turn::Clearance {
@@ -209,8 +211,12 @@ fn a_green_conflicting_approach_waits_past_all_red_until_the_actual_tail_clears(
     for first in [0, 1] {
         let mut j = junction();
         let mut plan = signal();
-        plan.path_groups = if first == 0 { vec![0, 1] } else { vec![1, 0] };
-        plan.phases_ms = [3000, 1000, 100];
+        plan.path_groups = if first == 0 {
+            vec![(0, 0), (0, 1)]
+        } else {
+            vec![(0, 1), (0, 0)]
+        };
+        plan.controllers[0].phases_ms = [3000, 1000, 100];
         plan.clearance.clear();
         j.signal = Some(plan);
         let t = compile(&j);
@@ -340,9 +346,9 @@ fn separate_groups_obey_their_own_gate_and_the_full_all_red_interval() {
     for groups in [[0, 1], [1, 0]] {
         let mut j = junction();
         let mut plan = signal();
-        plan.path_groups = groups.to_vec();
-        plan.offset_ms = 101;
-        plan.phases_ms[2] += 100;
+        plan.path_groups = groups.map(|g| (0, g)).to_vec();
+        plan.controllers[0].offset_ms = 101;
+        plan.controllers[0].phases_ms[2] += 100;
         for c in &mut plan.clearance {
             c.entry_ms += 1;
         }

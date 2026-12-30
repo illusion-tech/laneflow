@@ -354,8 +354,8 @@ fn ordinary_alternative_requires_the_entire_target_handoff_protection() {
         if approaching.is_some() {
             // 三条机动、同一进口、两条共用出口，保留真实横移许可。时间声明缺席。
             let mut plan = matrix::signal();
-            plan.path_groups.push(0);
-            plan.phases_ms = [3000, 1000, 100];
+            plan.path_groups.push((0, 0));
+            plan.controllers[0].phases_ms = [3000, 1000, 100];
             plan.clearance.clear();
             j.signal = Some(plan);
         }

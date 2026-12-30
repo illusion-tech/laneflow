@@ -122,16 +122,43 @@ fn repeated_gate_uses_a_new_reservation_and_signal_window_after_restore() {
         ([20_000, 5_000, 20_000], true),
         ([20_000, 2_000, 500], false),
     ] {
-        drive(phases, stop);
+        drive(phases, stop, false);
+        drive(phases, stop, true);
     }
 }
 
-fn drive(phases: [u32; 3], stop: bool) {
+fn drive(phases: [u32; 3], stop: bool, independent: bool) {
     let mut j = circuit();
     let slot = phases.into_iter().map(u64::from).sum::<u64>();
+    let offsets = if independent {
+        vec![0, slot + 51, 17, slot + 79]
+    } else {
+        vec![0]
+    };
+    let controllers = offsets
+        .iter()
+        .map(|&offset| turn::Controller {
+            phases_ms: phases,
+            offset_ms: offset as u32,
+        })
+        .collect();
+    let path_groups = if independent {
+        (0..4).flat_map(|c| [(c, 0), (c, 1)]).collect()
+    } else {
+        vec![
+            (0, 0),
+            (0, 1),
+            (0, 1),
+            (0, 0),
+            (0, 0),
+            (0, 1),
+            (0, 1),
+            (0, 0),
+        ]
+    };
     j.signal = Some(turn::Signal {
-        phases_ms: phases,
-        path_groups: vec![0, 1, 1, 0, 0, 1, 1, 0],
+        controllers,
+        path_groups,
         clearance: vec![],
         ..matrix::signal()
     });
@@ -177,13 +204,26 @@ fn drive(phases: [u32; 3], stop: bool) {
             let n = expected.unwrap();
             assert_eq!(c.admission_gate_hop() as usize, route.gates[n].0);
             let at = (c.acquired_tick() - 1) * STEP;
-            let start = at / (2 * slot) * (2 * slot) + (n as u64 % 2) * slot;
-            assert!((start..start + slot - u64::from(phases[2])).contains(&at));
+            let (id, group) = if independent { (n % 4, 0) } else { (0, n % 2) };
+            let clock = at + offsets[id];
+            let start = clock / (2 * slot) * (2 * slot) + group as u64 * slot;
+            assert!((start..start + slot - u64::from(phases[2])).contains(&clock));
             if n == 4 {
-                assert!(at < start + u64::from(phases[0]));
+                assert!(clock < start + u64::from(phases[0]));
             }
-            let deadline = window.unwrap().original.deadline_ms;
-            assert_eq!(deadline, start + slot);
+            let original = window.unwrap().original;
+            let stable =
+                |kind, key: &str| derive_canonical_stable_id_v1(kind, MODULE, key).unwrap();
+            assert_eq!(
+                original.controller,
+                stable(EntityKind::SignalController, &format!("signal-{id}"))
+            );
+            assert_eq!(
+                original.group,
+                stable(EntityKind::SignalGroup, &format!("go-{id}-{group}"))
+            );
+            let deadline = original.deadline_ms;
+            assert_eq!(deadline, start + slot - offsets[id]);
             if held != expected {
                 assert_eq!(c.acquired_tick(), tick);
                 assert_eq!(n, entries.len());

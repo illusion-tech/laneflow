@@ -195,7 +195,7 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
         let mut j = opposing();
         if signal {
             let mut s = matrix::signal();
-            s.path_groups.push(0);
+            s.path_groups.push((0, 0));
             s.clearance.push(s.clearance[0]);
             j.signal = Some(s);
         }

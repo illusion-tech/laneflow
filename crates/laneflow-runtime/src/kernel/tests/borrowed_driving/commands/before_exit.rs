@@ -222,7 +222,7 @@ fn the_actual_target_controls_the_occupied_exit_check() {
     j.roads[3].outside_mm = 250_000;
     j.pavement.max[1] = 300_000;
     let mut s = matrix::signal();
-    s.phases_ms = [100, 100, 20_000];
+    s.controllers[0].phases_ms = [100, 100, 20_000];
     for c in &mut s.clearance {
         c.entry_ms = 100;
     }

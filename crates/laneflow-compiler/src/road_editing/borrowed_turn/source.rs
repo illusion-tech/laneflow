@@ -536,7 +536,9 @@ impl Layout {
             ))?;
         }
         if let Some(signal) = &j.signal {
-            add_signal(&mut b, signal)?;
+            for (id, controller) in signal.controllers.iter().enumerate() {
+                add_signal(&mut b, id, controller, signal.groups(id))?;
+            }
         }
         let mut gates = Vec::new();
         let mut streams = Vec::new();
@@ -595,7 +597,8 @@ impl Layout {
                 .with_design_vehicle(m.vehicle),
             ))?;
             let control = if let Some(plan) = &j.signal {
-                let key = Signal::group_key(plan.path_groups[i].into());
+                let (id, g) = plan.path_groups[i];
+                let key = Signal::group_key(id.into(), g.into());
                 RoadEditingSignalControl::SignalGroup(SignalGroupReference::local(key)?)
             } else {
                 RoadEditingSignalControl::None
@@ -697,10 +700,11 @@ fn stream(owner: &str, i: usize) -> Result<ParticipantStreamReference> {
         format!("flow-{i}"),
     )?)
 }
-fn add_signal(b: &mut Builder<'_>, plan: &Signal) -> Result<()> {
+fn add_signal(b: &mut Builder<'_>, id: usize, plan: &Controller, count: usize) -> Result<()> {
+    let controller = Signal::controller_key(id);
     let mut groups = Vec::new();
-    for g in 0..plan.groups() {
-        let key = Signal::group_key(g);
+    for g in 0..count {
+        let key = Signal::group_key(id, g);
         groups.push(SignalGroupReference::local(key.clone())?);
         b.add_declaration(D::SignalGroup(SignalGroupInput::try_new(key)?))?;
     }
@@ -709,7 +713,7 @@ fn add_signal(b: &mut Builder<'_>, plan: &Signal) -> Result<()> {
         let aspect = [SignalAspect::Green, SignalAspect::Yellow, SignalAspect::Red][i % 3];
         let key = format!("phase-{i}");
         phases.push(SignalPhaseReference::owner_scoped(
-            vec!["signal".into()],
+            vec![controller.clone()],
             &key,
         )?);
         let mut states = Vec::new();
@@ -725,11 +729,11 @@ fn add_signal(b: &mut Builder<'_>, plan: &Signal) -> Result<()> {
             key,
             plan.phases_ms[i % 3].into(),
             states,
-            SignalControllerReference::local("signal")?,
+            SignalControllerReference::local(&controller)?,
         )?))?;
     }
     b.add_declaration(D::SignalController(SignalControllerInput::try_new(
-        "signal",
+        controller,
         plan.offset_ms.into(),
         groups,
         phases,
@@ -836,12 +840,16 @@ impl Junction {
         }
         fields!(u8::from(self.signal.is_some()));
         if let Some(s) = &self.signal {
-            for x in s.phases_ms {
-                fields!(x);
+            fields!(s.controllers.len() as u64);
+            for c in &s.controllers {
+                for x in c.phases_ms {
+                    fields!(x);
+                }
+                fields!(c.offset_ms);
             }
-            fields!(s.offset_ms, s.step_ms, s.clearance.len() as u64);
-            for &g in &s.path_groups {
-                fields!(g);
+            fields!(s.step_ms, s.clearance.len() as u64);
+            for &(id, g) in &s.path_groups {
+                fields!(id, g);
             }
             for c in &s.clearance {
                 fields!(
