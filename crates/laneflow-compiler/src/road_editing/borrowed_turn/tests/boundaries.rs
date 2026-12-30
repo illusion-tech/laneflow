@@ -34,7 +34,7 @@ fn the_emitted_inbound_crossing_keeps_both_lanes_and_reversed_stations() {
     let (_, native) = readback::compile(
         &layout,
         &layout.profile(profile()),
-        trial.objects()[0],
+        &trial.source,
         &mut budget,
     )
     .unwrap();
@@ -45,7 +45,7 @@ fn the_emitted_inbound_crossing_keeps_both_lanes_and_reversed_stations() {
         readback::read(
             &j,
             &layout,
-            trial.objects()[1],
+            trial.objects().artifacts[0],
             &native,
             Some(&trial.proof),
             &mut budget
@@ -57,7 +57,7 @@ fn the_emitted_inbound_crossing_keeps_both_lanes_and_reversed_stations() {
         readback::read(
             &j,
             &layout,
-            trial.objects()[1],
+            trial.objects().artifacts[0],
             &native,
             Some(&trial.proof),
             &mut budget

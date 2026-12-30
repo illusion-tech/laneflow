@@ -32,6 +32,8 @@ mod support;
 mod sweep;
 #[path = "borrowed_driving/waiting.rs"]
 mod waiting;
+#[path = "borrowed_driving/windows.rs"]
+mod windows;
 
 #[test]
 fn zero_minimum_gap_does_not_cancel_the_borrowed_stopping_margin() {
@@ -148,6 +150,7 @@ fn junction() -> Junction {
         accesses: vec![],
         parking: None,
         crossing: None,
+        corridor_crossing: None,
         signal: None,
         ordinary_streams: vec![],
         gap_overrides: Default::default(),
@@ -163,6 +166,24 @@ fn compile(j: &Junction) -> Trial {
 }
 
 fn rebuild(trial: &Trial) -> (Arc<SharedNetworkRevision>, fixtures::FixtureProof) {
+    let build = rebuild_with_sources(trial, trial.objects()).unwrap();
+    (build.root, build.proof)
+}
+
+fn rebuild_with_sources<'a>(
+    trial: &Trial,
+    objects: turn::TrialObjects<'a>,
+) -> Result<fixtures::TrialBuild<'a>, laneflow_static_network::BorrowedProofError> {
+    use laneflow_static_network::vehicle::HandoffSourceModule;
+    let module = |key, source_bytes| HandoffSourceModule {
+        namespace: key,
+        document_key: key,
+        source_bytes,
+    };
+    let mut sources = vec![module(turn::DOCUMENT, objects.main)];
+    if let Some(bytes) = objects.corridor {
+        sources.push(module(turn::CORRIDOR, bytes));
+    }
     let paths = trial
         .paths()
         .iter()
@@ -188,7 +209,8 @@ fn rebuild(trial: &Trial) -> (Arc<SharedNetworkRevision>, fixtures::FixtureProof
         })
         .collect::<Vec<_>>();
     fixtures::build_trial(
-        trial.objects(),
+        objects.artifacts,
+        &sources,
         trial.provenance(),
         &paths,
         &pairs,
@@ -197,7 +219,6 @@ fn rebuild(trial: &Trial) -> (Arc<SharedNetworkRevision>, fixtures::FixtureProof
             SharedNetworkBuildLimits::new(64 << 20, 16 << 20),
         ),
     )
-    .unwrap()
 }
 
 fn profiles() -> test_profiles::Profiles {

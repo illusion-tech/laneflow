@@ -117,8 +117,9 @@ fn reflected_curve_recomputes_both_sides_of_every_join_and_the_sweep() {
         let layout = source::Layout::build(&j, surface, &mut work).unwrap();
         let limits = layout.profile(profile());
         let trial = solve(&j).unwrap();
-        let [lfre, lfca, ..] = trial.objects();
-        let (output, native) = readback::compile(&layout, &limits, lfre, &mut work).unwrap();
+        let lfca = trial.objects().artifacts[0];
+        let (output, native) =
+            readback::compile(&layout, &limits, &trial.source, &mut work).unwrap();
         assert_eq!(output.canonical_artifact().bytes(), lfca);
         let mut routes =
             readback::read(&j, &layout, lfca, &native, Some(&trial.proof), &mut work).unwrap();
@@ -200,7 +201,7 @@ fn discontinuity_on_either_side_of_the_arc_is_rejected_by_the_source_compiler() 
         *curve = RoadEditingCurveProgram::try_new(curve.start(), segments).unwrap();
         let source = layout.write(&j, None, &limits).unwrap();
         assert!(matches!(
-            readback::compile(&layout, &limits, source.as_bytes(), &mut work),
+            readback::compile(&layout, &limits, &source, &mut work),
             Err(Failure::Compile(_))
         ));
     }

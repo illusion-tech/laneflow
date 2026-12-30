@@ -149,29 +149,40 @@ impl<'a> Route<'a> {
     }
 }
 
+/// 隔离构建返回的精确路网、几何核验结果和同根横移来源。
+pub struct TrialBuild<'a> {
+    /// 本次构建的路网。
+    pub root: Arc<SharedNetworkRevision>,
+    /// 只能用在隔离路径上的几何依据。
+    pub proof: FixtureProof,
+    /// 仅可用于对应根上的横移窗口核对。
+    pub sources: crate::vehicle::HandoffSourceEvidence<'a>,
+}
+
 /// 验收时只接受完整三件套，所有路径和路径对必须与重放结果一一对应。
 /// 返回的证明只能交给 Runtime 自身的隔离测试。
 ///
 /// # Errors
 /// 绑定、路径、站位、通行段、逐对覆盖或实际限速无法核对时拒绝。
-pub fn build_trial(
-    objects: [&[u8]; 4],
+pub fn build_trial<'a>(
+    objects: [&'a [u8]; 3],
+    sources: &[crate::vehicle::HandoffSourceModule<'a>],
     (tool, rule): (&str, u32),
     paths: &[TrialPath<'_>],
     pairs: &[TrialPair],
     options: crate::SharedNetworkBuildOptions<'_>,
-) -> Result<(Arc<SharedNetworkRevision>, FixtureProof), Error> {
-    let [source, network, map, diff] = objects;
+) -> Result<TrialBuild<'a>, Error> {
     let n = paths.len();
-    if source.is_empty()
+    if sources.is_empty()
         || n == 0
         || n > 32
         || pairs.len() != n * (n - 1) / 2 + paths.iter().filter(|p| p.steering.is_some()).count()
     {
         return Err(Error::Source);
     }
-    let root =
-        crate::builder::build_trial([network, map, diff], options).map_err(|_| Error::Origin)?;
+    let (root, views) = crate::builder::build_trial(objects, options).map_err(|_| Error::Origin)?;
+    let sources = crate::vehicle::HandoffSourceEvidence::check_trial(&root, &views, sources)
+        .map_err(|_| Error::Source)?;
     let routes = paths
         .iter()
         .map(|p| Route::resolve(&root, p))
@@ -290,7 +301,7 @@ pub fn build_trial(
         records: Records {
             tool_version: tool.into(),
             rule_version: rule,
-            source_digest: Sha256::digest(source).into(),
+            source_digest: views.collection().1.into_bytes(),
             geometry: geometry.into(),
             pairs: ordered.into(),
             contacts: contacts.into(),
@@ -299,5 +310,9 @@ pub fn build_trial(
         binding: [0; 32],
     };
     proof.binding = proof.replay(&root)?;
-    Ok((root, FixtureProof(proof)))
+    Ok(TrialBuild {
+        root,
+        proof: FixtureProof(proof),
+        sources,
+    })
 }

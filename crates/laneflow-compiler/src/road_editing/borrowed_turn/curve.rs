@@ -126,9 +126,13 @@ impl Connector {
 }
 
 pub(super) fn edge_id(key: &str) -> Result<LaneEdgeId> {
+    edge_in(DOCUMENT, key)
+}
+
+pub(super) fn edge_in(namespace: &str, key: &str) -> Result<LaneEdgeId> {
     crate::derive_canonical_stable_id_v1(
         laneflow_static_contract::EntityKind::LaneEdge,
-        DOCUMENT,
+        namespace,
         key,
     )
     .map(LaneEdgeId::from_untyped)

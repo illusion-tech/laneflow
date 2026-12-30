@@ -901,6 +901,35 @@ pub(super) fn prove(
             return Err(Failure::Following([i, i]));
         }
     }
+    if let Some(index) = j.corridor_crossing {
+        // 同一条物理边在上游从出口正向计量，在下游从停止线反向计量。
+        for &(road, low, high) in &j.accesses[index].sides {
+            let next = layout.links.destination(road);
+            let length = i64::from(j.roads[road].outside_mm);
+            budget.charge(road, paths.len() as u64)?;
+            for (p, m) in paths.iter().zip(&j.paths) {
+                let car = i64::from(p.max_length_mm);
+                if m.exit == road {
+                    if p.stations_mm[p.exit + 1] - p.exit_mm != length {
+                        return Err(Failure::Stale);
+                    }
+                    let need = p.clear_mm.max(p.exit_mm) + car - p.exit_mm - i64::from(low);
+                    if need > 0 {
+                        return Err(Failure::Space(road, need as u64));
+                    }
+                }
+                if m.entry == next {
+                    if -p.stations_mm[p.entry] != length {
+                        return Err(Failure::Stale);
+                    }
+                    let need = car + i64::from(high) - length;
+                    if need > 0 {
+                        return Err(Failure::Space(next, need as u64));
+                    }
+                }
+            }
+        }
+    }
     // 本工具的连接段仅有普通后继。下一道门恰在整段的末端，短分段不能截断门距。
     for (i, p) in paths.iter().enumerate() {
         let road = j.paths[i].exit;

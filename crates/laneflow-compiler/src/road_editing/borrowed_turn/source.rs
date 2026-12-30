@@ -1,5 +1,5 @@
 //! 从道路端口重建完整 LFRE。草案和正式候选共用输入构造，只有后者写入保护与策略。
-use super::curve::{Connector, edge_id, line, metres};
+use super::curve::{Connector, edge_in, line, metres};
 use super::sweep::Protection;
 use super::*;
 use crate::{
@@ -31,6 +31,7 @@ pub(super) struct Part {
     pub id: LaneEdgeId,
     pub stations: [i64; 2],
     cut_by: [usize; 2],
+    separate: bool,
 }
 
 impl Part {
@@ -75,6 +76,28 @@ impl Layout {
             .collect::<Option<Vec<_>>>()
             .ok_or(Failure::Missing("未编制的接入车道"))?;
         let links = connected::Links::build(j, &entry, budget)?;
+        let separate = j
+            .corridor_crossing
+            .map(|index| {
+                let access = j
+                    .accesses
+                    .get(index)
+                    .filter(|a| !a.parking)
+                    .ok_or(Failure::Missing("连接车道横移包络"))?;
+                let [(a, ..), (b, ..)] = access.sides[..] else {
+                    return Err(Failure::Stale);
+                };
+                if [a, b].iter().any(|&i| entry[i] || !links.shared(i))
+                    || links.destination(a) == links.destination(b)
+                    || j.roads[a].junction != j.roads[b].junction
+                    || j.roads[links.destination(a)].junction
+                        != j.roads[links.destination(b)].junction
+                {
+                    return Err(Failure::Missing("同一对相连路口的两条出口"));
+                }
+                Ok([a, b])
+            })
+            .transpose()?;
         let mut roads = Vec::new();
         for (i, r) in j.roads.iter().enumerate() {
             budget.charge(i, j.roads.len() as u64)?;
@@ -111,8 +134,10 @@ impl Layout {
             let mut parts = Vec::new();
             for (n, ab) in ordered.windows(2).enumerate() {
                 let key = format!("road-{}-{n}", links.origin(i));
+                let separate = separate.is_some_and(|s| s.contains(&links.origin(i)));
                 parts.push(Part {
-                    id: edge_id(&key)?,
+                    id: edge_in(if separate { CORRIDOR } else { DOCUMENT }, &key)?,
+                    separate,
                     key,
                     stations: [ab[0].0, ab[1].0],
                     cut_by: [ab[0].1, ab[1].1],
@@ -121,7 +146,7 @@ impl Layout {
             roads.push(parts);
         }
         // 先核对整轮的接入和走廊。可调整的几何不足不能掩盖另一条道路的错接。
-        Self::check_windows(j, &entry, budget)?;
+        Self::check_windows(j, &entry, &links, budget)?;
         for (road, chain) in roads.iter().enumerate() {
             for section in chain {
                 section.check_length(road)?;
@@ -164,7 +189,12 @@ impl Layout {
 
     // 两侧的站位从各自的边界量起。用同一世界坐标核对整个窗口，
     // 包括错开的停止线、反向车道以及已经退出道路区段的内部边。
-    fn check_windows(j: &Junction, entry: &[bool], budget: &mut Budget) -> Result<()> {
+    fn check_windows(
+        j: &Junction,
+        entry: &[bool],
+        links: &connected::Links,
+        budget: &mut Budget,
+    ) -> Result<()> {
         let v = j.design.default_vehicle;
         let radius = i64::from(v.front_mm.max(v.rear_mm)) + i64::from(v.width_mm.div_ceil(2));
         let mut shortage = None;
@@ -203,7 +233,7 @@ impl Layout {
                 let sign = if entry[r] { -1 } else { 1 };
                 let outward = sign * road.heading.vector()[axis] as i64;
                 let outer = boundary + outward * i64::from(road.outside_mm);
-                if r == from || r == to {
+                if links.origin(r) == links.origin(from) || links.origin(r) == links.origin(to) {
                     let need = (boundary.min(outer) - lo).max(hi - boundary.max(outer));
                     if need > 0 {
                         shortage.get_or_insert(Failure::Space(r, need as u64));
@@ -257,8 +287,8 @@ impl Layout {
         Err(Failure::Missing("停车锚点所在的完整道路段"))
     }
 
-    fn crossing(&self, j: &Junction) -> Result<Option<Crossing>> {
-        let Some(index) = j.crossing else {
+    fn crossing(&self, j: &Junction, index: Option<usize>) -> Result<Option<Crossing>> {
+        let Some(index) = index else {
             return Ok(None);
         };
         let access = j
@@ -274,6 +304,8 @@ impl Layout {
         // 只支持两条等长、对齐的直线道路。不得用错位分段另一侧的许可填补断点。
         let [dx, dz] = a.heading.vector();
         if j.grade_rate != 0.
+            || self.links.origin(left) != left
+            || self.links.origin(right) != right
             || self.entry[left] != self.entry[right]
             || a.outside_mm != b.outside_mm
             || self.roads[left].len() != 1
@@ -315,8 +347,28 @@ impl Layout {
         limits
     }
 
-    fn roads(&self, j: &Junction, b: &mut Builder<'_>) -> Result<()> {
-        let crossing = self.crossing(j)?;
+    fn boundary_reference(&self, i: usize) -> Result<LaneEdgeReference> {
+        let key = self.boundary(i);
+        Ok(if self.roads[i][0].separate {
+            LaneEdgeReference::imported(CORRIDOR, vec![], key)?
+        } else {
+            LaneEdgeReference::local(key)?
+        })
+    }
+
+    fn roads<'a>(
+        &self,
+        j: &Junction,
+        b: &mut Builder<'a>,
+        mut corridor: Option<&mut Builder<'a>>,
+    ) -> Result<()> {
+        let local = self.crossing(j, j.crossing)?;
+        if let Some(c) = &local
+            && (self.roads[c.left][0].separate || self.roads[c.right][0].separate)
+        {
+            return Err(Failure::Missing("横移车道重复编制"));
+        }
+        let separate = self.crossing(j, j.corridor_crossing)?;
         let lane_width = (LANE_HALF_WIDTH_MM * 2) as f64 / 1_000.;
         let mut junctions = BTreeMap::<_, (Vec<_>, Vec<_>)>::new();
         for (i, parts) in self.roads.iter().enumerate() {
@@ -344,10 +396,18 @@ impl Layout {
                     // 经过内部边的跳转由机动路径给出，普通直连还须在车道图中声明。
                     for (path, connector) in j.paths.iter().zip(&self.connectors) {
                         if path.entry == inlet && connector.curve.is_none() {
-                            next.push(LaneEdgeReference::local(self.boundary(path.exit))?);
+                            if part.separate {
+                                return Err(Failure::Missing("独立走廊出口需要完整下游机动"));
+                            }
+                            next.push(self.boundary_reference(path.exit)?);
                         }
                     }
                 }
+                let (b, crossing) = if part.separate {
+                    (corridor.as_deref_mut().ok_or(Failure::Stale)?, &separate)
+                } else {
+                    (&mut *b, &local)
+                };
                 let paired = crossing.as_ref().filter(|c| c.left == i);
                 if crossing.as_ref().is_some_and(|c| c.right == i) {
                     // 车道和区段随左侧走向一起编制，边仍用自己的身份、限速及机动。
@@ -366,7 +426,11 @@ impl Layout {
                 )?;
                 b.add_alignment(RoadAlignmentInput::try_new(
                     key,
-                    CanonicalFrameReference::local("frame")?,
+                    if j.corridor_crossing.is_some() && !part.separate {
+                        CanonicalFrameReference::imported(CORRIDOR, vec![], "frame")?
+                    } else {
+                        CanonicalFrameReference::local("frame")?
+                    },
                     line(a, z)?,
                 )?)?;
                 let mut corridor = RoadCorridorInput::try_new(
@@ -438,7 +502,7 @@ impl Layout {
                     None,
                 )?))?;
             }
-            let edge = LaneEdgeReference::local(self.boundary(i))?;
+            let edge = self.boundary_reference(i)?;
             if self.entry[i] {
                 b.add_declaration(D::StopLine(StopLineInput::try_new(
                     format!("stop-{i}"),
@@ -486,12 +550,57 @@ impl Layout {
         j: &Junction,
         protection: Option<&Protection>,
         limits: &CompileProfile,
-    ) -> Result<OwnedRoadEditingSourceBuffer> {
+    ) -> Result<Sources> {
+        let mut corridor = if let Some(i) = j.corridor_crossing {
+            let mut digest = sha2::Sha256::new();
+            digest.update(CORRIDOR);
+            digest.update(RULE.to_le_bytes());
+            let access = &j.accesses[i];
+            for &(id, from, to) in &access.sides {
+                let r = &j.roads[id];
+                digest.update((id as u64).to_le_bytes());
+                digest.update([r.heading as u8]);
+                for value in r.boundary_mm.into_iter().chain([from, to]) {
+                    digest.update(value.to_le_bytes());
+                }
+                for value in [r.junction, r.corridor, r.outside_mm, r.speed_mm_s] {
+                    digest.update(value.to_le_bytes());
+                }
+            }
+            for value in access.trace.min.into_iter().chain(access.trace.max) {
+                digest.update(value.to_le_bytes());
+            }
+            let header = RoadEditingModuleHeader::try_new(
+                j.design,
+                CORRIDOR,
+                CORRIDOR,
+                vec![],
+                RoadEditingProvenance::generated(
+                    TOOL,
+                    digest.finalize().into(),
+                    sha2::Sha256::digest(RULE.to_le_bytes()).into(),
+                    None,
+                    "connected corridor",
+                )?,
+            )?;
+            Some(Builder::new(
+                header,
+                GeometryAccuracyProfile::Fine2Cm,
+                GeometryDirectionProfile::Smooth1Deg,
+                limits,
+            )?)
+        } else {
+            None
+        };
         let mut header = RoadEditingModuleHeader::try_new(
             j.design,
             DOCUMENT,
             DOCUMENT,
-            vec![],
+            if corridor.is_some() {
+                vec![CORRIDOR.to_owned()]
+            } else {
+                vec![]
+            },
             RoadEditingProvenance::generated(
                 TOOL,
                 j.digest(),
@@ -509,11 +618,14 @@ impl Layout {
             GeometryDirectionProfile::Smooth1Deg,
             limits,
         )?;
-        b.add_declaration(D::CanonicalFrame(CanonicalFrameInput::try_new("frame")?))?;
+        corridor
+            .as_mut()
+            .unwrap_or(&mut b)
+            .add_declaration(D::CanonicalFrame(CanonicalFrameInput::try_new("frame")?))?;
         b.add_declaration(D::ParticipantClass(ParticipantClassInput::try_new(
             "motor",
         )?))?;
-        self.roads(j, &mut b)?;
+        self.roads(j, &mut b, corridor.as_mut())?;
         if let Some(pool) = &j.parking {
             let anchors = |points: &[ParkingPoint]| {
                 points
@@ -521,7 +633,11 @@ impl Layout {
                     .map(|&p| {
                         let (part, mm) = self.parking_point(j, p)?;
                         Ok(ParkingLaneAnchor::try_new(
-                            LaneEdgeReference::local(&part.key)?,
+                            if part.separate {
+                                LaneEdgeReference::imported(CORRIDOR, vec![], &part.key)?
+                            } else {
+                                LaneEdgeReference::local(&part.key)?
+                            },
                             metres(mm),
                         )?)
                     })
@@ -590,9 +706,9 @@ impl Layout {
                 ManeuverPathInput::try_new(
                     &key,
                     MovementReference::owner_scoped(vec![owner.clone()], &movement)?,
-                    LaneEdgeReference::local(self.boundary(m.entry))?,
+                    self.boundary_reference(m.entry)?,
                     inside,
-                    LaneEdgeReference::local(self.boundary(m.exit))?,
+                    self.boundary_reference(m.exit)?,
                 )?
                 .with_design_vehicle(m.vehicle),
             ))?;
@@ -686,10 +802,23 @@ impl Layout {
             )?))?;
         }
         let mut buffer = RoadEditingSourceWriter::new(limits).write(b.finish()?)?;
+        let corridor = corridor
+            .map(|builder| RoadEditingSourceWriter::new(limits).write(builder.finish()?))
+            .transpose()?;
         if protection.is_some() {
-            buffer.bind_verified_passages(DOCUMENT, limits)?;
+            let input = corridor
+                .as_ref()
+                .map(|c| {
+                    RoadEditingModuleInput::try_new(CORRIDOR, c.as_bytes(), None)
+                        .map_err(|_| Failure::Stale)
+                })
+                .transpose()?;
+            buffer.bind_with_corridor(DOCUMENT, limits, input)?;
         }
-        Ok(buffer)
+        Ok(Sources {
+            main: buffer,
+            corridor,
+        })
     }
 }
 use sha2::Digest;
@@ -827,6 +956,7 @@ impl Junction {
             }
         }
         fields!(self.crossing.map_or(u64::MAX, |index| index as u64));
+        fields!(self.corridor_crossing.map_or(u64::MAX, |i| i as u64));
         fields!(u8::from(self.parking.is_some()));
         if let Some(pool) = &self.parking {
             fields!(pool.capacity);
