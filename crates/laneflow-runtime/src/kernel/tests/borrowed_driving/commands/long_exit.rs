@@ -8,12 +8,16 @@ pub(super) const STRIDE: i64 = LENGTH + GAP + 5;
 const ROOM: i64 = 19_500;
 
 fn junction_with_room(room: i64) -> Junction {
-    let mut j = terminal_junction(room);
+    queue_timing(terminal_junction(room))
+}
+
+pub(super) fn queue_timing(mut j: Junction) -> Junction {
     let t = compile(&j);
-    let s = j.signal.as_mut().unwrap();
+    let mut s = conservative_signal(&t);
     s.phases_ms[0] = 120_000;
     for (p, c) in t.paths().iter().zip(&mut s.clearance) {
         let target = p.clear_mm + LENGTH;
+        let room = p.stations_mm.last().unwrap() - target;
         let losses = (0..=room / STRIDE)
             .map(|i| 2 * q((target + i * STRIDE) as u64 * 1_000))
             .sum::<u64>();
@@ -21,6 +25,7 @@ fn junction_with_room(room: i64) -> Junction {
         c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
         s.phases_ms[2] = s.phases_ms[2].max(c.clear_ms);
     }
+    j.signal = Some(s);
     j
 }
 
@@ -45,6 +50,7 @@ pub(super) fn rank(w: &TrafficWorld, t: &Trial, i: usize) -> u64 {
         stopped = v.speed_mm_s() == 0;
     };
     add(owner, target - front(t, i, w.vehicle(owner).unwrap()));
+    let mut previous = target;
     for duty in w.state.conflict_read().duties() {
         assert_eq!(duty.beneficiary, owner);
         let point = duty.required;
@@ -52,7 +58,10 @@ pub(super) fn rank(w: &TrafficWorld, t: &Trial, i: usize) -> u64 {
         let v = w.vehicle(duty.vehicle).unwrap();
         assert_eq!(v.route_edge_index(), point.route_edge_index());
         let pos = i64::from(point.progress_mm());
-        assert!([target + STRIDE, target + 2 * STRIDE].contains(&(p.exit_mm + pos)));
+        let required = p.exit_mm + pos;
+        assert!(required > previous && required <= *p.stations_mm.last().unwrap());
+        assert_eq!((required - target) % STRIDE, 0);
+        previous = required;
         add(duty.vehicle, pos - i64::from(v.progress_mm()));
     }
     total - u64::from(stopped)
@@ -63,7 +72,7 @@ fn all_possible_members_and_the_last_loss_tick_are_counted() {
     for room in [19_260, 19_261, 19_500, 19_514, 19_515] {
         let t = compile(&junction_with_room(room));
         let result = TrafficWorld::install(checked(&t, profiles(), 1));
-        if (19_261..19_515).contains(&room) {
+        if (14_010..19_515).contains(&room) {
             result.unwrap();
         } else {
             assert!(

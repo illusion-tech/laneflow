@@ -13,6 +13,8 @@ mod merge;
 mod rejoin;
 #[path = "commands/split.rs"]
 mod split;
+#[path = "commands/terminal_stop.rs"]
+mod terminal_stop;
 
 const LENGTH: i64 = 4_500;
 const GAP: i64 = 2_000;
@@ -496,17 +498,9 @@ fn a_slow_leader_really_owes_space_before_the_last_release() {
     panic!("mixed queue did not drain, owed={owed:?} released={released:?}");
 }
 
-#[test]
-fn renewing_the_second_leader_blocks_the_grant_instead_of_missing_a_deadline() {
+fn original_long_exit() -> Junction {
     let mut j = crossing();
     j.roads[3].outside_mm = 50_000;
-    let unsigned = compile(&j);
-    j.signal = Some(conservative_signal(&unsigned));
-    let generous = compile(&j);
-    assert!(matches!(
-        TrafficWorld::install(checked(&generous, profiles(), 1)),
-        Err(InstallError::Clearance(ClearanceError::Downstream { .. }))
-    ));
     let mut signal = matrix::signal();
     signal.phases_ms = [100, 4_900, 40_000];
     for c in &mut signal.clearance {
@@ -514,11 +508,23 @@ fn renewing_the_second_leader_blocks_the_grant_instead_of_missing_a_deadline() {
         c.clear_ms = 40_000;
     }
     j.signal = Some(signal);
+    j
+}
+
+#[test]
+fn renewing_the_second_leader_blocks_the_grant_instead_of_missing_a_deadline() {
+    let mut j = original_long_exit();
     let t = compile(&j);
-    assert!(matches!(
-        TrafficWorld::install(checked(&t, profiles(), 1)),
-        Err(InstallError::Clearance(ClearanceError::Downstream { .. }))
-    ));
+    j.signal = None;
+    let unsigned = compile(&j);
+    j.signal = Some(conservative_signal(&unsigned));
+    // §4.9 的空间条件成立，短出口的损失拍数与原进度声明都不够。
+    for trial in [&compile(&j), &t] {
+        assert!(matches!(
+            TrafficWorld::install(checked(trial, profiles(), 1)),
+            Err(InstallError::Clearance(ClearanceError::Missing { .. }))
+        ));
+    }
     // 同一路口移除信号后保持最小间距合同，能复现原来的不动点。
     for i in [0, 1] {
         pin_queue(&unsigned, i, false);
