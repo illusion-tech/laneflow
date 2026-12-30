@@ -152,7 +152,7 @@ pub(crate) struct ResolvedManeuverAnchor {
 pub(crate) struct ReservationDownstreamClaimPlan {
     route: RouteHandle,
     plan: crate::kernel::conflict::DownstreamClaimPlan,
-    min_gap_mm: u32,
+    single_gap_mm: u32,
     stack_gap_mm: u32,
     /// 是否按叠放取得，即终点在单车授权之后。
     stacked: bool,
@@ -189,12 +189,12 @@ impl ReservationDownstreamClaimPlan {
         self.stacked
     }
 
-    /// 本车须在授权终点之后留出的间距：按叠放取得时是叠放间距，否则是最小间距。
+    /// 按授权方式取叠放间距或本门的单车间距。
     pub(crate) const fn gap_mm(self) -> u32 {
         if self.stacked {
             self.stack_gap_mm
         } else {
-            self.min_gap_mm
+            self.single_gap_mm
         }
     }
 
@@ -3385,7 +3385,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         self.with_gap_edges(ReservationDownstreamClaimPlan {
             route: range.route(),
             plan: crate::kernel::conflict::downstream_claim_plan(gate, target)?,
-            min_gap_mm: self.min_gap_mm(&vehicle).ok_or(invalid)?,
+            single_gap_mm: self.single_gap_mm(&vehicle, range, target).ok_or(invalid)?,
             stack_gap_mm: self.stack_gap_mm(&vehicle).ok_or(invalid)?,
             stacked: false,
             gap_edges: 0,
@@ -3414,14 +3414,6 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             stacked: target != single.target(),
             ..single
         })
-    }
-
-    /// 车辆自身的最小间距。
-    pub(crate) fn min_gap_mm(self, state: &VehicleState) -> Option<u32> {
-        self.binding
-            .profiles
-            .get(state.profile)
-            .map(|profile| profile.min_gap_mm())
     }
 
     /// 车辆自身的叠放间距：最小间距加停稳余量（联合设计 §6.11）。

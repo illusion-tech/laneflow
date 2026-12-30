@@ -62,6 +62,34 @@ impl Reach {
 }
 
 impl<'a> StepReadView<'a> {
+    /// 联合裁决 §6.6。限时清空的门不能把前车未来的位移计入单车空间。
+    /// 门集只由路口、通行段及信号连接决定，灯色和配时证明都不参与。
+    pub(in crate::kernel) fn single_gap_mm(
+        self,
+        state: &VehicleState,
+        range: crate::ConflictPassageRange,
+        target: crate::DownstreamRoutePoint,
+    ) -> Option<u32> {
+        let minimum = self.binding.profiles.get(state.profile)?.min_gap_mm();
+        let gates = &self.binding.turns.gates;
+        if gates.is_empty() {
+            return Some(minimum);
+        }
+        let route = self.compiled_route(range.route())?;
+        let gate = route
+            .hop_gate
+            .get(range.admission_gate_hop() as usize)?
+            .as_ref()?;
+        if gates.binary_search(gate).is_err() {
+            return Some(minimum);
+        }
+        let target_mm = route.mileage_mm(target.route_edge_index(), target.progress_mm())?;
+        let reach = self.reach_on(state, route, target_mm)?;
+        // 从目标前 1 mm 量起，车尾到目标恰好留出最大停稳净距即通过。
+        let gap = minimum.max(u32::try_from(reach.rest_gap_mm()).ok()?);
+        (gap <= self.stack_gap_mm(state)?).then_some(gap)
+    }
+
     /// 间隙不超过 `within_mm` 的旁支前车是否都可以略过；`required_mm` 是所需位置的路线里程。
     pub(crate) fn branch_leaders_passable(
         self,
@@ -133,10 +161,19 @@ impl<'a> StepReadView<'a> {
         body: Body<'a>,
         target_mm: i64,
     ) -> Option<Reach> {
+        self.reach_on(state, body.route, target_mm)
+    }
+
+    fn reach_on(
+        self,
+        state: &VehicleState,
+        route: &crate::kernel::tables::CompiledRoute,
+        target_mm: i64,
+    ) -> Option<Reach> {
         let traffic = self.binding.revision.traffic();
         let profile = self.binding.profiles.get(state.profile)?;
         let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.0;
-        let edge = body.route.edges[body.route.cursor_before(target_mm)];
+        let edge = route.edges[route.cursor_before(target_mm)];
         Some(Reach {
             profile,
             speed_limit_mm_s: *traffic

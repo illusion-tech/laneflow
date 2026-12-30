@@ -240,13 +240,18 @@ fn bus_junction() -> Junction {
     j
 }
 
-#[test]
-fn slow_long_turn_clears_before_a_fast_straight_vehicle_can_enter() {
+fn slow_bus_crossing() -> Junction {
     let mut j = bus_junction();
     j.roads[3].boundary_mm[1] = 1_000;
     j.roads[2].speed_mm_s = 10_000;
     j.paths[1].speed_mm_s = 10_000;
     j.roads[3].speed_mm_s = 10_000;
+    j
+}
+
+#[test]
+fn slow_long_turn_clears_before_a_fast_straight_vehicle_can_enter() {
+    let mut j = slow_bus_crossing();
     let base = compile(&j);
     let mut plan = matrix::signal();
     plan.phases_ms = [20_000, 5_000, 700_000];

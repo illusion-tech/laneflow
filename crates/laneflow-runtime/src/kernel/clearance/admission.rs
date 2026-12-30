@@ -85,7 +85,7 @@ impl Bound {
         gate: Gate,
         phase: Phase,
         car: &laneflow_static_network::CheckedVehicleProfile,
-    ) -> Result<(), ClearanceError> {
+    ) -> Result<Option<terminal::Budget>, ClearanceError> {
         let profile = car.id();
         let missing = ClearanceError::Missing {
             gate,
@@ -94,7 +94,7 @@ impl Bound {
         };
         #[cfg(test)]
         match self.assumption {
-            Some(Assumption::Simulation) => return Ok(()),
+            Some(Assumption::Simulation) => return Ok(None),
             Some(Assumption::EmptyExit) => return Err(missing),
             None => {}
         }
@@ -103,7 +103,7 @@ impl Bound {
             .ok_or(missing)?;
         let losses = road.ok_or(missing)?.loss_budget(fleet, gate, phase, car)?;
         let p = self.progress.ok_or(missing)?;
-        if p.progress_mm != 1 || u64::from(p.lost_steps) < losses {
+        if p.progress_mm != 1 || u64::from(p.lost_steps) < losses.steps() {
             return Err(missing);
         }
         // 接管时即便剩余路程很短，也可能尚在等待最前面的车辆。
@@ -113,7 +113,7 @@ impl Bound {
         }) {
             return Err(missing);
         }
-        Ok(())
+        Ok(Some(losses))
     }
 }
 
@@ -330,6 +330,7 @@ struct AcceptedLimit {
     profile: VehicleProfileOrdinal,
     clear_ms: u64,
     continuation: Arc<[Continuation]>,
+    terminal: Option<terminal::Budget>,
 }
 
 impl TurnBinding {
@@ -760,7 +761,7 @@ impl TurnBinding {
                     if let Some(p) = b.progress {
                         p.check(revision, gate, phase, vehicle, step, b.clear_ms)?;
                     }
-                    b.prove(terminal, fleet, gate, phase, vehicle)?;
+                    let budget = b.prove(terminal, fleet, gate, phase, vehicle)?;
                     let shortfall = i128::from(b.latest_entry_ms)
                         + i128::from(b.clear_ms)
                         + i128::from(span.start)
@@ -780,6 +781,7 @@ impl TurnBinding {
                         profile: ordinal,
                         clear_ms: b.clear_ms,
                         continuation: Arc::clone(&b.continuation),
+                        terminal: budget,
                     });
                 }
             }
@@ -794,7 +796,7 @@ impl TurnBinding {
         gate: Gate,
         phase: StableId128,
         profile: VehicleProfileOrdinal,
-        now: u64,
+        world: &crate::kernel::state::WorldState,
         progress: ClearanceProgress,
     ) -> Result<u64, ClearanceError> {
         let limit = self
@@ -802,10 +804,19 @@ impl TurnBinding {
             .iter()
             .find(|r| r.gate == gate && r.phase == phase && r.profile == profile)
             .ok_or(Window)?;
+        let now = world.committed.time_ms;
+        let remaining = match limit.terminal {
+            Some(budget) => budget.remaining_ms(world, owner)?,
+            None => None,
+        };
         match progress {
             ClearanceProgress::Original { latest_crossing_ms } => latest_crossing_ms
                 .checked_add(limit.clear_ms)
-                .filter(|&end| latest_crossing_ms <= now && now < end),
+                .filter(|&end| {
+                    latest_crossing_ms <= now
+                        && now < end
+                        && remaining.is_none_or(|required| required <= end - now)
+                }),
             ClearanceProgress::Rebound {
                 remaining_mm,
                 original_crossing_ms,
@@ -814,7 +825,9 @@ impl TurnBinding {
                 let ranges = &limit.continuation;
                 let first = ranges.partition_point(|c| c.through_mm < remaining_mm);
                 let bound = ranges.get(first).ok_or(ClearanceError::Deadline(owner))?;
-                now.checked_add(bound.remaining_ms).filter(|&end| {
+                // 长出口已另证当前全部义务的逐拍上界，迁移时可以用它收紧全程估计。
+                let budget = remaining.map_or(bound.remaining_ms, |n| n.min(bound.remaining_ms));
+                now.checked_add(budget).filter(|&end| {
                     original_crossing_ms.is_none_or(|crossing| {
                         crossing
                             .checked_add(limit.clear_ms)
