@@ -571,7 +571,7 @@ fn a_mixed_slow_queue_keeps_the_bound_through_every_stop() {
 }
 
 #[test]
-fn time_alone_cannot_cover_a_split_then_merge_or_an_upstream_parking_pool() {
+fn time_alone_cannot_cover_an_upstream_parking_pool() {
     let control = junction_with_room(ROOM);
     let baseline = compile(&control);
     TrafficWorld::install(checked(&baseline, profiles(), 1)).unwrap();
@@ -583,36 +583,20 @@ fn time_alone_cannot_cover_a_split_then_merge_or_an_upstream_parking_pool() {
     assert_eq!(parking_trial.paths(), baseline.paths());
     assert_eq!(parking_trial.zones(), baseline.zones());
     assert_eq!(parking_trial.signal(), baseline.signal());
-    for (label, mut j) in [("parking", parked), ("both", shared_exit::alternatives())] {
-        if j.signal.is_none() {
-            j.roads[1].outside_mm = (LENGTH + ROOM) as u32;
-            let plain = compile(&j);
-            j.signal = Some(conservative_signal(&plain));
-        }
-        // 给每条流远多于两辆前车所需的损失拍。先分流再汇入的出口余量仍与基准相同。
-        let signal = j.signal.as_mut().unwrap();
-        signal.phases_ms[0] = 120_000;
-        for c in &mut signal.clearance {
-            c.lost_steps = 1_500_000;
-            c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
-            signal.phases_ms[2] = signal.phases_ms[2].max(c.clear_ms);
-        }
-        let trial = compile(&j);
-        for path in trial.paths() {
-            assert_eq!(
-                *path.stations_mm.last().unwrap() - path.clear_mm - LENGTH,
-                ROOM
-            );
-        }
-        TrafficWorld::install(input(&trial, profiles(), 1)).unwrap();
-        let result = TrafficWorld::install(checked(&trial, profiles(), 1));
-        assert!(
-            matches!(
-                result,
-                Err(InstallError::Clearance(ClearanceError::Missing { .. }))
-            ),
-            "{label}"
-        );
-        eprintln!("terminal excluded={label} room={ROOM} lost_steps=1500000");
+    // 仍给每条流远多于两辆前车所需的损失拍。
+    let signal = parked.signal.as_mut().unwrap();
+    for c in &mut signal.clearance {
+        c.lost_steps = 1_500_000;
+        c.clear_ms = 100 * (c.distance_mm + c.lost_steps);
+        signal.phases_ms[2] = signal.phases_ms[2].max(c.clear_ms);
     }
+    let trial = compile(&parked);
+    for path in trial.paths() {
+        assert_eq!(
+            *path.stations_mm.last().unwrap() - path.clear_mm - LENGTH,
+            ROOM
+        );
+    }
+    split::rejected(&trial);
+    eprintln!("terminal excluded=parking room={ROOM} lost_steps=1500000");
 }

@@ -76,10 +76,14 @@ fn a_third_approach_prevents_binding_and_cutover() {
 #[test]
 fn the_other_approach_and_the_exit_alone_cannot_bypass_clearance() {
     let t = compile(&split::timed(merged(false, 2_000), SHORT));
+    check_exit_placements(&t);
+}
+
+pub(super) fn check_exit_placements(t: &Trial) {
     for i in [0, 1] {
         for from in [1 - i, 2] {
-            let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
-            let before = shared_exit::lead(&mut w, &t, from, LENGTH - 1);
+            let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
+            let before = shared_exit::lead(&mut w, t, from, LENGTH - 1);
             let saved = w.capture_snapshot().unwrap();
             let result = w.spawn_vehicle(before);
             if from == 2 {
@@ -96,25 +100,25 @@ fn the_other_approach_and_the_exit_alone_cannot_bypass_clearance() {
                 assert_eq!(result, Err(SpawnError::ConflictAuthorityRequired));
             }
             assert_eq!(w.capture_snapshot().unwrap(), saved);
-            let exact = shared_exit::lead(&mut w, &t, from, LENGTH);
+            let exact = shared_exit::lead(&mut w, t, from, LENGTH);
             let previous = w.spawn_vehicle(exact).unwrap();
             assert!(w.conflict_reservation(previous).is_none());
             w.despawn_vehicle(previous).unwrap();
-            let route = register(&mut w, &t)[i];
+            let route = register(&mut w, t)[i];
             let h = spawn(&mut w, route, 0, 36_000, 1_000);
             w.step(TickInput::new(STEP)).unwrap();
             assert!(w.conflict_reservation(h).is_some());
-            let near = shared_exit::lead(&mut w, &t, from, 2 * LENGTH + GAP + 1);
+            let near = shared_exit::lead(&mut w, t, from, 2 * LENGTH + GAP + 1);
             let saved = w.capture_snapshot().unwrap();
             assert_eq!(
                 w.spawn_vehicle(near),
                 Err(SpawnError::UnsafeFollower { follower: h })
             );
             assert_eq!(w.capture_snapshot().unwrap(), saved);
-            let safe = shared_exit::lead(&mut w, &t, from, 2 * LENGTH + GAP + 2);
+            let safe = shared_exit::lead(&mut w, t, from, 2 * LENGTH + GAP + 2);
             w.spawn_vehicle(safe).unwrap();
-            let mut cold = long_exit::resume(&t, &w);
-            long_exit::drain(&t, &mut w, &mut cold, i, true);
+            let mut cold = long_exit::resume(t, &w);
+            long_exit::drain(t, &mut w, &mut cold, i, true);
         }
     }
 }
@@ -125,7 +129,7 @@ fn unequal_approaches() -> Junction {
     split::timed(j, LONG)
 }
 
-fn queued(t: &Trial, i: usize, trim_first: bool) -> TrafficWorld {
+pub(super) fn queued(t: &Trial, i: usize, trim_first: bool) -> TrafficWorld {
     let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
     let route = register(&mut w, t)[i];
     let h = spawn(&mut w, route, 0, 36_000, 1_000);
@@ -192,18 +196,23 @@ fn repeated_replacement_uses_each_leaders_own_exit_position() {
         t.paths()[0].route_edges().len(),
         t.paths()[1].route_edges().len()
     );
+    check_replacements(&t);
+}
+
+pub(super) fn check_replacements(t: &Trial) {
+    let case = split::topology(t);
     for i in [0, 1] {
         for trim_first in [false, true] {
-            let mut w = queued(&t, i, trim_first);
+            let mut w = queued(t, i, trim_first);
             let h = owner(&w);
             let deadline = w.state.clearance_windows(h).unwrap().original.deadline_ms;
-            let initial = long_exit::rank(&w, &t, i);
-            let mut cold = long_exit::resume(&t, &w);
+            let initial = long_exit::rank(&w, t, i);
+            let mut cold = long_exit::resume(t, &w);
             for world in [&mut w, &mut cold] {
                 replace_on_exit(world, true);
             }
             matrix::equal_state(&w, &cold);
-            let mut last = long_exit::rank(&w, &t, i);
+            let mut last = long_exit::rank(&w, t, i);
             assert!(last < initial);
             assert_eq!(w.state.conflict_read().duties().len(), 1);
             let mut paid = false;
@@ -211,7 +220,7 @@ fn repeated_replacement_uses_each_leaders_own_exit_position() {
                 w.step(TickInput::new(STEP)).unwrap();
                 cold.step(TickInput::new(STEP)).unwrap();
                 matrix::equal(&w, &cold);
-                let now = long_exit::rank(&w, &t, i);
+                let now = long_exit::rank(&w, t, i);
                 if last > 0 {
                     assert!(now < last);
                     if !paid && w.state.conflict_read().duties().is_empty() {
@@ -220,18 +229,18 @@ fn repeated_replacement_uses_each_leaders_own_exit_position() {
                             i64::from(w.vehicle(first).unwrap().progress_mm()) >= LENGTH + STRIDE
                         );
                         paid = true;
-                        cold = long_exit::resume(&t, &w);
+                        cold = long_exit::resume(t, &w);
                     }
                     if now == 0 {
                         assert!(tick * STEP <= deadline);
                         assert!(
-                            front(&t, i, w.vehicle(h).unwrap()) - LENGTH >= t.paths()[i].clear_mm
+                            front(t, i, w.vehicle(h).unwrap()) - LENGTH >= t.paths()[i].clear_mm
                         );
-                        eprintln!("merge replace lead={i} trim_first={trim_first} release={tick}");
+                        eprintln!("{case} replace lead={i} trim_first={trim_first} release={tick}");
                     } else {
                         for world in [&mut w, &mut cold] {
                             replace_on_exit(world, false);
-                            assert_eq!(long_exit::rank(world, &t, i), now);
+                            assert_eq!(long_exit::rank(world, t, i), now);
                         }
                     }
                 }
@@ -304,8 +313,12 @@ fn another_stream_can_protect_the_exit_beyond_the_merge() {
 
 #[test]
 fn both_approaches_require_their_own_budget_and_the_full_queue_space() {
+    check_budget(merged(false, 2_000));
+}
+
+pub(super) fn check_budget(junction: Junction) {
     for room in [19_260, 19_261, 19_514, 19_515] {
-        let t = compile(&split::timed(merged(false, 2_000), room));
+        let t = compile(&split::timed(junction.clone(), room));
         let result = TrafficWorld::install(checked(&t, profiles(), 1));
         if (19_261..19_515).contains(&room) {
             result.unwrap();
@@ -315,7 +328,7 @@ fn both_approaches_require_their_own_budget_and_the_full_queue_space() {
             );
         }
     }
-    let mut j = split::timed(merged(false, 2_000), LONG);
+    let mut j = split::timed(junction, LONG);
     let t = compile(&j);
     for (p, c) in t
         .paths()

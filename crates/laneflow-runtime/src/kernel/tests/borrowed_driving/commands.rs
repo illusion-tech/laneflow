@@ -9,6 +9,8 @@ mod before_exit;
 mod long_exit;
 #[path = "commands/merge.rs"]
 mod merge;
+#[path = "commands/rejoin.rs"]
+mod rejoin;
 #[path = "commands/split.rs"]
 mod split;
 

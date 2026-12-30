@@ -1,4 +1,4 @@
-//! 终端道路、一次分流或一次汇入的充分条件。推导见借道转弯 §5.3.1、限时清空 §4。
+//! 终端道路、一次分流、一次汇入及同进出口两条机动的充分条件。推导见借道转弯 §5.3.1、限时清空 §4。
 //! 全部输入来自目标修订与 LFPS，不读取当前车数、当前灯色或出口是否空闲。
 use super::{ClearanceError, isolation::Facilities, progress::Corridor};
 use crate::kernel::state::WorldState;
@@ -199,6 +199,7 @@ struct Branch<'a> {
     path: Path,
     edges: &'a [LaneEdgeOrdinal],
     road: Road,
+    split: Option<usize>,
     merge: Option<Merge>,
 }
 
@@ -221,60 +222,63 @@ impl<'a> Branch<'a> {
             return None;
         }
         let edges = path.edges();
-        let (&entry, &first) = (edges.first()?, edges.get(1)?);
+        let entry = *edges.first()?;
         let starts = maneuvers.transition_candidates(entry)?;
-        let next = traffic.successors(entry)?;
-        if !traffic.predecessors(entry)?.is_empty()
+        if edges.len() < 2
+            || !traffic.predecessors(entry)?.is_empty()
             || !(1..=2).contains(&starts.len())
-            || starts.len() != next.len()
-            || !next.contains(&first)
-            || !starts.iter().any(|m| {
-                m.maneuver_path() == g.path()
-                    && m.transition_index() == 0
-                    && m.successor() == first
-                    && m.maneuver_gate() == Some(gate)
-            })
         {
             return None;
         }
+        // §4.8。两条机动可能共用物理首跳，分流点要从物理后继中找。
+        let paired = starts.len() == 2;
+        let mut split = None;
         let mut merge = None;
         for (i, &edge) in edges.iter().enumerate() {
             facilities.check_edge(revision, edge, i > 0 && i + 1 < edges.len())?;
             if traffic.lane_speed_limits_millimetres_per_second()[edge.index()] != SPEED_MM_S
                 || traffic.lane_lengths_millimetres()[edge.index()] > 1_000_000
+                || (i > 0 && relations.stop_line_for_edge(edge).is_some())
             {
                 return None;
             }
-            if i == 0 {
-                continue;
-            }
-            if traffic.predecessors(edge)? != [edges[i - 1]] {
-                if starts.len() != 1 || merge.is_some() {
+            if i > 0 && traffic.predecessors(edge)? != [edges[i - 1]] {
+                if merge.is_some() || (paired && split.is_none()) {
                     return None;
                 }
                 merge = Some(Merge::read(revision, g.path(), edges, i)?);
             }
-            if traffic.successors(edge)? != &edges[i + 1..(i + 2).min(edges.len())]
-                || relations.stop_line_for_edge(edge).is_some()
+            let moves = maneuvers.transition_candidates(edge)?;
+            let successors = traffic.successors(edge)?;
+            let Some(&next) = edges.get(i + 1) else {
+                if !moves.is_empty() || !successors.is_empty() {
+                    return None;
+                }
+                break;
+            };
+            // 共用前段和后段都从两门各查一遍，分别核对本机动在该处的出现。
+            let before_split = paired && split.is_none();
+            let shared = before_split || merge.is_some();
+            if moves.len() != 1 + usize::from(shared)
+                || !moves.iter().any(|m| {
+                    m.maneuver_path() == g.path()
+                        && m.successor() == next
+                        && m.transition_index() as usize == i
+                        && m.maneuver_gate() == (i == 0).then_some(gate)
+                })
             {
                 return None;
             }
-            let moves = maneuvers.transition_candidates(edge)?;
-            // 共用段从两门各查一遍，每次核对本机动在本路径上的出现。
-            if let Some(&next) = edges.get(i + 1) {
-                if moves.len() != 1 + usize::from(merge.is_some())
-                    || !moves.iter().any(|m| {
-                        m.maneuver_path() == g.path()
-                            && m.successor() == next
-                            && m.transition_index() as usize == i
-                            && m.maneuver_gate().is_none()
-                    })
-                {
+            if successors != [next] {
+                if !before_split || successors.len() != 2 || !successors.contains(&next) {
                     return None;
                 }
-            } else if !moves.is_empty() {
-                return None;
+                split = Some(i);
             }
+        }
+        // §4.5 只允许越门即分流。共用首跳还必须证明两条路线再次汇入同一出口。
+        if paired && (split.is_none() || (split != Some(0) && merge.is_none())) {
+            return None;
         }
         let road = Corridor::read(revision, gate).ok()?;
         // §4.6。最短车清尾时车头也须到出口，取等对应出口零点。
@@ -290,6 +294,7 @@ impl<'a> Branch<'a> {
             gate,
             path: g.path(),
             edges,
+            split,
             merge,
             road: Road {
                 clear: road.clear_mm,
@@ -298,7 +303,7 @@ impl<'a> Branch<'a> {
         })
     }
 
-    /// 限时清空 §4.5、§4.7。两门共用冲突资源，直至本门最后一段清空才释放整份预约。
+    /// 限时清空 §4.5、§4.7、§4.8。两门共用冲突资源，直至本门最后一段清空才释放整份预约。
     fn check_gates(&self, revision: &SharedNetworkRevision, peer: &Self) -> Option<()> {
         let traffic = revision.traffic();
         let relations = traffic.relations();
@@ -338,8 +343,7 @@ impl<'a> Branch<'a> {
     fn check_merge(&self, revision: &SharedNetworkRevision, peer: &Self) -> Option<()> {
         let ours = self.merge.as_ref()?;
         let theirs = peer.merge.as_ref()?;
-        if self.edges[0] == peer.edges[0]
-            || ours.peer != peer.path
+        if ours.peer != peer.path
             || theirs.peer != self.path
             || self.edges[ours.at..] != peer.edges[theirs.at..]
             || ![self.path, peer.path].iter().any(|path| {
@@ -363,31 +367,35 @@ impl<'a> Branch<'a> {
                 }
             }
         }
-        self.check_gates(revision, peer)
+        Some(())
     }
 
-    fn check_split(&self, revision: &SharedNetworkRevision, peer: &Self) -> Option<()> {
-        if self.edges[0] != peer.edges[0] || self.edges[1] == peer.edges[1] {
+    fn check_split(&self, revision: &SharedNetworkRevision, peer: &Self, at: usize) -> Option<()> {
+        let start = at + 1;
+        if self.edges[..start] != peer.edges[..start] || self.edges[start] == peer.edges[start] {
             return None;
         }
-        self.check_gates(revision, peer)?;
         let traffic = revision.traffic();
-        // 让开位置按前车路线计量，不能借用反向关系或投影提前量。分流点就是门。
-        let rows = traffic.diverging_branches().branches(self.edges[0]);
+        // 门在进口末端。F 只累加共用内部边，D 从实际分流点沿前车分支量起。
+        let lengths = traffic.lane_lengths_millimetres();
+        let offset = self.edges[1..start].iter().try_fold(0u64, |mm, edge| {
+            mm.checked_add(u64::from(lengths[edge.index()]))
+        })?;
+        let rows = traffic.diverging_branches().branches(self.edges[at]);
         if rows.len() != 2 {
             return None;
         }
         for (leader, follower) in [(self, peer), (peer, self)] {
             let row = traffic
                 .diverging_branches()
-                .branches(self.edges[0])
+                .branches(self.edges[at])
                 .find(|r| {
                     !r.leader_branch().is_empty()
                         && !r.follower_branch().is_empty()
-                        && leader.edges[1..].starts_with(r.leader_branch())
-                        && follower.edges[1..].starts_with(r.follower_branch())
+                        && leader.edges[start..].starts_with(r.leader_branch())
+                        && follower.edges[start..].starts_with(r.follower_branch())
                 })?;
-            if u64::from(row.clearance_millimetres()) > leader.road.clear {
+            if offset.checked_add(u64::from(row.clearance_millimetres()))? > leader.road.clear {
                 return None;
             }
         }
@@ -405,16 +413,33 @@ impl Road {
         let branch = |g| Branch::read(revision, g, facilities, fleet.shortest);
         let own = branch(gate)?;
         let maneuvers = revision.traffic().maneuvers();
-        let starts = maneuvers.transition_candidates(own.edges[0])?;
-        if let Some(merge) = &own.merge {
+        let other_gate = if own.split.is_some() {
+            maneuvers
+                .transition_candidates(own.edges[0])?
+                .iter()
+                .find(|m| m.maneuver_path() != own.path)?
+                .maneuver_gate()?
+        } else if let Some(merge) = &own.merge {
             let &[gate] = maneuvers.maneuver_path(merge.peer)?.maneuver_gates() else {
                 return None;
             };
-            own.check_merge(revision, &branch(gate)?)?;
-        } else if starts.len() == 2 {
-            let other = starts.iter().find(|m| m.maneuver_path() != own.path)?;
-            let peer = branch(other.maneuver_gate()?)?;
-            own.check_split(revision, &peer)?;
+            gate
+        } else {
+            return Some(own.road);
+        };
+        let peer = branch(other_gate)?;
+        if own.split != peer.split
+            || own.merge.is_some() != peer.merge.is_some()
+            || (own.edges[0] == peer.edges[0]) != own.split.is_some()
+        {
+            return None;
+        }
+        own.check_gates(revision, &peer)?;
+        if let Some(at) = own.split {
+            own.check_split(revision, &peer, at)?;
+        }
+        if own.merge.is_some() {
+            own.check_merge(revision, &peer)?;
         }
         Some(own.road)
     }
