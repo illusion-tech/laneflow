@@ -30,6 +30,8 @@ mod shared_exit;
 mod support;
 #[path = "borrowed_driving/sweep.rs"]
 mod sweep;
+#[path = "borrowed_driving/waiting.rs"]
+mod waiting;
 
 #[test]
 fn zero_minimum_gap_does_not_cancel_the_borrowed_stopping_margin() {
@@ -147,6 +149,8 @@ fn junction() -> Junction {
         parking: None,
         crossing: None,
         signal: None,
+        ordinary_streams: vec![],
+        gap_overrides: Default::default(),
         gaps_ms: [1_000, 1_000, 100],
         speed_margin_mm_s: 600,
     }

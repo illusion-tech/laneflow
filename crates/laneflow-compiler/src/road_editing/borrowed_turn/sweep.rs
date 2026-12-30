@@ -111,6 +111,7 @@ pub struct PairProof {
 #[derive(Debug, PartialEq)]
 pub(super) struct Protection {
     pub paths: Vec<PathProof>,
+    pub flows: Vec<streams::Flow>,
     pub zones: Vec<Zone>,
     pub pairs: Vec<PairProof>,
 }
@@ -959,6 +960,7 @@ pub(super) fn prove(
     }
     Ok(Protection {
         paths,
+        flows: streams::build(j, &zones, budget)?,
         zones,
         pairs,
     })

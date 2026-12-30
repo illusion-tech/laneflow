@@ -596,7 +596,7 @@ pub(super) fn read(
         // 注册表按实际表序排列，编号 0x0014 留空，0x0015 的下标是 19。
         let zones = entity(19)?;
         require(zones.row_count() as usize == p.zones.len())?;
-        let mut streams = vec![None; p.paths.len()];
+        require(entity(21)?.row_count() as usize == p.flows.len())?;
         let mut actual = vec![Vec::new(); p.zones.len()];
         for stream in entity(21)?.rows() {
             let ordinal = number(stream, 4)?;
@@ -605,9 +605,7 @@ pub(super) fn read(
                 .copied()
                 .flatten()
                 .ok_or(Failure::Stale)?;
-            require(
-                streams[i].replace(number(stream, 1)?).is_none() && number(stream, 3)? == owner(i)?,
-            )?;
+            require(number(stream, 3)? == owner(i)?)?;
             let gate = ordinals(paths.row(ordinal).ok_or(Failure::Stale)?, 5)?[0];
             for passage in records(stream, 5)? {
                 budget.charge(i, 1)?;
@@ -643,20 +641,39 @@ pub(super) fn read(
                 actual
                     .get_mut(zone)
                     .ok_or(Failure::Stale)?
-                    .push((i, distance));
+                    .push((i, distance, number(stream, 1)?));
             }
         }
-        for row in &mut actual {
+        // 同门的流按实际通行段区分，不能用门序号或源文件中的行序猜测。
+        let mut by_pair = std::collections::BTreeMap::new();
+        for mut row in actual {
             row.sort_unstable();
+            let [a, b] = row.as_slice() else {
+                return Err(Failure::Stale);
+            };
+            require(
+                by_pair
+                    .insert([a.0, b.0], [(a.1, a.2), (b.1, b.2)])
+                    .is_none(),
+            )?;
         }
-        actual.sort_unstable();
-        let mut expected = p
-            .zones
-            .iter()
-            .map(|z| vec![(z.pair[0], z.end[0]), (z.pair[1], z.end[1])])
-            .collect::<Vec<_>>();
-        expected.sort_unstable();
-        require(actual == expected)?;
+        let mut streams = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for flow in &p.flows {
+            let mut stream = None;
+            for &(z, side) in &flow.passages {
+                let zone = &p.zones[z];
+                let (distance, id) = by_pair.get(&zone.pair).ok_or(Failure::Stale)?[side];
+                require(
+                    zone.pair[side] == flow.path
+                        && distance == zone.end[side]
+                        && *stream.get_or_insert(id) == id,
+                )?;
+            }
+            let id = stream.ok_or(Failure::Stale)?;
+            require(seen.insert(id))?;
+            streams.push(id);
+        }
         policies(j, p, &streams, table(3, 2)?, table(3, 3)?, table(3, 4)?)?;
     }
     Ok(routes)
@@ -753,7 +770,7 @@ fn stable_ordinal(
 fn policies(
     j: &Junction,
     p: &Protection,
-    streams: &[Option<u32>],
+    streams: &[u32],
     gaps: Table<'_>,
     rules: Table<'_>,
     gates: Table<'_>,
@@ -777,50 +794,39 @@ fn policies(
     }
     require(ids.len() == j.paths.len())?;
     ids.clear();
-    let mut needs_gap = false;
+    let mut expected = std::collections::BTreeMap::new();
+    let indices = streams
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, i))
+        .collect::<std::collections::BTreeMap<_, _>>();
     for r in rules.rows() {
         let id = number(r, 3)?;
-        let i = streams
-            .iter()
-            .position(|s| *s == Some(id))
-            .ok_or(Failure::Stale)?;
-        let borrowed = p.paths[i].steering.is_some();
+        let flow = &p.flows[*indices.get(&id).ok_or(Failure::Stale)?];
         require(
             ids.insert(id)
                 && r.field_by_tag(4).is_none()
-                && matches!(field(r,5)?,V::I32(x) if x==i32::from(!borrowed)),
+                && matches!(field(r,5)?,V::I32(x) if x==flow.priority),
         )?;
-        let mut targets = Vec::new();
-        if borrowed {
-            for zone in &p.zones {
-                if let Some(side) = zone.pair.iter().position(|&path| path == i) {
-                    let other = zone.pair[1 - side];
-                    if p.paths[other].steering.is_none() {
-                        targets.push(streams[other].ok_or(Failure::Stale)?);
-                    }
-                }
-            }
-        }
+        let mut targets = flow.targets.iter().map(|&t| streams[t]).collect::<Vec<_>>();
         let mut actual = ordinals(r, 6)?;
         actual.sort_unstable();
         targets.sort_unstable();
         require(actual == targets)?;
-        if targets.is_empty() {
-            require(r.field_by_tag(7).is_none())?;
+        if let Some(key) = flow.gap() {
+            require(matches!(field(r,7)?,V::Utf8(x) if x==key))?;
+            expected.insert(key, j.gap(flow.path).map(u64::from));
         } else {
-            needs_gap = true;
-            require(matches!(field(r, 7)?, V::Utf8("borrow")))?;
+            require(r.field_by_tag(7).is_none())?;
         }
     }
-    require(
-        ids.len() == streams.iter().flatten().count() && gaps.row_count() == u32::from(needs_gap),
-    )?;
-    if needs_gap {
-        let gap = gaps.row(0).ok_or(Failure::Stale)?;
-        require(
-            matches!(field(gap, 2)?, V::Utf8("borrow"))
-                && [time(gap, 4)?, time(gap, 5)?, time(gap, 6)?] == j.gaps_ms.map(u64::from),
-        )?;
+    require(ids.len() == streams.len())?;
+    for gap in gaps.rows() {
+        let V::Utf8(key) = field(gap, 2)? else {
+            return Err(Failure::Stale);
+        };
+        require(expected.remove(key) == Some([time(gap, 4)?, time(gap, 5)?, time(gap, 6)?]))?;
     }
+    require(expected.is_empty())?;
     Ok(())
 }

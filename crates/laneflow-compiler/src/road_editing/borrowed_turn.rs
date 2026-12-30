@@ -11,6 +11,7 @@ mod connected;
 mod curve;
 mod readback;
 mod source;
+mod streams;
 mod sweep;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,7 @@ mod tests;
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
 // 规则 10 将每道门的控制器及组号一起纳入来源绑定。
-const RULE: u32 = 10;
+const RULE: u32 = 11;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -251,6 +252,19 @@ pub struct Connection {
     pub entry: usize,
 }
 
+/// 普通门上的一条流。按相交机动分区，借道关系由工具根据最终冲突区生成。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrdinaryStream {
+    /// 所属普通机动下标。
+    pub path: usize,
+    /// 这条流承担的全部冲突区，以另一侧机动下标表示。
+    pub partners: Vec<usize>,
+    /// 其中需要让行的普通机动。目标为对方承担同一区的流。
+    pub yield_to: Vec<usize>,
+    /// 高于借道流的正优先级。
+    pub priority: i32,
+}
+
 /// 一次完整的作者调整。以指定路口为起点，明确列出所有相连路口和车道。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Junction {
@@ -281,7 +295,11 @@ pub struct Junction {
     pub crossing: Option<usize>,
     /// 许可相位，缺席为无信号。
     pub signal: Option<Signal>,
-    /// 借道流独立的提前、滞后及缓冲毫秒数。
+    /// 按门划分普通流。不列出的普通门使用一条不让行的流。
+    pub ordinary_streams: Vec<OrdinaryStream>,
+    /// 按机动覆盖间隙。只允许对有让行目标的机动指定。
+    pub gap_overrides: std::collections::BTreeMap<usize, [u32; 3]>,
+    /// 默认的提前、滞后及缓冲毫秒数。不同机动独立引用。
     pub gaps_ms: [u32; 3],
     /// 后轴速度换算前预留的单拍速度变化量。
     pub speed_margin_mm_s: u32,
@@ -638,6 +656,7 @@ impl Junction {
         {
             return Err(Failure::Missing("路网规模或路面范围"));
         }
+        self.check_streams(budget)?;
         for (&i, curve) in &self.authored_curves {
             let count = curve.segments().len();
             budget.charge(i, 1 + count as u64)?;
