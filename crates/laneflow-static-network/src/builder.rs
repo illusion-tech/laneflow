@@ -296,20 +296,23 @@ enum Declarations {
 }
 
 #[cfg(feature = "attestation-fixtures")]
-pub(crate) fn build_trial(
-    objects: [&[u8]; 3],
+pub(crate) fn build_trial<'a>(
+    objects: [&'a [u8]; 3],
     options: SharedNetworkBuildOptions<'_>,
-) -> Result<Arc<SharedNetworkRevision>, BuildError> {
+) -> Result<
+    (
+        Arc<SharedNetworkRevision>,
+        laneflow_format::BorrowedTurnSources<'a>,
+    ),
+    BuildError,
+> {
     use laneflow_format::FormatLimits;
-    use laneflow_static_contract::{ExactByteLength, Sha256Digest};
-    use sha2::{Digest, Sha256};
-
     check_cancelled(options)?;
     let [lfca, map, diff] = objects;
     let invalid = |_| BuildError::InputInvariant {
         structure: BuildStructure::ManeuverCandidates,
     };
-    laneflow_format::verify_borrowed_turn_bundle(
+    let sources = laneflow_format::inspect_borrowed_sources(
         lfca,
         map,
         diff,
@@ -317,29 +320,20 @@ pub(crate) fn build_trial(
         FormatLimits::HARD,
     )
     .map_err(invalid)?;
-    let view = laneflow_format::inspect_borrowed_turns(lfca, FormatLimits::HARD).map_err(|_| {
-        BuildError::InputInvariant {
-            structure: BuildStructure::ManeuverCandidates,
-        }
-    })?;
+    let view = sources.network();
+    let (digest, len) = sources.identity();
     let revision = view
         .checked_network_revision()
         .map_err(|_| BuildError::InputInvariant {
             structure: BuildStructure::ManeuverCandidates,
         })?;
-    build_from_view(
+    let root = build_from_view(
         || view,
-        |contracts| {
-            CanonicalNetworkOrigin::new(
-                Sha256Digest::from_bytes(Sha256::digest(lfca).into()),
-                ExactByteLength::new(lfca.len() as u64),
-                revision,
-                contracts,
-            )
-        },
+        |contracts| CanonicalNetworkOrigin::new(digest, len, revision, contracts),
         options,
         Declarations::Trial(Vec::new()),
-    )
+    )?;
+    Ok((root, sources))
 }
 
 fn build_from_view<'a>(

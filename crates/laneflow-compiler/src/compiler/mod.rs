@@ -676,10 +676,12 @@ pub(crate) fn pending_passage_binding(unit: CompilationUnit) -> Result<[u8; 32],
             crate::RoadEditingInputViolation::InvalidCombination,
         ))
     };
-    let [module] = &unit.modules[..] else {
+    // 普通 writer 只传一个模块。隔离编制的附加走廊没有独立的通行段依据。
+    let mut slots = unit.modules.iter().filter_map(|m| m.passage_proof);
+    let (key, slot) = slots.next().ok_or_else(invalid)?;
+    if slots.next().is_some() {
         return Err(invalid());
-    };
-    let (key, slot) = module.passage_proof.ok_or_else(invalid)?;
+    }
     if slot != [0; 32] {
         return Err(invalid());
     }

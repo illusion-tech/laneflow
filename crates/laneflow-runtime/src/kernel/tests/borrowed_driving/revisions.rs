@@ -3,7 +3,7 @@ use super::*;
 use laneflow_static_contract::{ExactByteLength, SEMANTIC_DIFF_FORMAT_VERSION, Sha256Digest};
 use sha2::Digest;
 
-fn vehicles() -> test_profiles::Profiles {
+pub(super) fn vehicles() -> test_profiles::Profiles {
     let mut car = test_profiles::car("car", "motor");
     car.iidm.max_acceleration_meters_per_second_squared = 4.5;
     test_profiles::compile(MODULE, &[car])
@@ -39,6 +39,18 @@ pub(super) fn prepare_input(
     target: WorldInstallInput,
     diff: &[u8],
 ) -> Result<crate::CutoverTransaction<'static>, crate::CutoverError> {
+    prepare_sources(w, target, diff, None)
+}
+
+pub(super) fn prepare_sources<'a>(
+    w: &mut TrafficWorld,
+    target: WorldInstallInput,
+    diff: &[u8],
+    sources: Option<(
+        &'a laneflow_static_network::vehicle::HandoffSourceEvidence<'a>,
+        &'a laneflow_static_network::vehicle::HandoffSourceEvidence<'a>,
+    )>,
+) -> Result<crate::CutoverTransaction<'a>, crate::CutoverError> {
     let descriptor = crate::NetworkRevisionCutoverDescriptor::new(
         crate::LfcaOriginBinding::from_canonical_origin(*w.revision().canonical_origin()),
         crate::LfcaOriginBinding::from_canonical_origin(*target.revision.canonical_origin()),
@@ -50,13 +62,14 @@ pub(super) fn prepare_input(
         crate::MigrationPolicyKind::CrossRevisionDirect,
         w.world_binding(),
     );
-    w.prepare_cross_revision_cutover(
+    w.prepare_cross_revision_cutover_with_sources(
         target.revision,
         target.source,
         &descriptor,
         diff,
         &crate::CutoverPreflightLimits::new(1 << 20),
         &crate::CutoverTransactionLimits::default(),
+        sources,
     )
 }
 
@@ -376,7 +389,7 @@ fn two_real_signal_revisions_survive_cutover_and_recovery() {
             let diff = target.diff_from(&plans[from]).unwrap();
             let before = w.capture_snapshot().unwrap();
             let cursor = w.event_cursor();
-            assert!(prepare(&mut w, target, target.objects()[3]).is_err());
+            assert!(prepare(&mut w, target, target.objects().artifacts[2]).is_err());
             assert_eq!(w.capture_snapshot().unwrap(), before);
             assert_eq!(w.event_cursor(), cursor);
             change(&mut w, target, &diff);

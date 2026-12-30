@@ -272,15 +272,83 @@ pub fn verify_borrowed_turn_bundle(
     expected_base: ExpectedSemanticDiffBase,
     limits: FormatLimits,
 ) -> Result<(), PostEmissionCheckError> {
-    check_post_emission_bundle_at(
+    inspect_borrowed_sources(lfca, lfsm, lfsd, expected_base, limits).map(drop)
+}
+
+/// 隔离验证只保留来源核对需要的视图和绑定。没有网络导入证明，也不能取回受检集合。
+#[cfg(feature = "borrowed-turn-verification")]
+pub struct BorrowedTurnSources<'a> {
+    network: ValueCheckedObjectView<'a>,
+    map: ValueCheckedObjectView<'a>,
+    identity: (Sha256Digest, ExactByteLength),
+    collection: (u16, Sha256Digest),
+}
+
+#[cfg(feature = "borrowed-turn-verification")]
+impl<'a> BorrowedTurnSources<'a> {
+    /// 已核对来源承诺的 LFCA 只读视图。
+    #[must_use]
+    pub const fn network(&self) -> ValueCheckedObjectView<'a> {
+        self.network
+    }
+    /// 与同一 LFCA 绑定的 LFSM 只读视图。
+    #[must_use]
+    pub const fn map(&self) -> ValueCheckedObjectView<'a> {
+        self.map
+    }
+    /// LFCA 摘要及精确长度。
+    #[must_use]
+    pub const fn identity(&self) -> (Sha256Digest, ExactByteLength) {
+        self.identity
+    }
+    /// LFCA 与 LFSM 共同承诺的来源集合版本及摘要。
+    #[must_use]
+    pub const fn collection(&self) -> (u16, Sha256Digest) {
+        self.collection
+    }
+}
+
+/// 按借道隔离规则同时核对三件套与差异基线。检查结束时销毁所有导入能力。
+///
+/// # Errors
+/// 预算、值域、来源承诺、修订或实际差异基线不符时拒绝。
+#[cfg(feature = "borrowed-turn-verification")]
+pub fn inspect_borrowed_sources<'a>(
+    lfca: &'a [u8],
+    lfsm: &'a [u8],
+    lfsd: &[u8],
+    expected_base: ExpectedSemanticDiffBase,
+    limits: FormatLimits,
+) -> Result<BorrowedTurnSources<'a>, PostEmissionCheckError> {
+    let bundle = check_post_emission_bundle_at(
         lfca,
         lfsm,
         lfsd,
         expected_base,
         limits,
         crate::inspect_borrowed_turns,
-    )
-    .map(drop)
+    )?;
+    // 在已核对的原借用上重借，不重复预检，也不接收另一份外部对象。
+    Ok(BorrowedTurnSources {
+        network: bundle
+            .canonical_artifact
+            .proof
+            .reborrow(lfca)
+            .ok_or(PostEmissionCheckError::SourceMapBindingMismatch)?,
+        map: bundle
+            .source_map
+            .proof
+            .reborrow(lfsm)
+            .ok_or(PostEmissionCheckError::SourceMapBindingMismatch)?,
+        identity: (
+            bundle.canonical_artifact_digest(),
+            bundle.canonical_artifact_byte_length(),
+        ),
+        collection: (
+            bundle.source_collection_digest_version(),
+            bundle.source_collection_digest(),
+        ),
+    })
 }
 
 fn check_post_emission_bundle_at<L, M, D>(

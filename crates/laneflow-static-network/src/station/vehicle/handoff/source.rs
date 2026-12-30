@@ -127,23 +127,70 @@ impl<'a> HandoffSourceEvidence<'a> {
         bundle: &'a PostEmissionCheckedBundle<L, M, D>,
         modules: &[HandoffSourceModule<'a>],
     ) -> Result<Self, Failure> {
+        Self::check_documents(
+            network,
+            bundle.canonical_artifact_view(),
+            bundle.source_map_view(),
+            (
+                bundle.canonical_artifact_digest(),
+                bundle.canonical_artifact_byte_length(),
+            ),
+            (
+                bundle.source_collection_digest_version(),
+                bundle.source_collection_digest(),
+            ),
+            modules,
+            false,
+        )
+    }
+
+    /// 隔离验证须提供本次构建的全部道路编辑文档，且根中确有借道声明。
+    #[cfg(feature = "attestation-fixtures")]
+    pub(crate) fn check_trial(
+        network: &SharedNetworkRevision,
+        views: &laneflow_format::BorrowedTurnSources<'a>,
+        modules: &[HandoffSourceModule<'a>],
+    ) -> Result<Self, Failure> {
+        if network.borrowed_turns().is_empty() {
+            return Err(Failure::Binding);
+        }
+        Self::check_documents(
+            network,
+            views.network(),
+            views.map(),
+            views.identity(),
+            views.collection(),
+            modules,
+            true,
+        )
+    }
+
+    fn check_documents(
+        network: &SharedNetworkRevision,
+        artifact: ValueCheckedObjectView<'a>,
+        map: ValueCheckedObjectView<'a>,
+        identity: (Sha256Digest, laneflow_static_contract::ExactByteLength),
+        (version, collection): (u16, Sha256Digest),
+        modules: &[HandoffSourceModule<'a>],
+        complete: bool,
+    ) -> Result<Self, Failure> {
         let origin = *network.canonical_origin();
-        if bundle.canonical_artifact_digest() != origin.canonical_artifact_digest()
-            || bundle.canonical_artifact_byte_length() != origin.canonical_artifact_byte_length()
+        if identity
+            != (
+                origin.canonical_artifact_digest(),
+                origin.canonical_artifact_byte_length(),
+            )
         {
             return Err(Failure::Binding);
         }
-        let artifact = bundle.canonical_artifact_view();
-        if bundle.source_collection_digest_version() != 1 || modules.is_empty() {
+        if version != 1 || modules.is_empty() {
             return Err(Failure::Unavailable);
         }
-        let sources = bundle
-            .source_map_view()
-            .registry_view()
-            .section(1)
-            .ok_or(Failure::Unavailable)?;
+        let sources = map.registry_view().section(1).ok_or(Failure::Unavailable)?;
         let module_table = sources.table(0).ok_or(Failure::Unavailable)?;
-        if modules.len() > module_table.row_count() as usize {
+        if modules.len() > module_table.row_count() as usize
+            || (complete && modules.len() != module_table.row_count() as usize)
+        {
             return Err(Failure::Binding);
         }
         let mut documents = Vec::new();
@@ -191,7 +238,7 @@ impl<'a> HandoffSourceEvidence<'a> {
         .ok_or(Failure::Binding)?;
         if verified != modules.len()
             || docs.next().is_some()
-            || Sha256Digest::from_bytes(digest) != bundle.source_collection_digest()
+            || Sha256Digest::from_bytes(digest) != collection
         {
             return Err(Failure::Binding);
         }

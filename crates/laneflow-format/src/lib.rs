@@ -59,4 +59,7 @@ pub use writer::{
     prepare_object,
 };
 #[cfg(feature = "borrowed-turn-verification")]
-pub use {post_emission::verify_borrowed_turn_bundle, value::inspect_borrowed_turns};
+pub use {
+    post_emission::{BorrowedTurnSources, inspect_borrowed_sources, verify_borrowed_turn_bundle},
+    value::inspect_borrowed_turns,
+};

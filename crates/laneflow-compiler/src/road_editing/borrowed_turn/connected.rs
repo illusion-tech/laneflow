@@ -89,8 +89,8 @@ impl Links {
         if let Some(i) = j.roads.iter().position(|r| !reached.contains(&r.junction)) {
             return Err(Failure::Topology(i));
         }
-        for a in &j.accesses {
-            if a.sides.iter().any(|&(i, ..)| links.shared(i)) {
+        for (n, a) in j.accesses.iter().enumerate() {
+            if j.corridor_crossing != Some(n) && a.sides.iter().any(|&(i, ..)| links.shared(i)) {
                 return Err(Failure::Missing("连接车道上的设施尚未核对两端里程"));
             }
         }

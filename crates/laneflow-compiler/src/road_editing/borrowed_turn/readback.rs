@@ -91,11 +91,11 @@ pub(super) struct Observed {
 pub(super) fn compile(
     layout: &Layout,
     limits: &CompileProfile,
-    source: &[u8],
+    source: &Sources,
     budget: &mut Budget,
 ) -> Result<(PortablePublicationCandidate, Vec<Vec<Observed>>)> {
-    let input =
-        RoadEditingModuleInput::try_new(DOCUMENT, source, None).map_err(|_| Failure::Stale)?;
+    let input = RoadEditingModuleInput::try_new(DOCUMENT, source.main.as_bytes(), None)
+        .map_err(|_| Failure::Stale)?;
     let mut reader = RoadEditingCurveReader::try_new(input, limits)?;
     for (i, c) in layout.connectors.iter().enumerate() {
         budget.charge(i, 1)?;
@@ -108,6 +108,9 @@ pub(super) fn compile(
         )?;
     }
     let mut builder = CompilationUnitBuilder::new(limits.clone());
+    if let Some(extra) = source.extra()? {
+        builder.add_road_editing_module(extra)?;
+    }
     let mut native: Vec<Vec<Observed>> = layout.connectors.iter().map(|_| Vec::new()).collect();
     let mut issue = None;
     builder.add_road_editing_module_with_native_chords(input, |c| {
@@ -164,15 +167,24 @@ impl Trial {
     /// # Errors
     /// 实际基线、目标 LFCA、LFSM 或绑定与编制结果不一致时拒绝。
     pub fn diff_from(&self, previous: &Trial) -> Result<Vec<u8>> {
-        let [source, network, map, _] = self.objects();
+        let TrialObjects {
+            main: source,
+            artifacts: [network, map, _],
+            ..
+        } = self.objects();
         let input =
             RoadEditingModuleInput::try_new(DOCUMENT, source, None).map_err(|_| Failure::Stale)?;
         let mut builder = CompilationUnitBuilder::new(self.limits.clone());
+        if let Some(extra) = self.source.extra()? {
+            builder.add_road_editing_module(extra)?;
+        }
         builder.add_road_editing_module(input)?;
         let output = Compiler::new().compile(builder.build()?)?;
-        let base =
-            laneflow_format::inspect_borrowed_turns(previous.objects()[1], FormatLimits::HARD)
-                .map_err(|_| Failure::Stale)?;
+        let base = laneflow_format::inspect_borrowed_turns(
+            previous.objects().artifacts[0],
+            FormatLimits::HARD,
+        )
+        .map_err(|_| Failure::Stale)?;
         let candidate = crate::emit_portable_candidate(
             &output,
             &PortableEmissionProvenance::try_new(TOOL).map_err(Failure::Emit)?,
@@ -332,28 +344,47 @@ pub(super) fn read(
     // 不能仅由两条边的中心线推断相邻许可。核对实际所属区段、成员顺序和两个站位。
     let extents = table(8, 6)?;
     let rules = table(8, 9)?;
-    let count = u32::from(j.crossing.is_some());
-    require(extents.row_count() == count && rules.row_count() == count)?;
-    if let Some(access) = j.crossing {
+    let mut requested = std::collections::BTreeMap::new();
+    for access in [j.crossing, j.corridor_crossing].into_iter().flatten() {
+        let road = j
+            .accesses
+            .get(access)
+            .and_then(|a| a.sides.first())
+            .ok_or(Failure::Stale)?
+            .0;
+        require(
+            requested
+                .insert(index(layout.roads[road][0].id)?, access)
+                .is_none(),
+        )?;
+    }
+    require(
+        extents.row_count() as usize == requested.len() && rules.row_count() == extents.row_count(),
+    )?;
+    for (n, extent) in extents.rows().enumerate() {
+        let section = number(extent, 2)?;
+        let members = ordinals(entity(1)?.row(section).ok_or(Failure::Stale)?, 5)?;
+        require(members.len() == 2)?;
+        let first = ordinals(entity(2)?.row(members[0]).ok_or(Failure::Stale)?, 4)?;
+        let [edge] = first[..] else {
+            return Err(Failure::Stale);
+        };
+        let access = requested.remove(&edge).ok_or(Failure::Stale)?;
         let [(left, low, high), (right, ..)] =
             j.accesses.get(access).ok_or(Failure::Stale)?.sides[..]
         else {
             return Err(Failure::Stale);
         };
-        let extent = extents.row(0).ok_or(Failure::Stale)?;
-        let rule = rules.row(0).ok_or(Failure::Stale)?;
+        let rule = rules.row(n as u32).ok_or(Failure::Stale)?;
         require(
             matches!(field(extent, 1)?, V::U16(2))
                 && number(extent, 3)? == 0
                 && number(extent, 4)? == 1
                 && matches!(field(extent, 5)?, V::Utf8("cross"))
-                && number(rule, 1)? == 0
+                && number(rule, 1)? == n as u32
                 && number(rule, 2)? == 3
                 && number(rule, 3)? == 1,
         )?;
-        let section = number(extent, 2)?;
-        let members = ordinals(entity(1)?.row(section).ok_or(Failure::Stale)?, 5)?;
-        require(members.len() == 2)?;
         for (lane, road) in members.into_iter().zip([left, right]) {
             let r = entity(2)?.row(lane).ok_or(Failure::Stale)?;
             require(

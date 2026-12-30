@@ -34,6 +34,16 @@ impl OwnedRoadEditingSourceBuffer {
         document: &str,
         limits: &CompileProfile,
     ) -> Result<[u8; 32], DiagnosticBundle> {
+        self.bind_with_corridor(document, limits, None)
+    }
+
+    // 隔离编制的走廊文档不含通行段。先将两个真实来源一起降级和冻结，再填主文档的唯一预留位置。
+    pub(super) fn bind_with_corridor(
+        &mut self,
+        document: &str,
+        limits: &CompileProfile,
+        corridor: Option<super::RoadEditingModuleInput<'_>>,
+    ) -> Result<[u8; 32], DiagnosticBundle> {
         let invalid = || {
             input_error(
                 "moduleHeader.passageProof",
@@ -59,6 +69,9 @@ impl OwnedRoadEditingSourceBuffer {
                 .ok_or_else(invalid)?
         };
         let mut builder = crate::CompilationUnitBuilder::new(limits.clone());
+        if let Some(extra) = corridor {
+            builder.add_road_editing_module(extra)?;
+        }
         builder.add_road_editing_module(input)?;
         let binding = crate::compiler::pending_passage_binding(builder.build()?)?;
         self.storage[slot].copy_from_slice(&binding);

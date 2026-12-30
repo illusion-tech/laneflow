@@ -16,10 +16,13 @@ mod sweep;
 #[cfg(test)]
 mod tests;
 
-const DOCUMENT: &str = "borrowed-junction";
+/// 隔离编制中路口与策略所在模块的命名空间及来源键。
+pub const DOCUMENT: &str = "borrowed-junction";
+/// 两条连接车道与跨越许可所在的独立来源。
+pub const CORRIDOR: &str = "borrowed-corridor";
 const TOOL: &str = "laneflow-borrowed-right";
-// 规则 10 将每道门的控制器及组号一起纳入来源绑定。
-const RULE: u32 = 11;
+// 同门普通流按区划分，允许将相连路口之间的横移走廊单独编制。
+const RULE: u32 = 12;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -293,6 +296,8 @@ pub struct Junction {
     pub parking: Option<ParkingPool>,
     /// 明确要求编制为双向跨越许可的横移包络下标。两侧须按走向从左到右排列。
     pub crossing: Option<usize>,
+    /// 单独编制到完整走廊文档的横移包络。两侧均须为相连路口的出口。
+    pub corridor_crossing: Option<usize>,
     /// 许可相位，缺席为无信号。
     pub signal: Option<Signal>,
     /// 按门划分普通流。不列出的普通门使用一条不让行的流。
@@ -524,9 +529,37 @@ impl Declarations {
     }
 }
 
+/// 一次隔离编制的所有来源及三件套。重放时连同文档的有无逐项比较。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrialObjects<'a> {
+    /// 含全网通行段绑定的主文档。
+    pub main: &'a [u8],
+    /// 含连接走廊及其完整许可的文档。
+    pub corridor: Option<&'a [u8]>,
+    /// 依次为 LFCA、LFSM 和 LFSD。
+    pub artifacts: [&'a [u8]; 3],
+}
+
+pub(super) struct Sources {
+    main: OwnedRoadEditingSourceBuffer,
+    corridor: Option<OwnedRoadEditingSourceBuffer>,
+}
+
+impl Sources {
+    fn extra(&self) -> Result<Option<RoadEditingModuleInput<'_>>> {
+        self.corridor
+            .as_ref()
+            .map(|c| {
+                RoadEditingModuleInput::try_new(CORRIDOR, c.as_bytes(), None)
+                    .map_err(|_| Failure::Stale)
+            })
+            .transpose()
+    }
+}
+
 /// 完整重放通过的隔离结果。只提供只读字节，不发放生产导入或安装凭据。
 pub struct Trial {
-    source: OwnedRoadEditingSourceBuffer,
+    source: Sources,
     limits: CompileProfile,
     output: PortablePublicationCandidate,
     proof: sweep::Protection,
@@ -566,13 +599,20 @@ impl Trial {
 
     /// 同一轮的 LFRE、LFCA、LFSM 和 LFSD。
     #[must_use]
-    pub fn objects(&self) -> [&[u8]; 4] {
-        [
-            self.source.as_bytes(),
-            self.output.canonical_artifact().bytes(),
-            self.output.source_map().bytes(),
-            self.output.semantic_diff().bytes(),
-        ]
+    pub fn objects(&self) -> TrialObjects<'_> {
+        TrialObjects {
+            main: self.source.main.as_bytes(),
+            corridor: self
+                .source
+                .corridor
+                .as_ref()
+                .map(OwnedRoadEditingSourceBuffer::as_bytes),
+            artifacts: [
+                self.output.canonical_artifact().bytes(),
+                self.output.source_map().bytes(),
+                self.output.semantic_diff().bytes(),
+            ],
+        }
     }
 
     /// 最终每条走法的站位与转向证明。
@@ -722,7 +762,7 @@ impl Junction {
         // 草案只建立真实的规范进度。第二遍必须使用写入全部保护、信号和策略后的来源。
         loop {
             let source = layout.write(self, proof.as_ref(), &limits)?;
-            let (output, native) = readback::compile(&layout, &limits, source.as_bytes(), budget)?;
+            let (output, native) = readback::compile(&layout, &limits, &source, budget)?;
             let routes = readback::read(
                 self,
                 &layout,
@@ -817,13 +857,13 @@ pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result
     Err(Failure::Missing("作者输入"))
 }
 
-/// 由完整作者输入独立重编并核对 LFRE、LFCA、LFSM、LFSD 四份原始字节。
+/// 由完整作者输入独立重编并核对全部 LFRE、LFCA、LFSM 及 LFSD 字节。
 ///
 /// # Errors
 /// 任一旧对象与当前完整结果不一致，或本次重算失败时拒绝。
 pub fn replay(
     j: &Junction,
-    objects: [&[u8]; 4],
+    objects: TrialObjects<'_>,
     limits: &CompileProfile,
     work: u64,
 ) -> Result<Trial> {

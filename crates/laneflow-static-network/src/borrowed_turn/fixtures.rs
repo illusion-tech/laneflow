@@ -4,7 +4,7 @@
 use super::*;
 
 mod trial;
-pub use trial::{TrialPair, TrialPath, build_trial};
+pub use trial::{TrialBuild, TrialPair, TrialPath, build_trial};
 
 const WORK_LIMIT: u64 = 10_000;
 const STRAIGHT_RATIO_PPM: u32 = 1_000_000;

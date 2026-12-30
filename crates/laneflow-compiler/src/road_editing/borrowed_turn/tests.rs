@@ -71,6 +71,7 @@ fn junction() -> Junction {
         accesses: vec![],
         parking: None,
         crossing: None,
+        corridor_crossing: None,
         signal: None,
         ordinary_streams: vec![],
         gap_overrides: Default::default(),
@@ -184,7 +185,11 @@ fn editing_and_publication_stay_closed() {
     use laneflow_static_contract::PortableObjectKind;
     let j = junction();
     let proof = solve(&j).unwrap();
-    let [source, network, map, diff] = proof.objects();
+    let TrialObjects {
+        main: source,
+        artifacts: [network, map, diff],
+        ..
+    } = proof.objects();
     let input = RoadEditingModuleInput::try_new(DOCUMENT, source, None).unwrap();
     assert!(RoadEditingCurveReader::try_new(input, &profile()).is_err());
     let mut builder = crate::CompilationUnitBuilder::new(profile());
@@ -210,10 +215,15 @@ fn editing_and_publication_stay_closed() {
     );
     for n in 0..4 {
         let mut objects = proof.objects();
-        let mut edited = objects[n].to_vec();
+        let field = if n == 0 {
+            &mut objects.main
+        } else {
+            &mut objects.artifacts[n - 1]
+        };
+        let mut edited = field.to_vec();
         let middle = edited.len() / 2;
         edited[middle] ^= 1;
-        objects[n] = &edited;
+        *field = &edited;
         assert!(matches!(
             replay(&j, objects, &profile(), u64::MAX),
             Err(Failure::Stale)
@@ -894,8 +904,7 @@ fn both_sides_of_a_passage_must_match_the_proof() {
         altered.zones[0].end[side] += delta;
         // 用篡改后的单侧区间产生自洽的新 LFRE 绑定和三件套，旧的几何证明仍然不能复用。
         let source = layout.write(&j, Some(&altered), &limits).unwrap();
-        let (output, native) =
-            readback::compile(&layout, &limits, source.as_bytes(), &mut budget).unwrap();
+        let (output, native) = readback::compile(&layout, &limits, &source, &mut budget).unwrap();
         let network = output.canonical_artifact().bytes();
         assert!(matches!(
             readback::read(
@@ -959,8 +968,7 @@ fn losing_either_side_of_the_swing_or_the_exterior_part_is_detected() {
         }
         // 两侧一同删改、重建引用和优先级，不能只靠悬空引用或旧摘要发现漏保。
         let source = layout.write(j, Some(&changed), &limits).unwrap();
-        let (output, native) =
-            readback::compile(&layout, &limits, source.as_bytes(), &mut budget).unwrap();
+        let (output, native) = readback::compile(&layout, &limits, &source, &mut budget).unwrap();
         let network = output.canonical_artifact().bytes();
         assert!(matches!(
             readback::read(j, &layout, network, &native, Some(&good.proof), &mut budget),

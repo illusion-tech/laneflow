@@ -1,6 +1,76 @@
 use super::*;
 
 #[test]
+fn connected_crossing_has_its_own_complete_source_and_a_single_network_proof() {
+    let mut j = junction();
+    j.pavement.min = [-300_000; 2];
+    j.roads.truncate(2);
+    j.roads.push(road(2, [-30_000, 3_500], Heading::West));
+    for r in &mut j.roads[1..] {
+        r.outside_mm = 80_000;
+    }
+    let straight = j.paths[1];
+    j.paths[1] = Movement {
+        exit: 2,
+        ..j.paths[0]
+    };
+    for (i, z) in [0, 3_500].into_iter().enumerate() {
+        let entry = j.roads.len();
+        j.roads.extend([
+            Road {
+                junction: 2,
+                outside_mm: 80_000,
+                ..road(2, [-110_000, z], Heading::West)
+            },
+            Road {
+                junction: 2,
+                outside_mm: 80_000,
+                ..road(3, [-170_000, z], Heading::West)
+            },
+        ]);
+        j.paths.push(Movement {
+            entry,
+            exit: entry + 1,
+            ..straight
+        });
+        j.connections.push(Connection { exit: 1 + i, entry });
+    }
+    j.accesses.push(Access {
+        sides: vec![(2, 15_000, 70_000), (1, 15_000, 70_000)],
+        trace: Rectangle {
+            min: [-100_000, -100],
+            max: [-45_000, 3_600],
+        },
+        parking: false,
+    });
+    j.corridor_crossing = Some(0);
+    // 距 B 停止线 10 m 仍侵入下游扫过，在原几何上把横移末端向上游退 5 m。
+    assert!(matches!(solve(&j), Err(Failure::Intrusion(2, _, 2_501))));
+    for s in &mut j.accesses[0].sides {
+        s.2 = 65_000;
+    }
+    j.accesses[0].trace.min[0] = -95_000;
+    let old = solve(&j).unwrap();
+    j.roads[6].speed_mm_s -= 100;
+    let new = solve(&j).unwrap();
+    let a = old.objects();
+    let b = new.objects();
+    assert_eq!(a.corridor.unwrap(), b.corridor.unwrap());
+    assert_ne!(a.main, b.main);
+    assert_ne!(a.artifacts[0], b.artifacts[0]);
+    new.diff_from(&old).unwrap();
+    replay(&j, b, &profile(), new.counts().work).unwrap();
+    for corridor in [None, Some(a.main)] {
+        assert!(matches!(
+            replay(&j, TrialObjects { corridor, ..b }, &profile(), u64::MAX),
+            Err(Failure::Stale)
+        ));
+    }
+    j.crossing = j.corridor_crossing;
+    assert!(matches!(solve(&j), Err(Failure::Missing(_))));
+}
+
+#[test]
 fn separate_controllers_own_their_local_groups_and_timing() {
     let mut j = adjacent();
     let mut s = signal();
@@ -181,8 +251,8 @@ fn readback_rejects_swapped_junctions_even_with_the_same_roads_and_paths() {
     let swapped = solve(&other).unwrap();
     assert_eq!(t.paths(), swapped.paths());
     assert_eq!(t.zones(), swapped.zones());
-    let [source, network, ..] = swapped.objects();
-    let (_, native) = readback::compile(&layout, &limits, source, &mut budget).unwrap();
+    let network = swapped.objects().artifacts[0];
+    let (_, native) = readback::compile(&layout, &limits, &swapped.source, &mut budget).unwrap();
     readback::read(
         &other,
         &layout,
