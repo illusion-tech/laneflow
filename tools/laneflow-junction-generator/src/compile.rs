@@ -7,7 +7,6 @@ use laneflow_compiler::{
     emit_portable_candidate,
 };
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
-use laneflow_static_contract::{DesignVehicle, NetworkVehicleDesign, VehicleMinimums};
 use sha2::{Digest, Sha256};
 
 use crate::Error;
@@ -25,26 +24,6 @@ pub(crate) fn compile_junction(
     compile_cells(config, std::slice::from_ref(topology), limits)
 }
 
-/// 普通小客车道路，配置中更大的车型仍须容得下。通行段从准入门覆盖到出口之后，不随车体前后
-/// 尺寸变化，两项下限取合同允许的最小值。车宽上限只取配置车型。
-fn road_design(config: &JunctionConfig) -> Result<NetworkVehicleDesign, Error> {
-    let configured =
-        re::vehicle_road_design(config.profile.length_meters, config.profile.geometry()?)?
-            .default_vehicle;
-    Ok(NetworkVehicleDesign {
-        default_vehicle: DesignVehicle {
-            width_mm: configured.width_mm,
-            front_mm: configured.front_mm.max(4_700),
-            rear_mm: configured.rear_mm.max(1_400),
-            length_mm: configured.length_mm.max(6_100),
-        },
-        minimums: VehicleMinimums {
-            front_mm: 1,
-            rear_mm: 0,
-        },
-    })
-}
-
 /// 一个正式编制模块、一个策略集合和一个共享静态路网内的路口实例。
 pub(crate) fn compile_cells(
     config: &JunctionConfig,
@@ -59,7 +38,7 @@ pub(crate) fn compile_cells(
         ));
     }
     let header = re::RoadEditingModuleHeader::try_new(
-        road_design(config)?,
+        config.road_design()?,
         laneflow_scenario::complex_junction::AUTHORING_NAMESPACE,
         DOCUMENT_KEY,
         Vec::new(),

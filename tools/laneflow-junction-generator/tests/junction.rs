@@ -526,6 +526,19 @@ fn generate_rejects_overlapping_protected_envelopes() {
     assert!(error.to_string().contains("vehicle envelopes"));
 }
 
+/// 车道较窄时，4.5 m 的配置车型互不接触，道路接纳的 6.1 m 车体会接触。冲突须按后者查找。
+#[test]
+fn generate_rejects_conflicts_of_the_largest_admitted_vehicle() {
+    let mut config = JunctionConfig::parse(CONFIG).unwrap();
+    config.geometry.lane_width_meters = 2.4;
+    config.geometry.spawn_slot_pitch_meters = 12.2;
+    let error = generate(&config)
+        .err()
+        .expect("must be refused")
+        .to_string();
+    assert!(error.contains("protected paths of movements"), "{error}");
+}
+
 #[test]
 fn generate_rejects_output_aliasing_config() {
     for directory_override in [".", "missing/.."] {

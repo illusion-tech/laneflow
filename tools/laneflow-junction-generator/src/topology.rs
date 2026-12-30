@@ -1371,7 +1371,7 @@ fn groups_concurrent(phases: &[PhaseBuild], first: &str, second: &str) -> bool {
 
 /// 冲突区为「许可门路径 × 同相位并发路径」的几何冲突对编制；同入口边由上游
 /// 车道占用负责（分流），同出口边取许可路径末点作合流区；信号分离或车辆
-/// 包络（车长 × 车宽包络）不重叠的方向对不占冲突区。多门路径（待转）按门
+/// 包络（道路接纳的最大车长 × 车宽）不重叠的方向对不占冲突区。多门路径（待转）按门
 /// 辖段参与：只有与许可门并发的辖段才检查冲突（待转释放段与许可左转相位
 /// 分离，不占区）。冲突判定先看中心线交叉，再看有向矩形包络重叠。
 ///
@@ -1383,9 +1383,10 @@ fn add_zones_and_streams(
     topology: &mut TopologyBuild,
     config: &JunctionConfig,
 ) -> Result<(), Error> {
-    let dimensions = config.profile.dimensions()?;
-    let vehicle_length = dimensions.length_meters();
-    let half_width = dimensions.width_meters() / 2.0;
+    // 道路接纳的最大车体，而不只是配置中的车型：更短更窄的车体都包含在它的矩形内。
+    let largest = config.road_design()?.default_vehicle;
+    let vehicle_length = f64::from(largest.length_mm) / 1_000.0;
+    let half_width = f64::from(largest.width_mm) / 2_000.0;
     // 门按 transition 分段：transition 为 t 的门管辖内部边 [t, 下一门 t)。
     let mut path_gates: Vec<Vec<&GateBuild>> = vec![Vec::new(); topology.paths.len()];
     for gate in &topology.gates {
@@ -1891,9 +1892,10 @@ mod tests {
             "../../../examples/config/v0.1-complex-junction.toml"
         ))
         .unwrap();
-        config.profile.length_meters = 4.500_51;
+        // 配置的车型长于小客车道路的 6.1 m，上限取它的规范毫米值。
+        config.profile.length_meters = 6.100_51;
         config.profile.width_m = Some(2.000_51);
-        for (x, y) in [(1_004.500_75, 1_000.0), (1_000.0, 1_002.000_75)] {
+        for (x, y) in [(1_006.100_75, 1_000.0), (1_000.0, 1_002.000_75)] {
             let mut topology = build_topology(&config).unwrap();
             let west = topology.waiting_zone_path;
             let east = topology
