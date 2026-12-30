@@ -58,9 +58,9 @@ pub enum ClearanceError {
         /// 车型稳定标识。
         profile: VehicleProfileId,
     },
-    /// 清空后剩余道路不满足终点前单辆前车的证明条件。
+    /// 短出口长度区间与多车队列的终点余量证明均不成立。
     #[error(
-        "门 {gate:?} 相位 {phase:?} 车型 {profile:?} 清空后余长 {available_mm} mm，证明要求至少 {minimum_mm} mm 且小于 {exclusive_mm} mm"
+        "门 {gate:?} 相位 {phase:?} 车型 {profile:?} 清空后余长 {available_mm} mm，不在短出口区间 [{minimum_mm}, {exclusive_mm}) mm 内，也无法保证队列的终点余量"
     )]
     Downstream {
         /// 目标修订内的门。
@@ -485,7 +485,7 @@ impl WorldState {
                             gate,
                             current.original.phase,
                             profile,
-                            self.committed.time_ms,
+                            self,
                             progress,
                         )?;
                         if latest < next_end || latest > record.deadline() {

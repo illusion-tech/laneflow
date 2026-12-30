@@ -516,7 +516,8 @@ fn an_occupied_exit_can_delay_clearance_even_at_the_same_free_speed() {
         let mut w = TrafficWorld::install(input(&t, set.clone(), 1)).unwrap();
         let route = register(&mut w, &t)[1];
         if queued {
-            w.spawn_vehicle(at(p, route, p.clear_mm + 4500 + 2000 + 4500, 0))
+            // 只隔离跟车时距的影响，按此车型的独立到达边界排队。
+            w.spawn_vehicle(at(p, route, p.clear_mm + 4500 + 2002 + 4500, 0))
                 .unwrap();
         }
         let h = spawn(&mut w, route, 0, 36_000, 0);

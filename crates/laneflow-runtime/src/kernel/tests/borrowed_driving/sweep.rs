@@ -213,6 +213,80 @@ fn strict_overlap(a: &Swept, b: &Swept) -> bool {
 }
 
 #[test]
+fn a_premature_release_on_the_final_curve_really_admits_contact() {
+    let t = compile(&slow_bus_crossing());
+    let [zone] = t.zones() else { unreachable!() };
+    let set = fleet_at_speed(Some(0.15));
+    let bus = set
+        .profiles()
+        .iter()
+        .position(|p| p.length_mm() == 9_900)
+        .unwrap() as u32;
+    let mut w = TrafficWorld::install(input(&t, set, 1)).unwrap();
+    let routes = register(&mut w, &t);
+    let p = &t.paths()[0];
+    let tracks = [0, 1].map(|i| Track::read(&w.revision(), &t.paths()[i], [BUS, SMALL][i]));
+    // 仅在此负例中破坏 W 在登记路线上的清空位置。保留实际 LFCA、几何、S 的通行段、
+    // 门和两车的到达输入。不能把这份损坏的派生表作为依据交给安装或恢复。
+    let cut = (zone.first[0] + zone.last[0] - 9_900) / 2 - 800;
+    let n = p.stations_mm.partition_point(|&m| m <= cut) - 1;
+    let point = crate::kernel::tables::RoutePosition {
+        route_edge_index: n as u32,
+        progress_mm: (cut - p.stations_mm[n]) as u32,
+    };
+    let plan = w.state.committed.routes[routes[0].index() as usize]
+        .compiled
+        .as_mut()
+        .unwrap();
+    let [passage] = plan.conflicts.as_mut_slice() else {
+        unreachable!()
+    };
+    assert!(passage.entry < point && point < passage.clearance);
+    passage.clearance = point;
+    plan.final_conflict_clearance = Some((point, 0));
+    let cars = [
+        spawn(&mut w, routes[0], bus, 35_990, 150),
+        spawn(&mut w, routes[1], 1 - bus, 14_000, 10_000),
+    ];
+    let (mut release, mut entry) = (None, None);
+    for tick in 1..=10_000 {
+        w.step(TickInput::new(STEP)).unwrap();
+        let now = [0, 1].map(|i| {
+            let v = w.vehicle(cars[i]).unwrap();
+            front(&t, i, v) * 1000 + i64::from(v.carry_um())
+        });
+        let tail = now[0] / 1000 - 9_900;
+        if tail >= p.clear_mm {
+            break;
+        }
+        let held = cars.map(|h| w.conflict_reservation(h).is_some());
+        assert_eq!(held[0], tail < cut);
+        if !held[0] {
+            release.get_or_insert(tick);
+        }
+        if held[1] {
+            entry.get_or_insert(tick);
+        }
+        if entry.is_none() {
+            continue;
+        }
+        let [x, y] = [0, 1].map(|i| tracks[i].sweep([BUS, SMALL][i], now[i], now[i]));
+        if x.iter().any(|a| y.iter().any(|b| strict_overlap(a, b))) {
+            assert!(release.unwrap() < entry.unwrap() && entry.unwrap() <= tick);
+            assert!(tail > cut && tail <= zone.last[0]);
+            eprintln!(
+                "B1 early cut={cut} protected={} release={release:?} grant={entry:?} overlap={tick} tail={tail}",
+                p.clear_mm
+            );
+            return;
+        }
+    }
+    panic!(
+        "no collision after shortened release {cut} in {zone:?}, release={release:?} entry={entry:?}"
+    );
+}
+
+#[test]
 fn diverging_traffic_needs_exclusion_after_leaving_the_common_edge() {
     let j = matrix::shared(true);
     let t = compile(&j);

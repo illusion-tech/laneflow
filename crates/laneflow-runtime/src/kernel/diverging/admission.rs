@@ -163,7 +163,11 @@ impl<'a> StepReadView<'a> {
     /// 限制（[准入] §3.3）。
     ///
     /// 按单车取得的预约只须能到达。叠放间距不小于停稳判定的上限，留出它时一定能到达。
-    fn passes_beyond(self, member: StackMember, ahead: Body<'_>) -> Option<bool> {
+    pub(in crate::kernel) fn passes_beyond(
+        self,
+        member: StackMember,
+        ahead: Body<'_>,
+    ) -> Option<bool> {
         let StackMember {
             state,
             required,

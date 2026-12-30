@@ -3,6 +3,9 @@ use super::*;
 use crate::{ClearanceError, InstallError, SpawnError, StepError};
 use boundaries::at;
 
+#[path = "commands/long_exit.rs"]
+mod long_exit;
+
 const LENGTH: i64 = 4_500;
 const GAP: i64 = 2_000;
 
@@ -295,7 +298,7 @@ fn two_proven_length_ranges_give_identical_commits_and_releases() {
         let route = register(&mut w, &t)[i];
         let h = spawn(&mut w, route, 0, 36_000, 0);
         let lead = w
-            .spawn_vehicle(at(p, route, p.clear_mm + LENGTH * 2 + GAP, 0))
+            .spawn_vehicle(at(p, route, p.clear_mm + LENGTH * 2 + GAP + 2, 0))
             .unwrap();
         let wide = || ranged([4_300, 4_700]);
         let mut other = matrix::resume_input(&w.capture_snapshot().unwrap(), wide());
@@ -349,7 +352,7 @@ fn terminal_occupancy_and_repeated_legal_insertions_clear_before_the_bound() {
         let mut w = TrafficWorld::install(checked(&t, profiles(), 1)).unwrap();
         let route = register(&mut w, &t)[i];
         let h = spawn(&mut w, route, 0, 36_000, 0);
-        let first = w.spawn_vehicle(at(p, route, station, 0)).unwrap();
+        let first = w.spawn_vehicle(at(p, route, station + 2, 0)).unwrap();
         w.step(TickInput::new(STEP)).unwrap();
         assert!(w.conflict_reservation(h).is_some());
         assert!(front(&t, i, w.vehicle(first).unwrap()) >= station + 2);
@@ -486,10 +489,11 @@ fn a_slow_leader_really_owes_space_before_the_last_release() {
 }
 
 #[test]
-fn renewing_the_second_leader_defeats_a_finite_deadline() {
+fn renewing_the_second_leader_blocks_the_grant_instead_of_missing_a_deadline() {
     let mut j = crossing();
     j.roads[3].outside_mm = 50_000;
-    j.signal = Some(conservative_signal(&compile(&j)));
+    let unsigned = compile(&j);
+    j.signal = Some(conservative_signal(&unsigned));
     let generous = compile(&j);
     assert!(matches!(
         TrafficWorld::install(checked(&generous, profiles(), 1)),
@@ -507,13 +511,14 @@ fn renewing_the_second_leader_defeats_a_finite_deadline() {
         TrafficWorld::install(checked(&t, profiles(), 1)),
         Err(InstallError::Clearance(ClearanceError::Downstream { .. }))
     ));
-    // 此处显式使用待反驳的行驶假设。两个前车自身均未持有预约或腾让义务。
+    // 同一路口移除信号后保持最小间距合同，能复现原来的不动点。
     for i in [0, 1] {
-        pin_queue(&t, i);
+        pin_queue(&unsigned, i, false);
+        pin_queue(&t, i, true);
     }
 }
 
-fn pin_queue(t: &Trial, i: usize) {
+fn pin_queue(t: &Trial, i: usize, timed: bool) {
     let p = &t.paths()[i];
     let target = p.clear_mm + LENGTH;
     let station = target + GAP + LENGTH;
@@ -526,18 +531,34 @@ fn pin_queue(t: &Trial, i: usize) {
     let mut cold = matrix::resume(t, &w.capture_snapshot().unwrap());
     let mut control = None;
     let fixed = [260, 200][i];
-    for tick in 1..450 {
+    for tick in 1..=450 {
         w.step(TickInput::new(STEP)).unwrap();
         cold.step(TickInput::new(STEP)).unwrap();
         let saved = matrix::equal(&w, &cold);
-        assert!(w.conflict_reservation(h).is_some());
+        assert_eq!(w.conflict_reservation(h).is_some(), !timed);
+        assert!(w.state.clearance_windows(h).is_none());
+        if timed {
+            let v = w.vehicle(h).unwrap();
+            assert_eq!(
+                (v.route_edge_index(), v.progress_mm(), v.speed_mm_s()),
+                (0, 36_000, 0)
+            );
+            if tick == 1 {
+                assert_eq!(
+                    w.latest_conflict_decisions()[0].outcome(),
+                    crate::ConflictDecisionOutcome::NoGrant(
+                        crate::ConflictNoGrantReason::DownstreamStorageBoundary
+                    )
+                );
+            }
+        }
         assert!(w.state.conflict_read().duties().is_empty());
         let leader = w.vehicle(first).unwrap();
         assert_eq!(
             (front(t, i, leader), leader.speed_mm_s(), leader.carry_um()),
             (station, 0, 0)
         );
-        if tick >= fixed {
+        if !timed && tick >= fixed {
             let v = w.vehicle(h).unwrap();
             assert_eq!(
                 (target - front(t, i, v), v.speed_mm_s(), v.carry_um()),
@@ -552,18 +573,82 @@ fn pin_queue(t: &Trial, i: usize) {
             replace_last(world, p, farther);
         }
     }
-    refused_tick(&mut w);
-    refused_tick(&mut cold);
-    matrix::equal(&w, &cold);
+    if timed {
+        // 下个绿灯前停发命令，实际越门并排空，不把未产生预约当作释放。
+        let mut entered = false;
+        for tick in 451..=1200 {
+            w.step(TickInput::new(STEP)).unwrap();
+            cold.step(TickInput::new(STEP)).unwrap();
+            matrix::equal(&w, &cold);
+            entered |= w.state.clearance_windows(h).is_some();
+            if drained(&w) {
+                assert!(entered);
+                eprintln!("second leader path={i} waiting=450 drained={tick}");
+                return;
+            }
+        }
+        panic!("queue never drained after insertions ceased");
+    }
     let mut free = control.unwrap();
     for tick in fixed + 1..450 {
         free.step(TickInput::new(STEP)).unwrap();
         if free.conflict_reservation(owner(&free)).is_none() {
+            assert_eq!(tick, fixed + 4);
             eprintln!(
-                "second leader path={i} fixed={fixed}..449 remaining_um=1001 deadline=450 control_release={tick}"
+                "unsignalled path={i} fixed={fixed}..450 remaining_um=1001 control_release={tick}"
             );
             return;
         }
     }
     panic!("deleting only the repeated command should release the reservation");
+}
+
+fn drained(w: &TrafficWorld) -> bool {
+    w.state
+        .committed
+        .live_order
+        .iter()
+        .all(|&v| w.vehicle(v).unwrap().status() == VehicleStatus::Completed)
+        && w.state.conflict_read().committed_reservations().is_empty()
+        && w.state.conflict_read().duties().is_empty()
+}
+
+#[test]
+fn simulated_short_deadline_still_refuses_the_entire_tick() {
+    let mut j = terminal_junction(8_500);
+    let base = compile(&j);
+    let mut signal = matrix::signal();
+    signal.phases_ms = [100, 100, 18_800];
+    for (c, p) in signal.clearance.iter_mut().zip(base.paths()) {
+        c.entry_ms = 100;
+        c.distance_mm = p.clear_mm as u32 + p.max_length_mm;
+        c.clear_ms = 18_800;
+    }
+    j.signal = Some(signal);
+    let t = compile(&j);
+    let p = &t.paths()[0];
+    let mut w = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
+    let r = register(&mut w, &t)[0];
+    let h = spawn(&mut w, r, 0, 36_000, 0);
+    let wall = p.clear_mm + 2 * LENGTH + GAP + 2;
+    w.spawn_vehicle(at(p, r, wall, 0)).unwrap();
+    for tick in 1..189 {
+        w.step(TickInput::new(STEP)).unwrap();
+        assert!(
+            w.conflict_reservation(h).is_some(),
+            "unexpected release at {tick}"
+        );
+        replace_last(&mut w, p, wall);
+    }
+    let mut cold = matrix::resume(&t, &w.capture_snapshot().unwrap());
+    // 越门在第一拍拍末，模拟依据只覆盖到第 189 拍。先在最后一个仍可恢复的时刻冷启，
+    // 两个世界走完第 189 拍，再独立核对第 190 拍的原子拒绝。
+    for world in [&mut w, &mut cold] {
+        world.step(TickInput::new(STEP)).unwrap();
+        replace_last(world, p, wall);
+    }
+    matrix::equal(&w, &cold);
+    refused_tick(&mut w);
+    refused_tick(&mut cold);
+    matrix::equal_state(&w, &cold);
 }

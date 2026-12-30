@@ -61,14 +61,14 @@ pub(in crate::kernel) struct StackMember {
     /// 车头须驶到的位置，以它自己的路线表示。
     pub(in crate::kernel) required: DownstreamRoutePoint,
     pub(in crate::kernel) gap_mm: u32,
-    /// 是否按叠放取得，此时 `gap_mm` 是叠放间距，否则是最小间距。
+    /// 是否按叠放取得，此时 `gap_mm` 是叠放间距，否则是本门的单车间距。
     pub(in crate::kernel) stacked: bool,
     /// 是否属于跟入链。
     pub(super) chained: bool,
 }
 
 impl StackMember {
-    /// `stacked` 时 `gap_mm` 是叠放间距，否则是最小间距。
+    /// `stacked` 时 `gap_mm` 是叠放间距，否则是本门的单车间距。
     pub(in crate::kernel) const fn new(
         state: VehicleState,
         required: DownstreamRoutePoint,
@@ -357,7 +357,7 @@ impl<'a> StepReadView<'a> {
         let gap_mm = if stacked {
             self.stack_gap_mm(&state)?
         } else {
-            self.min_gap_mm(&state)?
+            self.single_gap_mm(&state, range, single)?
         };
         Some(StackMember::new(state, single, gap_mm, stacked))
     }
