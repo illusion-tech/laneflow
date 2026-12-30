@@ -8,7 +8,7 @@ summary = "定义借道转弯的路口划分、几何证明、停止线、车型
 scope = "首版借道路径及被借路段的编制和检查、与设计车辆共用的制品字段、信号和无信号路口的放行、保证的限度、实施顺序与行驶验收"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1905"]
-related = ["adr-0036", "adr-0037", "design-cross-section-access", "design-cross-section-stationing-and-lateral-geometry", "design-network-compiler", "design-parking-system", "design-participant-profile-set", "design-portable-canonical-artifact", "design-real-road-workloads", "design-road-editing-source-and-geometry-frontend", "design-road-junction-model", "design-route-system", "design-signal-system", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-snapshot", "design-traffic-runtime-vehicle-placement", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
+related = ["adr-0036", "adr-0037", "design-borrowed-turn-connected-junctions", "design-cross-section-access", "design-cross-section-stationing-and-lateral-geometry", "design-network-compiler", "design-parking-system", "design-participant-profile-set", "design-portable-canonical-artifact", "design-real-road-workloads", "design-road-editing-source-and-geometry-frontend", "design-road-junction-model", "design-route-system", "design-signal-system", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-right-of-way-policy", "design-traffic-runtime-snapshot", "design-traffic-runtime-vehicle-placement", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 借道转弯的几何准入、冲突保护与放行
@@ -21,6 +21,8 @@ related = ["adr-0036", "adr-0037", "design-cross-section-access", "design-cross-
 [参与者配置集与设计车辆][profiles]（下称“设计车辆”）。各步交付前沿用责任文档的现行正文。
 §8.2 第一步已接入来源、路线和世界绑定检查。隔离测试在实际编译的普通路口模拟受信工具
 签发，验证策略、配时、清空窗口、恢复与切换。第二步的单路口隔离编制范围见 §8.3。
+相邻路口共用车道、有限路线重复经过和带横移窗口的修订迁移按
+[相连路口的隔离验收设计][connected]逐项验证。
 第三步的隔离行驶从同一轮最终制品读回，范围见 §8.4。生产构建仍拒绝借道输入，
 也不对生产路网签发配时依据。开放前须逐项完成 §9 的正反例。
 
@@ -963,3 +965,4 @@ S 长 4.5 m，在门前 22 m 以 10 m/s 生成。固定步长 100 ms，三组到
 [routing]: traffic-observation-and-routing-integration.md
 [snapshot]: traffic-runtime-snapshot.md
 [cutover]: traffic-runtime-revision-cutover.md
+[connected]: borrowed-turn-connected-junctions.md#applicability
