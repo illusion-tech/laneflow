@@ -448,17 +448,14 @@ pub(super) fn read(
             continue;
         }
         budget.charge(0, junctions.row_count().into())?;
-        let id = crate::derive_canonical_stable_id_v1(
-            laneflow_static_contract::EntityKind::Junction,
-            DOCUMENT,
-            &Junction::key(road.junction),
-        )
-        .map_err(|_| Failure::Stale)?;
-        let row = junctions
-            .rows()
-            .find(|&r| matches!(field(r,2),Ok(V::StableId128(got)) if got==id))
-            .ok_or(Failure::Stale)?;
-        junction_ids.insert(road.junction, number(row, 1)?);
+        junction_ids.insert(
+            road.junction,
+            stable_ordinal(
+                junctions,
+                laneflow_static_contract::EntityKind::Junction,
+                &Junction::key(road.junction),
+            )?,
+        );
     }
     require(
         junction_ids.len() == junctions.row_count() as usize
@@ -541,7 +538,8 @@ pub(super) fn read(
                     && number(gate, 6)? == u32::from(j.signal.is_some()),
             )?;
             if let Some(plan) = &j.signal {
-                let group = groups[usize::from(plan.path_groups[i])];
+                let (id, local) = plan.path_groups[i];
+                let group = groups[usize::from(id)][usize::from(local)];
                 require(
                     number(gate, 7)? == group
                         && ordinals(entity(10)?.row(group).ok_or(Failure::Stale)?, 4)?.contains(&g),
@@ -669,43 +667,54 @@ fn signals(
     groups: Table<'_>,
     controllers: Table<'_>,
     phases: Table<'_>,
-) -> Result<Vec<u32>> {
-    let count = j.signal.as_ref().map_or(0, Signal::groups) as u32;
+) -> Result<Vec<Vec<u32>>> {
+    use laneflow_static_contract::EntityKind;
+    let Some(plan) = &j.signal else {
+        require(
+            [groups, controllers, phases]
+                .iter()
+                .all(|t| t.row_count() == 0),
+        )?;
+        return Ok(Vec::new());
+    };
+    let count: usize = (0..plan.controllers.len()).map(|id| plan.groups(id)).sum();
     require(
-        groups.row_count() == count
-            && controllers.row_count() == u32::from(j.signal.is_some())
-            && phases.row_count() == 3 * count,
+        groups.row_count() as usize == count
+            && controllers.row_count() as usize == plan.controllers.len()
+            && phases.row_count() as usize == 3 * count,
     )?;
-    let mut group_ids = Vec::new();
-    if let Some(plan) = &j.signal {
-        // 组号是作者的放行顺序。规范序号按身份排列，不能当成放行顺序。
-        for g in 0..plan.groups() {
-            let id = crate::derive_canonical_stable_id_v1(
-                laneflow_static_contract::EntityKind::SignalGroup,
-                DOCUMENT,
-                &Signal::group_key(g),
-            )
-            .map_err(|_| Failure::Stale)?;
-            let row = groups
-                .rows()
-                .find(|&row| matches!(field(row,2), Ok(V::StableId128(got)) if got == id))
-                .ok_or(Failure::Stale)?;
-            require(number(row, 3)? == 0)?;
-            group_ids.push(number(row, 1)?);
+    let mut by_controller = Vec::new();
+    for (id, timing) in plan.controllers.iter().enumerate() {
+        // 组号仅在所属控制器内有意义。按稳定身份查两层规范序号。
+        let controller_id = stable_ordinal(
+            controllers,
+            EntityKind::SignalController,
+            &Signal::controller_key(id),
+        )?;
+        let controller = controllers.row(controller_id).ok_or(Failure::Stale)?;
+        let mut group_ids = Vec::new();
+        for g in 0..plan.groups(id) {
+            let group = stable_ordinal(groups, EntityKind::SignalGroup, &Signal::group_key(id, g))?;
+            require(number(groups.row(group).ok_or(Failure::Stale)?, 3)? == controller_id)?;
+            group_ids.push(group);
         }
-        let controller = controllers.row(0).ok_or(Failure::Stale)?;
         let mut owned = ordinals(controller, 5)?;
         owned.sort_unstable();
+        let mut expected_groups = group_ids.clone();
+        expected_groups.sort_unstable();
         require(
-            time(controller, 3)? == u64::from(plan.offset_ms)
-                && time(controller, 4)? == plan.cycle_ms()
-                && owned.into_iter().eq(0..count),
+            time(controller, 3)? == u64::from(timing.offset_ms)
+                && time(controller, 4)? == plan.cycle_ms(id)
+                && owned == expected_groups,
         )?;
         let order = ordinals(controller, 6)?;
-        require(order.len() == 3 * plan.groups())?;
+        require(order.len() == 3 * group_ids.len())?;
         for (n, phase) in order.into_iter().enumerate() {
             let row = phases.row(phase).ok_or(Failure::Stale)?;
-            require(number(row, 3)? == 0 && time(row, 4)? == u64::from(plan.phases_ms[n % 3]))?;
+            require(
+                number(row, 3)? == controller_id
+                    && time(row, 4)? == u64::from(timing.phases_ms[n % 3]),
+            )?;
             let mut seen = std::collections::BTreeSet::new();
             for state in records(row, 5)? {
                 let g = number(state, 1)?;
@@ -714,12 +723,31 @@ fn signals(
                 } else {
                     0
                 };
-                require(g < count && seen.insert(g) && number(state, 2)? == expected)?;
+                require(
+                    owned.binary_search(&g).is_ok()
+                        && seen.insert(g)
+                        && number(state, 2)? == expected,
+                )?;
             }
-            require(seen.len() == plan.groups())?;
+            require(seen.len() == group_ids.len())?;
         }
+        by_controller.push(group_ids);
     }
-    Ok(group_ids)
+    Ok(by_controller)
+}
+
+fn stable_ordinal(
+    table: Table<'_>,
+    kind: laneflow_static_contract::EntityKind,
+    key: &str,
+) -> Result<u32> {
+    let id =
+        crate::derive_canonical_stable_id_v1(kind, DOCUMENT, key).map_err(|_| Failure::Stale)?;
+    let row = table
+        .rows()
+        .find(|&r| matches!(field(r,2),Ok(V::StableId128(got)) if got==id))
+        .ok_or(Failure::Stale)?;
+    number(row, 1)
 }
 
 fn policies(

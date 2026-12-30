@@ -351,7 +351,7 @@ pub(super) fn check_budget(junction: Junction) {
         c.clear_ms -= 100;
         split::rejected(&compile(&bad));
         // 仅改变依据不会更换静态修订。再实际延长绿灯，保证切换走到目标绑定。
-        bad.signal.as_mut().unwrap().phases_ms[0] += 100;
+        bad.signal.as_mut().unwrap().controllers[0].phases_ms[0] += 100;
         split::audit_switch(&mut w, &t, &compile(&bad));
     }
 }

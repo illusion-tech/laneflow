@@ -262,7 +262,7 @@ fn slow_long_turn_clears_before_a_fast_straight_vehicle_can_enter() {
     let mut j = slow_bus_crossing();
     let base = compile(&j);
     let mut plan = matrix::signal();
-    plan.phases_ms = [20_000, 5_000, 700_000];
+    plan.controllers[0].phases_ms = [20_000, 5_000, 700_000];
     for (c, p) in plan.clearance.iter_mut().zip(base.paths()) {
         c.distance_mm = p.clear_mm as u32 + p.max_length_mm;
         c.progress_mm = 15;

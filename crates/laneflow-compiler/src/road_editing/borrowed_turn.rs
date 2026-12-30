@@ -17,8 +17,8 @@ mod tests;
 
 const DOCUMENT: &str = "borrowed-junction";
 const TOOL: &str = "laneflow-borrowed-right";
-// 规则 9 将两端共用的物理边和路口归属纳入来源与重放。
-const RULE: u32 = 9;
+// 规则 10 将每道门的控制器及组号一起纳入来源绑定。
+const RULE: u32 = 10;
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -148,35 +148,82 @@ pub struct ParkingPool {
     pub exits: Vec<ParkingPoint>,
 }
 
-/// 作者的许可相位、各门的信号组与可选的专项时间声明。时间均为毫秒。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Signal {
+/// 单个控制器的周期配时，时间均为毫秒。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Controller {
     /// 每组依次执行同样长的绿、黄、全红，其他组保持红。
     pub phases_ms: [u32; 3],
-    /// 按机动顺序列出所属组。组号从零连续编号，组号顺序即放行顺序。
-    pub path_groups: Vec<u8>,
     /// 控制器周期内偏移，允许不对齐步长。
     pub offset_ms: u32,
+}
+
+/// 同一世界内的控制器、逐门引用和可选时间声明。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signal {
+    /// 控制器下标给出稳定身份。
+    pub controllers: Vec<Controller>,
+    /// 按机动顺序列出控制器下标和该控制器内的组号。两者均从零连续编号。
+    pub path_groups: Vec<(u8, u8)>,
     /// 专项验证的最晚越门时间和清空上界。留空或按全部机动顺序提供。
     pub clearance: Vec<Clearance>,
-    /// 固定步长。
+    /// 所有控制器共用的固定步长。
     pub step_ms: u32,
 }
 
 impl Signal {
-    fn groups(&self) -> usize {
+    fn groups(&self, controller: usize) -> usize {
         self.path_groups
             .iter()
+            .filter_map(|&(id, g)| (usize::from(id) == controller).then_some(usize::from(g) + 1))
             .max()
-            .map_or(0, |&v| usize::from(v) + 1)
+            .unwrap_or(0)
     }
 
-    fn cycle_ms(&self) -> u64 {
-        self.phases_ms.into_iter().map(u64::from).sum::<u64>() * self.groups() as u64
+    fn cycle_ms(&self, id: usize) -> u64 {
+        self.controllers[id]
+            .phases_ms
+            .into_iter()
+            .map(u64::from)
+            .sum::<u64>()
+            * self.groups(id) as u64
     }
 
-    fn group_key(group: usize) -> String {
-        format!("go-{group}")
+    fn controller_key(id: usize) -> String {
+        format!("signal-{id}")
+    }
+    fn group_key(id: usize, group: usize) -> String {
+        format!("go-{id}-{group}")
+    }
+
+    fn validate(&self, n: usize, budget: &mut Budget) -> Result<()> {
+        let bad = || Failure::Missing("信号组、相位、偏移、步长或逐门配时依据");
+        if self.step_ms == 0
+            || self.controllers.is_empty()
+            || self.controllers.len() > n
+            || (!self.clearance.is_empty() && self.clearance.len() != n)
+            || self.path_groups.len() != n
+            || self
+                .path_groups
+                .iter()
+                .any(|&(id, _)| usize::from(id) >= self.controllers.len())
+        {
+            return Err(bad());
+        }
+        for (id, c) in self.controllers.iter().enumerate() {
+            let count = self.groups(id);
+            if count == 0
+                || count > n
+                || !(0..count).all(|g| self.path_groups.contains(&(id as u8, g as u8)))
+                || c.phases_ms
+                    .iter()
+                    .any(|&ms| ms == 0 || !ms.is_multiple_of(self.step_ms))
+                || u64::from(c.offset_ms) >= self.cycle_ms(id)
+            {
+                return Err(bad());
+            }
+            budget.charge(0, 3 * (count as u64).pow(2))?;
+        }
+        Ok(())
     }
 }
 
@@ -598,21 +645,8 @@ impl Junction {
                 return Err(Failure::Geometry(i));
             }
         }
-        if let Some(signal) = &self.signal
-            && (signal.step_ms == 0
-                || signal
-                    .phases_ms
-                    .iter()
-                    .any(|&ms| ms == 0 || !ms.is_multiple_of(signal.step_ms))
-                || (!signal.clearance.is_empty() && signal.clearance.len() != self.paths.len())
-                || signal.path_groups.len() != self.paths.len()
-                || !(0..signal.groups()).all(|g| signal.path_groups.contains(&(g as u8)))
-                || u64::from(signal.offset_ms) >= signal.cycle_ms())
-        {
-            return Err(Failure::Missing("信号组、相位、偏移、步长或逐门配时依据"));
-        }
         if let Some(signal) = &self.signal {
-            budget.charge(0, 3 * (signal.groups() as u64).pow(2))?;
+            signal.validate(self.paths.len(), budget)?;
         }
         if let Some(pool) = &self.parking {
             if pool.capacity == 0 || pool.entries.is_empty() || pool.exits.is_empty() {

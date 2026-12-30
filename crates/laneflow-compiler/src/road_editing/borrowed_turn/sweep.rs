@@ -704,9 +704,10 @@ impl Signal {
             .clearance
             .get(i)
             .ok_or(Failure::Missing("黄灯清空依据"))?;
-        let [_, yellow, red] = self.phases_ms;
+        let controller = &self.controllers[usize::from(self.path_groups[i].0)];
+        let [_, yellow, red] = controller.phases_ms;
         // 每组的黄灯后只计紧邻的全红。偏移会让最晚授权拍末落入全红。
-        let latest = u64::from(yellow) + u64::from(self.offset_ms % self.step_ms);
+        let latest = u64::from(yellow) + u64::from(controller.offset_ms % self.step_ms);
         if u64::from(c.entry_ms) < latest {
             return Err(Failure::Timing(i, latest - u64::from(c.entry_ms)));
         }

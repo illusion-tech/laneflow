@@ -264,7 +264,7 @@ fn yellow_is_retested_and_all_red_never_issues_a_grant() {
         }
         for yellow in [100, 5000] {
             let signal = j.signal.as_mut().unwrap();
-            signal.phases_ms[1] = yellow;
+            signal.controllers[0].phases_ms[1] = yellow;
             for c in &mut signal.clearance {
                 c.entry_ms = yellow;
             }
@@ -492,7 +492,7 @@ fn an_occupied_exit_can_delay_clearance_even_at_the_same_free_speed() {
     j.roads[3].outside_mm = 250_000;
     j.pavement.max[1] = 300_000;
     let mut signal = matrix::signal();
-    signal.phases_ms = [100, 100, 20_000];
+    signal.controllers[0].phases_ms = [100, 100, 20_000];
     for c in &mut signal.clearance {
         c.entry_ms = 100;
     }
@@ -504,7 +504,7 @@ fn an_occupied_exit_can_delay_clearance_even_at_the_same_free_speed() {
         Err(crate::ClearanceError::Progress {
             occupied_exit:true, required_mm:400, available_mm,..}) if available_mm<400));
     let plan = j.signal.as_mut().unwrap();
-    plan.phases_ms[2] = 250_000;
+    plan.controllers[0].phases_ms[2] = 250_000;
     plan.clearance[1].progress_mm = 30;
     plan.clearance[1].clear_ms = 250_000;
     let t = compile(&j);
@@ -600,7 +600,7 @@ fn an_author_progress_claim_cannot_prove_a_slow_profile_clears_in_time() {
     ));
     // 同一辆慢车、同一几何，按 15 mm/拍重新编制，两个门都要实际到达清空点。
     let signal = j.signal.as_mut().unwrap();
-    signal.phases_ms[2] = 470_000;
+    signal.controllers[0].phases_ms[2] = 470_000;
     for c in &mut signal.clearance {
         c.clear_ms = 470_000;
         c.progress_mm = 15;

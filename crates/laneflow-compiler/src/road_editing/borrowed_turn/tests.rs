@@ -215,9 +215,11 @@ fn strict_setback_and_author_rounds() {
 
 fn signal() -> Signal {
     Signal {
-        phases_ms: [20_000, 5_000, 20_000],
-        path_groups: vec![0, 0],
-        offset_ms: 0,
+        controllers: vec![Controller {
+            phases_ms: [20_000, 5_000, 20_000],
+            offset_ms: 0,
+        }],
+        path_groups: vec![(0, 0), (0, 0)],
         step_ms: 100,
         clearance: vec![
             Clearance {
@@ -236,8 +238,8 @@ fn signal() -> Signal {
 fn staggered_groups_have_independent_all_red_and_non_aligned_offsets() {
     let mut j = junction();
     let mut s = signal();
-    s.path_groups = vec![1, 0];
-    s.offset_ms = 101;
+    s.path_groups = vec![(0, 1), (0, 0)];
+    s.controllers[0].offset_ms = 101;
     j.signal = Some(s.clone());
     assert!(matches!(
         solve(&j).unwrap().verify_timing(),
@@ -251,7 +253,7 @@ fn staggered_groups_have_independent_all_red_and_non_aligned_offsets() {
         solve(&j).unwrap().verify_timing(),
         Err(Failure::Timing(_, 1))
     ));
-    s.phases_ms[2] += 100;
+    s.controllers[0].phases_ms[2] += 100;
     j.signal = Some(s.clone());
     let proof = solve(&j).unwrap();
     replay(&j, proof.objects(), &profile(), proof.counts().work).unwrap();
@@ -262,7 +264,7 @@ fn staggered_groups_have_independent_all_red_and_non_aligned_offsets() {
         Err(Failure::Stale)
     ));
     for groups in [vec![], vec![1, 1], vec![0, 2], vec![0, 1, 0]] {
-        s.path_groups = groups;
+        s.path_groups = groups.into_iter().map(|g| (0, g)).collect();
         j.signal = Some(s.clone());
         assert!(matches!(solve(&j), Err(Failure::Missing(_))));
     }
@@ -324,7 +326,7 @@ fn signal_checks_both_paths_and_the_final_protected_distance() {
         ));
     }
     j.signal = Some(signal());
-    j.signal.as_mut().unwrap().phases_ms[0] += 100;
+    j.signal.as_mut().unwrap().controllers[0].phases_ms[0] += 100;
     assert!(matches!(
         replay(&j, old.objects(), &profile(), u64::MAX),
         Err(Failure::Stale)
@@ -381,7 +383,7 @@ fn clearance_counts_complete_steps_and_checks_every_downstream_limit() {
     }
     for n in 0..3 {
         let mut plan = signal();
-        plan.phases_ms[n] += 1;
+        plan.controllers[0].phases_ms[n] += 1;
         j.signal = Some(plan);
         assert!(matches!(solve(&j), Err(Failure::Missing(_))));
     }

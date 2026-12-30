@@ -13,7 +13,7 @@ fn timed(deadline: u32) -> Trial {
     let mut j = junction();
     let base = compile(&j);
     let mut plan = matrix::signal();
-    plan.phases_ms = [500, 500, deadline - 1000];
+    plan.controllers[0].phases_ms = [500, 500, deadline - 1000];
     for (claim, path) in plan.clearance.iter_mut().zip(base.paths()) {
         claim.entry_ms = 500;
         claim.distance_mm = u32::try_from(path.clear_mm).unwrap() + path.max_length_mm;
@@ -284,7 +284,7 @@ fn changing_a_real_plan_before_or_after_expiry_never_restarts_the_window() {
     let a = timed(14_000);
     let mut j = junction();
     let mut short = matrix::signal();
-    short.phases_ms = [200, 200, 200];
+    short.controllers[0].phases_ms = [200, 200, 200];
     short.clearance.clear();
     j.signal = Some(short);
     let b = compile(&j);
