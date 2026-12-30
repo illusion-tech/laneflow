@@ -622,6 +622,61 @@ fn clearance_catch_up_and_two_switches_never_relax_an_earlier_promise() {
 }
 
 #[test]
+fn two_plan_changes_keep_the_earliest_deadline_through_cold_restarts() {
+    for (first, second) in [(14_000, 16_000), (16_000, 14_000)] {
+        let a = Plan::new(None, first - 6_000, 0, true);
+        let b = Plan::new(Some(&a), second - 6_000, 0, true);
+        let c = Plan::new(Some(&b), 9_000, 0, true);
+        let mut scene = a.scene(3_000);
+        scene.place((BORROWED, 0, 29_500, 8_000));
+        let mut resumed = None;
+        for plan in [&b, &c] {
+            let mut migration = begin(&mut scene, plan, 3_000).unwrap();
+            scene.step();
+            migration.pump(&mut scene.world).unwrap();
+            let _events = migration.commit(&mut scene.world).unwrap();
+            let handle = scene.world.state.committed.live_order[0];
+            let windows = scene.world.state.clearance_windows(handle).unwrap();
+            assert_eq!(windows.original.deadline_ms, first);
+            assert_eq!(
+                windows.tightest.unwrap_or(windows.original).deadline_ms,
+                14_000
+            );
+            let snapshot = scene.world.capture_snapshot().unwrap();
+            let mut cold = restore(&scene, &snapshot, plan.certified(3_000).source).unwrap();
+            assert_eq!(cold.world.capture_snapshot().unwrap(), snapshot);
+            if let Some(mut earlier) = resumed.take() {
+                let mut second_change = begin(&mut earlier, plan, 3_000).unwrap();
+                earlier.step();
+                second_change.pump(&mut earlier.world).unwrap();
+                let _events = second_change.commit(&mut earlier.world).unwrap();
+                assert_eq!(earlier.world.capture_snapshot().unwrap(), snapshot);
+                for _ in 0..24 {
+                    scene.step();
+                    earlier.step();
+                    cold.step();
+                    let state = scene.world.capture_snapshot().unwrap();
+                    for candidate in [&earlier, &cold] {
+                        assert_eq!(candidate.world.capture_snapshot().unwrap(), state);
+                        assert_eq!(
+                            candidate.world.latest_conflict_decisions(),
+                            scene.world.latest_conflict_decisions()
+                        );
+                        assert_eq!(
+                            candidate.world.latest_transition_events(),
+                            scene.world.latest_transition_events()
+                        );
+                    }
+                }
+                assert!(scene.world.state.clearance_windows(handle).is_none());
+                assert!(scene.world.conflict_reservation(handle).is_none());
+            }
+            resumed = Some(cold);
+        }
+    }
+}
+
+#[test]
 fn clearance_same_revision_rechecks_proof_without_resetting_the_reservation() {
     let plan = Plan::new(None, 4_000, 0, true);
     let mut scene = plan.scene(3_000);

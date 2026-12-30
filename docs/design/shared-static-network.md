@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-shared-static-network"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-30"
 summary = "定义从受检制品构建共享静态路网修订。"
 scope = "laneflow-static-network、受检 LFCA admission、共享静态路网构建、Traffic/Identity/Spatial 内存数据、Runtime 访问、宿主静态选路的合法转移查询与资源/性能验收"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1539", "https://github.com/illusion-tech/laneflow/issues/1540", "https://github.com/illusion-tech/laneflow/issues/1790", "https://github.com/illusion-tech/laneflow/issues/1904"]
@@ -35,6 +35,10 @@ chunk 对 builder 透明，typed ordinal、StableId 与 CSR 覆盖完整逻辑�
 供配时引用的绑定值。重验使用共享修订的门、通行段、路口完整路径集合和车道几何，按工作量
 预算逐项核对，缺少所需几何或预算用尽即失败。详见[网络编译器][network-compiler] §4.1。
 宿主不能用制品或枚举构造这份依据。当前没有生产签发入口。
+仅在 `attestation-fixtures` 隔离测试中，`borrowed_turn_fixtures::build_trial` 用同一套构建
+流程读回重编路口的实际声明。它先核对制品三件套，再按稳定标识、站位、机动序列和
+各方的接触范围重放。测试调用方负责先用完整作者输入重编核对四份字节。返回的夹具
+不能转换为生产证明，普通构建入口在该特性下也继续拒绝借道标记。
 
 ## 2. 职责与依赖
 

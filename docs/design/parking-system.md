@@ -25,8 +25,9 @@ related = ["adr-0010", "adr-0025", "adr-0036", "design-adapter-api", "design-bor
 [#1925][issue-1925] 补充 §6 的停车到达结果存储与失败规则，尚待实施和验收。
 它改变第一条观测的分配行为，不改变到达判据或停车命令。
 
-[借道转弯设计][borrowed-lane-turns] §2.3 限制开放借道的路口内部边及邻接位置的停车接入，
-尚未实现。现行普通路口的停车锚点仍按本文检查。
+[借道转弯设计][borrowed-lane-turns] §2.3 限制借道路口内部边及邻接位置的停车接入。
+单路口隔离编制核对外部停车锚点及进出轨迹的占用范围，不据此生成停车设施或授予入流
+资格。生产入口仍拒绝借道。现行普通路口的停车锚点仍按本文检查。
 
 实现状态： 当前实现已以 `ParkingFacility + ParkingSpace`、tagged
 `ExplicitSpace | VirtualPool` 和按车辆下标、句柄代际读取的私有 binding 槽位表完成 clean break；旧

@@ -1,7 +1,10 @@
-//! Runtime 隔离验收的直线路口。只模拟受信工具的输出，路径、门、限速、范围、
+//! Runtime 隔离验收的直线夹具和重编路口。路径、门、限速、范围、
 //! 共同保护和绑定仍由正式重放器核对。夹具类型不能转换成生产编制证明。
 
 use super::*;
+
+mod trial;
+pub use trial::{TrialPair, TrialPath, build_trial};
 
 const WORK_LIMIT: u64 = 10_000;
 const STRAIGHT_RATIO_PPM: u32 = 1_000_000;
@@ -142,7 +145,9 @@ pub fn issue(
         }
         geometry.push(tool.straight_geometry(path)?);
         tool.fixture_pairs(path, &mut pairs)?;
-        tool.fixture_contacts(path, &mut contacts)?;
+        tool.fixture_contacts(path, &mut contacts, |work, p, s, c, _| {
+            work.fixture_bounds(p, s, c)
+        })?;
     }
     let mut proof = CheckedBorrowedTurns {
         origin: *root.canonical_origin(),
@@ -270,7 +275,12 @@ impl Replay<'_> {
         Ok(())
     }
 
-    fn fixture_contacts(&mut self, path: Path, contacts: &mut Vec<Contact>) -> Result<(), Error> {
+    fn fixture_contacts(
+        &mut self,
+        path: Path,
+        contacts: &mut Vec<Contact>,
+        mut resolve: impl FnMut(&mut Self, Path, Stream, ConflictPassage, Path) -> Result<Bounds, Error>,
+    ) -> Result<(), Error> {
         let conflict = self.root.conflict();
         let streams = conflict
             .maneuver_path_participant_streams(path)
@@ -303,8 +313,8 @@ impl Replay<'_> {
                         None
                     } else {
                         Some([
-                            self.fixture_bounds(path, stream, passage)?,
-                            self.fixture_bounds(other.maneuver_path(), opposite, partner)?,
+                            resolve(self, path, stream, passage, other.maneuver_path())?,
+                            resolve(self, other.maneuver_path(), opposite, partner, path)?,
                         ])
                     };
                     contacts.push(Contact {

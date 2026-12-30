@@ -101,11 +101,20 @@ impl BorrowedTurnEvidence {
         turns: &[(Path, BorrowedSteering)],
     ) -> Self {
         let revision = &input.revision;
-        let step = input.config.fixed_delta_time_ms();
-        let policy = WorldPolicyBinding::install(revision, input.policy_selection, step).unwrap();
         let geometry =
             laneflow_static_network::borrowed_turn_fixtures::issue(revision, source, turns)
                 .expect("工具通行段与隔离路口应通过共享路网证明重放");
+        Self::with_geometry(input, geometry, |_| (clear_ms, u64::MAX))
+    }
+
+    pub(crate) fn with_geometry(
+        input: &crate::WorldInstallInput,
+        geometry: Geometry,
+        clearance: impl Fn(Gate) -> (u64, u64),
+    ) -> Self {
+        let revision = &input.revision;
+        let step = input.config.fixed_delta_time_ms();
+        let policy = WorldPolicyBinding::install(revision, input.policy_selection, step).unwrap();
         let mut bounds = Vec::new();
         let relations = revision.traffic().relations();
         for raw in 0..revision
@@ -117,6 +126,7 @@ impl BorrowedTurnEvidence {
             let Some(group) = relations.gate_signal_group(gate) else {
                 continue;
             };
+            let (clear_ms, through_mm) = clearance(gate);
             let controller = relations
                 .signal_controller(relations.signal_group(group).unwrap().controller())
                 .unwrap();
@@ -135,7 +145,7 @@ impl BorrowedTurnEvidence {
                         latest_entry_ms: i64::try_from(step).unwrap() - w.start,
                         clear_ms,
                         continuation: Arc::new([Continuation {
-                            through_mm: u64::MAX,
+                            through_mm,
                             remaining_ms: clear_ms,
                         }]),
                         covered: ALL_STATES,

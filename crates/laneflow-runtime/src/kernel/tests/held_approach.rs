@@ -2274,5 +2274,8 @@ mod cross_edge_gap;
 #[path = "clearance_windows.rs"]
 mod clearance_windows;
 
+#[path = "borrowed_driving.rs"]
+mod borrowed_driving;
+
 #[path = "diverging.rs"]
 mod diverging;

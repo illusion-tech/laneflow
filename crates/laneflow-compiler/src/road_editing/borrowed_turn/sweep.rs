@@ -36,14 +36,25 @@ pub struct PathProof {
     pub ratio_ppm: Vec<u32>,
     /// 每条边的起点以及末边终点，从完整前驱开始。
     pub stations_mm: Vec<i64>,
-    /// 进口、内部、出口的完整有序路径，含共用部分。
-    pub edges: Vec<LaneEdgeId>,
+    edges: Vec<LaneEdgeId>,
     /// 由两份几何逐弦核对的转向区间。
     pub correspondence: Vec<Correspondence>,
     entry: usize,
     exit: usize,
 }
 impl PathProof {
+    /// 与逐边站位和行程比一一对应的路线，包含停止线错位产生的前后延续。
+    #[must_use]
+    pub fn route_edges(&self) -> &[LaneEdgeId] {
+        &self.edges
+    }
+
+    /// 只取进口、内部和出口边，供机动出现匹配。
+    #[must_use]
+    pub fn maneuver_edges(&self) -> &[LaneEdgeId] {
+        &self.edges[self.entry..=self.exit]
+    }
+
     pub(super) fn anchor(&self, s: i64) -> Result<PathAnchorInput> {
         let stations = &self.stations_mm[self.entry..=self.exit + 1];
         match stations.binary_search(&s) {
@@ -400,10 +411,7 @@ fn path(
         unwind += i64::from(straightening_mm);
         start.ok_or(Failure::Geometry(i))?;
     }
-    let edges = route.edges[route.entry..=route.exit]
-        .iter()
-        .map(|e| e.id)
-        .collect();
+    let edges = route.edges.iter().map(|e| e.id).collect();
     Ok((
         PathProof {
             max_length_mm: v.length_mm,

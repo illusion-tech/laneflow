@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-vehicle-following"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-29"
+revised_date = "2026-12-30"
 summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
@@ -25,9 +25,13 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036
 
 [借道转弯设计][borrowed-lane-turns] §3、§4 规定后轴过弯与回正期间的限速，以及分流和同一路径
 前后车的车身分离证明。隔离验收已核对限速、单拍速度余量、跟入条件及 1 mm 纵向净距。
-实际转向轨迹的拍内速度和连续车身分离仍须另行验证。沿路线的保险杠净距不能直接当作弯道上两车车身的距离。
+拍内速度按经过的每条边核对。沿路线的保险杠净距不能直接当作弯道上两车车身的距离。
 该文 §4.3 在后车本次借道期间另要求提前建立并持续满足 §10.2 的跟车可行条件，保留严格正的
 纵向净距。仅有 §11.2 的拍末不重叠不能排除相切。普通路线仍可使用零最小车距。
+运动求解把硬投影的前车可用距离限制在拍初净距减 1 mm 以内。§10.2 的停车界已扣同一份
+容差。提交前按拍初占用复算已提交候选的整毫米进度差和余数差，再加候选末速所需的紧急
+停车距离。即使前车本拍驶离也不能预支其行程。未到进口且拍末仍能停在进口前时，普通
+前驱的静止相切不触发借道违约。
 
 关联文档：
 

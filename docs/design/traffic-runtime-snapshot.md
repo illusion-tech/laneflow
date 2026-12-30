@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-snapshot"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-29"
+revised_date = "2026-12-30"
 summary = "定义运行时快照、恢复、摘要与跨修订迁移。"
 scope = "版本化 Runtime Snapshot 的设计原则、绑定集、保存/恢复语义、回放、确定性状态摘要与跨修订迁移入口"
 applicability = "#applicability"
@@ -26,6 +26,8 @@ related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-b
 无论来源为发布资产还是可编辑路网，`CapturedSnapshot::source()` 和 LFRS 均不交付证明。
 恢复时由宿主随来源重新提供，当前世界已核对的来源保持不变。
 捕获和恢复还须按该设计 §4.3、§5.3 核对借道跟车的正净距与制动可行性。借道路线仅用于隔离验收，生产入口仍保持关闭。
+隔离恢复从同一轮最终制品重建共享修订。逐拍对照规范状态、摘要、裁决和事件，并在
+部分通行段已清空、最后释放前后分别恢复。恢复一致性和连续车身分离须独立判定。
 
 关联文档：
 [`../adr/0020-compiler-owned-static-network-and-static-image.md`][adr-0020]（§12；static image / receipt 条款已被 ADR 0025 §8 取代，origin 以 LFCA 为准）、

@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-waiting-zone-conflict-right-of-way"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-30"
 summary = "定义等待区、冲突区与通行权联合分层。"
 scope = "WaitingZone 本地准入、Conflict 路线出现记录、车辆级通行权、下游净空、 Parking 生命周期、持久化与 Runtime/Spatial/Adapter 边界"
 applicability = "#applicability"
@@ -38,6 +38,8 @@ related = ["adr-0019", "adr-0036", "design-borrowed-lane-turns", "design-parking
 生产仍拒绝借道。隔离验收中，同一借道路径在适用本文 §6.11 前还要核对前车车尾与出口的位置。合法跟入仍须满足
 本文 §6.11 的间隙、叠放和腾让义务。受配时约束的预约还须按该文 §5.4 保留清空窗口，
 期限届满不能替代车尾清空。预约释放后仍须遵守该文 §4.3 的跟车条件。
+同一门保护多个冲突区时，部分通行段清空不释放整份预约。按该次经过的最远清空点核对
+车尾，恰到该点才可释放。提前放车和冷恢复都使用同一边界。
 
 关联文档：
 
