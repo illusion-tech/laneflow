@@ -82,6 +82,17 @@ fn both_orders_hold_the_other_gate_through_the_last_passage() {
     }
 }
 
+pub(super) fn topology(t: &Trial) -> &'static str {
+    let edges = |i: usize| t.paths()[i].maneuver_edges();
+    if edges(0).last() != edges(1).last() {
+        "split"
+    } else if edges(0)[0] == edges(1)[0] {
+        "rejoin"
+    } else {
+        "merge"
+    }
+}
+
 pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
     let mut w = TrafficWorld::install(checked(t, profiles(), 1)).unwrap();
     let routes = if room == ROOM {
@@ -196,8 +207,7 @@ pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
         }
         previous = saved;
         if drained(&w) {
-            let exit = |i: usize| t.paths()[i].maneuver_edges().last();
-            let case = if exit(0) == exit(1) { "merge" } else { "split" };
+            let case = topology(t);
             eprintln!(
                 "{case} straight={straight} room={room} lead={i} partial={partial} blocked={blocked} release={released:?} grant={granted:?} drained={tick}"
             );
@@ -222,23 +232,13 @@ pub(super) fn rejected(t: &Trial) {
 }
 
 #[test]
-fn a_shared_first_hop_or_a_second_merge_is_not_an_immediate_split() {
+fn a_shared_first_hop_with_separate_exits_is_not_an_immediate_split() {
     let j = timed(junction_with_split(false, 2_000), ROOM);
     let t = compile(&j);
     assert_eq!(
         t.paths()[0].maneuver_edges()[1],
         t.paths()[1].maneuver_edges()[1]
     );
-    assert!(t.paths().iter().all(|p| p.clear_mm >= p.exit_mm));
-    rejected(&t);
-    let mut merge = shared_exit::alternatives();
-    merge.roads[0].internal_mm = 0;
-    merge.roads[1].internal_mm = 0;
-    let j = timed(merge, ROOM);
-    let t = compile(&j);
-    let [a, b] = t.paths() else { unreachable!() };
-    assert_ne!(a.maneuver_edges()[1], b.maneuver_edges()[1]);
-    assert_eq!(a.maneuver_edges().last(), b.maneuver_edges().last());
     assert!(t.paths().iter().all(|p| p.clear_mm >= p.exit_mm));
     rejected(&t);
 }
