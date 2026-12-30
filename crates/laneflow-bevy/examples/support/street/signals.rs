@@ -1,11 +1,11 @@
-//! 信号灯：每道受信号控制的停止线各有自己的灯头，装在路口对面的灯架上，朝向来车。
+//! 信号灯：每道受信号控制的停止线都有灯头，装在路口对面的灯架上，朝向来车。
 use std::{cmp::Reverse, collections::BTreeSet};
 
 use bevy_math::Vec3;
 
 use super::{
     line,
-    plan::{Arm, Go, Junction, Lane, Plan, Turn},
+    plan::{Arm, Go, Junction, Lamp, Lane, Plan, Turn},
     roads::{Roads, WALK},
     surface::Surface,
 };
@@ -20,14 +20,14 @@ const THIN: f32 = 0.08;
 /// 相邻两个灯头至少隔开这么远（米）。
 const GAP: f32 = 1.1;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Head {
     pub at: Vec3,
     /// 灯面朝向。
     pub facing: Vec3,
     pub group: u32,
-    /// 它控制的停止线在哪条车道的末端。
-    pub lane: usize,
+    /// 它管的停止线在哪些车道的末端。
+    pub stops: BTreeSet<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -39,12 +39,12 @@ pub(crate) struct Signals {
 }
 
 /// 灯头在横杆上的位置。
-struct Slot<'a> {
+struct Slot {
     lateral: f32,
-    lane: usize,
     group: u32,
+    lamp: Lamp,
     /// 从同一条车道出发要看几盏灯时，灯下挂一块牌，写明这一盏管哪里。
-    sign: Option<&'a BTreeSet<Go>>,
+    has_sign: bool,
 }
 
 pub(crate) fn build(plan: &Plan, roads: &Roads, width: f32) -> Signals {
@@ -59,28 +59,33 @@ pub(crate) fn build(plan: &Plan, roads: &Roads, width: f32) -> Signals {
 }
 
 /// 进口的灯头正对车道；等待区尽头的正对那道停止线，在进口车道靠路口中间的一侧。
-fn slots<'a>(arm: &'a Arm, lanes: &[Lane]) -> Vec<Slot<'a>> {
+fn slots(arm: &Arm, lanes: &[Lane]) -> Vec<Slot> {
     let mut slots: Vec<Slot> = Vec::new();
-    let sign = |signals: usize, goes| (signals > 1).then_some(goes);
     for mouth in arm.entries() {
         let mut own: Vec<_> = mouth.signals.iter().collect();
         own.retain(|((stop, _), _)| *stop == mouth.lane);
         // 管左转的在左边。
-        own.sort_by_key(|(_, goes)| Reverse(*goes));
+        own.sort_by_key(|(_, lamp)| Reverse(&lamp.goes));
         let middle = own.len().saturating_sub(1) as f32 * 0.5;
-        for (index, (&(lane, group), goes)) in own.into_iter().enumerate() {
+        for (index, (&(_, group), lamp)) in own.into_iter().enumerate() {
             slots.push(Slot {
                 lateral: mouth.lateral + (index as f32 - middle) * GAP,
-                lane,
                 group,
-                sign: sign(mouth.signals.len(), goes),
+                lamp: lamp.clone(),
+                has_sign: mouth.signals.len() > 1,
             });
         }
     }
     for mouth in arm.entries() {
-        for (&(lane, group), goes) in &mouth.signals {
-            let is_placed = |slot: &Slot| (slot.lane, slot.group) == (lane, group);
-            if lane == mouth.lane || slots.iter().any(is_placed) {
+        for (&(lane, group), lamp) in &mouth.signals {
+            if lane == mouth.lane {
+                continue;
+            }
+            let is_placed =
+                |slot: &&mut Slot| slot.group == group && slot.lamp.stops.contains(&lane);
+            if let Some(slot) = slots.iter_mut().find(is_placed) {
+                slot.lamp.stops.extend(&lamp.stops);
+                slot.lamp.goes.extend(&lamp.goes);
                 continue;
             }
             let stop = &lanes[lane].line;
@@ -94,9 +99,9 @@ fn slots<'a>(arm: &'a Arm, lanes: &[Lane]) -> Vec<Slot<'a>> {
             }
             slots.push(Slot {
                 lateral,
-                lane,
                 group,
-                sign: sign(mouth.signals.len(), goes),
+                lamp: lamp.clone(),
+                has_sign: mouth.signals.len() > 1,
             });
         }
     }
@@ -162,16 +167,16 @@ impl Signals {
                     .block(foot, right * HALF_WIDTH, out * 0.15, half_height * 2.0);
             };
             boxed(at, HALF_HEIGHT);
-            if let Some(goes) = slot.sign {
+            if slot.has_sign {
                 let middle = at - Vec3::Y * (HALF_HEIGHT + THIN + HALF_WIDTH);
                 boxed(middle, HALF_WIDTH);
-                self.sign(middle + out * 0.17, out, goes);
+                self.sign(middle + out * 0.17, out, &slot.lamp.goes);
             }
             self.heads.push(Head {
                 at: at + out * 0.17,
                 facing: out,
                 group: slot.group,
-                lane: slot.lane,
+                stops: slot.lamp.stops.clone(),
             });
         }
     }

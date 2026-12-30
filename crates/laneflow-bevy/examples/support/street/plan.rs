@@ -30,6 +30,14 @@ pub(crate) enum Go {
     Turn(Turn),
 }
 
+/// 一盏灯：管哪几道停止线，放行之后去哪里。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Lamp {
+    /// 停止线在这些车道的末端。
+    pub stops: BTreeSet<usize>,
+    pub goes: BTreeSet<Go>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Lane {
     pub line: Vec<Vec3>,
@@ -50,7 +58,7 @@ pub(crate) struct Mouth {
     pub turns: BTreeSet<Turn>,
     /// 从这条车道通过路口要看的灯，每盏对应一道停止线：它在哪条车道的末端，归哪个信号组管。
     /// 等待区尽头的停止线在路口里面，不在这条车道上。
-    pub signals: BTreeMap<(usize, u32), BTreeSet<Go>>,
+    pub signals: BTreeMap<(usize, u32), Lamp>,
 }
 
 impl Mouth {
@@ -112,8 +120,8 @@ struct Passage {
     junction: u32,
     /// 首尾是路口外的车道，中间在路口里面。
     lanes: Vec<usize>,
-    /// 依次要看的灯：停止线所在的车道与控制它的信号组。
-    signals: Vec<(usize, u32)>,
+    /// 依次经过的停止线：在哪条车道的末端，归哪个信号组管。
+    stops: Vec<(usize, u32)>,
     waiting: Vec<Vec<usize>>,
 }
 
@@ -168,7 +176,7 @@ fn passages(revision: &SharedNetworkRevision) -> Result<Vec<Passage>, String> {
         let Some(junction) = inside.find_map(|&edge| relations.lane_edge_junction(edge)) else {
             continue;
         };
-        let mut signals = Vec::new();
+        let mut stops = Vec::new();
         for &gate in path.maneuver_gates() {
             let Some(group) = relations.gate_signal_group(gate) else {
                 continue;
@@ -177,9 +185,8 @@ fn passages(revision: &SharedNetworkRevision) -> Result<Vec<Passage>, String> {
                 .maneuver_gate(gate)
                 .and_then(|gate| relations.stop_line(gate.stop_line()))
                 .ok_or("机动门没有停止线")?;
-            signals.push((stop.edge().index(), group.raw()));
+            stops.push((stop.edge().index(), group.raw()));
         }
-        one_lamp_per_group(&mut signals);
         let waiting = path.waiting_zones().iter().filter_map(|&zone| {
             let zone = relations.waiting_zone(zone)?;
             let entry = relations.maneuver_gate(zone.entry_gate())?;
@@ -194,16 +201,11 @@ fn passages(revision: &SharedNetworkRevision) -> Result<Vec<Passage>, String> {
         passages.push(Passage {
             junction: junction.raw(),
             waiting: waiting.collect(),
-            signals,
+            stops,
             lanes,
         });
     }
     Ok(passages)
-}
-
-/// 与前一道停止线同组的，看前一盏灯就够了。
-fn one_lamp_per_group(signals: &mut Vec<(usize, u32)>) {
-    signals.dedup_by_key(|(_, group)| *group);
 }
 
 /// 有的路径在路口中间分成两条，用一小段路口外的车道相连（例如等待区之后）。
@@ -232,8 +234,7 @@ fn join(passages: Vec<Passage>, lanes: &[Lane]) -> (BTreeSet<usize>, Vec<Passage
             rest.map(|other| {
                 let mut whole = one.clone();
                 whole.lanes.extend(&other.lanes[1..]);
-                whole.signals.extend(&other.signals);
-                one_lamp_per_group(&mut whole.signals);
+                whole.stops.extend(&other.stops);
                 whole.waiting.extend(other.waiting.iter().cloned());
                 whole
             })
@@ -299,10 +300,15 @@ impl Draft {
             .entry((from, true))
             .or_insert_with(|| mouth(from, entry[entry.len() - 1], true));
         entry.turns.insert(turn);
-        for (index, &signal) in passage.signals.iter().enumerate() {
-            let is_last = index + 1 == passage.signals.len();
-            let go = if is_last { Go::Turn(turn) } else { Go::Wait };
-            entry.signals.entry(signal).or_default().insert(go);
+        // 相连的停止线归同一个信号组时共用一盏灯：灯在路口对面，越过第一道线之后看的还是它。
+        let shown = passage.stops.chunk_by(|a, b| a.1 == b.1);
+        let count = shown.clone().count();
+        for (index, stops) in shown.enumerate() {
+            let is_last = index + 1 == count;
+            let lamp = entry.signals.entry(stops[0]).or_default();
+            lamp.stops.extend(stops.iter().map(|(lane, _)| *lane));
+            lamp.goes
+                .insert(if is_last { Go::Turn(turn) } else { Go::Wait });
         }
         self.crossings.push(Crossing {
             from,
