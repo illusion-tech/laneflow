@@ -92,6 +92,7 @@ pub(crate) fn check_allocation_failpoint() -> Result<(), ConflictAcquireError> {
 pub(crate) struct ConflictWorkCounts {
     pub(crate) vehicle_grant_lookups: usize,
     pub(crate) grant_update_lookups: usize,
+    pub(crate) reservation_rows_scanned: usize,
     pub(crate) visited_passages: usize,
     pub(crate) frontier_updates: usize,
     pub(crate) eta_preparations: usize,
@@ -117,6 +118,7 @@ impl ConflictWorkCounts {
     const ZERO: Self = Self {
         vehicle_grant_lookups: 0,
         grant_update_lookups: 0,
+        reservation_rows_scanned: 0,
         visited_passages: 0,
         frontier_updates: 0,
         eta_preparations: 0,
@@ -146,6 +148,9 @@ impl ConflictWorkCounts {
             grant_update_lookups: self
                 .grant_update_lookups
                 .wrapping_sub(other.grant_update_lookups),
+            reservation_rows_scanned: self
+                .reservation_rows_scanned
+                .wrapping_sub(other.reservation_rows_scanned),
             visited_passages: self.visited_passages.wrapping_sub(other.visited_passages),
             frontier_updates: self.frontier_updates.wrapping_sub(other.frontier_updates),
             eta_preparations: self.eta_preparations.wrapping_sub(other.eta_preparations),
@@ -194,6 +199,9 @@ impl ConflictWorkCounts {
             grant_update_lookups: self
                 .grant_update_lookups
                 .wrapping_add(other.grant_update_lookups),
+            reservation_rows_scanned: self
+                .reservation_rows_scanned
+                .wrapping_add(other.reservation_rows_scanned),
             visited_passages: self.visited_passages.wrapping_add(other.visited_passages),
             frontier_updates: self.frontier_updates.wrapping_add(other.frontier_updates),
             eta_preparations: self.eta_preparations.wrapping_add(other.eta_preparations),

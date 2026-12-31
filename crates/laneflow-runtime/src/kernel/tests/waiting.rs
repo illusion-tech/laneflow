@@ -613,6 +613,7 @@ fn simultaneous_gate_requests_use_linear_transition_links() {
         assert_eq!(work.candidates, count);
         assert_eq!(work.vehicle_grant_lookups, count);
         assert_eq!(work.grant_update_lookups, 2 * count);
+        assert_eq!(work.reservation_rows_scanned, 0);
         assert_eq!(work.wait_for_nodes, 2 * count);
         assert_eq!(work.wait_for_edges, count);
         assert!(work.wait_for_visits <= 2 * count);
