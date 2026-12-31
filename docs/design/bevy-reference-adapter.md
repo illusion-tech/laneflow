@@ -215,9 +215,9 @@ LFPS、安装世界和绑定 Spatial 的固定写法在各示例共用的 `suppo
 
 同步在 `PostUpdate`、Transform 传播前运行。提取失败、绑定缺失、Transform 不可用或位姿不是有限值时，
 记录原因，并保留整批旧变换。`quickstart_smoke` 直接编译同一个主文件，在无窗口的 `App` 中验证：
-全部车辆在 1 秒内移动且与批次一致；有车在红灯前停下、绿灯后开走，两个方向的车不同时在路口里；
-失败时不产生半批更新。窗口部分另有测试，第一帧就要写出这一帧的数字，并且看得见。本例不扩展
-Runtime 或 Adapter API，也不作性能认证。
+全部车辆在 1 秒内移动且与批次一致；四个进口都有车开到红灯前停下，变绿后才开走，开始时从静止起步
+不算在内；没有车在红灯时越过停止线，两个方向的车也不同时在路口里；失败时不产生半批更新。窗口部分
+另有测试，第一帧就要写出这一帧的数字，并且看得见。本例不扩展 Runtime 或 Adapter API，也不作性能认证。
 
 ```powershell
 cargo run --locked -p laneflow-bevy --example quickstart --features native-example
