@@ -4,7 +4,7 @@ use laneflow_static_network::vehicle::{
     GeometryWorkLimits as Limits, HandoffBinding, HandoffOutcome,
 };
 use profile::Profile;
-use shift::{LENGTH, ORIGIN, Point, Pose, SEAM, Shift};
+use shift::{ORIGIN, Point, Pose, SEAM, Shift};
 
 #[path = "dynamic/profile.rs"]
 mod profile;
@@ -27,6 +27,7 @@ mod shift;
 
 #[derive(Clone, Copy)]
 struct Visit {
+    plan: Plan,
     surface: Profile,
     source: u32,
     binding: HandoffBinding,
@@ -35,7 +36,11 @@ struct Visit {
 
 impl Visit {
     fn path(self) -> Shift {
-        Shift(self.rear[0] as f64 / 1_000., self.surface)
+        Shift {
+            start: self.rear[0] as f64 / 1_000.,
+            surface: self.surface,
+            plan: self.plan,
+        }
     }
 
     fn pose(self, g: &crate::CommittedHandoffGeometry, offset: f64) -> shift::Rigid {
@@ -61,7 +66,7 @@ impl Visit {
         check(g.pose.forward, body.pose.forward);
         check(g.pose.left, body.left);
         check(g.pose.up, body.pose.normal);
-        let [front, side] = body.point(SMALL.front, 0., 0.);
+        let [front, side] = body.point(self.plan.body().front, 0., 0.);
         let footprint = &g.footprint;
         for ([a, b], x) in footprint.front_ground_mm.unwrap().into_iter().zip([
             ORIGIN - front,
@@ -110,6 +115,7 @@ pub(in super::super) struct Sample {
 
 #[derive(Default)]
 pub(in super::super) struct Crossings {
+    plan: Plan,
     pub(super) history: Vec<Sample>,
     visits: Vec<Visit>,
     previous: Option<f64>,
@@ -120,6 +126,12 @@ pub(in super::super) struct Crossings {
 }
 
 impl Crossings {
+    pub(in super::super) fn new(plan: Plan) -> Self {
+        Self {
+            plan,
+            ..Self::default()
+        }
+    }
     pub fn step(
         &mut self,
         trial: &Trial,
@@ -129,11 +141,19 @@ impl Crossings {
         old: VehicleState,
     ) -> Option<Swept> {
         let front = w.vehicle(car).unwrap();
+        let shape = self.plan.body();
         let ordinary = |state: VehicleState| {
             f64::from(state.progress_mm()) / 1_000. + f64::from(state.carry_um()) / 1_000_000.
-                - SMALL.front
+                - shape.front
         };
         let live = w.committed_handoff_geometry(car).unwrap();
+        if live.is_some() || self.previous.is_some() {
+            let [lo, hi] = self.plan.window();
+            for v in [old, front] {
+                assert!((lo..=hi).contains(&u64::from(v.progress_mm())));
+                assert!(v.speed_mm_s() <= 5_000);
+            }
+        }
         assert_eq!(
             live.is_some(),
             w.vehicle_route_handoffs(car).next().is_some()
@@ -153,9 +173,9 @@ impl Crossings {
             let visit = *self.visits.last().unwrap();
             assert_eq!(front.route_edge_index(), visit.source + 1);
             let shift = visit.path();
-            let end = ordinary(front) - shift.0;
-            assert!((LENGTH - 0.002..=LENGTH + 0.501).contains(&end));
-            assert!(last <= LENGTH);
+            let end = ordinary(front) - shift.start;
+            assert!((self.plan.length() - 0.002..=self.plan.length() + 0.501).contains(&end));
+            assert!(last <= self.plan.length());
             eprintln!(
                 "横移 {} 活动拍={} 双侧={} 前杠已交且双侧={} 清尾={} 余程={:.3} mm",
                 visit.source,
@@ -163,14 +183,18 @@ impl Crossings {
                 self.both,
                 self.after_front,
                 w.tick_index(),
-                (end - LENGTH) * 1_000.
+                (end - self.plan.length()) * 1_000.
             );
             assert!(
                 self.samples > self.both && self.both > self.after_front && self.after_front > 0
             );
             self.check_grade(visit);
             // 清尾当拍先覆盖到横移末端，再含目标直路上的余程及毫米游标截断。
-            return Some(shift.span(last.min(end), end.max(LENGTH) + 0.001).swept());
+            return Some(
+                shift
+                    .span(last.min(end), end.max(self.plan.length()) + 0.001)
+                    .swept(),
+            );
         };
         let record = w
             .state
@@ -184,7 +208,7 @@ impl Crossings {
         assert_eq!(g.tick, w.tick_index());
         assert_eq!(g.front_occurrence, front.route_edge_index());
         assert_eq!(g.rear_travel_mm, record.rear_travel_um / 1000);
-        assert_eq!(record.station_window_mm, [25_000, 75_000]);
+        assert_eq!(record.station_window_mm, self.plan.window());
         assert_eq!(record.trajectory_version, 1);
         assert_eq!(f64::from_bits(record.admitted_speed_bits), 5.);
         assert_eq!(
@@ -199,9 +223,14 @@ impl Crossings {
             assert_eq!(old.route_edge_index(), source);
             assert_eq!(
                 record.rear_stations_mm[0],
-                u64::from(old.rounded_front_progress_mm() - 3750)
+                u64::from(old.rounded_front_progress_mm() - (shape.front * 1000.) as u32)
+            );
+            assert_eq!(
+                record.rear_stations_mm[1] - record.rear_stations_mm[0],
+                self.plan.length_mm()
             );
             self.visits.push(Visit {
+                plan: self.plan,
                 surface: Profile::read(trial),
                 source,
                 binding,
@@ -217,14 +246,14 @@ impl Crossings {
         let shift = visit.path();
         let now = shift.invert(record.rear_travel_um);
         let body = visit.pose(&g, now);
-        shift.verify_rate(SMALL, now, &body);
+        shift.verify_rate(shape, now, &body);
         let vehicle = w.profiles().get(g.profile).unwrap().geometry();
-        for side in [-SMALL.track / 2., SMALL.track / 2.] {
+        for side in [-shape.track / 2., shape.track / 2.] {
             let k = body.pose.curvature;
             let x = 1. - side * k;
-            let y = SMALL.wheelbase * k;
+            let y = shape.wheelbase * k;
             let speed = f64::from_bits(record.admitted_speed_bits);
-            let rate = SMALL.wheelbase * speed * body.rate.abs() / (x * x + y * y);
+            let rate = shape.wheelbase * speed * body.rate.abs() / (x * x + y * y);
             assert!(x > 0. && libm::atan2(y.abs(), x) <= f64::from(vehicle.max_steering_angle_rad));
             assert!(rate <= f64::from(vehicle.max_steering_rate_rad_s));
         }
@@ -239,7 +268,7 @@ impl Crossings {
             rate: body.rate,
         });
         let lo = self.previous.replace(now).unwrap_or_else(|| {
-            let delta = ordinary(old) - shift.0;
+            let delta = ordinary(old) - shift.start;
             assert!(delta.abs() <= 0.001);
             delta.min(0.)
         });
@@ -265,7 +294,8 @@ impl Crossings {
         let rows = &self.history[self.history.len() - self.samples..];
         let k = rows.iter().map(|r| r.curvature.abs()).fold(0., f64::max);
         let dk = rows.iter().map(|r| r.rate.abs()).fold(0., f64::max);
-        assert!(k > 0.02 && dk > 0.006);
+        let scale = 30. / self.plan.length();
+        assert!(k > 0.02 * scale * scale && dk > 0.006 * scale * scale * scale);
         eprintln!(
             "出现 {} 拍端最大绝对曲率 {k:.8} /m 变化率 {dk:.8} /m²",
             visit.source
@@ -278,8 +308,14 @@ impl Crossings {
                     .max((r.heights[2] - r.heights[3]).abs())
             })
             .fold(0., f64::max);
-        let travel = visit.path().distance(LENGTH);
-        let extra = (travel - Shift(visit.path().0, Profile::default()).distance(LENGTH)) * 1e6;
+        let travel = visit.path().distance(self.plan.length());
+        let extra = (travel
+            - Shift {
+                surface: Profile::default(),
+                ..visit.path()
+            }
+            .distance(self.plan.length()))
+            * 1e6;
         eprintln!(
             "出现 {} 坡高 {:+.0} mm 左右轮最大高差 {:.3} mm 坡面行程增量 {extra:.3} μm",
             visit.source,
@@ -328,19 +364,28 @@ fn local_corners(p: Pose, r: Rectangle) -> [Point; 4] {
 // 在两个实际拍端之间放置一处小禁入区。转向时前左角扫过的区域可能不在任一端的矩形内。
 fn between_ticks(shift: Shift, lo: f64, hi: f64) -> Rectangle {
     let at = lo + 0.2;
-    let test = hole(shift, at, 3.72, 0.945, 2);
+    let vehicle = shift.plan.body();
+    let test = hole(
+        shift,
+        at,
+        vehicle.front - 0.03,
+        vehicle.width / 2. - 0.005,
+        2,
+    );
     for [a, b] in local_corners(shift.at(at), test) {
-        assert!((0.0..SMALL.front - 0.0001).contains(&a) && b.abs() < SMALL.width / 2. - 0.0001);
+        assert!(
+            (0.0..vehicle.front - 0.0001).contains(&a) && b.abs() < vehicle.width / 2. - 0.0001
+        );
     }
     assert!(
         local_corners(shift.at(lo), test)
             .iter()
-            .all(|p| p[0] > SMALL.front + BODY_PAD)
+            .all(|p| p[0] > vehicle.front + BODY_PAD)
     );
     assert!(
         local_corners(shift.at(hi), test)
             .iter()
-            .all(|p| p[1] > SMALL.width / 2. + BODY_PAD)
+            .all(|p| p[1] > vehicle.width / 2. + BODY_PAD)
     );
     assert!(overlap(shift.span(lo, hi).body(), test));
     eprintln!("拍间前角 {test:?} 区间 {lo:.6}..{hi:.6}");

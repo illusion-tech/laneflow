@@ -11,6 +11,9 @@ pub(super) struct Profile {
 
 impl Profile {
     pub fn read(t: &Trial) -> Self {
+        let p = &t.paths()[8];
+        let length = *p.stations_mm.last().unwrap() - p.exit_mm;
+        assert!(matches!(length, 100_000 | 110_000));
         let mut reader = t.corridor_curves().unwrap();
         let curve = reader
             .read(RoadEditingCurveOwner::Alignment("road-16-0"))
@@ -26,12 +29,12 @@ impl Profile {
             assert_eq!([end.x(), end.y(), end.z()], [ORIGIN - at, 0., 3.5]);
         };
         if let [flat] = segments {
-            line(flat.geometry(), 100.);
+            line(flat.geometry(), length as f64 / 1_000.);
             return Self::default();
         }
         assert_eq!(segments.len(), 6);
         line(segments[0].geometry(), 26.);
-        line(segments[5].geometry(), 100.);
+        line(segments[5].geometry(), length as f64 / 1_000.);
         let mut y = 0.;
         let rows = std::array::from_fn(|i| {
             let Segment::CubicBezier {

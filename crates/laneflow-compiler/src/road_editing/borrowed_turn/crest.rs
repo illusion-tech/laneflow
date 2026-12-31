@@ -1,4 +1,4 @@
-//! 相连路口隔离验证的一对共用变坡车道。站位沿水平直线，两端各留 26 米水平段。
+//! 相连路口隔离验证的一对共用变坡车道。站位沿水平直线，两端各留至少 26 米水平段。
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -6,6 +6,7 @@ pub(super) struct Crest {
     pub left: usize,
     pub edges: [LaneEdgeId; 2],
     pub strip: Rectangle,
+    pub length_mm: u32,
     start: [[f64; 2]; 2],
     forward: [f64; 2],
     height: f64,
@@ -38,7 +39,8 @@ impl Crest {
             || margin >= 26_000
             || pair.iter().any(|&i| {
                 let r = &j.roads[i];
-                r.outside_mm != 100_000
+                !matches!(r.outside_mm, 100_000 | 110_000)
+                    || r.outside_mm != a.outside_mm
                     || roads[i].len() != 1
                     || r.boundary_mm
                         .iter()
@@ -70,6 +72,7 @@ impl Crest {
         }
         Ok(Some(Self {
             left,
+            length_mm: a.outside_mm,
             edges: pair.map(|i| roads[i][0].id),
             strip,
             start: pair.map(|i| j.roads[i].at(0.)),
@@ -96,7 +99,9 @@ impl Crest {
                     .with_smooth_entry(true),
             );
         }
-        segments.push(Segment::line(point(100., 0.)?).with_smooth_entry(true));
+        segments.push(
+            Segment::line(point(f64::from(self.length_mm) / 1_000., 0.)?).with_smooth_entry(true),
+        );
         Ok(RoadEditingCurveProgram::try_new(point(0., 0.)?, segments)?)
     }
 
@@ -115,10 +120,13 @@ impl Crest {
                 .all(|(s, p)| (s * 1000. - p).abs() < 0.199)
             && [a, b].into_iter().all(|p| {
                 let s = at(p);
-                if !(0.0..=100.).contains(&s) || p[2 - 2 * k] != self.start[side][1 - k] {
+                if !(0.0..=f64::from(self.length_mm) / 1_000.).contains(&s)
+                    || p[2 - 2 * k] != self.start[side][1 - k]
+                {
                     return false;
                 }
-                let v = (s.min(100. - s) - 26.) / 12.;
+                // 仍以站位 50 米镜像，延长的只有水平尾段。
+                let v = (24. - (s - 50.).abs()) / 12.;
                 if v <= 0. {
                     return p[1] == 0.;
                 }

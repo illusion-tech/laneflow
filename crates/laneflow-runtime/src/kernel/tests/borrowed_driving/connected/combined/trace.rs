@@ -94,10 +94,6 @@ impl Trace {
             assert_eq!(held.unwrap().admission_gate_hop() as usize, leg.first);
         }
         if let Some(span) = lateral {
-            for v in [old, next] {
-                assert!((25_000..=75_000).contains(&v.progress_mm()));
-                assert!(v.speed_mm_s() <= 5_000);
-            }
             return vec![span];
         }
         let leg = self
@@ -122,14 +118,19 @@ impl Check {
         self.1.history
     }
 
-    pub(super) fn read(w: &TrafficWorld, t: &Trial, [h, s, b]: [VehicleHandle; 3]) -> Self {
+    pub(super) fn read(
+        w: &TrafficWorld,
+        t: &Trial,
+        [h, s, b]: [VehicleHandle; 3],
+        plan: Plan,
+    ) -> Self {
         Self(
             [
-                Trace::read(w, t, w.vehicle(h).unwrap(), CIRCUIT, SMALL),
+                Trace::read(w, t, w.vehicle(h).unwrap(), CIRCUIT, plan.body()),
                 Trace::read(w, t, w.vehicle(s).unwrap(), &[1], SMALL),
                 Trace::read(w, t, w.vehicle(b).unwrap(), &[0, 9], BUS),
             ],
-            dynamic::Crossings::default(),
+            dynamic::Crossings::new(plan),
         )
     }
     pub(super) fn finish(&self, j: &Junction, t: &Trial, w: &TrafficWorld) {
