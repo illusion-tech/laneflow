@@ -44,40 +44,11 @@ import '../styles/guide.css';
       Scroll to zoom, drag with the left button to pan, and with the right button to orbit. For more or
       fewer cars, from 50 to 200, add <code class="keep">-- --vehicles 200</code> to the command.
     </p>
-    <p>There are six more. Swap <code>corridor_traffic</code> for any of these names:</p>
-    <dl>
-      <dt><a href={source('junctionDebug')}><code>junction_debug</code></a></dt>
-      <dd>
-        Four cars at a complex junction. Press F2 to follow one that has stopped and see what it is
-        waiting for: a red light, or another car going first. Press Tab for the next car.
-      </dd>
-      <dt><a href={source('cullingExtraction')}><code>culling_extraction</code></a></dt>
-      <dd>
-        A city district with 20 junctions and about 500 cars. They all keep driving, but only the cars in
-        view are drawn. Press F to hold that area in place, then 2 to pull back and see the empty roads
-        around it. The traffic does not stop.
-      </dd>
-      <dt><a href={source('parkingLifecycle')}><code>parking_lifecycle</code></a></dt>
-      <dd>
-        Six cars on a city street. Some park at the curb, others in a garage, and after a while they pull
-        out again. Press 2 to follow a car that parks at the curb, or 3 for one that uses the garage.
-      </dd>
-      <dt><a href={source('revisionCutover')}><code>revision_cutover</code></a></dt>
-      <dd>
-        Press C to open a side road into a campus, and again to take it away. The cars keep driving
-        through the change.
-      </dd>
-      <dt><a href={source('roadCrossSection')}><code>road_cross_section</code></a></dt>
-      <dd>
-        A bend with a median and a guardrail, and no traffic. Move the orange line with the left and right
-        arrow keys to see where each lane, the median and the sidewalks begin and end.
-      </dd>
-      <dt><a href={source('quickstart')}><code>quickstart</code></a></dt>
-      <dd>
-        The shortest one to read: ten cars and a small junction with traffic lights. Start here if you
-        want to use LaneFlow in your own Bevy project.
-      </dd>
-    </dl>
+    <p>
+      There are six more. Watch the recordings on the <a href="/examples/">examples page</a> and pick one to
+      run. To use LaneFlow in your own Bevy project, start with
+      <a href={source('quickstart')}><code>quickstart</code></a>, the shortest one to read.
+    </p>
 
     <h2 id="headless">Run it headless</h2>
     <Commands language="en" label="Command to run the headless example" text={headless} />

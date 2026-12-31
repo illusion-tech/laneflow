@@ -1,0 +1,89 @@
+---
+import corridorDark from '../assets/examples/corridor-dark.webp';
+import corridorLight from '../assets/examples/corridor-light.webp';
+import parkingDark from '../assets/examples/parking-dark.webp';
+import parkingLight from '../assets/examples/parking-light.webp';
+import quickstartDark from '../assets/examples/quickstart-dark.webp';
+import quickstartLight from '../assets/examples/quickstart-light.webp';
+import sectionDark from '../assets/examples/section-dark.webp';
+import sectionLight from '../assets/examples/section-light.webp';
+import { example } from '../commands';
+import Commands from '../layouts/Commands.astro';
+import Page from '../layouts/Page.astro';
+import { source, type Language } from '../links';
+import '../styles/gallery.css';
+import { copy } from './copy';
+import Player from './Player.astro';
+import Still from './Still.astro';
+
+interface Props {
+  language: Language;
+}
+
+const { language } = Astro.props;
+const text = copy[language];
+const start = language === 'zh' ? '/zh/get-started/#setup' : '/get-started/#setup';
+
+const shows = [
+  { name: 'culling', example: 'culling_extraction', document: 'cullingExtraction' },
+  { name: 'junction', example: 'junction_debug', document: 'junctionDebug' },
+  { name: 'cutover', example: 'revision_cutover', document: 'revisionCutover' },
+] as const;
+
+const others = [
+  { name: 'quickstart', example: 'quickstart', more: '', light: quickstartLight, dark: quickstartDark },
+  {
+    name: 'corridorTraffic',
+    example: 'corridor_traffic',
+    more: ' -- --vehicles 200',
+    light: corridorLight,
+    dark: corridorDark,
+  },
+  { name: 'parkingLifecycle', example: 'parking_lifecycle', more: '', light: parkingLight, dark: parkingDark },
+  { name: 'roadCrossSection', example: 'road_cross_section', more: '', light: sectionLight, dark: sectionDark },
+] as const;
+---
+
+<Page language={language} title={text.title} description={text.description} path="/examples/">
+  <div class="gallery">
+    <header class="opening">
+      <h1>{text.heading}</h1>
+      <div>
+        <p class="lead">{text.lead}</p>
+        <p class="note">{text.start.before}<a href={start}>{text.start.link}</a>{text.start.after}</p>
+        <p class="note">{text.keys}</p>
+      </div>
+    </header>
+    {
+      shows.map((show) => (
+        <section class="show" id={show.name}>
+          <h2 id={`${show.name}-title`}>{text.shows[show.name].title}</h2>
+          <p class="lead">{text.shows[show.name].text}</p>
+          <Player name={show.name} text={text.player} steps={text.shows[show.name].steps} />
+          <Commands language={language} label={text.command(show.example)} text={example(show.example)} />
+          <a class="more" href={source(show.document)}>{text.source}</a>
+        </section>
+      ))
+    }
+    <section class="rest">
+      <h2>{text.rest}</h2>
+      <div class="others">
+        {
+          others.map((other) => (
+            <article>
+              <Still light={other.light} dark={other.dark} />
+              <h3>{text.others[other.name].title}</h3>
+              <p>{text.others[other.name].text}</p>
+              <Commands
+                language={language}
+                label={text.command(other.example)}
+                text={example(other.example) + other.more}
+              />
+              <a class="more" href={source(other.name)}>{text.source}</a>
+            </article>
+          ))
+        }
+      </div>
+    </section>
+  </div>
+</Page>

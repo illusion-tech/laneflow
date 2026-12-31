@@ -1,7 +1,7 @@
 # 官网
 
-LaneFlow 官网的源码，使用 Astro 与 Starlight，输出纯静态文件。目前有双语的首页与上手页，以及
-404 页面。设计、语言边界与发布方式见[对外网站设计][website]，npm 依赖的规则见
+LaneFlow 官网的源码，使用 Astro 与 Starlight，输出纯静态文件。目前有双语的首页、上手页与示例页，
+以及 404 页面。设计、语言边界与发布方式见[对外网站设计][website]，npm 依赖的规则见
 [依赖安全基线][dependency-security]第 9 节。
 
 ## 准备
@@ -52,18 +52,19 @@ npm run preview
 
 ## 内容
 
-| 路径              | 内容                                                            |
-| ----------------- | --------------------------------------------------------------- |
-| `src/home/`       | 首页模板与文案；两种语言写在同一个 `copy.ts` 中，须同时修改     |
-| `src/street/`     | 首页的街景：建筑、车辆、灯光、镜头、玻璃面板与主题切换的绘制    |
-| `src/pages/`      | 网址入口；上手页的两种语言各写在自己的文件中，须同时修改        |
-| `src/layouts/`    | 各页共用的页首、页尾、命令块与代码高亮                          |
-| `src/commands.ts` | 页面给出的命令                                                  |
-| `src/demo/`       | 演示：装载、时钟、控件与哈希核对；交通状态全部来自演示 crate    |
-| `src/scripts/`    | 各页共用的脚本：明暗主题、切换语言、复制按钮与预先下载          |
-| `src/assets/`     | 静态画面、分享图与打包后的车辆模型                              |
-| `src/fonts/`      | 首页字体的子集与许可证原文                                      |
-| `build/`          | 构建插件：记录输出文件的来源、删除没有用到的文件、裁剪 three.js |
+| 路径              | 内容                                                              |
+| ----------------- | ----------------------------------------------------------------- |
+| `src/home/`       | 首页模板与文案；两种语言写在同一个 `copy.ts` 中，须同时修改       |
+| `src/examples/`   | 示例页：文案、录屏的参数与播放器；两种语言写在同一个 `copy.ts` 中 |
+| `src/street/`     | 首页的街景：建筑、车辆、灯光、镜头、玻璃面板与主题切换的绘制      |
+| `src/pages/`      | 网址入口；上手页的两种语言各写在自己的文件中，须同时修改          |
+| `src/layouts/`    | 各页共用的页首、页尾、命令块与代码高亮                            |
+| `src/commands.ts` | 页面给出的命令                                                    |
+| `src/demo/`       | 演示：装载、时钟、控件与哈希核对；交通状态全部来自演示 crate      |
+| `src/scripts/`    | 各页共用的脚本：明暗主题、切换语言、复制按钮与预先下载            |
+| `src/assets/`     | 静态画面、分享图、打包后的车辆模型，以及示例的录屏与画面          |
+| `src/fonts/`      | 首页字体的子集与许可证原文                                        |
+| `build/`          | 构建插件：记录输出文件的来源、删除没有用到的文件、裁剪 three.js   |
 
 - 页面用到的素材与脚本须经构建工具引用。放进 `public/` 的文件没有来源记录，核对会失败。
 - 网站链接到的仓库文件登记在 `src/documents.json` 中。移动这些文件时须同时更新，`check-docs` 会核对。
@@ -99,6 +100,27 @@ npm run preview
 | `social.webp`              | 1200×630 | 1          | 浅色 |
 
 `social.webp` 是链接分享时显示的图，截取前把视角切换到“街口”。
+
+## 更新示例的录屏与画面
+
+示例程序自己逐帧存图，再用 ffmpeg 合成，不需要录屏软件，机器快慢也不影响结果。示例的画面、按键或场景有变化时，
+重新录制受影响的几段；起止与按键写在 `src/examples/clips.ts` 中，页面也从那里读取每一步的时刻，因此命令须与它一致。
+在仓库根目录执行，下面是深色的一段：
+
+```powershell
+cargo run --locked -p laneflow-bevy --example culling_extraction --features native-example -- --look dark --record target/site/culling-dark --ticks 2600..3350 --press 2725:F --press 2760:2 --press 3100:F
+ffmpeg -framerate 125/4 -i target/site/culling-dark/%05d.png -vf "scale=1600:-2:flags=lanczos:out_range=tv:out_color_matrix=bt709,format=yuv420p" -c:v libx264 -preset veryslow -crf 23 -g 125 -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart site/src/assets/examples/culling-dark.mp4
+ffmpeg -i target/site/culling-dark/00000.png -vf scale=1600:-2:flags=lanczos -c:v libwebp -quality 86 site/src/assets/examples/culling-dark.webp
+```
+
+其余四个示例只有静态画面，录一张即可，宽 1280 像素：
+
+| 文件           | 示例                 | 参数                                |
+| -------------- | -------------------- | ----------------------------------- |
+| `quickstart-*` | `quickstart`         | `--ticks 1200..1202`                |
+| `corridor-*`   | `corridor_traffic`   | `--vehicles 200 --ticks 3000..3002` |
+| `parking-*`    | `parking_lifecycle`  | `--ticks 1500..1502`                |
+| `section-*`    | `road_cross_section` | `--ticks 0..2`                      |
 
 ## 更新字体
 

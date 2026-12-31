@@ -28,12 +28,14 @@ export const frame: Readonly<Record<Language, Frame>> = {
     theme: 'Switch between light and dark',
     nav: [
       { text: 'Get started', href: '/get-started/' },
+      { text: 'Examples', href: '/examples/' },
       { text: 'Docs', href: source('documentation') },
       { text: 'GitHub', href: repository },
     ],
     license: 'Licensed under Apache-2.0',
     links: [
       { text: 'Get started', href: '/get-started/' },
+      { text: 'Examples', href: '/examples/' },
       { text: 'Docs (Chinese only)', href: source('documentation') },
       { text: 'Source code', href: repository },
       { text: 'Report an issue', href: `${repository}/issues` },
@@ -49,12 +51,14 @@ export const frame: Readonly<Record<Language, Frame>> = {
     theme: '切换深色与浅色',
     nav: [
       { text: '上手', href: '/zh/get-started/' },
+      { text: '示例', href: '/zh/examples/' },
       { text: '文档', href: source('documentation') },
       { text: 'GitHub', href: repository },
     ],
     license: '采用 Apache-2.0 许可证',
     links: [
       { text: '上手', href: '/zh/get-started/' },
+      { text: '示例', href: '/zh/examples/' },
       { text: '文档', href: source('documentation') },
       { text: '源代码', href: repository },
       { text: '反馈问题', href: `${repository}/issues` },

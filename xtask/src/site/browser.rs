@@ -1,11 +1,12 @@
-//! 在无界面 Chrome 中打开构建出的页面，确认演示、哈希核对、复制按钮、语言切换与 404 页面在页面自己的
-//! 安全策略下可用。
+//! 在无界面 Chrome 中打开构建出的页面，确认演示、哈希核对、复制按钮、录屏、语言切换与 404 页面在页面
+//! 自己的安全策略下可用。
 
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,6 +20,16 @@ const OLD_HOMES: [&str; 1] = ["acf0c3f7f68d65cb7748440f2d071caf0dcd17b2"];
 const PAGES: [&str; 2] = ["/#same", "/zh/#same"];
 /// 没有演示的页面，脚本只负责显示复制按钮。
 const GUIDES: [&str; 2] = ["/get-started/", "/zh/get-started/"];
+/// 示例页与它的译文。加入它之前发布的网站没有这一页，回退时不核对；此后的网站若缺少它，导航中的链接
+/// 会报错。
+const GALLERY: [(&str, &str); 2] = [
+    ("/examples/", "/zh/examples/"),
+    ("/zh/examples/", "/examples/"),
+];
+const GALLERY_FILE: &str = "examples/index.html";
+/// 一段录屏，以及点了才下载它的链接。
+const PLAYER: &str = "[data-part=\"player\"]";
+const CLIP: &str = "[data-part=\"clip\"]";
 /// 不存在的地址。
 const MISSING: &str = "/missing/";
 /// 切换语言的链接，以及每一页与它的译文。
@@ -87,10 +98,10 @@ const RESUMED: Duration = Duration::from_millis(100);
 
 /// 核对 `dist` 中由 `commit` 构建的页面。
 pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
-    let faults = Arc::new(Faults::default());
-    let gate = &faults.gate;
+    let shared = Arc::new(Shared::default());
+    let gate = &shared.gate;
     let port =
-        serve(dist.to_owned(), &faults).map_err(|error| format!("无法提供网站文件: {error}"))?;
+        serve(dist.to_owned(), &shared).map_err(|error| format!("无法提供网站文件: {error}"))?;
     let driver = Driver::start()?;
     let (width, height) = WINDOW;
     let window = format!("--window-size={width},{height}");
@@ -126,6 +137,13 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 .iter()
                 .try_for_each(|page| check_guide(&browser, port, page))
         })
+        .and_then(|()| {
+            if dist.join(GALLERY_FILE).is_file() {
+                check_gallery(&browser, &shared.clips, port)
+            } else {
+                Ok(())
+            }
+        })
         .and_then(|()| check_navigation(&browser, gate, port))
         .and_then(|()| {
             if browser.is_old {
@@ -134,7 +152,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             }
             check_theme(&browser, port)?;
             check_live_language(&browser, gate, port)?;
-            check_missing_scripts(&browser, &faults.missing, port)?;
+            check_missing_scripts(&browser, &shared.missing, port)?;
             check_controls(&browser, port)
         });
     // 关闭会话才会结束浏览器进程。
@@ -195,6 +213,33 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
         ));
     }
     println!("`{page}`：复制按钮已显示，没有脚本错误");
+    Ok(())
+}
+
+/// 示例页的录屏点了才下载，并能在页面的安全策略下播放（docs/design/website.md §5.5）。
+fn check_gallery(browser: &Browser<'_>, clips: &AtomicU32, port: u16) -> Result<(), String> {
+    for (page, translated) in GALLERY {
+        // 上一页播放时可能不止请求一次。
+        clips.store(0, Ordering::Relaxed);
+        check_guide(browser, port, page)?;
+        let player = browser.find(PLAYER)?;
+        let early = clips.load(Ordering::Relaxed);
+        browser.press(&browser.find(CLIP)?)?;
+        let is_playing = wait_until(|| Ok(browser.state(&player)? == "playing"))?;
+        let errors = browser.errors()?;
+        if early != 0 || !is_playing || !errors.is_empty() {
+            return Err(format!(
+                "`{page}` 的录屏应在点击后才下载并播放：点击前下载了 {early} 次，点击后状态为 {}\n{errors}",
+                browser.state(&player)?
+            ));
+        }
+        browser.click(&browser.find(LANGUAGE)?)?;
+        let expected = format!("http://127.0.0.1:{port}{translated}");
+        if !wait_until(|| Ok(browser.address()? == expected))? {
+            return Err(format!("从 `{page}` 切换语言没有到达 `{translated}`"));
+        }
+        println!("`{page}`：录屏在点击后下载并播放");
+    }
     Ok(())
 }
 
@@ -691,32 +736,34 @@ impl Browser<'_> {
     }
 }
 
-/// 检查期间让服务器表现出的故障。
+/// 检查与服务器共用的状态：让服务器表现出的故障，以及它收到的请求。
 #[derive(Default)]
-struct Faults {
+struct Shared {
     /// 被占用时，`.wasm` 的请求一直等待。
     gate: Mutex<()>,
     /// 地址含有这段文字的文件视为不存在。
     missing: Mutex<Option<&'static str>>,
+    /// 录屏被请求的次数。
+    clips: AtomicU32,
 }
 
 /// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分，不存在的地址与
 /// GitHub Pages 一样返回 `404.html`。
-fn serve(dist: PathBuf, faults: &Arc<Faults>) -> io::Result<u16> {
+fn serve(dist: PathBuf, shared: &Arc<Shared>) -> io::Result<u16> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
-    let faults = Arc::clone(faults);
+    let shared = Arc::clone(shared);
     thread::spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (dist, faults) = (dist.clone(), Arc::clone(&faults));
+            let (dist, shared) = (dist.clone(), Arc::clone(&shared));
             // 浏览器会预先打开暂时不用的连接，每个连接单独处理。
-            thread::spawn(move || respond(&stream, &dist, &faults));
+            thread::spawn(move || respond(&stream, &dist, &shared));
         }
     });
     Ok(port)
 }
 
-fn respond(mut stream: &TcpStream, dist: &Path, faults: &Faults) -> io::Result<()> {
+fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<()> {
     let mut lines = BufReader::new(stream).lines();
     let request = lines.next().unwrap_or_else(|| Ok(String::new()))?;
     for line in lines {
@@ -729,7 +776,7 @@ fn respond(mut stream: &TcpStream, dist: &Path, faults: &Faults) -> io::Result<(
     if path.ends_with('/') {
         file.push("index.html");
     }
-    let missing = faults.missing.lock().map_or(None, |script| *script);
+    let missing = shared.missing.lock().map_or(None, |script| *script);
     let is_missing = missing.is_some_and(|script| path.contains(script));
     let (status, content) = match fs::read(&file) {
         Ok(content) if !is_missing => ("200 OK", content),
@@ -745,8 +792,12 @@ fn respond(mut stream: &TcpStream, dist: &Path, faults: &Faults) -> io::Result<(
         Some("js") => "text/javascript",
         Some("svg") => "image/svg+xml",
         Some("wasm") => {
-            drop(faults.gate.lock());
+            drop(shared.gate.lock());
             "application/wasm"
+        }
+        Some("mp4") => {
+            shared.clips.fetch_add(1, Ordering::Relaxed);
+            "video/mp4"
         }
         Some("webp") => "image/webp",
         Some("woff2") => "font/woff2",
