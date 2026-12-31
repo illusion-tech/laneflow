@@ -28,6 +28,60 @@ fn commit_rechecks_signal_gates_against_the_delivered_source() {
 }
 
 #[test]
+fn two_borrowed_paths_must_be_peers_even_under_the_same_signal() {
+    use laneflow_compiler::{DiagnosticPayload, PolicyViolation};
+    let phases = [
+        ("go", SignalAspect::Green, 5_000),
+        ("amber", SignalAspect::Yellow, 1_000),
+        ("red", SignalAspect::Red, 4_000),
+    ];
+    // 两条借道共用灯组和冲突区。互让必有一侧不满足编制器要求的严格优先级。
+    for (left, right, priorities) in [
+        (false, false, [1, 1]),
+        (true, true, [1, 2]),
+        (true, true, [2, 1]),
+        (true, true, [1, 1]),
+        (true, false, [1, 2]),
+        (false, true, [2, 1]),
+        (false, false, [1, 2]),
+    ] {
+        let plan = Plan::try_with_phases(None, &phases, 0, left, |n| {
+            n.streams[0].priority = Some(priorities[0]);
+            let peer = &mut n.streams[1];
+            peer.borrowed = true;
+            peer.priority = Some(priorities[1]);
+            peer.gap_profile = "peer-gap";
+            if right {
+                peer.yields = &["loan"];
+            }
+        });
+        if left && right {
+            let Err(diagnostics) = plan else {
+                panic!("互让不应通过编制");
+            };
+            assert!(diagnostics.diagnostics().iter().any(|d| matches!(
+                d.payload(),
+                DiagnosticPayload::InvalidPolicy {
+                    violation: PolicyViolation::YieldPriority,
+                    ..
+                }
+            )));
+            continue;
+        }
+        // 按优先级单向让行可以通过通用编制，但借道双方仍须同级。
+        let installed = TrafficWorld::install(plan.unwrap().certified(3_000));
+        if left || right || priorities[0] != priorities[1] {
+            assert!(matches!(
+                installed,
+                Err(InstallError::Clearance(ClearanceError::Policy))
+            ));
+        } else {
+            installed.unwrap();
+        }
+    }
+}
+
+#[test]
 fn every_ordinary_gate_class_outranks_the_loan_even_in_other_zones() {
     for (priority, idle) in [(1, None), (0, None), (-5, None), (1, Some(0))] {
         let plan = Plan::build(None, 4_000, 0, true, |n| {
@@ -90,12 +144,13 @@ fn only_an_enterable_gate_needs_a_yellow_window() {
         ("red", SignalAspect::Red, 4_000),
     ];
     for prohibited in [false, true] {
-        let plan = Plan::with_phases(None, &phases, 0, true, |n| {
+        let plan = Plan::try_with_phases(None, &phases, 0, true, |n| {
             n.paths[0].red = false;
             if prohibited {
                 n.paths[1].prohibition = laneflow_compiler::GateProhibition::Always;
             }
-        });
+        })
+        .unwrap();
         let result = TrafficWorld::install(plan.certified(3_000));
         if prohibited {
             result.unwrap();

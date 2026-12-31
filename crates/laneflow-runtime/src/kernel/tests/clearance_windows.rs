@@ -44,16 +44,16 @@ impl Plan {
             ("amber", SignalAspect::Yellow, 1_000),
             ("red", SignalAspect::Red, red),
         ];
-        Self::with_phases(base, &phases, offset, yields, customize)
+        Self::try_with_phases(base, &phases, offset, yields, customize).unwrap()
     }
 
-    fn with_phases(
+    fn try_with_phases(
         base: Option<&Self>,
         phases: &[(&str, SignalAspect, u64)],
         offset: u64,
         yields: bool,
         customize: impl FnOnce(&mut Network),
-    ) -> Self {
+    ) -> Result<Self, laneflow_compiler::DiagnosticBundle> {
         let mut network = Network {
             roads: vec![
                 ("loan-in", -30., 0.),
@@ -101,12 +101,8 @@ impl Plan {
             },
         );
         let limits = CompileProfile::single_network_10k_stable_entities();
-        let mut source = lfre::RoadEditingSourceWriter::new(&limits)
-            .write(module)
-            .unwrap();
-        source
-            .bind_verified_passages("held-approach.lfre", &limits)
-            .unwrap();
+        let mut source = lfre::RoadEditingSourceWriter::new(&limits).write(module)?;
+        source.bind_verified_passages("held-approach.lfre", &limits)?;
         let source = source.as_bytes().to_vec();
         let base = base.map_or(PortableDiffBase::Genesis, |previous| {
             PortableDiffBase::Artifact(
@@ -120,12 +116,12 @@ impl Plan {
         });
         let (revision, lfca, diff) =
             build_artifacts(&source, limits, base, SpatialBuildOption::RetainAvailable);
-        Self {
+        Ok(Self {
             revision,
             source,
             lfca,
             diff,
-        }
+        })
     }
 
     fn rebuilt_root(&self) -> Arc<SharedNetworkRevision> {
