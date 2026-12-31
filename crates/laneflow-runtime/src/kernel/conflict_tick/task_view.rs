@@ -6,9 +6,10 @@ use super::decision::{
 use super::schedule::ConflictMotionPlan;
 #[cfg(test)]
 use super::*;
-use super::{gate_boundary, map_acquire_error, map_yield, no_grant_rank};
+use super::{ConflictInvariant, gate_boundary, map_acquire_error, map_yield, no_grant_rank};
 use crate::kernel::conflict::{ConflictAcquireError, ConflictCandidateOrderKey};
 use crate::kernel::tables::distance_to_occurrence_progress;
+use crate::kernel::tick::{PreviewError, WaitingStopError};
 use crate::kernel::world::AuthorizedEnd;
 use crate::{
     ConflictPassageRange, ConflictResourceNoGrant, DownstreamRoutePoint, GateCandidateKind,
@@ -378,7 +379,7 @@ pub(crate) enum CandidateReport {
     /// Gate 循环检查），无本车成功值义务；cache 同样须落盘。
     Failed {
         cache: CacheUpdates,
-        error: StepError,
+        error: PreviewError,
         scratch: CandidateScratch,
     },
 }
@@ -405,7 +406,7 @@ pub(super) enum ResourceStage {
     },
     /// 929-1008 之间的检查失败（passage/slice/range/class；eligibility
     /// 不可达错）。此时除 motion plan/eligibility 外无本车声明义务。
-    CheckFailed(StepError),
+    CheckFailed(ConflictInvariant),
     /// 1009 之后：cell/downstream 段分别求值的多段结果。
     Computed(ComputedResourceStage),
 }
@@ -447,7 +448,7 @@ pub(super) enum CellsSegment {
     /// 任务局部暂存不足 → 协调器同原语补算（不冒充领域分配失败）。
     Unmaterialized,
     /// 出现记录循环检查失败（F1 位之后、F2 之前）。
-    Failed(StepError),
+    Failed(ConflictInvariant),
 }
 
 #[derive(Clone)]
@@ -632,7 +633,7 @@ impl ConflictTaskView<'_> {
         class: laneflow_static_contract::ParticipantClassOrdinal,
         kind: GateCandidateKind,
         sink: OccurrenceFieldSink<'_>,
-    ) -> Result<(), StepError> {
+    ) -> Result<(), ConflictInvariant> {
         let OccurrenceFieldSink {
             cells: cell_sink,
             priority,
@@ -641,7 +642,7 @@ impl ConflictTaskView<'_> {
         cell_sink.push(occurrence.address());
         let stream = policy
             .stream(occurrence.stream, class)
-            .ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(ConflictInvariant)?;
         *priority = Some(priority.map_or(stream.priority(), |current: i32| {
             current.min(stream.priority())
         }));
@@ -652,13 +653,13 @@ impl ConflictTaskView<'_> {
         }
         let (zone, targets) = policy
             .yield_targets(occurrence.stream, class, occurrence.passage_local_index)
-            .ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(ConflictInvariant)?;
         if zone != occurrence.zone {
-            return Err(StepError::ConflictInvariantViolation);
+            return Err(ConflictInvariant);
         }
         let Some(gap_index) = stream.gap_profile_index() else {
             if !targets.is_empty() {
-                return Err(StepError::ConflictInvariantViolation);
+                return Err(ConflictInvariant);
             }
             return Ok(());
         };
@@ -668,7 +669,7 @@ impl ConflictTaskView<'_> {
             .policy_binding
             .gaps()
             .get(gap_index as usize)
-            .ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(ConflictInvariant)?;
         for target in targets {
             let address = crate::ConflictPassageAddress::new(
                 occurrence.zone,
@@ -684,7 +685,7 @@ impl ConflictTaskView<'_> {
                         gap.required_lag_ms(),
                         gap.required_lead_ms(),
                     )
-                    .ok_or(StepError::ConflictInvariantViolation)?,
+                    .ok_or(ConflictInvariant)?,
             ) {
                 *preflight_no_grant = Some(preflight_no_grant.map_or(reason, |current| {
                     if no_grant_rank(reason) < no_grant_rank(current) {
@@ -814,20 +815,20 @@ impl ConflictTaskView<'_> {
         if conflict_injection::nonfinite_injected(self.read.binding.world_id, _workload_index) {
             return CandidateReport::Failed {
                 cache: CacheUpdates::default(),
-                error: StepError::NonFiniteMotion,
+                error: PreviewError::NonFiniteMotion,
                 scratch: core::mem::take(scratch),
             };
         }
         let mut cache = CacheUpdates::default();
         // W1：早退失败同样带走本拍暂存（容量不丢）。
-        let mut failed = |cache: CacheUpdates, error: StepError| CandidateReport::Failed {
+        let mut failed = |cache: CacheUpdates, error: PreviewError| CandidateReport::Failed {
             cache,
             error,
             scratch: core::mem::take(scratch),
         };
         let compiled = match self.read.compiled_route(state.route) {
             Some(compiled) => compiled,
-            None => return failed(cache, StepError::ConflictInvariantViolation),
+            None => return failed(cache, ConflictInvariant.into()),
         };
         let first_possible_hop = if state.progress_mm == 0 && state.carry_um == 0 {
             state.route_edge_index.saturating_sub(1)
@@ -845,7 +846,7 @@ impl ConflictTaskView<'_> {
         };
         let profile = match self.read.binding.profiles.get(state.profile) {
             Some(profile) => profile,
-            None => return failed(cache, StepError::ConflictInvariantViolation),
+            None => return failed(cache, ConflictInvariant.into()),
         };
         let cached = self
             .motion_cache
@@ -858,7 +859,7 @@ impl ConflictTaskView<'_> {
                 match crate::kernel::tick::leader_query_horizon(state.speed_mm_s, profile, delta_s)
                 {
                     Some(horizon) => horizon,
-                    None => return failed(cache, StepError::NonFiniteMotion),
+                    None => return failed(cache, PreviewError::NonFiniteMotion),
                 }
             }
         };
@@ -871,7 +872,7 @@ impl ConflictTaskView<'_> {
             first_hop as usize + 1,
         ) {
             Some(distance) => distance,
-            None => return failed(cache, StepError::ConflictInvariantViolation),
+            None => return failed(cache, ConflictInvariant.into()),
         };
         let _gate_count = compiled.gate_hops.len();
         // §2 #7：horizon 在门距早退之前已算出，回报待落缓存。
@@ -891,7 +892,7 @@ impl ConflictTaskView<'_> {
             .filter(|plan| plan.vehicle == state.handle);
         let waiting_stop = match self.waiting_stop_for(&state) {
             Ok(stop) => stop,
-            Err(error) => return failed(cache, error),
+            Err(error) => return failed(cache, error.into()),
         };
         // R6-1 复审修：拍初已知资源停止目标进申请预览（合同 §3.1.1；与
         // 串行 evaluate_vehicle_gates 同一领域原语）。最近停止目标恰在本
@@ -923,7 +924,7 @@ impl ConflictTaskView<'_> {
                 )
             }) {
             Some(motion) => motion,
-            None => return failed(cache, StepError::NonFiniteMotion),
+            None => return failed(cache, PreviewError::NonFiniteMotion),
         };
         // §2 #11：preview 在 Gate 循环之前已算出，回报待落缓存。
         cache.preview = Some(motion);
@@ -970,7 +971,7 @@ impl ConflictTaskView<'_> {
                     Some(&mut cache.basis),
                 ) {
                     Some(motion) => Some(motion),
-                    None => return failed(cache, StepError::NonFiniteMotion),
+                    None => return failed(cache, PreviewError::NonFiniteMotion),
                 };
             }
             let preview = if tick_stop_hop == Some(gate_hop) {
@@ -1011,7 +1012,7 @@ impl ConflictTaskView<'_> {
                 waiting_plan,
             ) {
                 Ok(gate) => gate,
-                Err(error) => return failed(cache, error),
+                Err(error) => return failed(cache, error.into()),
             };
             if let Some(outcome) = gate.outcome {
                 if waiting.is_none() && gate.range.len == 0 {
@@ -1099,7 +1100,7 @@ impl ConflictTaskView<'_> {
             match passage {
                 Some(passage) => passage,
                 None => {
-                    return check_failed(None, StepError::ConflictInvariantViolation);
+                    return check_failed(None, ConflictInvariant);
                 }
             }
         } else {
@@ -1139,11 +1140,11 @@ impl ConflictTaskView<'_> {
             tick,
         ) {
             Some(eligibility) => eligibility,
-            None => return check_failed(None, StepError::ConflictInvariantViolation),
+            None => return check_failed(None, ConflictInvariant),
         };
         let passage_end = match range.start.checked_add(range.len) {
             Some(end) => end,
-            None => return check_failed(Some(eligibility), StepError::ConflictInvariantViolation),
+            None => return check_failed(Some(eligibility), ConflictInvariant),
         };
         if compiled_conflicts_slice(
             self.read.compiled_route(state.route),
@@ -1152,7 +1153,7 @@ impl ConflictTaskView<'_> {
         )
         .is_none()
         {
-            return check_failed(Some(eligibility), StepError::ConflictInvariantViolation);
+            return check_failed(Some(eligibility), ConflictInvariant);
         }
         let passage_range = match ConflictPassageRange::new(
             state.route,
@@ -1162,13 +1163,13 @@ impl ConflictTaskView<'_> {
             range.len,
         ) {
             Some(range) => range,
-            None => return check_failed(Some(eligibility), StepError::ConflictInvariantViolation),
+            None => return check_failed(Some(eligibility), ConflictInvariant),
         };
         let mut priority = None;
         let mut preflight_no_grant = None;
         let class = match self.read.binding.profiles.get(state.profile) {
             Some(profile) => profile.class(),
-            None => return check_failed(Some(eligibility), StepError::ConflictInvariantViolation),
+            None => return check_failed(Some(eligibility), ConflictInvariant),
         };
         // 出现记录循环：任务段暂存（跨拍复用槽位回收容量；不足 →
         // Unmaterialized，不冒充领域分配失败）。
@@ -1184,7 +1185,7 @@ impl ConflictTaskView<'_> {
             {
                 Some(policy) => policy,
                 None => {
-                    cells = CellsSegment::Failed(StepError::ConflictInvariantViolation);
+                    cells = CellsSegment::Failed(ConflictInvariant);
                     break 'cells;
                 }
             };
@@ -1198,7 +1199,7 @@ impl ConflictTaskView<'_> {
                 {
                     Some(occurrence) => *occurrence,
                     None => {
-                        cells = CellsSegment::Failed(StepError::ConflictInvariantViolation);
+                        cells = CellsSegment::Failed(ConflictInvariant);
                         break 'cells;
                     }
                 };
@@ -1306,7 +1307,7 @@ impl ConflictTaskView<'_> {
     pub(super) fn waiting_stop_for(
         self,
         state: &VehicleState,
-    ) -> Result<Option<crate::kernel::waiting::WaitingStopConstraint>, StepError> {
+    ) -> Result<Option<crate::kernel::waiting::WaitingStopConstraint>, WaitingStopError> {
         let Some(plan) = self
             .waiting_plan_by_vehicle
             .get(state.handle.index() as usize)
@@ -1323,11 +1324,11 @@ impl ConflictTaskView<'_> {
         let compiled = self
             .read
             .compiled_route(state.route)
-            .ok_or(StepError::WaitingInvariantViolation)?;
+            .ok_or(WaitingStopError)?;
         let stop_index = usize::try_from(stop_hop)
             .ok()
             .and_then(|value| value.checked_add(1))
-            .ok_or(StepError::WaitingInvariantViolation)?;
+            .ok_or(WaitingStopError)?;
         let distance = crate::kernel::tables::distance_to_occurrence_start(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
@@ -1336,7 +1337,7 @@ impl ConflictTaskView<'_> {
             state.progress_mm,
             stop_index,
         )
-        .ok_or(StepError::WaitingInvariantViolation)?;
+        .ok_or(WaitingStopError)?;
         Ok(Some(crate::kernel::waiting::WaitingStopConstraint {
             distance,
             hop: stop_hop,

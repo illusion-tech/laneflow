@@ -44,12 +44,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         }
         fn cache_of(slot: &DispatchSlot<CandidateReport>) -> Option<&CacheUpdates> {
             match slot {
-                DispatchSlot::Done(Ok(
+                DispatchSlot::Done(
                     CandidateReport::None { cache, .. }
                     | CandidateReport::Staged { cache, .. }
                     | CandidateReport::Failed { cache, .. },
-                )) => Some(cache),
-                DispatchSlot::Done(Ok(CandidateReport::Resource { resource, .. })) => {
+                ) => Some(cache),
+                DispatchSlot::Done(CandidateReport::Resource { resource, .. }) => {
                     Some(&resource.cache)
                 }
                 _ => None,
@@ -249,17 +249,17 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         }
                     }
                     match slot {
-                        DispatchSlot::Done(Ok(report @ CandidateReport::None { .. })) => {
+                        DispatchSlot::Done(report @ CandidateReport::None { .. }) => {
                             *report = CandidateReport::Spent(report.take_scratch());
                         }
-                        DispatchSlot::Done(Ok(report @ CandidateReport::Staged { .. })) => {
+                        DispatchSlot::Done(report @ CandidateReport::Staged { .. }) => {
                             if let CandidateReport::Staged { decision, .. } = report {
                                 out.decisions[decisions_done] = *decision;
                                 decisions_done += 1;
                             }
                             *report = CandidateReport::Spent(report.take_scratch());
                         }
-                        DispatchSlot::Done(Ok(report)) => {
+                        DispatchSlot::Done(report) => {
                             out.hits[out.found] =
                                 u32::try_from(index).expect("conflict input index fits u32");
                             out.found += 1;
@@ -402,7 +402,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 for &index in &hits[start..start + consumed.found[part]] {
                     let index = index as usize;
                     let (vehicle, sequence, _, state) = inputs[index];
-                    let DispatchSlot::Done(Ok(report @ CandidateReport::Resource { scratch, .. })) =
+                    let DispatchSlot::Done(report @ CandidateReport::Resource { scratch, .. }) =
                         &slots[index]
                     else {
                         continue;
@@ -433,7 +433,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 let index = index as usize;
                 let vehicle = workspace.conflict_inputs[index].0.index() as usize;
                 let slot = &mut slots[index];
-                let DispatchSlot::Done(Ok(report)) = slot else {
+                let DispatchSlot::Done(report) = slot else {
                     continue;
                 };
                 let spent = report.take_scratch();
@@ -445,7 +445,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         workspace.conflict_table_writes.next.note(vehicle);
                     }
                 }
-                *slot = DispatchSlot::Done(Ok(CandidateReport::Spent(spent)));
+                *slot = DispatchSlot::Done(CandidateReport::Spent(spent));
             }
         }
         // 串行路径每个 Computed 候选先清空再填入两个工作区，终态只属最后一个。
@@ -483,12 +483,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let (vehicle, sequence, _, state) = self.workspace.conflict_inputs[index];
             let slot = &mut slots[index];
             let report = match slot {
-                DispatchSlot::Done(Ok(report)) => report,
-                DispatchSlot::Done(Err(error)) => {
-                    let error = *error;
-                    *slot = DispatchSlot::Skipped;
-                    return Err(error);
-                }
+                DispatchSlot::Done(report) => report,
+
                 DispatchSlot::Pending | DispatchSlot::Skipped => {
                     *slot = DispatchSlot::Skipped;
                     return Err(StepError::ConflictInvariantViolation);
@@ -506,13 +502,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     resource.clone(),
                     &spent,
                 ),
-                CandidateReport::Failed { error, .. } => Err(*error),
+                CandidateReport::Failed { error, .. } => Err((*error).into()),
                 // None/Staged 已在并行段消费；Spent 不得进入消费（每槽每拍一次）。
                 CandidateReport::None { .. }
                 | CandidateReport::Staged { .. }
                 | CandidateReport::Spent(_) => Err(StepError::ConflictInvariantViolation),
             };
-            *slot = DispatchSlot::Done(Ok(CandidateReport::Spent(spent)));
+            *slot = DispatchSlot::Done(CandidateReport::Spent(spent));
             result?;
         }
         Ok(())
@@ -527,12 +523,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         for (index, slot) in slots.iter_mut().enumerate().take(count) {
             let (vehicle, sequence, cache_index, state) = self.workspace.conflict_inputs[index];
             let report = match slot {
-                crate::kernel::execution::DispatchSlot::Done(Ok(report)) => report,
-                crate::kernel::execution::DispatchSlot::Done(Err(error)) => {
-                    let error = *error;
-                    *slot = crate::kernel::execution::DispatchSlot::Skipped;
-                    return Err(error);
-                }
+                crate::kernel::execution::DispatchSlot::Done(report) => report,
+
                 crate::kernel::execution::DispatchSlot::Pending
                 | crate::kernel::execution::DispatchSlot::Skipped => {
                     // 完成前沿不变量违例：缺失/跳过/旧 attempt 回报不得视为
@@ -556,7 +548,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             // W1 统一回收路径：成功、错误、无候选、分支切换都在此处把报告
             // 的段暂存归还槽位（Spent = 明确失效 + backing 保留，下拍任务
             // 复用）；不得把已消费报告留作不明确状态。
-            *slot = crate::kernel::execution::DispatchSlot::Done(Ok(CandidateReport::Spent(spent)));
+            *slot = crate::kernel::execution::DispatchSlot::Done(CandidateReport::Spent(spent));
             result?;
         }
         Ok(())
@@ -591,7 +583,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             }
             CandidateReport::Failed { cache, error, .. } => {
                 self.apply_conflict_cache_updates(vehicle, cache_index, cache);
-                Err(*error)
+                Err((*error).into())
             }
             CandidateReport::Resource { resource, .. } => {
                 self.apply_conflict_cache_updates(vehicle, cache_index, &resource.cache);
@@ -658,7 +650,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     });
                     Ok(())
                 }
-                ResourceStage::CheckFailed(error) => Err(error),
+                ResourceStage::CheckFailed(error) => Err(error.into()),
                 ResourceStage::Computed(stage) => self.consume_computed_candidate(
                     vehicle,
                     vehicle_state,
@@ -721,7 +713,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             CellsSegment::Failed(error) => {
                 self.workspace.conflict_cell_work.clear();
                 self.reserve_conflict_cell_work(passage_range.passage_count() as usize)?;
-                return Err(error);
+                return Err(error.into());
             }
             CellsSegment::Unmaterialized => {
                 // 任务局部暂存不足：协调器以同领域原语整段补算（F1/F2/
@@ -986,7 +978,7 @@ impl ConsumeStat {
         row_matches: bool,
     ) {
         use crate::kernel::execution::DispatchSlot;
-        let DispatchSlot::Done(Ok(report)) = slot else {
+        let DispatchSlot::Done(report) = slot else {
             return;
         };
         let cache = match report {

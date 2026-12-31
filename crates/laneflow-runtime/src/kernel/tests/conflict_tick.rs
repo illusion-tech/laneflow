@@ -21,6 +21,41 @@ use crate::kernel::conflict::{
 };
 
 #[test]
+fn preview_and_candidate_slots_keep_local_causes_until_consumption() {
+    use crate::kernel::execution::DispatchSlot;
+    use crate::kernel::tick::{PreviewError, WaitingPreviewResult};
+    use std::mem::size_of;
+    for (local, public) in [
+        (
+            PreviewError::Invariant(GateInvariant::Waiting),
+            crate::StepError::WaitingInvariantViolation,
+        ),
+        (
+            PreviewError::Invariant(GateInvariant::Conflict),
+            crate::StepError::ConflictInvariantViolation,
+        ),
+        (
+            PreviewError::NonFiniteMotion,
+            crate::StepError::NonFiniteMotion,
+        ),
+    ] {
+        assert_eq!(crate::StepError::from(local), public);
+    }
+    assert_eq!(size_of::<PreviewError>(), 1);
+    let world = crate::kernel::waiting::tests::multi_gate_world(1);
+    let _: &[DispatchSlot<WaitingPreviewResult>] = &world.state.workspace.waiting_preview_slots;
+    let _: &[DispatchSlot<CandidateReport>] = &world.state.workspace.conflict_slots;
+    eprintln!(
+        "dispatch-layout preview-error={} preview-slot={} candidate={} candidate-slot={} public-error={}",
+        size_of::<PreviewError>(),
+        size_of::<DispatchSlot<WaitingPreviewResult>>(),
+        size_of::<CandidateReport>(),
+        size_of::<DispatchSlot<CandidateReport>>(),
+        size_of::<crate::StepError>()
+    );
+}
+
+#[test]
 fn gate_cache_requires_full_identity_position_and_present_result() {
     let mut world = crate::kernel::waiting::tests::multi_gate_world(2);
     world.state.rebuild_occupancy_index().unwrap();
@@ -51,7 +86,7 @@ fn gate_cache_requires_full_identity_position_and_present_result() {
         std::mem::size_of::<crate::kernel::tick::MotionCacheEntry>(),
         std::mem::size_of::<crate::kernel::tick::WaitingPreviewEntry>(),
         std::mem::size_of::<
-            crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewEntry>,
+            crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewResult>,
         >(),
         std::mem::size_of::<crate::kernel::execution::DispatchSlot<CandidateReport>>(),
     );
@@ -936,7 +971,7 @@ fn conflict_scratch_capacity_reused_across_successful_consumption() {
             .conflict_slots
             .iter()
             .map(|slot| match slot {
-                crate::kernel::execution::DispatchSlot::Done(Ok(report)) => {
+                crate::kernel::execution::DispatchSlot::Done(report) => {
                     report.retained_logical_bytes();
                     match report {
                         CandidateReport::Resource { scratch, .. }
@@ -1021,9 +1056,9 @@ fn conflict_scratch_survives_failed_consumption_and_retry() {
         step.workspace.conflict_slots.iter().any(|slot| {
             matches!(
                 slot,
-                crate::kernel::execution::DispatchSlot::Done(Ok(
+                crate::kernel::execution::DispatchSlot::Done(
                     CandidateReport::Spent(scratch) | CandidateReport::Resource { scratch, .. }
-                )) if scratch.cells.capacity() > 0
+                ) if scratch.cells.capacity() > 0
             )
         }),
         "失败+重试后 Spent 回收链必须保留 cells backing"
@@ -1412,10 +1447,10 @@ fn conflict_unconsumed_suffix_scratch_is_recovered() {
 
     fn slot_scratch(world: &mut TrafficWorld, index: usize) -> Option<(usize, usize, usize)> {
         // 返回 Some((cells_capacity, claims_capacity, retained_bytes))；
-        // 非 Done(Ok) 槽位返回 None。
+        // 尚未交付报告的槽位返回 None。
         let step = world.state.step_workspace();
         match step.workspace.conflict_slots.get(index) {
-            Some(crate::kernel::execution::DispatchSlot::Done(Ok(report))) => {
+            Some(crate::kernel::execution::DispatchSlot::Done(report)) => {
                 let (cells, claims) = match report {
                     CandidateReport::None { scratch, .. }
                     | CandidateReport::Staged { scratch, .. }
@@ -1478,7 +1513,7 @@ fn conflict_unconsumed_suffix_scratch_is_recovered() {
     // 消费已把 None/Staged 槽位原地改为 Spent，backing 同样保留。
     {
         let step = world.state.step_workspace();
-        let crate::kernel::execution::DispatchSlot::Done(Ok(report)) =
+        let crate::kernel::execution::DispatchSlot::Done(report) =
             &step.workspace.conflict_slots[J]
         else {
             panic!("槽位 j=3 失败后必须保留 Done(Ok) 报告");

@@ -25,6 +25,28 @@ impl From<ConflictInvariant> for crate::StepError {
     }
 }
 
+/// 等待计划与门求值可能在不同位置发现两类不变量错误。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum GateInvariant {
+    Waiting,
+    Conflict,
+}
+
+impl From<GateInvariant> for crate::StepError {
+    fn from(error: GateInvariant) -> Self {
+        match error {
+            GateInvariant::Waiting => Self::WaitingInvariantViolation,
+            GateInvariant::Conflict => Self::ConflictInvariantViolation,
+        }
+    }
+}
+
+impl From<ConflictInvariant> for GateInvariant {
+    fn from(_: ConflictInvariant) -> Self {
+        Self::Conflict
+    }
+}
+
 pub(crate) use self::decision::{CandidateOrderKey, ConflictCandidate, gate_hop_line_distance};
 pub use self::decision::{
     ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, ConflictRouteAnchor,

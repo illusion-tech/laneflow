@@ -516,25 +516,24 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         slot,
                         crate::kernel::execution::DispatchSlot::Pending,
                     ) {
-                        crate::kernel::execution::DispatchSlot::Done(Ok(report)) => {
+                        crate::kernel::execution::DispatchSlot::Done(report) => {
                             report.into_scratch()
                         }
                         _ => CandidateScratch::default(),
                     };
                     scratch.cells.clear();
                     scratch.claims.clear();
-                    *slot = crate::kernel::execution::DispatchSlot::Done(Ok(view
-                        .evaluate_candidate(
-                            SequencedVehicleState {
-                                state,
-                                update_sequence: sequence,
-                            },
-                            index,
-                            cache_index,
-                            delta_s,
-                            tick,
-                            &mut scratch,
-                        )));
+                    *slot = crate::kernel::execution::DispatchSlot::Done(view.evaluate_candidate(
+                        SequencedVehicleState {
+                            state,
+                            update_sequence: sequence,
+                        },
+                        index,
+                        cache_index,
+                        delta_s,
+                        tick,
+                        &mut scratch,
+                    ));
                     stat.note(
                         slot,
                         view.motion_cache

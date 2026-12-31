@@ -1,5 +1,6 @@
 #[cfg(test)]
 use super::*;
+use crate::kernel::tick::WaitingStopError;
 use laneflow_static_contract::WaitingZoneOrdinal;
 
 use super::injection::preview_dispatch_fuse_forced;
@@ -319,7 +320,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     pub(crate) fn waiting_stop_for(
         &self,
         state: &crate::VehicleState,
-    ) -> Result<Option<WaitingStopConstraint>, crate::StepError> {
+    ) -> Result<Option<WaitingStopConstraint>, WaitingStopError> {
         let Some(plan) = self
             .workspace
             .waiting_plan_by_vehicle
@@ -339,13 +340,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let Some(stop_hop) = plan.stop_hop else {
             return Ok(None);
         };
-        let compiled = self
-            .compiled_route(state.route)
-            .ok_or(crate::StepError::WaitingInvariantViolation)?;
+        let compiled = self.compiled_route(state.route).ok_or(WaitingStopError)?;
         let stop_index = usize::try_from(stop_hop)
             .ok()
             .and_then(|value| value.checked_add(1))
-            .ok_or(crate::StepError::WaitingInvariantViolation)?;
+            .ok_or(WaitingStopError)?;
         let distance = distance_to_occurrence_start(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
@@ -354,7 +353,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             state.progress_mm,
             stop_index,
         )
-        .ok_or(crate::StepError::WaitingInvariantViolation)?;
+        .ok_or(WaitingStopError)?;
         Ok(Some(WaitingStopConstraint {
             distance,
             hop: stop_hop,

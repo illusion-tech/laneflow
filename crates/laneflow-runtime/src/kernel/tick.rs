@@ -738,6 +738,45 @@ pub(crate) struct WaitingPreviewEntry {
     pub(crate) basis_index: Option<std::num::NonZeroU32>,
 }
 
+pub(crate) use self::motion::WaitingStopError;
+use crate::kernel::conflict_tick::{ConflictInvariant, GateInvariant};
+
+/// P2 与 P3 早段的逐车结果保持局部，到规范消费时才产生公开诊断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewError {
+    Invariant(GateInvariant),
+    NonFiniteMotion,
+}
+
+impl From<WaitingStopError> for PreviewError {
+    fn from(_: WaitingStopError) -> Self {
+        Self::Invariant(GateInvariant::Waiting)
+    }
+}
+
+impl From<ConflictInvariant> for PreviewError {
+    fn from(_: ConflictInvariant) -> Self {
+        Self::Invariant(GateInvariant::Conflict)
+    }
+}
+
+impl From<GateInvariant> for PreviewError {
+    fn from(value: GateInvariant) -> Self {
+        Self::Invariant(value)
+    }
+}
+
+impl From<PreviewError> for StepError {
+    fn from(value: PreviewError) -> Self {
+        match value {
+            PreviewError::Invariant(reason) => reason.into(),
+            PreviewError::NonFiniteMotion => Self::NonFiniteMotion,
+        }
+    }
+}
+
+pub(crate) type WaitingPreviewResult = Result<WaitingPreviewSlot, PreviewError>;
+
 impl MotionPreview {
     pub(crate) fn with_waiting_stop(
         mut self,
