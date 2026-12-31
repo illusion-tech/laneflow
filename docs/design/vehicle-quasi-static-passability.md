@@ -2,8 +2,9 @@
 schema_version = 1
 id = "design-vehicle-quasi-static-passability"
 kind = "design"
-status = "review"
+status = "accepted"
 revised_date = "2026-12-31"
+decision_date = "2026-12-31"
 summary = "调用方可关闭分析，或按完整行程选择固定参考姿态或主动可控的可变车体姿态，独立设定验证范围和提交条件。"
 scope = "双轴、前轮转向、前后轮距相同的单刚体道路机动车在给定路面、轨迹和载荷下的只读分析及编制工具的提交条件"
 applicability = "#scope"
