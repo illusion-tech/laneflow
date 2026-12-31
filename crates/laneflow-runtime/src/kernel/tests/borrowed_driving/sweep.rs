@@ -186,6 +186,11 @@ pub(super) struct Swept {
 }
 
 impl Swept {
+    pub(super) fn expand(&mut self, margin: f64) {
+        assert!(margin.is_finite() && margin >= 0.);
+        self.error += margin;
+    }
+
     pub(super) fn bounds([x, z]: Point, [right, top]: Point) -> Self {
         Self {
             corners: vec![[x, z], [x, top], [right, z], [right, top]],

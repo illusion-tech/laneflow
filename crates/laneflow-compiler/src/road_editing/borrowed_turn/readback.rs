@@ -97,6 +97,13 @@ pub(super) fn compile(
     let input = RoadEditingModuleInput::try_new(DOCUMENT, source.main.as_bytes(), None)
         .map_err(|_| Failure::Stale)?;
     let mut reader = RoadEditingCurveReader::try_new(input, limits)?;
+    if let Some(crest) = layout.crest {
+        budget.charge(crest.left, 6)?;
+        let extra = source.extra()?.ok_or(Failure::Stale)?;
+        let mut corridor = RoadEditingCurveReader::try_new(extra, limits)?;
+        let key = &layout.roads[crest.left][0].key;
+        require(corridor.read(RoadEditingCurveOwner::Alignment(key))? == Some(crest.program()?))?;
+    }
     for (i, parts) in layout.roads.iter().enumerate() {
         for part in parts {
             if let Some(ramp) = part.ramp {
@@ -173,6 +180,15 @@ pub(super) fn compile(
 }
 
 impl Trial {
+    /// 读取实际重放的连接走廊文档，供隔离验证从原控制点独立重建高程。
+    ///
+    /// # Errors
+    /// 走廊缺失或不能按本次编译档重新准入时拒绝。
+    pub fn corridor_curves(&self) -> Result<RoadEditingCurveReader<'_>> {
+        let input = self.source.extra()?.ok_or(Failure::Stale)?;
+        Ok(RoadEditingCurveReader::try_new(input, &self.limits)?)
+    }
+
     /// 只读本次隔离编制所保存的主文档曲线。不能替换输入或取得编译档。
     ///
     /// # Errors
@@ -235,6 +251,7 @@ fn geometry(
     length: u32,
     native: Option<&[Observed]>,
     ramp: Option<plateau::Ramp>,
+    crest: Option<(crest::Crest, usize)>,
     budget: &mut Budget,
 ) -> Result<Vec<Chord>> {
     let points = records(row, 4)?
@@ -255,6 +272,11 @@ fn geometry(
         require(end > previous)?;
         if let Some(approach) = ramp {
             require(native.is_none() && approach.matches(a, b))?;
+        } else if let Some((profile, side)) = crest {
+            let progress = [previous, end].map(|s| s / total * f64::from(length));
+            require(
+                length == 100_000 && native.is_none() && profile.matches(side, a, b, progress),
+            )?;
         } else {
             require(a[1] == 0. && b[1] == 0.)?;
         }
@@ -305,7 +327,7 @@ fn geometry(
     require(previous == total && chords.len() + 1 == points.len())?;
     if let Some(observed) = native {
         require(index == observed.len() && segment == 4 && parameter == 0.)?;
-    } else if ramp.is_none() {
+    } else if ramp.is_none() && crest.is_none() {
         require(chords.len() == 1)?;
     }
     Ok(chords)
@@ -363,13 +385,16 @@ pub(super) fn read(
         } else {
             None
         };
+        let crest = layout
+            .crest
+            .and_then(|c| c.edges.iter().position(|&e| e == id).map(|side| (c, side)));
         let geo = table(4, 1)?.row(n).ok_or(Failure::Stale)?;
         require(number(geo, 1)? == n && number(geo, 2)? == 0)?;
         edges.push(Edge {
             id,
             length,
             speed: number(r, 4)?,
-            chords: geometry(geo, length, observed, ramp, budget)?,
+            chords: geometry(geo, length, observed, ramp, crest, budget)?,
         });
         next.push(ordinals(r, 5)?);
     }

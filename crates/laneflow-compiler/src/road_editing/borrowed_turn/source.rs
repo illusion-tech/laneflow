@@ -20,6 +20,7 @@ struct Crossing {
 }
 
 pub(super) struct Layout {
+    pub crest: Option<crest::Crest>,
     pub roads: Vec<Vec<Part>>,
     pub connectors: Vec<Connector>,
     pub links: connected::Links,
@@ -188,6 +189,7 @@ impl Layout {
             return Err(Failure::Missing("借道右转"));
         }
         Ok(Self {
+            crest: crest::Crest::build(j, &roads, budget)?,
             links,
             roads,
             connectors,
@@ -462,9 +464,11 @@ impl Layout {
                     } else {
                         CanonicalFrameReference::local("frame")?
                     },
-                    match part.ramp {
-                        Some(ramp) => ramp.program()?,
-                        None => line(a, z)?,
+                    match (part.ramp, self.crest.filter(|c| c.left == i)) {
+                        (Some(ramp), None) => ramp.program()?,
+                        (None, Some(crest)) => crest.program()?,
+                        (None, None) => line(a, z)?,
+                        _ => return Err(Failure::Stale),
                     },
                 )?)?;
                 let mut corridor = RoadCorridorInput::try_new(
@@ -591,6 +595,7 @@ impl Layout {
             let mut digest = sha2::Sha256::new();
             digest.update(CORRIDOR);
             digest.update(RULE.to_le_bytes());
+            j.bind_crest(&mut digest);
             let access = &j.accesses[i];
             for &(id, from, to) in &access.sides {
                 let r = &j.roads[id];
@@ -906,10 +911,18 @@ fn add_signal(b: &mut Builder<'_>, id: usize, plan: &Controller, count: usize) -
 }
 
 impl Junction {
+    fn bind_crest(&self, hash: &mut sha2::Sha256) {
+        if self.corridor_rise_mm != 0 {
+            hash.update(b"corridor-crest-v1");
+            hash.update(self.corridor_rise_mm.to_le_bytes());
+        }
+    }
+
     // 固定宽度小端编码，变长项先写个数。来源中不能由几何倒推出的资料也参加绑定。
     pub(super) fn digest(&self) -> [u8; 32] {
         let mut hash = sha2::Sha256::new();
         hash.update(TOOL);
+        self.bind_crest(&mut hash);
         if let Some(p) = self.plateau {
             hash.update(b"level-junction-v1");
             hash.update(p.half_extent_mm.to_le_bytes());

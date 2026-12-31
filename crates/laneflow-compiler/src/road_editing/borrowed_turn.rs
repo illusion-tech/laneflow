@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub use sweep::{Correspondence, PairProof, PathProof, Zone};
 
 mod connected;
+mod crest;
 mod curve;
 mod plateau;
 mod readback;
@@ -310,6 +311,8 @@ pub struct Junction {
     pub crossing: Option<usize>,
     /// 单独编制到完整走廊文档的横移包络。两侧均须为相连路口的出口。
     pub corridor_crossing: Option<usize>,
+    /// 独立百米双车道走廊中点的有符号高差，单位毫米。零表示水平。
+    pub corridor_rise_mm: i32,
     /// 许可相位，缺席为无信号。
     pub signal: Option<Signal>,
     /// 按门划分普通流。不列出的普通门使用一条不让行的流。

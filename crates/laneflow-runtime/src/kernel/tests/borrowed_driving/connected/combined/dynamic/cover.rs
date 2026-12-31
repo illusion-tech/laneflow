@@ -1,12 +1,10 @@
 //! 在同一份预算里串起实际出现、共边和两段完整横移。
-//! 普通段只使用本算例经作者确认的统一水平支承面，横移还须落在发布的两条路幅内。
+//! 普通段使用本算例经作者确认的完整路面，横移还须落在发布的两条路幅内。
 use super::*;
 
-const SLICES: u32 = 96;
-
-fn sections() -> impl Iterator<Item = [f64; 2]> {
-    let at = |i| f64::from(i) * LENGTH / f64::from(SLICES);
-    (0..SLICES).map(move |n| [at(n), at(n + 1)])
+fn sections(count: u32) -> impl Iterator<Item = [f64; 2]> {
+    let at = move |i| f64::from(i) * LENGTH / f64::from(count);
+    (0..count).map(move |n| [at(n), at(n + 1)])
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,27 +80,43 @@ impl Visit {
                 || y <= x
                 || row.frame != b.frame()
                 || row.corridor != b.corridor()
-                || !row
-                    .derivative_errors
-                    .iter()
-                    .all(|e| (0.0..1e-9).contains(e))
+                || (self.surface.rise() != 0.
+                    && [26_000, 38_000, 50_000, 62_000, 74_000]
+                        .into_iter()
+                        .any(|s| x < s && s < y))
             {
                 return Err(Gap::Join);
             }
+            // 末端水平段由空间弧长归一到整数毫米，只有沿程位置及其导数可偏移。
+            let tail = self.surface.rise() != 0. && x >= 74_000;
+            let limits = if tail {
+                [0.0003, 0.00007, 0.0003, 0.002, 0.006]
+            } else {
+                [1e-9; 5]
+            };
+            if row
+                .derivative_errors
+                .into_iter()
+                .zip(limits)
+                .any(|(e, cap)| !(0.0..=cap).contains(&e))
+            {
+                return Err(Gap::Support);
+            }
             for ((station, error), jet) in row.stations_mm.into_iter().zip(row.jets) {
+                let s = station as f64 / 1_000.;
+                let [h, d, dd] = self.surface.jet(s);
+                let truth = [ORIGIN - s, h, 3.5, -1., d, 0., 0., dd, 0.];
                 if error > 1
-                    || jet.map(f64::from)
-                        != [
-                            ORIGIN - station as f64 / 1_000.,
-                            0.,
-                            3.5,
-                            -1.,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                            0.,
-                        ]
+                    || jet.into_iter().zip(truth).enumerate().any(|(i, (p, v))| {
+                        let tol = if self.surface.rise() == 0. {
+                            0.
+                        } else if tail && i % 3 == 0 {
+                            0.0001
+                        } else {
+                            1e-9
+                        };
+                        !p.is_finite() || (f64::from(p) - v).abs() > tol
+                    })
                 {
                     return Err(Gap::Support);
                 }
@@ -115,7 +129,7 @@ impl Visit {
         Ok(())
     }
 
-    fn continuous(self, access: &Access, budget: &mut Budget) -> Result<()> {
+    fn continuous(self, vehicle: Body, access: &Access, budget: &mut Budget) -> Result<()> {
         let shift = self.path();
         let [s, e] = self.rear;
         if s < 25_000 || e > 75_000 || e.checked_sub(s) != Some(30_000) {
@@ -132,13 +146,16 @@ impl Visit {
         }
         // 半程极值由 span 显式纳入，不依赖分段点命中。
         let mut envelope = true;
-        for [lo, hi] in sections() {
+        for [lo, hi] in sections(96) {
             budget.take(5, 2)?;
             let span = shift.span(lo, hi);
-            if !span.wheels().into_iter().all(shift::inside) {
+            if !span.wheels_for(vehicle).into_iter().all(|bounds| {
+                let heights = self.surface.range(bounds[0]);
+                shift::inside(bounds) && *heights.start() >= -0.024001 && *heights.end() <= 0.024001
+            }) {
                 return Err(Gap::Support);
             }
-            envelope &= shift::inside(span.body());
+            envelope &= shift::inside(span.body_for(vehicle));
         }
         if !envelope {
             return Err(Gap::Envelope);
@@ -198,7 +215,7 @@ impl Visit {
     }
 }
 
-// 只对经重放的同一块无孔水平支承面使用凸包判据。直行、圆弧和回旋线原线、LFCA
+// 只对经重放的同一块无孔支承面使用水平凸包判据。直行、圆弧和回旋线原线、LFCA
 // 弦以及折点朝向都在圆盘内。半径分别取到最远车轮、最远车角的距离，覆盖任意朝向。
 struct Course<'a> {
     pavement: Rectangle,
@@ -220,10 +237,15 @@ struct Proof {
 impl<'a> Course<'a> {
     fn read(j: &'a Junction, trial: &'a Trial, world: &'a TrafficWorld, trace: &'a Trace) -> Self {
         assert!(j.grade_rate == 0. && j.plateau.is_none() && j.obstacles.is_empty());
+        assert_eq!(
+            Profile::read(trial).rise(),
+            f64::from(j.corridor_rise_mm) / 1000.
+        );
         let state = world.vehicle(trace.vehicle).unwrap();
         let car = world.profiles().get(state.profile).unwrap().geometry();
         let body = trace.body;
         assert_eq!(car.reference_height_mm, 350);
+        assert_eq!([car.bottom_height_mm, car.top_height_mm], [-150, 1150]);
         assert_eq!(
             [
                 car.wheelbase_mm,
@@ -294,10 +316,21 @@ impl<'a> Course<'a> {
             let first = if a == c.from { c.start } else { c.point(a) };
             let last = if b == c.to { c.end } else { c.point(b) };
             if let Some(p) = *cursor {
-                joins(p, first)?;
+                // 仅横移后目标进口的第一段可有空间里程换算差。先严格核对交接的整数站位。
+                if self.trace.grade_margin > 0.
+                    && count == 0
+                    && matches!(leg.path, 2 | 9)
+                    && lo < 0.
+                {
+                    joins(p, [ORIGIN - (100_000. + lo) / 1_000., 0.])?;
+                    joins(c.direction, [-1., 0.])?;
+                    self.join_shift(p, first)?;
+                } else {
+                    joins(p, first)?;
+                }
             }
             let covered = |r: f64| {
-                let reach = r + c.error + 0.000_301;
+                let reach = r + c.error + 0.000_301 + self.trace.grade_margin;
                 (0..2).all(|i| {
                     first[i].min(last[i]) - reach > f64::from(self.pavement.min[i]) / 1_000.
                         && first[i].max(last[i]) + reach < f64::from(self.pavement.max[i]) / 1_000.
@@ -364,12 +397,12 @@ impl<'a> Course<'a> {
             let [s, e] = visit.rear.map(|v| v as i64);
             intervals += self.ordinary(leg, [begin, p.exit_mm + s], &mut cursor, &mut budget)?;
             let point = |s: i64, z| [ORIGIN - s as f64 / 1_000., z];
-            joins(cursor.unwrap(), point(s, 3.5))?;
+            self.join_shift(cursor.unwrap(), point(s, 3.5))?;
             // 外接段向西，五次轨迹两端斜率与曲率均为零。
             for c in [leg.track.chords().last().unwrap(), &next.track.chords()[0]] {
                 joins(c.direction, [-1., 0.])?;
             }
-            visit.continuous(self.access, &mut budget)?;
+            visit.continuous(self.trace.body, self.access, &mut budget)?;
             crossings.push(visit.preview(
                 self.world,
                 route,
@@ -395,6 +428,13 @@ impl<'a> Course<'a> {
             crossings,
         })
     }
+
+    fn join_shift(&self, a: Point, b: Point) -> Result<()> {
+        if self.trace.grade_margin > 0. && (a[0] - b[0]).abs() <= 0.0002 && a[1] == b[1] {
+            return Ok(());
+        }
+        joins(a, b)
+    }
 }
 
 impl Crossings {
@@ -415,7 +455,9 @@ impl Crossings {
         let current = *self.visits.last().unwrap();
         let mut budget = Budget(Limits::STANDARD);
         current.check_surface(w, &mut budget).unwrap();
-        current.continuous(course.access, &mut budget).unwrap();
+        current
+            .continuous(trace.body, course.access, &mut budget)
+            .unwrap();
         let area = current
             .preview(w, bound, course.profile, current.source, &mut budget)
             .unwrap();
@@ -431,6 +473,7 @@ impl Crossings {
                 rebound.window().stations_mm
             );
             first.binding = rebound;
+            first.surface = Profile::read(t);
             let proof = course.prove(&[first, second], Limits::STANDARD).unwrap();
             assert_eq!(proof.crossings[1], area);
             eprintln!("重绑后全程 {proof:?}");
@@ -476,7 +519,19 @@ impl Crossings {
             if i != 0 {
                 continue;
             }
+            if first.surface.rise() != 0. {
+                // 两版具有完全相同的两侧窗口和水平参考线，漏读高程仍必须失败。
+                let level = Visit {
+                    surface: Profile::default(),
+                    ..first
+                };
+                assert_eq!(
+                    level.check_surface(w, &mut Budget(Limits::STANDARD)),
+                    Err(Gap::Support)
+                );
+            }
             self.check_holes(j, t, first.path(), proof.used);
+            first.bus_counterexample(&course, &traces[2]);
             // 第二次过 A，前轮仍有支承但前角超出站位窗口。再后移一米连前轮也越界。
             for (start, reason) in [(42_000, Gap::Envelope), (43_000, Gap::Support)] {
                 let late = Visit {
@@ -522,13 +577,13 @@ impl Crossings {
                 let (mut lo, mut hi) = (0_f64, LENGTH);
                 for _ in 0..36 {
                     let s = lo.midpoint(hi);
-                    if path.at(s).point(SMALL.front, 0.)[1] > SEAM {
+                    if path.rigid(s).point(SMALL.front, 0., 0.)[1] > SEAM {
                         lo = s;
                     } else {
                         hi = s;
                     }
                 }
-                let station = path.at(lo).point(SMALL.front, 0.)[0] * 1_000.;
+                let station = path.rigid(lo).point(SMALL.front, 0., 0.)[0] * 1_000.;
                 assert!((a as f64..=b as f64).contains(&station));
                 eprintln!(
                     "出现 {} 后轴 {:?} 前杠过线 {station:.3} mm",
@@ -549,8 +604,10 @@ impl Crossings {
         let mut budget = Budget(Limits::STANDARD);
         budget.take(used.tracks, used.sweep).unwrap();
         for rect in [between, self.needle.unwrap()] {
+            // 正向覆盖仍按 96 段。障碍从四个闭区间开始，只有未证分离的分支再细分。
+            // 不因已有车角扫到障碍而跳过其他段的四轮检查。
             let mut contact = false;
-            for range in sections() {
+            for range in sections(4) {
                 contact |= check_span(path, range, rect, &mut budget, 8).unwrap();
             }
             assert!(contact);
@@ -588,6 +645,80 @@ impl Crossings {
         assert_eq!(
             check_span(path, [11.875, 12.1875], wheel, &mut budget, 8),
             Err(Gap::Support)
+        );
+    }
+}
+
+impl Visit {
+    // 换用同一世界里的公交。另一个候选有自己的整份预算，不占用小车的第二次横移。
+    fn bus_counterexample(self, course: &Course<'_>, trace: &Trace) {
+        let w = course.world;
+        let bus = w.vehicle(trace.vehicle).unwrap();
+        let mut budget = Budget(Limits::STANDARD);
+        self.check_surface(w, &mut budget).unwrap();
+        // 站位查询覆盖了四轮、转向和清单内障碍，但不能据此声明整个车身留在双车道路幅内。
+        let stations = self
+            .preview(
+                w,
+                course.coupling.as_ref().unwrap(),
+                bus.profile,
+                self.source,
+                &mut budget,
+            )
+            .unwrap();
+        let path = self.path();
+        let at = LENGTH * 0.72;
+        let mut split = None;
+        for vehicle in [BUS, Body { track: 1.6, ..BUS }] {
+            assert_eq!(
+                self.continuous(vehicle, course.access, &mut budget),
+                Err(Gap::Envelope)
+            );
+            // 只凭外包不能断言越界。取实际右前角在参考高度处的水平投影作见证。
+            budget.take(5, 2).unwrap();
+            let rigid = path.rigid_for(vehicle, at);
+            path.verify_rate(vehicle, at, &rigid);
+            let [s, z] = rigid.point(vehicle.front, -vehicle.width / 2., 0.);
+            assert!((25.001..74.999).contains(&s) && z < -1.75 - 0.368);
+            let [a, b, ..] = rigid.pose.wheels;
+            let diff = (a[1] - b[1]).abs();
+            if let Some(wide) = split
+                && self.surface.rise() != 0.
+            {
+                assert!(wide > diff && diff > 0.);
+            }
+            split = Some(diff);
+            eprintln!(
+                "公交横移对照 轮距 {:.1} m 后轮高差 {:.3} mm 右前角超出双车道路幅 {:.3} mm",
+                vehicle.track,
+                diff * 1_000.,
+                (-1.75 - z) * 1_000.
+            );
+        }
+        // 即使两端车身各给 4 毫米投影误差，也可把任意合格的横移长度上界放宽为 40.12 米。
+        // 在 t=0.72，右前角向外伸出量 R(p) 的导数符号为 sign(front-half*p)。
+        // 故 p≥p_min 时取两端的较小值，p→∞ 时 R(p)→front。见 §5.4。
+        budget.take(1, 1).unwrap();
+        // 使用后轴试算的完整站位窗口。登记的前杠过线子窗口不决定这段长度。
+        assert!(
+            course
+                .access
+                .sides
+                .iter()
+                .all(|&(_, lo, hi)| [lo, hi] == [25_000, 75_000])
+        );
+        let max_length = 40.12;
+        assert!(50. - BUS.front - BUS.rear + 2. * BODY_PAD < max_length);
+        let t = at / LENGTH;
+        let p = 105. * t * t * (1. - t) * (1. - t) / max_length;
+        let reach = ((BUS.front * p + BUS.width / 2.) / libm::hypot(1., p)).min(BUS.front);
+        let over = reach - path.at(at).rear[1] - 1.75 - BODY_PAD;
+        assert!(over > 0.036);
+        eprintln!(
+            "公交试算过线 {stations:?} 长度不超过 {max_length} m 时越幅下界 {:.3} mm 轮迹={} 扫掠={}",
+            over * 1000.,
+            Limits::STANDARD.tracks - budget.0.tracks,
+            Limits::STANDARD.sweep - budget.0.sweep
         );
     }
 }

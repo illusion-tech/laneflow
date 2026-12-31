@@ -4,7 +4,7 @@ use sweep::{BUS, Body, SMALL, Swept, Track};
 
 #[path = "dynamic.rs"]
 mod dynamic;
-pub(super) use dynamic::Crossings;
+pub(super) use dynamic::{Crossings, Sample};
 
 struct Leg {
     first: usize,
@@ -18,6 +18,7 @@ struct Trace {
     length: i64,
     vehicle: VehicleHandle,
     start_mm: i64,
+    grade_margin: f64,
 }
 
 impl Trace {
@@ -55,6 +56,7 @@ impl Trace {
             body,
             length: i64::from(state.length_mm),
             vehicle: state.handle(),
+            grade_margin: dynamic::grade_margin(t),
             start_mm: t.paths()[paths[0]].stations_mm[0] + i64::from(state.progress_mm())
                 - (body.front * 1_000.).round() as i64,
         }
@@ -105,13 +107,21 @@ impl Trace {
                 leg.first <= before && after < leg.first + t.paths()[leg.path].route_edges().len()
             })
             .unwrap();
-        leg.track.sweep(self.body, pos(old, leg), pos(next, leg))
+        let mut swept = leg.track.sweep(self.body, pos(old, leg), pos(next, leg));
+        for piece in &mut swept {
+            piece.expand(self.grade_margin);
+        }
+        swept
     }
 }
 
 pub(super) struct Check([Trace; 3], dynamic::Crossings);
 
 impl Check {
+    pub(super) fn samples(self) -> Vec<Sample> {
+        self.1.history
+    }
+
     pub(super) fn read(w: &TrafficWorld, t: &Trial, [h, s, b]: [VehicleHandle; 3]) -> Self {
         Self(
             [
@@ -133,7 +143,7 @@ impl Check {
         prior: [VehicleState; 3],
     ) {
         let mut spans = [
-            self.1.step(w, cold, self.0[0].vehicle, prior[0]),
+            self.1.step(t, w, cold, self.0[0].vehicle, prior[0]),
             None,
             None,
         ];

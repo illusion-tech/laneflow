@@ -236,7 +236,63 @@ impl Circuit {
 
 #[test]
 fn both_crossings_and_parking_in_the_same_world() {
-    let source = network();
+    drive(0);
+}
+
+#[test]
+fn both_crossings_on_crest_and_sag() {
+    assert_eq!(drive(24), drive(-24));
+}
+
+#[test]
+fn signed_grade_is_bound_to_both_documents_and_registered_windows() {
+    let make = |rise| {
+        let mut j = network();
+        j.corridor_rise_mm = rise;
+        j
+    };
+    let profile = CompileProfile::single_network_1m_stable_entities();
+    for h in [25, -25, i32::MIN] {
+        assert!(matches!(
+            turn::verify(&[make(h)], &profile, u64::MAX),
+            Err(turn::Failure::Geometry(16))
+        ));
+    }
+    let mut single = junction();
+    single.corridor_rise_mm = 1;
+    assert!(matches!(
+        turn::verify(&[single], &profile, u64::MAX),
+        Err(turn::Failure::Missing("变坡连接车道"))
+    ));
+    let a = compile(&make(24));
+    let b = compile(&make(-24));
+    let mut mixed = b.objects();
+    assert_ne!(mixed.corridor, a.objects().corridor);
+    mixed.corridor = a.objects().corridor;
+    assert!(rebuild_with_sources(&b, mixed).is_err());
+    assert!(turn::replay(&make(-24), a.objects(), &profile, u64::MAX).is_err());
+    let mut w = TrafficWorld::install(setup(&a, 1)).unwrap();
+    register_path(&mut w, &a, CIRCUIT);
+    let before = w.capture_snapshot().unwrap();
+    let cursor = w.event_cursor();
+    let old = rebuild_with_sources(&a, a.objects()).unwrap();
+    let new = rebuild_with_sources(&b, b.objects()).unwrap();
+    assert!(matches!(
+        revisions::prepare_sources(
+            &mut w,
+            setup(&b, 1),
+            &b.diff_from(&a).unwrap(),
+            Some((&old.sources, &new.sources))
+        ),
+        Err(crate::CutoverError::RouteRevalidationFailed)
+    ));
+    assert_eq!(before, w.capture_snapshot().unwrap());
+    assert_eq!(cursor, w.event_cursor());
+}
+
+fn drive(rise: i32) -> Vec<trace::Sample> {
+    let mut source = network();
+    source.corridor_rise_mm = rise;
     let t = compile(&source);
     let mut w = TrafficWorld::install(setup(&t, 1)).unwrap();
     let bus = fleet()
@@ -369,7 +425,7 @@ fn both_crossings_and_parking_in_the_same_world() {
                 "联合通过 授权={gates:?} 横移={starts:?} 清尾={finish:?} 停车={:?} 完成={step}",
                 cycle.parked
             );
-            return;
+            return check.samples();
         }
     }
     panic!("未排空");
@@ -418,8 +474,20 @@ fn both_access_envelopes_must_fit_the_bus() {
 // 两次经过的物理边完全相同，只有路线下标和车头交接范围能区分它们。
 #[test]
 fn cutover_checks_both_occurrences_before_and_after_the_first_crossing() {
+    migrate(0)
+}
+
+#[test]
+fn both_crossings_after_graded_corridor_rebind() {
+    for rise in [24, -24] {
+        migrate(rise);
+    }
+}
+
+fn migrate(rise: i32) {
     let sources = [38_000, 39_000, 40_000].map(|front| {
         let mut j = network();
+        j.corridor_rise_mm = rise;
         j.parking.as_mut().unwrap().entries[0].front_mm = front;
         j
     });
@@ -457,7 +525,7 @@ fn cutover_checks_both_occurrences_before_and_after_the_first_crossing() {
         assert_eq!(cycle, replay);
         matrix::equal(&w, &cold);
         let n = commits.len();
-        if crossings.step(&w, &cold, h, prior).is_some()
+        if crossings.step(&versions[n], &w, &cold, h, prior).is_some()
             && w.vehicle_route_handoffs(h).next().is_none()
         {
             crossings.verify_revision(&sources[n], &versions[n], &w, origin, n);

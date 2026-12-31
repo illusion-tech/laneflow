@@ -13,7 +13,7 @@ type Vector = [f64; 3];
 fn dot(a: Vector, b: Vector) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross([x, y, z]: Vector, [u, v, w]: Vector) -> Vector {
+pub(super) fn cross([x, y, z]: Vector, [u, v, w]: Vector) -> Vector {
     [y * w - z * v, z * u - x * w, x * v - y * u]
 }
 fn unit(d: Vector) -> Vector {
@@ -26,12 +26,12 @@ fn add(a: Vector, b: Vector) -> Vector {
     std::array::from_fn(|i| a[i] + b[i])
 }
 
-struct Pose {
-    forward: Vector,
-    normal: Vector,
-    rear_y: f64,
-    curvature: f64,
-    wheels: [Vector; 4],
+pub(super) struct Pose {
+    pub(super) forward: Vector,
+    pub(super) normal: Vector,
+    pub(super) rear_y: f64,
+    pub(super) curvature: f64,
+    pub(super) wheels: [Vector; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -112,10 +112,10 @@ fn pose_on(
     }
 }
 
-struct Motion {
-    pose: Pose,
-    travel: f64,
-    rate: f64,
+pub(super) struct Motion {
+    pub(super) pose: Pose,
+    pub(super) travel: f64,
+    pub(super) rate: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -130,9 +130,23 @@ impl Grade {
     }
 
     fn motion(self, body: Body, at: Station) -> Motion {
-        let pose = pose(body, at, |x| self.height(x));
-        let [u, v] = at.tangent();
-        let (du, dv) = (-at.k * v, at.k * u);
+        Motion::on(body, [at.x, at.z], at.tangent(), [at.k, at.dk], |x| {
+            [self.height(x), self.slope + self.change * x]
+        })
+    }
+}
+
+impl Motion {
+    // 输入水平弧长下的曲率和变化率。输出按后轴两轮平均高程求出的空间行程换算。
+    pub(super) fn on(
+        body: Body,
+        origin: [f64; 2],
+        [u, v]: [f64; 2],
+        [k, dk]: [f64; 2],
+        surface: impl Fn(f64) -> [f64; 2],
+    ) -> Self {
+        let pose = pose_on(body, origin, [u, v], k, |x, _| surface(x)[0]);
+        let (du, dv) = (-k * v, k * u);
         let t = pose.forward;
         let n = pose.normal;
         let ell = body.wheelbase;
@@ -140,13 +154,9 @@ impl Grade {
         let rise = ell * t[1];
         // 每轮分别求高、沿水平弧长的偏导和沿轴间水平距离的偏导。
         let sample = |offset: f64, side: f64| {
-            let x = at.x + offset * u + side * v;
-            let slope = self.slope + self.change * x;
-            (
-                self.height(x),
-                slope * (u + offset * du + side * dv),
-                slope * u,
-            )
+            let x = origin[0] + offset * u + side * v;
+            let [height, slope] = surface(x);
+            (height, slope * (u + offset * du + side * dv), slope * u)
         };
         let pair = |offset| {
             let a = sample(offset, body.track / 2.);
@@ -185,7 +195,7 @@ impl Grade {
         let lift = |x: f64, z: f64| [x, -(n[0] * x + n[2] * z) / n[1], z];
         let velocity = lift(u, v);
         let acceleration = lift(du, dv);
-        let jerk = lift(-at.dk * v - at.k * dv, at.dk * u + at.k * du);
+        let jerk = lift(-dk * v - k * dv, dk * u + k * du);
         let derivative = |a: Vector, mut b: Vector| {
             b[1] -= dot(dn, a) / n[1];
             b

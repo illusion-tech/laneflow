@@ -304,7 +304,8 @@ fn path(
     let k = turn.map_or(0., |s| (1. / s.minimum_rear_radius_m).next_up());
     let surface_travel = surface.travel_factor(v, k);
     for (n, e) in route.edges.iter().enumerate() {
-        let ramp = j.plateau.is_some() && (n <= route.entry || n >= route.exit);
+        let graded = layout.crest.is_some_and(|c| c.edges.contains(&e.id));
+        let ramp = graded || (j.plateau.is_some() && (n <= route.entry || n >= route.exit));
         // 外接带内只沿直线行驶，sqrt(1 + 0.005²) < 1.000013。所有转弯留在等高区。
         let travel = if ramp { 1.000_013 } else { surface_travel };
         let mut ratio = 1_f64;
@@ -424,6 +425,11 @@ fn path(
                     aligned,
                 };
                 cell.check(j, i, budget)?;
+                if let Some(crest) = layout.crest.filter(|_| !graded) {
+                    // 只有这对物理边经过坡面。任何其他机动的扫掠若触及坡段，则无独立等高依据。
+                    budget.charge(i, 1)?;
+                    cell.clear(i, cell.overlap(crest.strip, 0.))?;
+                }
                 cells.push(cell);
             }
         }
