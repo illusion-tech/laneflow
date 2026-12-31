@@ -2082,6 +2082,26 @@ mod tests {
     }
 
     #[test]
+    fn passability_is_opt_in_and_downstream_of_the_checked_network() {
+        let workspace = Workspace::parse(&cargo_metadata().unwrap()).unwrap();
+        let analysis = "laneflow-passability";
+        assert!(workspace.roots.contains_key(analysis));
+        let consumers = workspace.closure(&BTreeSet::from([analysis.to_owned()]));
+        for package in [
+            "laneflow-runtime",
+            "laneflow-spatial",
+            "laneflow-static-network",
+            "laneflow-compiler",
+        ] {
+            assert!(workspace.roots.contains_key(package));
+            assert!(
+                !consumers.contains(package),
+                "{package} 不得依赖 {analysis}"
+            );
+        }
+    }
+
+    #[test]
     fn workspace_closure_includes_transitive_consumers_only() {
         let workspace = fixture_workspace();
         let affected = workspace.closure(&names(&["laneflow-core-lib"]));

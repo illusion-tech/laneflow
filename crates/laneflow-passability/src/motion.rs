@@ -1,0 +1,301 @@
+use laneflow_static_network::{
+    SharedNetworkRevision,
+    vehicle::{
+        BodyEnvelope, Failure, GeometryReport, MeasurementBudget, SectionError, SweepOutcome,
+        TrackOutcome,
+    },
+};
+
+use crate::margin::{Leaf, add};
+use crate::{Location, Minimum, Trial, Verdict};
+
+/// 未能取得所需高差的第一段。相同部位后续的工作耗尽单独保留。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gap {
+    pub at: Location,
+    pub reason: Failure,
+}
+
+/// 一条整程刚体运动的核对结果。所有余量使用同一个竖直升降量。
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotionReport<'n> {
+    pub lift_m: f64,
+    pub verdict: Verdict,
+    /// 非零升降时，扫过检查使用包含调整后全部点的扩大包络。
+    pub geometry: GeometryReport<'n>,
+    /// 四轮各压缩、下伸，前后轴差，车头、轴间、车尾。缺面时仅对已查范围有效。
+    pub minima: [Option<Minimum>; 13],
+    /// 轮端、车头、轴间、车尾各自的首个几何缺口。
+    pub gaps: [Option<Gap>; 4],
+    /// 工作停止处。该部位剩余区间及其后的部位都未查完。
+    pub stopped: Option<Location>,
+    pub surroundings_checked: bool,
+    pub protection_checked: bool,
+    pub work: u32,
+}
+
+const MAX_DEPTH: usize = 32;
+
+impl Location {
+    fn split(self, dimension: usize, seam: Option<u64>) -> Option<[Self; 2]> {
+        let (mut low, mut high) = (self, self);
+        if dimension == 0 {
+            let [a, b] = self.travel_nm;
+            let m = seam.unwrap_or(a + (b - a) / 2);
+            if !(a < m && m < b) {
+                return None;
+            }
+            low.travel_nm[1] = m;
+            high.travel_nm[0] = m;
+        } else {
+            let i = dimension - 1;
+            let [a, b] = self.patch_m?[i];
+            let m = a.midpoint(b);
+            if !(a < m && m < b) {
+                return None;
+            }
+            low.patch_m.as_mut()?[i][1] = m;
+            high.patch_m.as_mut()?[i][0] = m;
+        }
+        Some([low, high])
+    }
+
+    fn refine(self, variation: [f64; 3]) -> Option<[Self; 2]> {
+        let mut best = 0.;
+        let mut split = None;
+        for (i, v) in variation.into_iter().enumerate() {
+            if v > best
+                && let Some(pair) = self.split(i, None)
+            {
+                best = v;
+                split = Some(pair);
+            }
+        }
+        split
+    }
+}
+
+fn envelope(body: BodyEnvelope, lift: f64) -> BodyEnvelope {
+    if lift == 0. {
+        return body;
+    }
+    // 世界竖直平移在任一正交车身轴上的分量不超过平移长度。
+    // 外包只用于证明分离。外包接触不代表调姿后的车身真的接触。
+    let r = lift.abs();
+    BodyEnvelope {
+        rear_overhang_m: add(body.rear_overhang_m, r)[1],
+        front_from_rear_m: add(body.front_from_rear_m, r)[1],
+        half_width_m: add(body.half_width_m, r)[1],
+        heights_m: [add(body.heights_m[0], -r)[0], add(body.heights_m[1], r)[1]],
+    }
+}
+
+fn contains(outer: BodyEnvelope, inner: BodyEnvelope) -> bool {
+    outer.rear_overhang_m >= inner.rear_overhang_m
+        && outer.front_from_rear_m >= inner.front_from_rear_m
+        && outer.half_width_m >= inner.half_width_m
+        && outer.heights_m[0] <= inner.heights_m[0]
+        && outer.heights_m[1] >= inner.heights_m[1]
+}
+
+struct Check<'a> {
+    network: &'a SharedNetworkRevision,
+    trial: &'a Trial<'a>,
+    lift: f64,
+    shape: BodyEnvelope,
+}
+
+enum Visit {
+    Split([Location; 2]),
+    Finish,
+}
+
+impl Check<'_> {
+    fn visit(
+        &self,
+        part: usize,
+        at: Location,
+        refine: bool,
+        report: &mut MotionReport<'_>,
+        budget: &mut MeasurementBudget<'_>,
+    ) -> Result<Visit, Failure> {
+        let section = match budget.section(self.network, &self.trial.track, at.travel_nm) {
+            Ok(s) => s,
+            Err(SectionError::SplitAt(seam)) => {
+                if refine && let Some(pair) = at.split(0, Some(seam)) {
+                    return Ok(Visit::Split(pair));
+                }
+                return Err(Failure::SteeringSeam);
+            }
+            Err(SectionError::Geometry(reason)) => return Err(reason),
+        };
+        let mut space_ok = true;
+        if at.patch_m.is_none()
+            && let Some(space) = self.trial.surroundings
+        {
+            budget.charge()?;
+            let bounds = section.body_bounds(self.shape)?;
+            space_ok = bounds
+                .into_iter()
+                .zip(space.interior_m)
+                .all(|([lo, hi], [a, b])| a <= lo && hi <= b);
+        }
+        let leaf = Leaf::measure(&section, self.trial, self.lift, part, at, budget)?;
+        let mut uncertain = false;
+        for m in leaf.values.iter().flatten() {
+            budget.charge()?;
+            uncertain |= m.constraint.classify(m.metres) == Verdict::Unproven;
+        }
+        let split = if refine && uncertain {
+            at.refine(leaf.variation)
+        } else {
+            None
+        };
+        if split.is_none() {
+            report.surroundings_checked &= space_ok;
+        }
+        for (i, (dst, src)) in report.minima.iter_mut().zip(leaf.values).enumerate() {
+            if let Some(mut m) = src {
+                budget.charge()?;
+                if split.is_some() {
+                    // 细分后由两个子域共同证明下界。父域中点仍是有效见证，
+                    // 作为单点参加归并，避免丢失恰在切口上的内部极值。
+                    m.metres[0] = leaf.centre_lower[i];
+                    m.lower_at = m.upper_at;
+                }
+                match dst {
+                    Some(old) => old.include(m),
+                    None => *dst = Some(m),
+                }
+            }
+        }
+        Ok(split.map_or(Visit::Finish, Visit::Split))
+    }
+
+    fn cover(&self, report: &mut MotionReport<'_>, budget: &mut MeasurementBudget<'_>) {
+        let trial = self.trial;
+        let wheelbase = trial.track.axles.wheelbase_m;
+        let shape = trial.body;
+        let width = [-shape.half_width_m, shape.half_width_m];
+        let regions = [
+            None,
+            Some([[wheelbase, shape.front_from_rear_m], width]),
+            Some([[0., wheelbase], width]),
+            Some([[-shape.rear_overhang_m, 0.], width]),
+        ];
+        for (index, patch_m) in regions.into_iter().enumerate() {
+            let root = Location {
+                travel_nm: [0, trial.track.trace.length_mm() * 1_000_000],
+                patch_m,
+            };
+            // 每层最多暂存一个右区间。先查小参数侧，深度和暂存都不随总行程增长。
+            let mut stack = [(root, 0); MAX_DEPTH + 1];
+            let mut count = 1;
+            while count > 0 {
+                count -= 1;
+                let (at, depth) = stack[count];
+                let refine = depth < MAX_DEPTH;
+                let result = self.visit(index.saturating_sub(1), at, refine, report, budget);
+                let split = match result {
+                    Ok(Visit::Finish) => continue,
+                    Ok(Visit::Split(pair)) => Ok(pair),
+                    Err(e @ (Failure::Pose | Failure::Projection)) if refine => {
+                        // 求界不足允许缩小行程或局部闭盒，绝不缩小同层求根域。
+                        let mut weights = [0.; 3];
+                        weights[0] = (at.travel_nm[1] - at.travel_nm[0]) as f64 / 1e9;
+                        if e == Failure::Projection
+                            && let Some([[a, b], [c, d]]) = at.patch_m
+                        {
+                            weights[1] = b - a;
+                            weights[2] = d - c;
+                        }
+                        at.refine(weights).ok_or(e)
+                    }
+                    Err(e) => Err(e),
+                };
+                let reason = match split {
+                    Ok([a, b]) if budget.charge().is_ok() => {
+                        stack[count] = (b, depth + 1);
+                        stack[count + 1] = (a, depth + 1);
+                        count += 2;
+                        continue;
+                    }
+                    Ok(_) => Failure::WorkLimit,
+                    Err(e) => e,
+                };
+                report.gaps[index].get_or_insert(Gap { at, reason });
+                if index == 0 {
+                    report.surroundings_checked = false;
+                }
+                if reason == Failure::WorkLimit {
+                    report.stopped = Some(at);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl MotionReport<'_> {
+    fn classify(&self) -> Verdict {
+        let geometry = self.geometry;
+        if matches!(
+            geometry.tracks.outcome,
+            TrackOutcome::Outside { .. } | TrackOutcome::Infeasible { .. }
+        ) || (self.lift_m == 0. && matches!(geometry.sweep.outcome, SweepOutcome::Denied { .. }))
+        {
+            return Verdict::Fail;
+        }
+        // 下轮廓分段可能比保守扫过盒更高。盒内触碰不充当该部位的车身接触证据。
+        let mut complete = geometry.feasible()
+            && self.surroundings_checked
+            && self.protection_checked
+            && self.gaps.iter().all(Option::is_none)
+            && self.stopped.is_none();
+        for item in self.minima {
+            match item.map(|m| m.constraint.classify(m.metres)) {
+                Some(Verdict::Fail) => return Verdict::Fail,
+                Some(Verdict::Pass) => (),
+                _ => complete = false,
+            }
+        }
+        if complete {
+            Verdict::Pass
+        } else {
+            Verdict::Unproven
+        }
+    }
+}
+
+pub(crate) fn verify<'n>(
+    network: &'n SharedNetworkRevision,
+    trial: &Trial<'_>,
+    lift: f64,
+    protection: Option<BodyEnvelope>,
+    budget: &mut MeasurementBudget<'_>,
+) -> MotionReport<'n> {
+    let before = budget.used();
+    let shape = envelope(trial.body, lift);
+    let geometry = budget.geometry(network, &trial.track, trial.steering, shape);
+    let mut result = MotionReport {
+        lift_m: lift,
+        verdict: Verdict::Unproven,
+        geometry,
+        minima: [None; 13],
+        gaps: [None; 4],
+        stopped: None,
+        surroundings_checked: trial.surroundings.is_some(),
+        protection_checked: lift == 0. || protection.is_some_and(|b| contains(b, shape)),
+        work: 0,
+    };
+    Check {
+        network,
+        trial,
+        lift,
+        shape,
+    }
+    .cover(&mut result, budget);
+    result.verdict = result.classify();
+    result.work = budget.used() - before;
+    result
+}

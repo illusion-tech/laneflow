@@ -649,8 +649,18 @@ impl SharedNetworkRevision {
         budgets: GeometryWorkLimits,
     ) -> GeometryReport<'_> {
         let tracks = self.track_report::<PARALLEL>(query, steering, budgets.tracks);
+        let work = Work::new(budgets.sweep.min(SWEEP_WORK_LIMIT));
+        let sweep = self.sweep_report(query, body, work);
+        GeometryReport { tracks, sweep }
+    }
+
+    pub(super) fn sweep_report(
+        &self,
+        query: &TrackQuery<'_>,
+        body: BodyEnvelope,
+        mut work: Work<'_>,
+    ) -> SweepReport<'_> {
         let range_mm = [0, query.trace.length_mm()];
-        let mut work = Work::new(budgets.sweep.min(SWEEP_WORK_LIMIT));
         let bound = if body.valid(query.axles.wheelbase_m) {
             Candidate::bind(self, query, &mut work)
         } else {
@@ -687,14 +697,11 @@ impl SharedNetworkRevision {
                 work.exhausted.then_some(range_mm),
             ),
         };
-        GeometryReport {
-            tracks,
-            sweep: SweepReport {
-                outcome,
-                covered_prefix_mm: prefix,
-                work: work.used,
-                unchecked_mm: unchecked,
-            },
+        SweepReport {
+            outcome,
+            covered_prefix_mm: prefix,
+            work: work.used,
+            unchecked_mm: unchecked,
         }
     }
 }

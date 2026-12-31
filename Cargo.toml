@@ -5,6 +5,7 @@ members = [
     "crates/laneflow-format",
     "crates/laneflow-format-mmap",
     "crates/laneflow-motion-kernel",
+    "crates/laneflow-passability",
     "crates/laneflow-road-editing-wire",
     "crates/laneflow-runtime",
     "crates/laneflow-runtime-snapshot-wire",

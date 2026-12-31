@@ -23,7 +23,9 @@ related = ["adr-0021", "adr-0025", "adr-0036", "adr-0037", "design-network-compi
 
 车辆准静态通过性分析（quasi-static vehicle passability analysis）在给定的路面、后轴轨迹、
 车型和载荷下回答这些问题。首版适用于双轴、前轮转向、前后轮距相同的单刚体道路机动车。
-下文规定只读查询与编制工具的分工。产品查询、验证缓存及工具接入尚待实现和验收。
+下文规定只读查询与编制工具的分工。[分析包][analysis]
+已支持单走廊独立试算、固定参考姿态及主动竖直升降的恒定高度见证。路网基本覆盖、
+完整调姿搜索、分窗、验证缓存及编制工具接入仍待实现和验收。
 
 **普通路网编制默认不执行这项分析。** [路网编译器][compiler]照常核对设计车辆尺寸、
 冲突通行段及门后空间，完成制品生成与成套检查，再构建[受检的共享静态路网][checked]。
@@ -487,3 +489,4 @@ related = ["adr-0021", "adr-0025", "adr-0036", "adr-0037", "design-network-compi
 [compiler]: network-compiler.md
 [checked]: ../adr/0025-checked-canonical-network-and-shared-static-network.md
 [cutover]: traffic-runtime-revision-cutover.md
+[analysis]: ../../crates/laneflow-passability/README.md

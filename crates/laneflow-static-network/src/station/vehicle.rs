@@ -18,6 +18,7 @@ mod centerline;
 mod footprint;
 mod handoff;
 mod interval;
+mod measurement;
 mod path;
 mod pose;
 mod steering;
@@ -37,6 +38,9 @@ pub use sweep::{
 };
 
 pub use handoff::HandoffTravelMarksReport;
+pub use measurement::{
+    Cancellation, MeasurementBudget, ReferenceSection, SectionError, SurfaceGap,
+};
 pub(crate) use sweep::{PermitScratch, push_crossing_permits};
 
 /// 一条候选的姿态、轮迹与转向共享的逻辑工作上限。
@@ -219,20 +223,28 @@ fn lower_mm(metres: f64) -> u32 {
     }
 }
 
-struct Work {
+struct Work<'a> {
     used: u32,
     limit: u32,
     exhausted: bool,
+    stop: Option<&'a Cancellation>,
 }
-impl Work {
+impl Work<'_> {
     fn new(limit: u32) -> Self {
         Self {
             used: 0,
             limit,
             exhausted: false,
+            stop: None,
         }
     }
     fn charge(&mut self) -> Result<(), Failure> {
+        if let Some(stop) = self.stop
+            && self.used.is_multiple_of(128)
+            && stop.is_cancelled()
+        {
+            return Err(Failure::WorkLimit);
+        }
         if self.used == self.limit {
             self.exhausted = true;
             return Err(Failure::WorkLimit);
@@ -558,8 +570,16 @@ impl SharedNetworkRevision {
         limits: SteeringLimits,
         budget: u32,
     ) -> TrackReport {
+        self.measure_tracks::<PARALLEL>(query, limits, Work::new(budget.min(TRACK_WORK_LIMIT)))
+    }
+
+    fn measure_tracks<const PARALLEL: bool>(
+        &self,
+        query: &TrackQuery<'_>,
+        limits: SteeringLimits,
+        mut work: Work<'_>,
+    ) -> TrackReport {
         let range_mm = [0, query.trace.length_mm()];
-        let mut work = Work::new(budget.min(TRACK_WORK_LIMIT));
         let bound = steering::Steering::new(limits).and_then(|s| {
             if range_mm[1] > 0 && !s.moving() {
                 return Err(Failure::InvalidInput);

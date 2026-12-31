@@ -13,6 +13,10 @@
 
 本 crate 不定义静态镜像文件、ABI、缓存或存档，不依赖编译器、交通运行时、Adapter 或文件系统。最终 worker 数、世界种子和运行时快照都不写入共享修订。
 
+只读试算可以用 `vehicle::MeasurementBudget` 统筹轮迹、扫过和分段求高。
+`ReferenceSection::surface_gap` 在原同层投影域内核对实际车身点，返回竖直高差的整段界与中点界。
+车型约束和报告由下游的[车辆通过性分析包][passability]处理。
+
 ## 最小使用入口
 
 ```text
@@ -91,6 +95,7 @@ cargo test --locked -p laneflow-static-network
 
 [source-integration]: ../../docs/guides/source-integration.md
 [vehicle-fit]: #车型尺寸试算
+[passability]: ../laneflow-passability/README.md
 [vehicle-fit-design]: ../../docs/design/participant-profile-set.md#vehicle-fit
 [shared-static-network]: ../../docs/design/shared-static-network.md
 [shared-consumption]: ../../docs/design/traffic-runtime-shared-consumption.md

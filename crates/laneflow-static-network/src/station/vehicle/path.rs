@@ -23,7 +23,9 @@ pub enum RearAxleTrace {
     Corridor(CorridorTrace),
 }
 impl RearAxleTrace {
-    pub(super) fn length_mm(self) -> u64 {
+    /// 沿输入参数递增的行程长度，单位毫米。
+    #[must_use]
+    pub fn length_mm(self) -> u64 {
         match self {
             Self::Line(t) => t.length_mm,
             Self::Corridor(t) => t.stations_mm[0].abs_diff(t.stations_mm[1]),

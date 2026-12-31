@@ -4,7 +4,7 @@
 //!
 //! 分组按逐用例耗时定（运行 51146072376、51149136390）：runtime、lust-converter 加
 //! synth-harness、compiler 各成一组，其余包合成一组。compiler 一个包的执行时间几乎全是
-//! `regular_profile_workloads`；其余 20 个包合起来只有半分钟左右。
+//! `regular_profile_workloads`；当时其余 20 个包合起来只有半分钟左右。
 
 pub(super) struct Group {
     pub(super) name: &'static str,
@@ -32,6 +32,7 @@ pub(super) static GROUPS: &[Group] = &[
             "laneflow-format-mmap",
             "laneflow-static-contract",
             "laneflow-motion-kernel",
+            "laneflow-passability",
             "laneflow-runtime-snapshot-wire",
             "laneflow-static-network",
             "laneflow-road-editing-wire",

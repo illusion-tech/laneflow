@@ -1,0 +1,20 @@
+[package]
+name = "laneflow-passability"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "对受检共享静态路网执行车辆准静态通过性分析。"
+publish = false
+
+[dependencies]
+laneflow-static-contract = { version = "0.0.0", path = "../laneflow-static-contract" }
+laneflow-static-network = { version = "0.0.0", path = "../laneflow-static-network" }
+
+[dev-dependencies]
+laneflow-compiler = { version = "0.0.0", path = "../laneflow-compiler" }
+laneflow-format = { version = "0.0.0", path = "../laneflow-format" }
+
+[lints]
+workspace = true
