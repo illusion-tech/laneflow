@@ -3,29 +3,8 @@
   padding: clamp(48px, 8vw, 104px) var(--side) clamp(80px, 13vh, 150px);
 }
 
-.gallery h1 {
-  font-size: clamp(48px, 8.4vw, 116px);
-  line-height: 1;
-  letter-spacing: -0.045em;
-}
-
 .gallery a:not(.play) {
   color: var(--link);
-}
-
-.gallery .note + .note {
-  margin-top: 6px;
-}
-
-.opening {
-  display: grid;
-  grid-template-columns: 7fr 5fr;
-  gap: 28px clamp(32px, 6vw, 88px);
-  align-items: end;
-}
-
-.opening .lead {
-  margin-bottom: 18px;
 }
 
 .show {
@@ -297,7 +276,7 @@
 }
 
 @media (max-width: 1000px) {
-  :is(.opening, .show, .player) {
+  :is(.show, .player) {
     grid-template-columns: minmax(0, 1fr);
   }
 

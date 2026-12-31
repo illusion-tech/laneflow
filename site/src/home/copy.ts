@@ -1,5 +1,5 @@
 /** 首页文案。两种语言共用同一个结构，缺一段时类型检查失败。 */
-import { source, type Language } from '../links';
+import type { Language } from '../links';
 
 interface Link {
   readonly text: string;
@@ -178,7 +178,7 @@ const en: HomeCopy = {
     poseComment: '// Place each vehicle at its committed pose',
     frameNote:
       'Each vehicle keeps the same handle from step to step, so it can be mapped to an entity in your engine. A vehicle that has finished its route or is parked in a garage has no pose, but it has not been removed.',
-    more: { text: 'Architecture (Chinese only)', href: source('architecture') },
+    more: { text: 'More on the architecture', href: '/architecture/' },
   },
   status: {
     heading: ['Current status'],
@@ -201,7 +201,7 @@ const en: HomeCopy = {
         'Official browser support (this page runs a single demo scene)',
       ],
     },
-    more: { text: 'All capabilities and limits (Chinese only)', href: source('capabilities') },
+    more: { text: 'All capabilities and limits', href: '/capabilities/' },
   },
   start: {
     heading: ['Run it from source'],
@@ -228,7 +228,7 @@ const zh: HomeCopy = {
     },
     plan: {
       heading: ['交通交给 LaneFlow，', '世界留给你的引擎'],
-      text: '隐去街景，留下的就是 LaneFlow 的输出：每辆车的位置、朝向与速度，每组信号灯的状态。渲染、发车与路线规划由宿主负责。',
+      text: '隐去街景，留下的就是 LaneFlow 的输出：每辆车的位置、朝向与速度，每组信号灯的状态。渲染、发车与路线规划由你的引擎负责。',
     },
     scene: '实时运行的信号灯路口：红灯前车辆排队，绿灯后依次驶离。',
     still: '当前是静态画面。实时模拟需要 JavaScript、WebAssembly 与 WebGL 2。',
@@ -260,8 +260,8 @@ const zh: HomeCopy = {
       '哈希涵盖每一步所有车辆与信号灯的状态。原生程序的哈希由同一份源码在构建本站时算出。这里只验证了一个场景与一种浏览器，不代表所有平台都一致。',
   },
   roles: {
-    heading: ['与宿主引擎', '分工明确'],
-    text: '宿主决定何时推进、哪些车辆出发、走哪条路线；LaneFlow 负责交通求解，返回每一步的结果。',
+    heading: ['与你的引擎', '分工明确'],
+    text: '你的引擎决定推进时机、车辆的出发时间和行驶路线，LaneFlow 负责交通计算并返回每一步的结果。',
     ours: {
       title: 'LaneFlow',
       items: [
@@ -283,11 +283,11 @@ const zh: HomeCopy = {
   },
   parts: {
     heading: ['从道路描述', '到每一帧的位姿'],
-    text: '用代码描述路网，编译并检查一次，结果可供多场模拟共用。目前没有图形编辑器，也不能直接导入 OpenStreetMap 等地图数据。',
+    text: '路网由代码描述，经过一次编译和检查后可供多个模拟共享。目前没有图形编辑器，也不能直接导入 OpenStreetMap 等地图数据。',
     roads: { title: '道路描述', text: '用代码定义车道、路口、信号灯与车位。' },
     artifact: { title: '受检制品', text: '编译后的路网，使用前已通过检查。' },
-    revision: { title: '共享路网修订', text: '载入内存的路网，只读，可供多场模拟共用。' },
-    world: { title: 'TrafficWorld', text: '一场模拟，管理全部车辆，按固定步长推进。' },
+    revision: { title: '共享路网修订', text: '加载到内存的只读路网，可供多个模拟共享。' },
+    world: { title: 'TrafficWorld', text: '管理单个模拟中的全部车辆，并按固定步长推进。' },
     spatial: { title: 'SpatialSession', text: '可选，把车道上的位置换算为空间位姿。' },
     host: { title: '你的引擎', text: '决定何时推进，并渲染结果。' },
     frame: '一帧的 Rust 代码',
@@ -295,7 +295,7 @@ const zh: HomeCopy = {
     poseComment: '// 取出每辆车已提交的位姿，写入场景',
     frameNote:
       '每辆车的句柄在各步之间保持不变，可用来对应引擎中的实体。走完路线或停入车库的车辆没有位姿，但并未被移除。',
-    more: { text: '架构说明', href: source('architecture') },
+    more: { text: '架构说明', href: '/zh/architecture/' },
   },
   status: {
     heading: ['当前状态'],
@@ -318,7 +318,7 @@ const zh: HomeCopy = {
         '浏览器正式支持（本页只运行一个演示场景）',
       ],
     },
-    more: { text: '全部能力与限制', href: source('capabilities') },
+    more: { text: '全部能力与限制', href: '/zh/capabilities/' },
   },
   start: {
     heading: ['从源码运行'],

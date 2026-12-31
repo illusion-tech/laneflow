@@ -1,0 +1,86 @@
+---
+import Page from '../layouts/Page.astro';
+import { source, type Language } from '../links';
+import '../styles/reference.css';
+import { capabilities, reference } from './capabilities';
+
+interface Props {
+  language: Language;
+}
+
+const { language } = Astro.props;
+const text = capabilities[language];
+const root = language === 'zh' ? '/zh' : '';
+/** 依据只有中文。 */
+const foreign = language === 'zh' ? undefined : 'zh-CN';
+---
+
+<Page language={language} title={text.title} description={text.description} path="/capabilities/">
+  <div class="reference">
+    <header class="opening">
+      <h1>{text.heading}</h1>
+      <div>
+        <p class="lead">{text.lead}</p>
+        <p class="note">{text.note}</p>
+      </div>
+    </header>
+
+    <div class="groups">
+      {
+        text.groups.map((group) => (
+          <section class="group">
+            <h2>{group.title}</h2>
+            <div>
+              {group.items.map((item) => (
+                <article>
+                  <h3>{item.title}</h3>
+                  <div>
+                    <p>{item.text}</p>
+                    {item.limit && (
+                      <p class="limit">
+                        <strong>{text.limit}</strong>
+                        <span>{item.limit}</span>
+                      </p>
+                    )}
+                  </div>
+                  <p class="see">
+                    {item.example && (
+                      <a href={`${root}/examples/#${item.example}`} aria-label={`${text.example} · ${item.title}`}>
+                        {text.example}
+                      </a>
+                    )}
+                    <a href={reference(item.reference)} hreflang={foreign} aria-label={`${text.reference} · ${item.title}`}>
+                      {text.reference}
+                    </a>
+                  </p>
+                </article>
+              ))}
+            </div>
+          </section>
+        ))
+      }
+      <section class="group">
+        <h2>{text.missing.heading}</h2>
+        <div>
+          <ul class="missing-list">
+            {
+              text.missing.items.map((item) => (
+                <li>{item}</li>
+              ))
+            }
+          </ul>
+          <p class="note">{text.missing.text}</p>
+        </div>
+      </section>
+    </div>
+
+    <section id="next" class="next">
+      <h2>{text.next.heading}</h2>
+      <ul>
+        <li><a href={`${root}/architecture/`}>{text.next.architecture}</a></li>
+        <li><a href={`${root}/examples/`}>{text.next.examples}</a></li>
+        <li><a href={source('capabilities')} hreflang="zh-CN">{text.next.document}</a></li>
+      </ul>
+    </section>
+  </div>
+</Page>

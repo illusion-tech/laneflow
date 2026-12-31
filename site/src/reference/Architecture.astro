@@ -1,0 +1,152 @@
+---
+import Page from '../layouts/Page.astro';
+import { source, type Language } from '../links';
+import '../styles/reference.css';
+import { architecture } from './architecture';
+
+interface Props {
+  language: Language;
+}
+
+const { language } = Astro.props;
+const text = architecture[language];
+const root = language === 'zh' ? '/zh' : '';
+const { data } = text;
+/** 图中的五列。除 TrafficWorld 以外各有两行。 */
+const columns = [
+  [data.roads, data.vehicles],
+  [data.roadFile, data.vehicleFile],
+  [data.revision, data.profiles],
+  [data.world],
+  [data.poses, data.state],
+] as const;
+/** 一次步进中由多个线程计算的阶段。 */
+const PARALLEL = [true, true, false, true, false] as const;
+---
+
+<Page language={language} title={text.title} description={text.description} path="/architecture/">
+  <div class="reference">
+    <header class="opening">
+      <h1>{text.heading}</h1>
+      <p class="lead">{text.lead}</p>
+    </header>
+
+    <section id="duties">
+      <div class="head">
+        <h2>{text.duties.heading}</h2>
+        <p class="lead">{text.duties.text}</p>
+      </div>
+      <table class="duties">
+        <thead>
+          <tr>
+            <th scope="col"><span class="unseen">{text.duties.topic}</span></th>
+            <th scope="col">{text.duties.host}</th>
+            <th scope="col">LaneFlow</th>
+          </tr>
+        </thead>
+        <tbody>
+          {
+            text.duties.rows.map((row) => (
+              <tr>
+                <th scope="row">{row.topic}</th>
+                <td data-side={text.duties.host}>{row.host}</td>
+                <td data-side="LaneFlow">{row.laneflow}</td>
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </section>
+
+    <section id="data">
+      <div class="head">
+        <h2>{data.heading}</h2>
+        <p class="lead">{data.text}</p>
+      </div>
+      <ol class="pipeline">
+        {
+          columns.map((column, index) => (
+            <li>
+              <span class="stage">{data.stages[index]}</span>
+              {column.map((item) => (
+                <div class:list={['node', item === data.poses && 'optional']}>
+                  <h3>{item.title}</h3>
+                  <p>{item.text}</p>
+                </div>
+              ))}
+            </li>
+          ))
+        }
+      </ol>
+    </section>
+
+    <section id="step">
+      <div class="head">
+        <h2>{text.step.heading}</h2>
+        <p class="lead">{text.step.text}</p>
+      </div>
+      <ol class="phases">
+        {
+          text.step.phases.map((phase, index) => (
+            <li>
+              <div class:list={['threads', PARALLEL[index] ? 'many' : 'one']} role="img" aria-label={PARALLEL[index] ? text.step.parallel : text.step.serial}>
+                <i /><i /><i /><i />
+              </div>
+              <h3>{phase.title}</h3>
+              <p>{phase.text}</p>
+            </li>
+          ))
+        }
+      </ol>
+      <p class="legend note" aria-hidden="true">
+        <span><i class="many" />{text.step.parallel}</span>
+        <span><i class="one" />{text.step.serial}</span>
+      </p>
+    </section>
+
+    <section id="rules">
+      <h2>{text.rules.heading}</h2>
+      <div class="rules">
+        {
+          text.rules.items.map((item) => (
+            <div>
+              <h3>{item.title}</h3>
+              <p>{item.text}</p>
+            </div>
+          ))
+        }
+      </div>
+    </section>
+
+    <section id="crates">
+      <div class="head">
+        <h2>{text.crates.heading}</h2>
+        <p class="lead">{text.crates.text}</p>
+      </div>
+      <dl class="crates">
+        {
+          text.crates.rows.map((row) => (
+            <div>
+              <dt>
+                {row.names.map((name) => (
+                  <code>{name}</code>
+                ))}
+              </dt>
+              <dd>{row.text}</dd>
+              <dd class="when">{row.when}</dd>
+            </div>
+          ))
+        }
+      </dl>
+    </section>
+
+    <section id="next" class="next">
+      <h2>{text.next.heading}</h2>
+      <ul>
+        <li><a href={`${root}/capabilities/`}>{text.next.capabilities}</a></li>
+        <li><a href={`${root}/get-started/#connect`}>{text.next.start}</a></li>
+        <li><a href={source('architecture')} hreflang="zh-CN">{text.next.document}</a></li>
+      </ul>
+    </section>
+  </div>
+</Page>
