@@ -17,6 +17,9 @@ const KEY_SHOWN = 1.1;
 /** 各状态下，画面上的按钮用模板里的哪一段文字；其余状态不显示它。 */
 const LABELS: Readonly<Partial<Record<State, string>>> = { playing: 'pause', paused: 'resume', ended: 'again' };
 
+/** 两段的位置相差不超过这么多秒，看不出接替。录屏每张画面放 0.032 秒。 */
+const ALIGNED = 0.05;
+
 /** 全页正在播放的一段。 */
 let playing: HTMLVideoElement | undefined;
 
@@ -106,6 +109,7 @@ function connect(player: HTMLElement): void {
     drop(coming);
     coming = undefined;
     const source = clips[isDark() ? 1 : 0]?.href ?? '';
+    if (shown) shown.playbackRate = 1;
     // 外观换过去又换回来，原来的一段还在。
     if (shown?.src === source) return;
     const clip = document.createElement('video');
@@ -119,6 +123,12 @@ function connect(player: HTMLElement): void {
       // 载入期间又选了别的位置时，等最后一次跳转完成。
       if (clip !== coming || clip.seeking) return;
       const before = shown;
+      // 等数据的时候原来的一段还在往前放。让它停在这一刻，新的一段跳到同一处再接替。
+      if (before?.playbackRate && Math.abs(before.currentTime - clip.currentTime) > ALIGNED) {
+        before.playbackRate = 0;
+        clip.currentTime = before.currentTime;
+        return;
+      }
       shown = clip;
       coming = undefined;
       clip.dataset['ready'] = '';

@@ -38,6 +38,11 @@ const PHONE: (u32, u32) = (390, 720);
 /// 每次滚动的距离与最多滚动的次数。手机上的画面高约 210，滚动四五次即离开屏幕。
 const NUDGE: i32 = 60;
 const NUDGES: usize = 12;
+/// 录屏开头这么多字节，够浏览器读出时长，不够它显示后面的步骤。
+const CLIP_HEAD: usize = 128 * 1_024;
+/// 两种外观的录屏，文件名中的区别。
+const LIGHT: &str = "-light.";
+const DARK: &str = "-dark.";
 /// 不存在的地址。
 const MISSING: &str = "/missing/";
 /// 切换语言的链接，以及每一页与它的译文。
@@ -164,6 +169,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             check_controls(&browser, port)?;
             if dist.join(GALLERY_FILE).is_file() {
                 check_player(&browser, gate, port)?;
+                check_handover(&browser, &shared, port)?;
             }
             Ok(())
         });
@@ -325,6 +331,71 @@ fn check_player(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<()
         }
     }
     println!("录屏保留下载期间的选择与换外观前的位置，画面离开屏幕即暂停，选步骤时滚回来再播放");
+    Ok(())
+}
+
+/// 播放中换外观，新的一段先读出时长、后收到画面。等待期间原来的一段继续放，接替时须对上它此刻的位置与状态。
+fn check_handover(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(), String> {
+    // 换外观的按钮与录屏须同时在屏幕上，否则点按钮时画面滚走，录屏随即暂停。
+    browser.show_in(WINDOW)?;
+    for state in ["playing", "paused", "ended"] {
+        browser.open(&format!("http://127.0.0.1:{port}{}", GALLERY[0].0))?;
+        let player = browser.find(PLAYER)?;
+        let is = |state: &str| wait_until(|| Ok(browser.state(&player)? == state));
+        // 最后一步离结尾最近，不用等很久就放完。
+        browser.press(&browser.find(&format!("{PLAYER} li:last-child button"))?)?;
+        if !is("playing")? {
+            return Err("录屏没有从选中的步骤播放".to_owned());
+        }
+        // 只扣住新的一段，原来的一段也许还没有下载完。
+        let is_dark = browser.clips()?.iter().any(|(clip, _)| clip.contains(DARK));
+        let hold = |late| -> Result<(), String> {
+            *shared.late.lock().map_err(|error| error.to_string())? = late;
+            Ok(())
+        };
+        hold(Some(if is_dark { LIGHT } else { DARK }))?;
+        browser.press(&browser.find(THEME)?)?;
+        let is_waiting = wait_until(|| {
+            Ok(matches!(browser.clips()?.as_slice(),
+                [(_, old), (_, new)] if *new > 0.0 && old - new > 1.0))
+        })?;
+        let toggle = browser.find(TOGGLE)?;
+        if state == "paused" {
+            browser.press(&toggle)?;
+        }
+        if !is_waiting || !is(state)? {
+            return Err(format!(
+                "换外观后画面没有到，原来的一段应继续放，直到 {state}，实际为 {:?}",
+                browser.clips()?
+            ));
+        }
+        let before = browser.clips()?;
+        hold(None)?;
+        let is_swapped = wait_until(|| Ok(browser.clips()?.len() == 1))?;
+        let after = browser.clips()?;
+        let is_aligned = match (before.as_slice(), after.as_slice()) {
+            ([(_, from), _], [(_, at)]) if state == "playing" => at >= from,
+            ([(_, from), _], [(_, at)]) => (at - from).abs() < 0.05,
+            _ => false,
+        };
+        if !is_swapped || !is_aligned || !is(state)? {
+            return Err(format!(
+                "换外观的画面到得晚，接替时应对上原来的一段 {before:?}，状态为 {state}，实际为 {after:?}"
+            ));
+        }
+        if state != "ended" {
+            continue;
+        }
+        browser.press(&toggle)?;
+        let from_start = |clips: &[(String, f64)]| matches!(clips, [(_, at)] if *at < 2.0);
+        if !is("playing")? || !from_start(&browser.clips()?) {
+            let clips = browser.clips()?;
+            return Err(format!(
+                "放完后换外观，再按播放应从头开始，实际为 {clips:?}"
+            ));
+        }
+    }
+    println!("录屏播放中换外观，画面到得晚时仍接着原来的位置，暂停与放完的状态不变");
     Ok(())
 }
 
@@ -853,6 +924,8 @@ impl Browser<'_> {
 struct Shared {
     /// 被占用时，`.wasm` 与录屏的请求一直等待。
     gate: Mutex<()>,
+    /// 地址含有这段文字的录屏只送出开头的 [`CLIP_HEAD`]，其余一直等待。
+    late: Mutex<Option<&'static str>>,
     /// 地址含有这段文字的文件视为不存在。
     missing: Mutex<Option<&'static str>>,
     /// 录屏被请求的次数。
@@ -920,22 +993,36 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
         _ => "application/octet-stream",
     };
     // 录屏须能按范围读取，否则浏览器不能跳到还没有下载的位置。
-    let (status, range, content) =
-        match range.and_then(|start| Some((start, content.get(start..)?))) {
-            Some((start, rest)) if status == "200 OK" && !rest.is_empty() => {
-                let total = content.len();
-                let range = format!("Content-Range: bytes {start}-{}/{total}\r\n", total - 1);
-                ("206 Partial Content", range, rest)
-            }
-            _ => (status, String::new(), content.as_slice()),
-        };
+    let start = range.filter(|start| status == "200 OK" && *start < content.len());
+    let (status, range) = match start {
+        Some(start) => {
+            let total = content.len();
+            let range = format!("Content-Range: bytes {start}-{}/{total}\r\n", total - 1);
+            ("206 Partial Content", range)
+        }
+        None => (status, String::new()),
+    };
+    let start = start.unwrap_or(0);
+    let content = &content[start..];
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
          Accept-Ranges: bytes\r\n{range}Connection: close\r\n\r\n",
         content.len()
     )?;
-    stream.write_all(content)
+    if kind != "video/mp4" {
+        return stream.write_all(content);
+    }
+    let head = CLIP_HEAD.saturating_sub(start).min(content.len());
+    stream.write_all(&content[..head])?;
+    while shared
+        .late
+        .lock()
+        .is_ok_and(|late| late.is_some_and(|clip| path.contains(clip)))
+    {
+        thread::sleep(POLL);
+    }
+    stream.write_all(&content[head..])
 }
 
 /// 请求从文件的哪个字节开始。浏览器读取录屏时只用 `bytes=起点-` 这一种写法，其余当作读取整个文件。
