@@ -207,6 +207,112 @@ mod tests {
     }
 
     #[test]
+    fn sparse_fill_uses_only_nonempty_spans_and_cuts_off_before_a_missing_span() {
+        let world = crate::kernel::waiting::tests::multi_gate_world(8);
+        let current = &world.state.committed.vehicles;
+        let order: Vec<_> = world.live_vehicles()[..8].iter().copied().rev().collect();
+        let mut updates = MotionUpdates::with_capacity(current.capacity());
+        updates
+            .try_prepare_rows(current.active_extent(), order.len())
+            .unwrap();
+        let pool = &crate::kernel::execution::ExecutionResources::Caller;
+        let mut special = vec![u32::MAX; 12];
+        for (rank, &handle) in order.iter().enumerate() {
+            let report = &mut updates.reports[current.active_row(handle).unwrap()];
+            *report = MotionRowReport::for_rank(rank as u32 + 1);
+            report.finish(false, false);
+        }
+        SKIP_SPARSE.set(Some(0));
+        let empty = updates
+            .adopt_parallel(pool, &order, current, &mut special)
+            .unwrap();
+        SKIP_SPARSE.set(None);
+        assert!(matches!(empty, ParallelAdopt::Adopted { first_bad: None }));
+        assert!(special.is_empty() && updates.resource_rows.is_empty());
+        for rank in [1, 5, 7] {
+            let report = &mut updates.reports[current.active_row(order[rank]).unwrap()];
+            report.finish(rank == 1, rank != 1);
+            report.finalize_hints = super::super::resource_rows::FinalizeHints::frozen(true);
+        }
+        // 每两行一段。第二个有命中的段从 rank 4 开始，保留更早的到达。
+        SKIP_SPARSE.set(Some(1));
+        let broken = updates
+            .adopt_parallel(pool, &order, current, &mut special)
+            .unwrap();
+        SKIP_SPARSE.set(None);
+        assert!(matches!(
+            broken,
+            ParallelAdopt::Adopted {
+                first_bad: Some((4, MotionRowError::ConflictInvariantViolation))
+            }
+        ));
+        assert_eq!(special, [1]);
+        assert_eq!(updates.len(), 4);
+        assert_eq!(updates.resource_rows.len(), 1);
+        assert_eq!(updates.resource_rows[0].index(), 1);
+        let ok = updates
+            .adopt_parallel(pool, &order, current, &mut special)
+            .unwrap();
+        assert!(matches!(ok, ParallelAdopt::Adopted { first_bad: None }));
+        assert_eq!(special, [1, 5, 7]);
+        assert_eq!(
+            updates
+                .resource_rows
+                .iter()
+                .map(|r| r.index())
+                .collect::<Vec<_>>(),
+            [1, 5, 7]
+        );
+        updates.reports[current.active_row(order[6]).unwrap()].error =
+            Some(MotionRowError::NonFiniteMotion);
+        let failed = updates
+            .adopt_parallel(pool, &order, current, &mut special)
+            .unwrap();
+        assert!(matches!(
+            failed,
+            ParallelAdopt::Adopted {
+                first_bad: Some((6, MotionRowError::NonFiniteMotion))
+            }
+        ));
+        assert_eq!(special, [1, 5]);
+    }
+
+    #[test]
+    fn equal_population_cannot_validate_a_hole_with_a_stale_success_report() {
+        let world = crate::kernel::waiting::tests::multi_gate_world(3);
+        let mut current = world.state.committed.vehicles.clone();
+        let order = world.live_vehicles();
+        let physical = current.active_row(order[0]).unwrap();
+        let hole = current.active_row(order[1]).unwrap();
+        current.slot_mut(order[1].index() as usize).state = None;
+        current.motion[physical / BLOCK_ROWS].valid[physical % BLOCK_ROWS / 64] &=
+            !(1 << (physical % 64));
+        current.motion[hole / BLOCK_ROWS].valid[hole % BLOCK_ROWS / 64] |= 1 << (hole % 64);
+        assert_eq!(accepted_row(&current, order[0]), None);
+        assert_eq!(accepted_row(&current, order[1]), None);
+        let mut updates = MotionUpdates::with_capacity(current.capacity());
+        updates.try_prepare_rows(3, 1).unwrap();
+        let report = &mut updates.reports[physical];
+        *report = MotionRowReport::for_rank(1);
+        report.finish(false, false);
+        let result = updates
+            .adopt_parallel(
+                &crate::kernel::execution::ExecutionResources::Caller,
+                &order[..1],
+                &current,
+                &mut Vec::new(),
+            )
+            .unwrap();
+        assert!(matches!(
+            result,
+            ParallelAdopt::Adopted {
+                first_bad: Some((0, MotionRowError::ConflictInvariantViolation))
+            }
+        ));
+        assert_eq!(updates.len(), 0);
+    }
+
+    #[test]
     fn bound_updates_read_next_columns_and_controls_with_a_physical_hole() {
         let world = crate::kernel::waiting::tests::multi_gate_world(3);
         let mut current = world.state.committed.vehicles.clone();
@@ -449,20 +555,13 @@ pub(crate) struct MotionUpdates {
 
 /// 并行规范消费的段数上限；每段的统计与输出切片都放在栈上。
 const ADOPT_MAX_PARTS: usize = 128;
-/// 提交前绑定核对的并行段数上限。
-const VALIDATE_MAX_PARTS: usize = 128;
-/// 更新行少于此数时串行核对。
-#[cfg(not(test))]
-const VALIDATE_PARALLEL_ROWS: usize = 4_096;
-#[cfg(test)]
-const VALIDATE_PARALLEL_ROWS: usize = 1;
 
 /// 并行规范消费的结果。
 pub(super) enum ParallelAdopt {
     /// 规范顺序中有已不在存储里的句柄，或稀疏缓冲预留失败，交回串行消费。
     Fallback,
     /// `first_bad` 是首个不合格行的 rank 与错误；`specials` 已按 rank 升序写入
-    /// 早于它的到达或完成行，`order`、有效位与资源行也只覆盖早于它的前缀。
+    /// 早于它的到达或完成行。失败时整份 Next 失效，只有此前的顺序表和资源行可读。
     Adopted {
         first_bad: Option<(usize, MotionRowError)>,
     },
@@ -474,6 +573,50 @@ struct AdoptStats {
     skipped: bool,
     retain: usize,
     special: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static SKIP_SPARSE: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)};
+}
+
+struct SparseOutput<'a> {
+    start: usize,
+    rows: &'a [UpdateRow],
+    retain: &'a mut [ResourceRow],
+    special: &'a mut [u32],
+}
+
+impl SparseOutput<'_> {
+    fn fill(&mut self, reports: &[MotionRowReport]) -> bool {
+        let mut retain = self.retain.iter_mut();
+        let mut special = self.special.iter_mut();
+        for (offset, row) in self.rows.iter().enumerate() {
+            let rank = self.start + offset;
+            let report = reports[row.physical];
+            if report.finalize_hints.retain() {
+                let Some(slot) = retain.next() else {
+                    return false;
+                };
+                *slot = ResourceRow::new(rank);
+            }
+            if report.has_effects() {
+                let Some(slot) = special.next() else {
+                    return false;
+                };
+                *slot = u32::try_from(rank).expect("rank fits u32");
+            }
+        }
+        retain.len() == 0 && special.len() == 0
+    }
+}
+
+/// 活动车在生成时已按目录、持有者和代次绑定。接纳时只定位一次，并排除本拍未写的空块和孔洞。
+#[inline]
+pub(super) fn accepted_row(current: &VehicleStore, handle: VehicleHandle) -> Option<usize> {
+    let physical = current.active_row(handle)?;
+    let mask = current.motion[physical / BLOCK_ROWS].valid[physical % BLOCK_ROWS / 64];
+    (mask & (1 << (physical % 64)) != 0).then_some(physical)
 }
 
 impl MotionUpdates {
@@ -507,6 +650,7 @@ impl MotionUpdates {
             .min(count)
             .max(1);
         let span = count.div_ceil(parts).max(1);
+        let parts = count.div_ceil(span);
         let reports = &self.reports;
         let mut stats = [AdoptStats::default(); ADOPT_MAX_PARTS];
         {
@@ -520,19 +664,18 @@ impl MotionUpdates {
                 rest = tail;
             }
             resources.for_each_part(&mut work[..parts], 1, |part, work| {
-                let Some((rows, stat)) = work[0].as_mut() else {
-                    return;
-                };
+                let (rows, stat) = work[0].as_mut().expect("assigned order slice");
                 let start = part * span;
                 for (offset, row) in rows.iter_mut().enumerate() {
                     let rank = start + offset;
                     let handle = active_order[rank];
-                    if current.status(handle).is_none() {
-                        stat.skipped = true;
-                        return;
-                    }
-                    let Some(physical) = current.active_row(handle) else {
-                        stat.first_bad = Some((rank, MotionRowError::ConflictInvariantViolation));
+                    let Some(physical) = accepted_row(current, handle) else {
+                        if current.status(handle).is_none() {
+                            stat.skipped = true;
+                        } else {
+                            stat.first_bad =
+                                Some((rank, MotionRowError::ConflictInvariantViolation));
+                        }
                         return;
                     };
                     let report = reports[physical];
@@ -569,87 +712,59 @@ impl MotionUpdates {
             return Ok(ParallelAdopt::Fallback);
         }
         specials.resize(special_total, 0);
-        // 资源行容量已按 Active 数在 P5 前预留，这里不会再分配。
+        // 生产者与本遍读取同一份冻结回报。第一遍无命中就没有第二次分发。
+        self.order.truncate(limit);
         self.resource_rows.clear();
-        self.resource_rows
-            .try_reserve(retain_total)
-            .map_err(|_| StepError::VehicleStorageAllocFailed)?;
+        if retain_total | special_total == 0 {
+            return Ok(ParallelAdopt::Adopted { first_bad });
+        }
+        // 必需资源行已按活动车上限准备，特殊行是可选暂存。
         self.resource_rows.resize(retain_total, ResourceRow::new(0));
-        // 资源行/稀疏行写入与有效位置位互不依赖，同一次分派完成：第 i 段写第 i 段
-        // 的资源行与稀疏行，并给第 i 块物理块置位。有效位按物理块分段：已消费行
-        // 正是 Current 中有效、rank 落在前缀内且已完成的行。
-        {
-            let order = &self.order[..limit];
-            let reports = &self.reports;
-            let blocks = self.motion.len();
-            let block_chunk = blocks.div_ceil(parts).max(1);
-            let block_parts = blocks.div_ceil(block_chunk);
-            let mut retain_rest: &mut [ResourceRow] = &mut self.resource_rows;
-            let mut special_rest: &mut [u32] = specials;
-            let mut blocks_rest: &mut [MotionBlock] = &mut self.motion[..blocks];
-            type AdoptWork<'a> = (
-                Option<(&'a mut [ResourceRow], &'a mut [u32])>,
-                &'a mut [MotionBlock],
-            );
-            let mut work: [AdoptWork<'_>; ADOPT_MAX_PARTS] =
-                std::array::from_fn(|_| (None, &mut [][..]));
-            for (index, slot) in work.iter_mut().enumerate().take(used.max(block_parts)) {
-                if let Some(stat) = stats[..used].get(index) {
-                    let (retain, retain_tail) =
-                        std::mem::take(&mut retain_rest).split_at_mut(stat.retain);
-                    let (special, special_tail) =
-                        std::mem::take(&mut special_rest).split_at_mut(stat.special);
-                    slot.0 = Some((retain, special));
-                    retain_rest = retain_tail;
-                    special_rest = special_tail;
-                }
-                let take = block_chunk.min(blocks_rest.len());
-                let (part_blocks, blocks_tail) =
-                    std::mem::take(&mut blocks_rest).split_at_mut(take);
-                slot.1 = part_blocks;
-                blocks_rest = blocks_tail;
+        let order = &self.order;
+        let mut retain_rest = self.resource_rows.as_mut_slice();
+        let mut special_rest = specials.as_mut_slice();
+        let mut work: [Option<SparseOutput<'_>>; ADOPT_MAX_PARTS] = std::array::from_fn(|_| None);
+        let mut assigned = 0;
+        for (part, stat) in stats[..used].iter().enumerate() {
+            if stat.retain | stat.special == 0 {
+                continue;
             }
-            resources.for_each_part(&mut work[..used.max(block_parts)], 1, |part, work| {
-                let (rows, blocks) = &mut work[0];
-                if let Some((retain, special)) = rows.as_mut() {
-                    let start = (part * span).min(limit);
-                    let end = (start + span).min(limit);
-                    let (mut retain_at, mut special_at) = (0, 0);
-                    for (rank, row) in order[start..end].iter().enumerate() {
-                        let rank = start + rank;
-                        let report = reports[row.physical];
-                        if report.finalize_hints.retain() {
-                            retain[retain_at] = ResourceRow::new(rank);
-                            retain_at += 1;
-                        }
-                        if report.has_effects() {
-                            special[special_at] = u32::try_from(rank).expect("rank fits u32");
-                            special_at += 1;
-                        }
-                    }
-                    debug_assert_eq!((retain_at, special_at), (retain.len(), special.len()));
-                }
-                let first = part * block_chunk;
-                for (offset, block) in blocks.iter_mut().enumerate() {
-                    let base = (first + offset) * BLOCK_ROWS;
-                    // P5 跳过整块无活动行的物理块，不重写其回报；只认 Current 中
-                    // 仍有效的行，块内残留的上一拍完成标记不再置位。
-                    let source = current
-                        .motion
-                        .get(first + offset)
-                        .map_or([0; BLOCK_ROWS / 64], |source| source.valid);
-                    for row in 0..BLOCK_ROWS {
-                        let Some(report) = reports.get(base + row) else {
-                            break;
-                        };
-                        if source[row / 64] & (1 << (row % 64)) != 0
-                            && report.canonical_rank != 0
-                            && report.canonical_rank as usize <= limit
-                        {
-                            block.valid[row / 64] |= 1 << (row % 64);
-                        }
-                    }
-                }
+            let (retain, tail) = retain_rest.split_at_mut(stat.retain);
+            retain_rest = tail;
+            let (special, tail) = special_rest.split_at_mut(stat.special);
+            special_rest = tail;
+            let start = part * span;
+            work[assigned] = Some(SparseOutput {
+                start,
+                rows: &order[start..(start + span).min(limit)],
+                retain,
+                special,
+            });
+            assigned += 1;
+        }
+        let work = &mut work[..assigned];
+        #[cfg(test)]
+        let skip = SKIP_SPARSE.get();
+        resources.for_each_part(work, 1, |_index, slot| {
+            #[cfg(test)]
+            if skip == Some(_index) {
+                return;
+            }
+            let output = slot[0].as_mut().expect("assigned sparse span");
+            if output.fill(reports) {
+                slot[0] = None;
+            }
+        });
+        if let Some(failed) = work.iter().flatten().next() {
+            // 未交付的段入口截断。先让调用方处理更早的到达和完成，绝不读本段占位。
+            let start = failed.start;
+            let earlier = &stats[..start / span];
+            self.resource_rows
+                .truncate(earlier.iter().map(|s| s.retain).sum());
+            specials.truncate(earlier.iter().map(|s| s.special).sum());
+            self.order.truncate(start);
+            return Ok(ParallelAdopt::Adopted {
+                first_bad: Some((start, MotionRowError::ConflictInvariantViolation)),
             });
         }
         Ok(ParallelAdopt::Adopted { first_bad })
@@ -738,9 +853,7 @@ impl MotionUpdates {
         self.order.clear();
         self.control.clear();
         self.resource_rows.clear();
-        for block in &mut self.motion {
-            block.valid.fill(0);
-        }
+        // 下一次列式求值会覆盖全部有效字。手工构造的测试输入从新缓冲开始。
         self.published = false;
     }
 
@@ -845,20 +958,16 @@ impl MotionUpdates {
     pub(crate) fn adopt(
         &mut self,
         handle: crate::VehicleHandle,
+        physical: usize,
         completed: bool,
         hints: super::resource_rows::FinalizeHints,
         current: &VehicleStore,
     ) -> Result<(), StepError> {
-        let physical = current
-            .active_row(handle)
-            .expect("column result has active predecessor");
         let index = self.order.len();
         self.order.push(UpdateRow {
             slot: handle.index() as usize,
             physical,
         });
-        self.motion[physical / BLOCK_ROWS].valid[physical % BLOCK_ROWS / 64] |=
-            1 << (physical % 64);
         if completed {
             let old = current
                 .active_control(handle.index() as usize)
@@ -1090,15 +1199,7 @@ impl MotionUpdates {
 
     #[cfg(test)]
     pub(crate) fn validate(&self, current: &VehicleStore) -> Result<(), StepError> {
-        self.validate_with(current, None)
-    }
-
-    /// 提交前核对更新与当前车辆存储同形；多线程时绑定核对分段并行。
-    pub(crate) fn validate_with(
-        &self,
-        current: &VehicleStore,
-        execution: Option<&crate::kernel::execution::ExecutionResources>,
-    ) -> Result<(), StepError> {
+        // 测试保留独立的全表校验，与 P5 交付的覆盖范围对照。
         if self.motion.len() != current.motion.len() {
             return Err(StepError::ConflictInvariantViolation);
         }
@@ -1115,41 +1216,15 @@ impl MotionUpdates {
             .flat_map(|block| block.valid)
             .map(|word| word.count_ones() as usize)
             .sum();
-        if rows != self.order.len() || !self.rows_bound(current, execution) {
+        if rows != self.order.len()
+            || self
+                .order
+                .iter()
+                .any(|row| current.active_binding_at(row.slot, row.physical).is_none())
+        {
             return Err(StepError::ConflictInvariantViolation);
         }
         Ok(())
-    }
-
-    /// 每个更新行仍绑定到同一活动车位与物理行；多线程时分段并行核对。
-    fn rows_bound(
-        &self,
-        current: &VehicleStore,
-        execution: Option<&crate::kernel::execution::ExecutionResources>,
-    ) -> bool {
-        let bound = |rows: &[UpdateRow]| {
-            rows.iter()
-                .all(|row| current.active_binding_at(row.slot, row.physical).is_some())
-        };
-        let Some(resources) = execution.filter(|resources| {
-            resources.coordinator_parallel() && self.order.len() >= VALIDATE_PARALLEL_ROWS
-        }) else {
-            return bound(&self.order);
-        };
-        let parts = resources
-            .dispatch_threads()
-            .saturating_mul(4)
-            .min(VALIDATE_MAX_PARTS)
-            .min(self.order.len())
-            .max(1);
-        let span = self.order.len().div_ceil(parts).max(1);
-        let mut results = [true; VALIDATE_MAX_PARTS];
-        resources.for_each_part(&mut results[..parts], 1, |part, out| {
-            let start = (part * span).min(self.order.len());
-            let end = (start + span).min(self.order.len());
-            out[0] = bound(&self.order[start..end]);
-        });
-        results[..parts].iter().all(|bound| *bound)
     }
 
     pub(crate) fn publish(&mut self, current: &mut VehicleStore) {
