@@ -52,7 +52,7 @@ pub(in crate::kernel) fn application_stop_barrier(
     profile: laneflow_static_network::VehicleProfileView,
     conflict_read: crate::kernel::conflict::ConflictRead<'_>,
     overlay: crate::kernel::tick::ResourceStopOverlay,
-) -> Result<Option<crate::kernel::tick::ResourceBarrier>, StepError> {
+) -> Result<Option<crate::kernel::tick::ResourceBarrier>, super::ConflictInvariant> {
     Ok(read
         .resource_stop_at(
             state,

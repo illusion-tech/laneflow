@@ -12,6 +12,7 @@ use super::{
     PlacementMotionError, ResourceBarrier, ResourceStopOverlay, ResourceStopSurface,
     WaitingPreviewEntry, YieldAdmission, leader_query_horizon, store_motion_payload,
 };
+use crate::kernel::conflict_tick::ConflictInvariant;
 use crate::kernel::occupancy::LeaderQueryHorizon;
 use crate::kernel::phase::NewVehicle;
 use crate::kernel::state::{ApproachNote, ContenderBuilt, ContenderRank};
@@ -123,7 +124,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         profile: Option<VehicleProfileView>,
         cursor_row: Option<&MotionCursorRow>,
         surface: ResourceStopSurface<'_>,
-    ) -> Result<Option<ResourceBarrier>, StepError> {
+    ) -> Result<Option<ResourceBarrier>, ConflictInvariant> {
         let ResourceStopSurface {
             overlay,
             conflict_read,
@@ -176,7 +177,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         });
         let authorized =
             |hop| [overlay.grant_hop, owned_hop, held_waiting_hop].contains(&Some(hop));
-        let gate_distance = |hop: u32| -> Result<BoundedDistance, StepError> {
+        let gate_distance = |hop: u32| -> Result<BoundedDistance, ConflictInvariant> {
             crate::kernel::tables::distance_to_occurrence_start(
                 &compiled.occurrence_segments,
                 &compiled.occurrence_offsets,
@@ -185,7 +186,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 position.progress_mm,
                 hop as usize + 1,
             )
-            .ok_or(StepError::ConflictInvariantViolation)
+            .ok_or(ConflictInvariant)
         };
         let within_window = |distance: BoundedDistance| match distance {
             BoundedDistance::Finite(mm) => reach.is_none_or(|reach| !reach.excludes(mm)),

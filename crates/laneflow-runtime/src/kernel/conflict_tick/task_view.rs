@@ -710,7 +710,12 @@ impl ConflictTaskView<'_> {
     ) -> Result<crate::kernel::world::ReservationDownstreamClaimPlan, DownstreamEvalError> {
         let plan = self
             .read
-            .stacked_storage(state, range, None, |_| Ok(()))
+            .stacked_storage(
+                state,
+                range,
+                None,
+                |_| Ok::<_, super::ConflictInvariant>(()),
+            )
             .map_err(|_| DownstreamEvalError::Invariant)?
             .ok_or(DownstreamEvalError::NoGrant)?;
         let compiled = self
@@ -901,7 +906,7 @@ impl ConflictTaskView<'_> {
             crate::kernel::tick::ResourceStopOverlay::default(),
         ) {
             Ok(barrier) => barrier,
-            Err(error) => return failed(cache, error),
+            Err(error) => return failed(cache, error.into()),
         };
         let tick_stop_hop = tick_stop.as_ref().map(|barrier| barrier.constraint.hop);
         let motion = match cached
@@ -954,7 +959,7 @@ impl ConflictTaskView<'_> {
                     },
                 ) {
                     Ok(barrier) => barrier,
-                    Err(error) => return failed(cache, error),
+                    Err(error) => return failed(cache, error.into()),
                 };
                 gate_motion = match self.read.preview_active_vehicle_with_basis_output(
                     state,

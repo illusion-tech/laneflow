@@ -293,7 +293,7 @@ impl StepWorkspace<'_> {
             inside |= member.state.handle != changer
                 && read
                     .protection_inside_gap(member, protections)
-                    .ok_or(invariant)?;
+                    .ok_or(super::ConflictInvariant)?;
             Ok(())
         })?
         else {
@@ -332,8 +332,8 @@ impl StepReadView<'_> {
         conflict: crate::kernel::conflict::ConflictRead<'_>,
         occupied: bool,
         staged: super::StagedPassages<'_>,
-    ) -> Result<bool, StepError> {
-        let invariant = StepError::ConflictInvariantViolation;
+    ) -> Result<bool, super::ConflictInvariant> {
+        let invariant = super::ConflictInvariant;
         let route = self.compiled_route(state.route).ok_or(invariant)?;
         let mut inside = false;
         let platoon = Platoon { conflict, staged };
@@ -377,9 +377,9 @@ impl StepReadView<'_> {
         hop: u32,
         platoon: Platoon<'_>,
         occupied: bool,
-        mut visit: impl FnMut(StackMember) -> Result<(), StepError>,
-    ) -> Result<Option<ReservationDownstreamClaimPlan>, StepError> {
-        let invariant = StepError::ConflictInvariantViolation;
+        mut visit: impl FnMut(StackMember) -> Result<(), super::ConflictInvariant>,
+    ) -> Result<Option<ReservationDownstreamClaimPlan>, super::ConflictInvariant> {
+        let invariant = super::ConflictInvariant;
         if occupied
             && self.ordinary_platoon_truncation(state, hop, platoon.conflict)? != Some(false)
         {
@@ -408,8 +408,12 @@ impl StepReadView<'_> {
     }
 
     /// 最近的前车是否还没有驶过 `hop` 处的 Gate。
-    fn follows_before_gate(self, state: VehicleState, hop: u32) -> Result<bool, StepError> {
-        let invariant = StepError::ConflictInvariantViolation;
+    fn follows_before_gate(
+        self,
+        state: VehicleState,
+        hop: u32,
+    ) -> Result<bool, super::ConflictInvariant> {
+        let invariant = super::ConflictInvariant;
         let BoundedDistance::Finite(gate_mm) = self.distance_to_gate(state, hop)? else {
             return Err(invariant);
         };
@@ -441,11 +445,11 @@ impl StepReadView<'_> {
         state: VehicleState,
         hop: u32,
         conflict: crate::kernel::conflict::ConflictRead<'_>,
-    ) -> Result<Option<bool>, StepError> {
+    ) -> Result<Option<bool>, super::ConflictInvariant> {
         let route = self
             .compiled_route(state.route)
-            .ok_or(StepError::ConflictInvariantViolation)?;
-        let occurrences = covered(route, hop).ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(super::ConflictInvariant)?;
+        let occurrences = covered(route, hop).ok_or(super::ConflictInvariant)?;
         let Some(first) = occurrences.first() else {
             return Ok(None);
         };
@@ -458,7 +462,7 @@ impl StepReadView<'_> {
         // 借道 §6.1：车尾未到出口或本拍才获准的直接前车仍独占冲突区。
         // 先排除这种占用，再判断截断。空间试算仍逐辆核对整条跟入链。
         if self.binding.has_borrowed_turns() {
-            let invariant = StepError::ConflictInvariantViolation;
+            let invariant = super::ConflictInvariant;
             let path = route
                 .maneuvers
                 .get(first.maneuver_index as usize)
@@ -485,8 +489,8 @@ impl StepReadView<'_> {
         state: VehicleState,
         hop: u32,
         occurrences: &[crate::kernel::tables::ConflictPassageOccurrence],
-    ) -> Result<bool, StepError> {
-        let invariant = StepError::ConflictInvariantViolation;
+    ) -> Result<bool, super::ConflictInvariant> {
+        let invariant = super::ConflictInvariant;
         if !self.stops_at_gate(state, hop)? {
             return Ok(false);
         }
@@ -582,8 +586,8 @@ impl StepReadView<'_> {
         hop: u32,
         occurrences: &[crate::kernel::tables::ConflictPassageOccurrence],
         clock: Option<u64>,
-    ) -> Result<Option<TruncationPriority>, StepError> {
-        let invariant = StepError::ConflictInvariantViolation;
+    ) -> Result<Option<TruncationPriority>, super::ConflictInvariant> {
+        let invariant = super::ConflictInvariant;
         let gate = self
             .compiled_route(state.route)
             .and_then(|route| route.hop_gate.get(hop as usize))
