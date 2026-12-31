@@ -186,7 +186,8 @@ Gizmos 公共 API，也不为恢复历史 Gizmos API 增加兼容层。
 - 几何都来自当前共享路网修订。机动门按停止位置定位；待转区用入口门到放行门之间的规范
   路径表示，不新造 Waiting polygon authority；冲突区用 `ConflictZoneRegion` 的 `ring_xz`
   描边，缺少区域几何时另起一行列出编号，不计算几何相交补冲突事实。
-- 标记每帧按最近一拍的诊断重画，不缓存，因此换根或换世代后不会留下旧标记。
+- 标记每帧按最近一拍的诊断重画，不缓存，因此换根或换世代后不会留下旧标记。打开诊断或换车时立即
+  诊断，不等下一拍；还没有走过一拍时只有状态与路径，没有决定。
 - 诊断只读 `LaneFlowSession`，写入独立的 ECS 实体。开关诊断和改变呈现比例，在相同命令输入下
   不改变 Runtime 状态与事件摘要。无窗口的 `junction_debug_smoke` 安装示例真正的宿主，
   以 `deterministic_state_digest` 和每拍 transition / 决策摘要对拍，并逐拍核对屏幕文字、
@@ -989,6 +990,8 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 - `stage/` 把街景交给 Bevy：深浅两种外观、镜头、日光、信号灯、车辆模型和屏幕文字。
   灯色每帧读取 `committed_signal_groups()`。车辆实体的 Transform 仍由宿主按批提交，舞台只在
   它的子实体上推算车身朝向：LaneFlow 给出前保险杠的位置与车道方向，车身绕后轴转。
+- 摆放车辆、标记和标线的系统归入同一组，排在宿主提交位姿之后、Bevy 传递位置与可见性和上传网格
+  之前，因此画面与屏幕文字说的是同一帧。加上相反的约束，调度图必须成环，由各示例的测试核对。
 - 跟车时镜头在车后上方、顺着路看，随车转弯缓慢转过去，路边的楼因此不会长时间挡住这辆车；
   拖动平移后不再跟随。
 - 车辆模型与官网首页共用 `site/src/assets/vehicles.bin`。楼和树是陪衬，位置由固定种子算出，

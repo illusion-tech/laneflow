@@ -52,16 +52,14 @@ pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset) -> Re
     app.insert_resource(shots)
         .add_systems(Startup, setup.after(stage::Built))
         .add_systems(Update, fly.before(stage::Framed))
-        .configure_sets(PostUpdate, stage::Steered.after(Present))
+        .configure_sets(PostUpdate, stage::Placed.after(Present))
         .add_systems(
             PostUpdate,
             (
-                show_cars,
-                track,
-                write_caption.in_set(stage::Captioned),
-                log,
-            )
-                .after(Present),
+                // 标记随车一起显示和隐藏。
+                (show_cars, track).chain().in_set(stage::Placed),
+                (write_caption.in_set(stage::Captioned), log).after(Present),
+            ),
         );
     Ok(())
 }
@@ -167,5 +165,26 @@ fn log(summary: Res<Summary>, mut last: Local<u64>) {
     if summary.tick / TICKS_PER_LOG != *last {
         *last = summary.tick / TICKS_PER_LOG;
         println!("{}", summary.log());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use laneflow_scenario::signalized_corridor::CorridorPopulationConfig;
+
+    use super::super::{corridor_host, corridor_scene};
+    use super::*;
+
+    #[test]
+    fn cars_and_the_pin_are_in_place_before_the_frame_is_drawn() {
+        let install = |app: &mut App| {
+            let config = CorridorPopulationConfig::try_new(100, 0).unwrap();
+            let scene = corridor_scene::build(config).unwrap();
+            let street = corridor_scene::street(&scene.session.world().revision()).unwrap();
+            corridor_host::install(app, scene).unwrap();
+            super::install(app, street, CameraPreset::Car).unwrap();
+        };
+        stage::assert_placed(install, show_cars);
+        stage::assert_placed(install, track);
     }
 }

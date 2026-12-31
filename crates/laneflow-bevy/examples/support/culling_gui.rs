@@ -45,7 +45,7 @@ pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset) -> Re
         .add_systems(Startup, setup.after(stage::Built))
         .add_systems(Update, fly.before(stage::Framed))
         .add_systems(Update, (update_view, outline).chain().after(stage::Framed))
-        .configure_sets(PostUpdate, stage::Steered.after(Present))
+        .configure_sets(PostUpdate, stage::Placed.after(Present))
         .add_systems(
             PostUpdate,
             (update_hud.in_set(stage::Captioned), log).after(Present),

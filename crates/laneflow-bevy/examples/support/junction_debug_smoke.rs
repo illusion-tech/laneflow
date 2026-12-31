@@ -278,6 +278,40 @@ fn the_diagnosis_shows_each_kind_of_stop_in_the_fixed_plan() {
     }
 }
 
+/// 出图停在第 0 拍、或者打开诊断的那一帧没有推进，也要有诊断。
+#[test]
+fn the_diagnosis_does_not_wait_for_a_tick() {
+    let mut app = app(true, 0);
+    app.update();
+    assert_eq!(
+        app.world()
+            .resource::<LaneFlowSession>()
+            .world()
+            .tick_index(),
+        0
+    );
+    let check = |overlay: &Overlay| {
+        let diagnosis = overlay.diagnosis.as_ref().expect("路上有车就有诊断");
+        assert_eq!(Some(diagnosis.vehicle), overlay.selection.vehicle());
+        assert!(!diagnosis.path.is_empty());
+        // 还没有走过一拍，不能说成已经被拒或在等灯。
+        assert!(["Driving", "Stopped"].contains(&diagnosis.headline.as_str()));
+        assert!(diagnosis.holder.is_none());
+        diagnosis.vehicle
+    };
+    app.world_mut()
+        .resource_scope(|world, mut overlay: bevy_ecs::world::Mut<Overlay>| {
+            let session = world.resource::<LaneFlowSession>();
+            let first = check(&overlay);
+            overlay.selection.next(session);
+            overlay.refresh(session);
+            assert_ne!(check(&overlay), first);
+            overlay.is_on = false;
+            overlay.refresh(session);
+            assert!(overlay.diagnosis.is_none());
+        });
+}
+
 #[test]
 fn a_chosen_car_stays_chosen_until_it_leaves_the_road() {
     let mut app = app(true, FRAME_DELTA_MS);
