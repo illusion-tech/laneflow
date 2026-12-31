@@ -4,7 +4,7 @@ use crate::BorrowedTurnEvidence;
 use laneflow_compiler::road_editing::borrowed_turn as turn;
 use laneflow_format::borrowed_geometry::{Identity as FileIdentity, MAX_BYTES};
 use laneflow_static_contract::{NetworkVehicleDesign, VehicleMinimums};
-use laneflow_static_network::borrowed_turn_fixtures as fixtures;
+use laneflow_static_network::{borrowed_network, borrowed_turn_fixtures as fixtures};
 use laneflow_synth_generator::test_profiles;
 use std::num::NonZeroU32;
 use turn::{Heading, Junction, Movement, Rectangle, Road, Shape, Trial};
@@ -175,14 +175,20 @@ fn compile(j: &Junction) -> Trial {
 }
 
 fn rebuild(trial: &Trial) -> (Arc<SharedNetworkRevision>, fixtures::FixtureProof) {
+    let built = published(trial);
+    (built.revision().clone(), built.proof().clone().into())
+}
+
+fn published(trial: &Trial) -> borrowed_network::BorrowedNetwork {
     let network = trial.objects().artifacts[0];
     let data = trial.geometry_record(MAX_BYTES).unwrap();
     let expected = FileIdentity::of(network);
     let record = FileIdentity::of(&data);
-    fixtures::build_published(
+    borrowed_network::build_published(
+        "fixture://borrowed-right",
         network,
         expected,
-        fixtures::GeometryInput {
+        borrowed_network::GeometryInput {
             bytes: &data,
             expected: record,
             byte_limit: MAX_BYTES,
@@ -203,7 +209,7 @@ fn build_options() -> SharedNetworkBuildOptions<'static> {
 fn rebuild_with_sources<'a>(
     trial: &Trial,
     objects: turn::TrialObjects<'a>,
-) -> Result<fixtures::TrialBuild<'a>, laneflow_static_network::BorrowedProofError> {
+) -> Result<borrowed_network::RecompiledNetwork<'a>, laneflow_static_network::BorrowedProofError> {
     use laneflow_static_network::vehicle::HandoffSourceModule;
     let module = |key, source_bytes| HandoffSourceModule {
         namespace: key,
@@ -215,14 +221,15 @@ fn rebuild_with_sources<'a>(
         sources.push(module(turn::CORRIDOR, bytes));
     }
     let data = trial.geometry_record(MAX_BYTES).unwrap();
-    fixtures::build_trial(
+    borrowed_network::build_recompiled(
         objects.artifacts,
         &sources,
-        fixtures::GeometryInput {
+        borrowed_network::GeometryInput {
             bytes: &data,
             expected: FileIdentity::of(&data),
             byte_limit: MAX_BYTES,
         },
+        laneflow_format::FormatLimits::HARD,
         build_options(),
     )
 }
@@ -528,8 +535,14 @@ fn trial_input(
     step_ms: u64,
     lengths: Option<[u32; 2]>,
 ) -> WorldInstallInput {
-    let (revision, geometry) = rebuild(trial);
-    let mut input = published_input(revision, profiles, workers, step_ms);
+    let built = published(trial);
+    let mut input = published_input(built.revision().clone(), profiles, workers, step_ms)
+        .with_borrowed_network(&built)
+        .unwrap();
+    if trial.signal().is_none() && lengths.is_none() {
+        return input;
+    }
+    let geometry = built.proof().clone().into();
     let mut evidence = BorrowedTurnEvidence::with_geometry(&input, geometry, |gate| {
         // 用最终机动序列反查作者的行号，不能把规范序号当作输入行号。
         let signal = trial.signal().unwrap();

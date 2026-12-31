@@ -117,11 +117,10 @@ impl<'a> RegistryCheckedObjectView<'a> {
     }
 }
 
-/// 隔离编制时核对含借道声明的 LFCA。返回的值域视图不能用作共享建网输入。
+/// 核对含借道声明的 LFCA。返回的值域视图不能用作共享建网输入。
 ///
 /// # Errors
 /// 格式、字段组合、数值或保护范围不成立时拒绝。
-#[cfg(feature = "borrowed-turn-verification")]
 pub fn inspect_borrowed_turns(
     bytes: &[u8],
     limits: FormatLimits,
@@ -222,7 +221,7 @@ enum SemanticDiffBaseKind {
 
 #[derive(Default)]
 struct DirectBindings {
-    isolated_turns: bool,
+    allow_turn_fields: bool,
     lfsm_locations: u32,
     lfca_spatial_present: Option<u8>,
     lfca_direction_profile: Option<u8>,
@@ -241,11 +240,11 @@ struct DirectBindings {
 fn validate_object_values(
     view: RegistryCheckedObjectView<'_>,
     limits: FormatLimits,
-    isolated_turns: bool,
+    allow_turn_fields: bool,
 ) -> Result<(), FormatError> {
     let object_schema = view.schema();
     let mut bindings = DirectBindings {
-        isolated_turns,
+        allow_turn_fields,
         ..Default::default()
     };
     for (section_index, section_schema) in object_schema.sections.iter().enumerate() {
@@ -761,7 +760,7 @@ fn validate_lfca_row(
         (3, 7) => {
             validate_design(row, 7, bindings)?;
             let mark = row.required(11)?;
-            // 两条路径共用完整解码。隔离值域检查不能产生生产建网能力。
+            // 两条路径共用完整解码。值域检查不能产生生产建网能力。
             if laneflow_static_contract::BorrowedSteering::decode(
                 mark.u8()?,
                 row.field(12)
@@ -789,7 +788,7 @@ fn validate_lfca_row(
                     .map_or_else(row_binding_mismatch, noncanonical)
             })?
             .is_some()
-                && !bindings.isolated_turns
+                && !bindings.allow_turn_fields
             {
                 return Err(noncanonical(mark));
             }

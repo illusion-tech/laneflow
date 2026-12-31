@@ -1,4 +1,4 @@
-//! 借道的编制证明。生产入口没有签发者，也不能由 LFCA 中的来源枚举构造。
+//! 借道的编制证明。只从成套文件和来源构造。
 //! 工具给出保守界，核对方只重放与最终路网的对应及整数边界，不替工具做连续扫掠。
 
 use laneflow_static_contract::{
@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{CanonicalNetworkOrigin, ConflictPassage, SharedNetworkRevision};
 
+pub mod delivery;
 #[cfg(feature = "attestation-fixtures")]
 pub mod fixtures;
 mod speed;
@@ -51,13 +52,13 @@ use BorrowedProofError as Error;
 
 /// 受信编制结果与最终规范路网的绑定。此类型仅允许只读消费。
 ///
-/// 通过来源核对既不开放生产输入，也不代替逐世界的信号、配时、策略和车型核对。
+/// 通过来源核对后，各世界仍须分别核对信号、配时、策略和车型。
 #[derive(Debug)]
 pub struct CheckedBorrowedTurns {
     origin: CanonicalNetworkOrigin,
     turns: Box<[(Path, BorrowedSteering)]>,
     records: Records,
-    // 由受信资产管线提供，不能用待验内容自行签发。仅隔离测试模拟签发。
+    // 由受信资产管线提供，不能用待验内容自行签发。实际文件另按宿主提供的预期身份核对。
     binding: [u8; 32],
 }
 
@@ -166,7 +167,6 @@ impl CheckedBorrowedTurns {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "attestation-fixtures"))]
     fn replay(&self, root: &SharedNetworkRevision) -> Result<[u8; 32], Error> {
         self.replay_with_margin(root, |_, _| 0)
     }

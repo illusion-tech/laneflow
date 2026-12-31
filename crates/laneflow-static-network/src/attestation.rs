@@ -15,13 +15,13 @@ use std::time::Instant;
 
 use laneflow_format::{
     BoundedReReadableObjectSource, CanonicalNetworkInputError, FormatError, FormatLimits,
-    check_canonical_network_input,
+    check_network_for_attestation,
 };
 use laneflow_static_contract::{ExactByteLength, NetworkRevisionId, Sha256Digest};
 use sha2::{Digest, Sha256};
 
 use crate::attestation_compare::{compare_origin, compare_revisions_by_value};
-use crate::builder::{SharedNetworkBuildOptions, build_shared_network_revision};
+use crate::builder::{SharedNetworkBuildOptions, build_for_attestation};
 use crate::{BuildError, SharedNetworkRevision};
 
 /// 修订认证三值结论（完整性设计 §7）。
@@ -511,7 +511,7 @@ pub(crate) enum FirstFailure {
 /// 三段边界：来源准备（reader、同修订判据、候选修订完整构建，不读取被认证修订）→
 /// 修订比较（`origin` 与期望值逐字段、候选修订与被认证修订逐表按值）→ 确认与处置
 /// （来源复核、按首次失配位置归类的复算确认）。候选修订构建复用现行
-/// [`build_shared_network_revision`]，候选修订缓冲与 builder scratch 沿用其
+/// [`crate::build_shared_network_revision`]，候选修订缓冲与 builder scratch 沿用其
 /// 按计数可失败预留与调用方限额（设计 §2.3）；预留失败属操作失败。
 ///
 /// 本入口只读不可变修订，可与在用世界的 `step` 并发执行，不加锁、不阻塞；
@@ -922,7 +922,7 @@ where
         if test_injection::source_preparation_panic_armed() {
             panic!("injected source-preparation panic");
         }
-        let checked = match check_canonical_network_input(lfca, format_limits) {
+        let checked = match check_network_for_attestation(lfca, format_limits) {
             Ok(checked) => checked,
             Err(error) => return Err(map_reader_error(error)),
         };
@@ -961,7 +961,7 @@ where
             }
             trace.push(TraceStep::SameRevisionCriterionChecked);
         }
-        match build_shared_network_revision(checked, build_options) {
+        match build_for_attestation(checked, build_options) {
             Ok(candidate) => Ok(candidate),
             Err(error) => Err(map_builder_error(error)),
         }

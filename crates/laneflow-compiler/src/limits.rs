@@ -462,8 +462,7 @@ pub struct CompileProfile {
     // 仅单元测试对照端点量化规则。外部配置档和借道验证特性均不能启用。
     #[cfg(test)]
     pub(crate) shared_surface_jets: bool,
-    // 只在隔离编制操作中持有。外部配置档不能提供或取出声明。
-    #[cfg(any(test, feature = "borrowed-turn-verification"))]
+    // 只在借道工具编制期间持有。外部配置档不能提供或取出声明。
     pub(crate) turns: Option<std::sync::Arc<crate::road_editing::borrowed_turn::Declarations>>,
     profile: ProfileId,
     source: SourceProcessingLimits,
@@ -491,7 +490,6 @@ impl CompileProfile {
         Self {
             #[cfg(test)]
             shared_surface_jets: false,
-            #[cfg(any(test, feature = "borrowed-turn-verification"))]
             turns: None,
             profile: ProfileId::SingleNetwork10k,
             source: SourceProcessingLimits {
@@ -531,7 +529,6 @@ impl CompileProfile {
         Self {
             #[cfg(test)]
             shared_surface_jets: false,
-            #[cfg(any(test, feature = "borrowed-turn-verification"))]
             turns: None,
             profile: ProfileId::SingleNetwork1m,
             source: SourceProcessingLimits {

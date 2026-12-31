@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-right-of-way-policy"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义路权策略编译与正式冲突仲裁合同。"
 scope = "官方编制来源、LFCA、共享静态路网、策略绑定、信号解释、冲突资源、 运行时快照与修订切换"
 applicability = "#applicability"
@@ -22,9 +22,9 @@ related = ["adr-0036", "design-borrowed-lane-turns", "design-participant-profile
 §3.2 按 [#1904][issue-1904] 与 [ADR 0036][adr-0036] 覆盖路网声明的全部参与者类别。
 世界安装时建立车型到类别的对应表的设计见[参与者配置集与设计车辆][participant-profile-set] §3.6。
 
-[借道转弯设计][borrowed-lane-turns] §6 的门规则、让行目标与间隙参数已接入隔离验收。
+[借道转弯设计][borrowed-lane-turns] §6 规定了门规则、让行目标与间隙参数。
 世界绑定复核借道路径每道门和每个通行段对应的全部有效类别。借道流向同区所有普通流让行，
-优先级严格较低。共用冲突区的借道流同级，互不设置让行边。生产入口仍拒绝借道输入。
+优先级严格较低。共用冲突区的借道流同级，互不设置让行边。
 
 设计依据： ADR 0009、0019、0025、0028、0029；
 [`waiting-zone-conflict-right-of-way.md`][waiting-zone] §6

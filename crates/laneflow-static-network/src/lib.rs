@@ -58,7 +58,7 @@ pub use attestation::{
 #[cfg(feature = "attestation-fixtures")]
 #[doc(hidden)]
 pub use borrowed_turn::fixtures as borrowed_turn_fixtures;
-pub use borrowed_turn::{BorrowedProofError, CheckedBorrowedTurns};
+pub use borrowed_turn::{BorrowedProofError, CheckedBorrowedTurns, delivery as borrowed_network};
 pub use builder::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
     build_shared_network_revision,
@@ -109,7 +109,6 @@ pub struct SharedNetworkRevision {
     policy: SharedPolicyNetwork,
     station: SharedStationMapping,
     spatial: Option<SharedSpatialNetwork>,
-    #[cfg(feature = "attestation-fixtures")]
     borrowed_turns: Box<[(ManeuverPathOrdinal, BorrowedSteering)]>,
 }
 
@@ -167,17 +166,10 @@ impl SharedNetworkRevision {
         &self.origin
     }
 
-    /// 按机动路径序号排列的借道声明，独立于宿主交付的编制证明。当前生产修订始终为空。
+    /// 按机动路径序号排列的借道声明，独立于宿主交付的编制证明。
     #[must_use]
     pub fn borrowed_turns(&self) -> &[(ManeuverPathOrdinal, BorrowedSteering)] {
-        #[cfg(feature = "attestation-fixtures")]
-        {
-            &self.borrowed_turns
-        }
-        #[cfg(not(feature = "attestation-fixtures"))]
-        {
-            &[]
-        }
+        &self.borrowed_turns
     }
 
     /// 返回 Traffic component。

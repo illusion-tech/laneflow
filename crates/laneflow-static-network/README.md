@@ -21,6 +21,11 @@ check_canonical_network_input → build_shared_network_revision → Arc<SharedNe
 
 无窗口示例使用 `SpatialBuildOption::Omit`，用 `attest_published_shared_network_revision` 认证得到的修订，只有 `Pass` 才交给 `TrafficWorld::install`。完整命令和实跑输出见[从源码接入无窗口交通运行时][source-integration]。
 
+借道右转的只读资产用 `borrowed_network::build_published`，由宿主按资产键提供 LFCA 和
+LFBG 各自独立的预期长度与摘要。可编辑世界从完整生成输入重编后调用
+`borrowed_network::build_recompiled`，核对模块、三件套和几何结果。保留返回的
+`BorrowedNetwork` 供世界绑定。单独读回 LFCA 不能创建可行驶的借道路网。
+
 ## 主要约束与限制
 
 - 宿主静态选路时调用 `revision.traffic().route_steps(from, class, body)`。先返回普通后继，再返回带路径序号和借用边序列的完整路口机动。类别与车体尺寸可独立过滤，两项均为 `None` 时只看拓扑。宿主决定搜索、成本与横向交接。

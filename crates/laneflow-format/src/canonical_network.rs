@@ -159,6 +159,28 @@ pub fn check_canonical_network_input<S>(
 where
     S: BoundedReReadableObjectSource,
 {
+    check_input(lfca, limits, |bytes, limits| {
+        preflight_object_values(bytes, PortableObjectKind::CanonicalArtifact, limits)
+    })
+}
+
+/// 认证现有共享修订时，保留规范制品中的借道声明以供逐表比较。
+/// 返回值不能替代几何记录。普通共享路网构建器仍独立拒绝借道声明。
+///
+/// # Errors
+/// 拒绝无效的对象来源、制品结构、转向字段、修订或预算。
+pub fn check_network_for_attestation<S: BoundedReReadableObjectSource>(
+    lfca: S,
+    limits: FormatLimits,
+) -> Result<CheckedCanonicalNetworkInput<S>, CanonicalNetworkInputError> {
+    check_input(lfca, limits, crate::inspect_borrowed_turns)
+}
+
+fn check_input<S: BoundedReReadableObjectSource>(
+    lfca: S,
+    limits: FormatLimits,
+    read: fn(&[u8], FormatLimits) -> Result<ValueCheckedObjectView<'_>, crate::FormatError>,
+) -> Result<CheckedCanonicalNetworkInput<S>, CanonicalNetworkInputError> {
     let byte_length = lfca.exact_byte_length().get();
     let limit = limits.max_object_bytes();
     if byte_length > limit {
@@ -175,7 +197,7 @@ where
             ObjectSourceError::BackingChanged,
         ));
     }
-    let view = preflight_object_values(bytes, PortableObjectKind::CanonicalArtifact, limits)?;
+    let view = read(bytes, limits)?;
     let digest = sha256(bytes);
     let proof = view.proof();
     let canonical_network_proof = check_canonical_network_input_binding(view)?;

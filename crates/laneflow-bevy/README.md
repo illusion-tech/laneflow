@@ -33,6 +33,11 @@ fn install(app: &mut App, world: TrafficWorld, spatial: Option<SpatialSession>) 
 要按横断面画自己的路面，用 `LaneFlowRoadSurface::bind` 绑定一条走廊和它的规范框架，按局部毫米站位取样；
 输出点在规范框架内以米表示，没有 Spatial 折线的修订也可以用。做法见 `road_cross_section` 示例。
 
+借道资产由宿主按发布或重编来源绑定到世界，适配器直接接收已安装的世界。
+迁移带横移窗口的路线时，使用 `LaneFlowSession::cross_revision_cutover_with_sources`
+交付两版重编来源。仍在横移或来源不匹配时保留原会话。完整示例见
+`tests/borrowed_turns.rs`，可运行 `cargo test -p laneflow-bevy --test borrowed_turns`。
+
 ## 主要约束与限制
 
 - `LaneFlowFixed` 按 session 的累积时间运行零次或多次 `TrafficWorld::step`。`LaneFlowFixedSet::{Lifecycle, Step, Observe}` 是每个固定步里的公共阶段。

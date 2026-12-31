@@ -24,6 +24,10 @@ LaneFlow 的生产编译器。它把受检官方来源编译成只读的已验�
 
 需要自己编制路网时，从 `Compiler` 的原子编译入口进入，再用 `emit_portable_candidate` 取出可移植候选。官方前端和道路编辑来源都走这条编译器私有接入路径，不另建一套语义后端。
 
+借道右转通过 `road_editing::borrowed_turn::verify` 编制。按最终几何生成双方通行段，
+用 `Trial::geometry_record` 导出配套的 LFBG。宿主保留原始编制输入、全部 LFRE 和差异基线，
+编辑恢复时调用 `replay_modules`。普通 LFRE 编译和外部导入不推断借道。
+
 ## 主要约束与限制
 
 - 现行可移植对象为 LFCA 13、LFSM 13 与 LFSD 11，LFCP 2 在后发射检查之后构造。道路编辑来源使用 LFRE 12。参与者配置集单独编制为 LFPS 1。

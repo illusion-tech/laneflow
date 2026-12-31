@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-vehicle-following"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-30"
+revised_date = "2026-12-31"
 summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
@@ -24,7 +24,7 @@ related = ["adr-0003", "adr-0005", "adr-0006", "adr-0008", "adr-0028", "adr-0036
 [#1904][issue-1904] 和 [ADR 0036][adr-0036] 规定 §6.6 的判定间距。两支沿合法连接可达的车道边共同给出车宽上限，见[参与者配置集与设计车辆][participant-profile-set] §3.5。
 
 [借道转弯设计][borrowed-lane-turns] §3、§4 规定后轴过弯与回正期间的限速，以及分流和同一路径
-前后车的车身分离证明。隔离验收已核对限速、单拍速度余量、跟入条件及 1 mm 纵向净距。
+前后车的车身分离证明。逐拍核对限速、单拍速度余量、跟入条件及 1 mm 纵向净距。
 拍内速度按经过的每条边核对。沿路线的保险杠净距不能直接当作弯道上两车车身的距离。
 按该文 §4.2、§4.3，后车本次借道期间、普通后车在共用进口跟随借道前车时，以及普通后车
 尚未整车进入共用出口而跟随出口上的前车时，须提前建立并持续满足 §10.2 的跟车可行条件，

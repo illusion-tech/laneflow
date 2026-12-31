@@ -1583,7 +1583,7 @@ fn validate_movements(
     Ok(())
 }
 
-// 生产 LFRE 只接收普通路径。隔离入口逐字段比对本次生成器重新推导的条件。
+// 通用 LFRE 入口只接收普通路径。借道工具逐字段比对本次生成器重新推导的条件。
 fn check_path(
     borrowed: u8,
     steering: Option<&wire::SteeringConditions>,

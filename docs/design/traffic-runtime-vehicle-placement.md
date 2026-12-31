@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-30"
+revised_date = "2026-12-31"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
@@ -27,7 +27,7 @@ related = ["adr-0021", "adr-0036", "design-adapter-api", "design-borrowed-lane-t
 各车的叠放间距仍单独计算。具体车辆是否可放入、能否通行按该车和实际路线判定。
 车辆配置来源迁移与闲置车型对照要求见[参与者配置集与设计车辆][participant-profile-set] §5.3、§5.7。
 
-[借道转弯设计][borrowed-lane-turns] §4.2、§4.3 的纵向净距检查已接入隔离验收。生产仍拒绝借道。放入或替换影响到
+[借道转弯设计][borrowed-lane-turns] §4.2、§4.3 的纵向净距检查适用于生成和替换。放入或替换影响到
 借道跟车或共用进出口的局部跟车时，须对受影响的前后车检查正净距下界和跟车可行性，
 含后车即将进入约束范围的制动前视。共用出口上插入前车也须反查尚未整车驶出的普通后车。
 只预演第一拍不重叠仍可能在下一拍相切。

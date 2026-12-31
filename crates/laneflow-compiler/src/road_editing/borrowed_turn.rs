@@ -1,4 +1,4 @@
-//! 借道右转的隔离编制。只返回可重放的检查结果，不能据此安装世界。
+//! 借道右转的编制与重放。生成结果与宿主保留的来源一起使用，世界安装仍须受检绑定。
 
 use super::*;
 use crate::lir::{LirManeuverPath, LirUnit};
@@ -19,7 +19,7 @@ mod sweep;
 #[cfg(test)]
 mod tests;
 
-/// 隔离编制中路口与策略所在模块的命名空间及来源键。
+/// 编制中路口与策略所在模块的命名空间及来源键。
 pub const DOCUMENT: &str = "borrowed-junction";
 /// 两条连接车道与跨越许可所在的独立来源。
 pub const CORRIDOR: &str = "borrowed-corridor";
@@ -269,7 +269,7 @@ pub struct OrdinaryStream {
     pub priority: i32,
 }
 
-/// 隔离重放试验。路口中心是原点，中央正方形等高，外接直路横断面水平。
+/// 借道编制输入。路口中心是原点，中央正方形等高，外接直路横断面水平。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plateau {
     /// 等高区半边长，单位为毫米。
@@ -555,7 +555,7 @@ impl Declarations {
     }
 }
 
-/// 一次隔离编制的所有来源及三件套。重放时连同文档的有无逐项比较。
+/// 一次借道编制的所有来源及三件套。重放时连同文档的有无逐项比较。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrialObjects<'a> {
     /// 含全网通行段绑定的主文档。
@@ -583,7 +583,7 @@ impl Sources {
     }
 }
 
-/// 完整重放通过的隔离结果。只提供只读字节，不发放生产导入或安装凭据。
+/// 完整重放通过的编制结果。交付时按精确身份配套保存规范路网和几何文件。
 pub struct Trial {
     source: Sources,
     limits: CompileProfile,

@@ -1,4 +1,4 @@
-//! 只在隔离验收中把编制工具返回的站位换算到共享路网的路径坐标。
+//! 把编制工具返回的站位换算到共享路网的路径坐标。
 //! 直接读回 LFCA 的门、策略、双方通行段与转向声明，不改写路网。
 
 use super::*;
@@ -150,55 +150,130 @@ impl<'a> Route<'a> {
     }
 }
 
-/// 隔离构建返回的精确路网、几何核验结果和同根横移来源。
-pub struct TrialBuild<'a> {
-    /// 本次构建的路网。
-    pub root: Arc<SharedNetworkRevision>,
-    /// 只能用在隔离路径上的几何依据。
-    pub proof: FixtureProof,
-    /// 仅可用于对应根上的横移窗口核对。
+/// 与已验证路网一起复用的只读几何。来源身份在核对制品时固定。
+pub struct BorrowedNetwork {
+    root: Arc<SharedNetworkRevision>,
+    proof: Arc<CheckedBorrowedTurns>,
+    source: Source,
+}
+
+enum Source {
+    Published(Box<str>),
+    Editable(Box<[(Box<str>, Identity)]>),
+}
+
+impl BorrowedNetwork {
+    /// 实际构建并通过静态重放的路网。
+    #[must_use]
+    pub fn revision(&self) -> &Arc<SharedNetworkRevision> {
+        &self.root
+    }
+
+    /// 与该路网配套的几何结果。逐世界约束另由运行时重验。
+    #[must_use]
+    pub fn proof(&self) -> &Arc<CheckedBorrowedTurns> {
+        &self.proof
+    }
+
+    /// 核对宿主发布目录中的资产键。编辑来源不具有此身份。
+    #[must_use]
+    pub fn matches_asset(&self, key: &str) -> bool {
+        matches!(&self.source, Source::Published(expected) if &**expected == key)
+    }
+
+    /// 逐个核对按文档键排序的编辑来源。发布文件不能补齐缺失的编辑文档。
+    pub fn matches_documents<'a>(
+        &self,
+        modules: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) -> bool {
+        let Source::Editable(expected) = &self.source else {
+            return false;
+        };
+        let mut modules = modules.into_iter();
+        expected.iter().all(|(name, id)| {
+            modules.next().is_some_and(|(key, bytes)| {
+                key == &**name
+                    && bytes.len() as u64 == id.length.get()
+                    && Identity::of(bytes) == *id
+            })
+        }) && modules.next().is_none()
+    }
+}
+
+/// 宿主重编后的路网及用于跨修订重验横移的同根来源。
+pub struct RecompiledNetwork<'a> {
+    /// 可供可编辑世界绑定的路网。
+    pub network: BorrowedNetwork,
+    /// 只对对应根和来源有效。
     pub sources: crate::vehicle::HandoffSourceEvidence<'a>,
 }
 
-/// 验收时只接受完整三件套，所有路径和路径对必须与重放结果一一对应。
-/// 返回的证明只能交给 Runtime 自身的隔离测试。
+/// 宿主须先从完整生成输入和全部 LFRE 重新编制，再交付本次输出。
+/// 三件套为本次编制的 LFCA、LFSM 和相对空基线的 LFSD。跨版接管另核实际相邻差异。
 ///
 /// # Errors
-/// 绑定、路径、站位、通行段、逐对覆盖或实际限速无法核对时拒绝。
-pub fn build_trial<'a>(
+/// 绑定、来源、站位、覆盖、限速、预算或最终路网与几何结果不符时拒绝。
+pub fn build_recompiled<'a>(
     objects: [&'a [u8]; 3],
-    sources: &[crate::vehicle::HandoffSourceModule<'a>],
+    modules: &[crate::vehicle::HandoffSourceModule<'a>],
     input: GeometryInput<'_>,
+    limits: laneflow_format::FormatLimits,
     options: crate::SharedNetworkBuildOptions<'_>,
-) -> Result<TrialBuild<'a>, Error> {
+) -> Result<RecompiledNetwork<'a>, Error> {
     let view = input.check()?;
-    let (root, views) = crate::builder::build_trial(objects, options).map_err(|_| Error::Origin)?;
     let id = view.network();
-    if (id.digest, id.length) != views.identity() || sources.is_empty() {
+    if modules.is_empty() || modules.len() > 2 || objects[0].len() as u64 != id.length.get() {
         return Err(Error::Origin);
     }
-    let sources = crate::vehicle::HandoffSourceEvidence::check_trial(&root, &views, sources)
+    let (root, views) =
+        crate::builder::build_recompiled(objects, limits, options).map_err(|_| Error::Origin)?;
+    if (id.digest, id.length) != views.identity()
+        || laneflow_format::borrowed_geometry::validate_collection(views.network())
+            .map_err(map_error)?
+            != views.collection().1
+    {
+        return Err(Error::Origin);
+    }
+    let sources = crate::vehicle::HandoffSourceEvidence::check_recompiled(&root, &views, modules)
         .map_err(|_| Error::Source)?;
     let proof = resolve_proof(&root, &view, views.collection().1.into_bytes())?;
-    Ok(TrialBuild {
+    let mut documents: Vec<_> = modules
+        .iter()
+        .map(|m| {
+            (
+                Box::<str>::from(m.document_key),
+                Identity::of(m.source_bytes),
+            )
+        })
+        .collect();
+    documents.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    if documents.windows(2).any(|w| w[0].0 == w[1].0) {
+        return Err(Error::Source);
+    }
+    let network = BorrowedNetwork {
         root,
-        proof,
-        sources,
-    })
+        proof: Arc::new(proof),
+        source: Source::Editable(documents.into()),
+    };
+    Ok(RecompiledNetwork { network, sources })
 }
 
-/// 单独读回已发布的借道几何与 LFCA。仅隔离验证，不接触编译器、LFRE、LFSM 和 LFSD。
-/// 仅凭此结果不能取得横移来源或可交给生产运行时的证明。
+/// 只读加载。宿主从自己的发布目录取得资产键以及两份文件的独立预期身份。
+/// 不接触编译器或可编辑来源，不交付横移来源。
 ///
 /// # Errors
 /// 拒绝文件身份、制品、规则或与最终路网逐项核对不通过的几何结果。
 pub fn build_published(
+    asset_key: &str,
     network: &[u8],
     expected: Identity,
     input: GeometryInput<'_>,
     limits: laneflow_format::FormatLimits,
     options: crate::SharedNetworkBuildOptions<'_>,
-) -> Result<(Arc<SharedNetworkRevision>, FixtureProof), Error> {
+) -> Result<BorrowedNetwork, Error> {
+    if asset_key.is_empty() {
+        return Err(Error::Origin);
+    }
     let view = input.check()?;
     let (artifact, source) = view
         .inspect_network(network, expected, limits)
@@ -207,7 +282,11 @@ pub fn build_published(
         crate::builder::build_geometry_view(artifact, (expected.digest, expected.length), options)
             .map_err(|_| Error::Origin)?;
     let proof = resolve_proof(&root, &view, source.into_bytes())?;
-    Ok((root, proof))
+    Ok(BorrowedNetwork {
+        root,
+        proof: Arc::new(proof),
+        source: Source::Published(asset_key.into()),
+    })
 }
 
 // 发行冷读与来源重编共用同一次序的逐项核对。不从记录内的冲突列表枚举义务。
@@ -215,9 +294,11 @@ fn resolve_proof(
     root: &SharedNetworkRevision,
     view: &record::View<'_>,
     source_digest: [u8; 32],
-) -> Result<FixtureProof, Error> {
+) -> Result<CheckedBorrowedTurns, Error> {
     let traffic = root.traffic();
-    if traffic.maneuvers().maneuver_path_count() as usize > record::MAX_PATHS {
+    if root.borrowed_turns().is_empty()
+        || traffic.maneuvers().maneuver_path_count() as usize > record::MAX_PATHS
+    {
         return Err(Error::Source);
     }
     let routes = view
@@ -326,7 +407,7 @@ fn resolve_proof(
                 }
             }
         }
-        work.fixture_contacts(path, &mut contacts, |_, a, _, _, b| {
+        work.collect_contacts(path, &mut contacts, |_, a, _, _, b| {
             let (p, s) = pair(a, b)?;
             let [first, last] = p.contacts.ok_or(Error::Pair(a, b))?;
             routes[route(a)?].bounds(first[s], last[s])
@@ -347,5 +428,61 @@ fn resolve_proof(
         binding: [0; 32],
     };
     proof.binding = proof.replay(root)?;
-    Ok(FixtureProof(proof))
+    Ok(proof)
+}
+
+impl Replay<'_> {
+    pub(super) fn collect_contacts(
+        &mut self,
+        path: Path,
+        contacts: &mut Vec<Contact>,
+        mut resolve: impl FnMut(&mut Self, Path, Stream, ConflictPassage, Path) -> Result<Bounds, Error>,
+    ) -> Result<(), Error> {
+        let conflict = self.root.conflict();
+        let streams = conflict
+            .maneuver_path_participant_streams(path)
+            .filter(|s| !s.is_empty())
+            .ok_or(Error::Path(path))?;
+        self.charge(streams.len())?;
+        for &stream in streams {
+            let own = conflict
+                .participant_stream(stream)
+                .ok_or(Error::Stream(path, stream))?;
+            self.charge(own.passages().len())?;
+            for &passage in own.passages() {
+                let zone = passage.conflict_zone();
+                let participants = conflict
+                    .conflict_zone(zone)
+                    .ok_or(Error::Coverage(stream, zone))?
+                    .participant_streams();
+                self.charge(participants.len())?;
+                for &opposite in participants {
+                    let error = Error::Coverage(opposite, zone);
+                    let other = conflict.participant_stream(opposite).ok_or(error)?;
+                    self.charge(other.passages().len())?;
+                    let &partner = other
+                        .passages()
+                        .iter()
+                        .find(|p| p.conflict_zone() == zone)
+                        .ok_or(error)?;
+                    // 同路径靠逐对分离和跟车交接，不能在出口后借同区预约证明前后车互斥。
+                    let bounds = if other.maneuver_path() == path {
+                        None
+                    } else {
+                        Some([
+                            resolve(self, path, stream, passage, other.maneuver_path())?,
+                            resolve(self, other.maneuver_path(), opposite, partner, path)?,
+                        ])
+                    };
+                    contacts.push(Contact {
+                        zone,
+                        streams: [stream, opposite],
+                        coverage: [passage.coverage(), partner.coverage()],
+                        bounds,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
 }

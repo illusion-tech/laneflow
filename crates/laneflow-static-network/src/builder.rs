@@ -267,6 +267,22 @@ pub fn build_shared_network_revision<S>(
 where
     S: BoundedReReadableObjectSource,
 {
+    build_input(input, options, Declarations::Ordinary)
+}
+
+/// 只用于重新构造认证比较的候选值。它不会被交给宿主或用于安装世界。
+pub(crate) fn build_for_attestation<S: BoundedReReadableObjectSource>(
+    input: CheckedCanonicalNetworkInput<S>,
+    options: SharedNetworkBuildOptions<'_>,
+) -> Result<Arc<SharedNetworkRevision>, BuildError> {
+    build_input(input, options, Declarations::Read(Vec::new()))
+}
+
+fn build_input<S: BoundedReReadableObjectSource>(
+    input: CheckedCanonicalNetworkInput<S>,
+    options: SharedNetworkBuildOptions<'_>,
+    declarations: Declarations,
+) -> Result<Arc<SharedNetworkRevision>, BuildError> {
     #[cfg(test)]
     let input = crate::attestation::test_injection::BuilderInput::new(input);
     build_from_view(
@@ -280,14 +296,13 @@ where
             )
         },
         options,
-        Declarations::Ordinary,
+        declarations,
     )
 }
 
 enum Declarations {
     Ordinary,
-    #[cfg(feature = "attestation-fixtures")]
-    Trial(
+    Read(
         Vec<(
             ManeuverPathOrdinal,
             laneflow_static_contract::BorrowedSteering,
@@ -295,9 +310,9 @@ enum Declarations {
     ),
 }
 
-#[cfg(feature = "attestation-fixtures")]
-pub(crate) fn build_trial<'a>(
+pub(crate) fn build_recompiled<'a>(
     objects: [&'a [u8]; 3],
+    limits: laneflow_format::FormatLimits,
     options: SharedNetworkBuildOptions<'_>,
 ) -> Result<
     (
@@ -306,7 +321,6 @@ pub(crate) fn build_trial<'a>(
     ),
     BuildError,
 > {
-    use laneflow_format::FormatLimits;
     check_cancelled(options)?;
     let [lfca, map, diff] = objects;
     let invalid = |_| BuildError::InputInvariant {
@@ -317,14 +331,13 @@ pub(crate) fn build_trial<'a>(
         map,
         diff,
         laneflow_format::ExpectedSemanticDiffBase::Genesis,
-        FormatLimits::HARD,
+        limits,
     )
     .map_err(invalid)?;
     let root = build_geometry_view(sources.network(), sources.identity(), options)?;
     Ok((root, sources))
 }
 
-#[cfg(feature = "attestation-fixtures")]
 pub(crate) fn build_geometry_view(
     view: ValueCheckedObjectView<'_>,
     (digest, len): (
@@ -343,7 +356,7 @@ pub(crate) fn build_geometry_view(
         || view,
         |contracts| CanonicalNetworkOrigin::new(digest, len, revision, contracts),
         options,
-        Declarations::Trial(Vec::new()),
+        Declarations::Read(Vec::new()),
     )
 }
 
@@ -422,21 +435,17 @@ fn build_from_view<'a>(
         policy,
         station,
         spatial,
-        #[cfg(feature = "attestation-fixtures")]
         borrowed_turns: Box::default(),
     };
-    #[cfg(feature = "attestation-fixtures")]
     let revision = match declarations {
-        Declarations::Ordinary => crate::borrowed_turn_fixtures::read_declarations(revision)?,
-        Declarations::Trial(turns) if !turns.is_empty() => SharedNetworkRevision {
+        Declarations::Read(turns) => SharedNetworkRevision {
             borrowed_turns: turns.into(),
             ..revision
         },
-        Declarations::Trial(_) => {
-            return Err(BuildError::InputInvariant {
-                structure: BuildStructure::ManeuverCandidates,
-            });
-        }
+        #[cfg(feature = "attestation-fixtures")]
+        Declarations::Ordinary => crate::borrowed_turn_fixtures::read_declarations(revision)?,
+        #[cfg(not(feature = "attestation-fixtures"))]
+        Declarations::Ordinary => revision,
     };
     let retained = revision.retained_logical_bytes();
     if retained > options.limits.max_retained_bytes {
@@ -2449,8 +2458,7 @@ fn read_declaration(
     // 不因上游已完成格式检查而默认拥有编制依据。
     match (steering, declarations) {
         (Ok(None), _) => Ok(()),
-        #[cfg(feature = "attestation-fixtures")]
-        (Ok(Some(turn)), Declarations::Trial(turns)) => {
+        (Ok(Some(turn)), Declarations::Read(turns)) => {
             turns
                 .try_reserve(1)
                 .map_err(|_| BuildError::AllocationFailure { structure })?;

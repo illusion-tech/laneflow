@@ -5,12 +5,6 @@ use crate::{EditableDiffBase, RoadEditingState, RoadEditingStateModule};
 use laneflow_static_contract::{ExactByteLength, Sha256Digest};
 use std::io::{Read, Write};
 
-fn no_timing(mut setup: WorldInstallInput, geometry: fixtures::FixtureProof) -> WorldInstallInput {
-    let evidence = BorrowedTurnEvidence::with_geometry(&setup, geometry, |_| None);
-    setup.source = setup.source.with_borrowed_turn_evidence(Arc::new(evidence));
-    setup
-}
-
 fn digest(world: &TrafficWorld) -> [u8; 32] {
     world
         .direct_state_digest(crate::SnapshotDigestLimits::new(1 << 20))
@@ -38,10 +32,11 @@ fn child() {
     };
     let network = next();
     let data = next();
-    let (root, geometry) = fixtures::build_published(
+    let loaded = borrowed_network::build_published(
+        "fixture://borrowed-right",
         &network,
         identity(0),
-        fixtures::GeometryInput {
+        borrowed_network::GeometryInput {
             bytes: &data,
             expected: identity(40),
             byte_limit: MAX_BYTES,
@@ -52,7 +47,9 @@ fn child() {
     .unwrap();
     drop((network, data));
     let fleet = test_profiles::read(&next());
-    let setup = no_timing(published_input(root, fleet, 3, STEP), geometry);
+    let setup = published_input(loaded.revision().clone(), fleet, 3, STEP)
+        .with_borrowed_network(&loaded)
+        .unwrap();
     let mut world = crate::restore_lfrs(
         &next(),
         setup.revision,
@@ -206,12 +203,19 @@ fn editable(t: &Trial, state: RoadEditingState, workers: u32) -> WorldInstallInp
     let docs = t.objects();
     let built = rebuild_with_sources(t, docs).unwrap();
     assert_eq!(state, self::state(t));
-    let diff_base =
-        EditableDiffBase::try_new(docs.artifacts[0].to_vec(), *built.root.canonical_origin())
-            .unwrap();
-    let mut setup = published_input(built.root, revisions::vehicles(), workers, STEP);
+    let diff_base = EditableDiffBase::try_new(
+        docs.artifacts[0].to_vec(),
+        *built.network.revision().canonical_origin(),
+    )
+    .unwrap();
+    let mut setup = published_input(
+        built.network.revision().clone(),
+        revisions::vehicles(),
+        workers,
+        STEP,
+    );
     setup.source = CommittedNetworkSource::Editable { state, diff_base };
-    no_timing(setup, built.proof)
+    setup.with_borrowed_network(&built.network).unwrap()
 }
 
 #[test]
@@ -357,7 +361,7 @@ fn both_modules_are_mandatory_and_cannot_be_replaced_by_a_similar_published_map(
     assert_eq!(replayed.objects(), t.objects());
     let (_, published) = rebuild(&t);
     let editable = rebuild_with_sources(&replayed, replayed.objects()).unwrap();
-    assert_eq!(published.binding(), editable.proof.binding());
+    assert_eq!(published.binding(), editable.network.proof().binding());
     let a = t.objects();
     let limits = CompileProfile::single_network_1m_stable_entities();
     let main = (turn::DOCUMENT, a.main);
