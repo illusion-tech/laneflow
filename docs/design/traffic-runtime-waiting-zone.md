@@ -544,15 +544,18 @@ claim，不等同于实际 successful entry。
 输出 `NotEvaluated`，允许通行且无需新 Waiting admission 时才输出 `NotRequired`。
 tick 结束时的信号刷新不改写该批次的历史决定。
 
-非入口 Gate 只从正式 staged motion 发现。正常路径发现一次。串行按实际发现量
-暂存更新位置、机动出现记录和 hop，复用高水位。并行可分段直接生成决定。
-复用同拍更新序号时须匹配完整车辆句柄。所需缓存缺失时按 `live_order` 保序合并，
-不能用 Active 下标代替正式序号。入口和非入口决定最终合并排序。
+非入口 Gate 只从正式 staged motion 发现。串行按资源行与 hop 顺序直接向共享
+决定表追加，不建锚点表。首个命中才查该车序号。同拍运动缓存和已准备的完整
+`live_order` 索引都须匹配当前序列及完整车辆句柄。否则沿 `live_order` 保序
+合并，不用 Active 下标代替正式序号。已确认索引覆盖完整却找不到该车时，按
+序号错误处理。并行可分段生成，正常路径只发现一次。
 
-[#1925][issue-1925] 的分段交付与回退按[并行执行 §5][parallel-execution]实施。
-私有段表或段内空间不足时保留入口决定，放弃非入口试算并串行重算。零条也须完成，
-缺段不可视为空段。只有必要的串行锚点或共享决定表增长失败才在此处报告
-`WaitingScratchAllocFailed`。成功与回滚均使本批暂存失效。
+[#1925][issue-1925] 的分段交付、回退和共享增长按[并行执行 §5][parallel-execution]
+实施。段表、段内空间不足或缺少必需的序号来源时，保留入口决定，放弃非入口试算
+并串行重算。零条仍须完成，缺段不可视为空段。即使提前扩容被拒，序号与交付
+错误仍先报 `WaitingInvariantViolation`。整批有效且共享决定表真实需求无法满足
+才报 `WaitingScratchAllocFailed`。只补写缺失后缀，成功后合并排序一次。成功
+与回滚均使本批暂存失效。
 
 ### 8.3 事件
 
@@ -706,11 +709,11 @@ feature flag、双读或双写。摘要纳入在用车型表、显式世界策�
   `vehicle_capacity` 为上界；同一车辆仍可因已有 membership leave、新 membership
   enter、same-tick enter+leave、maneuver completion 等产生多个 decision/transition/
   event，因此这些输出 scratch 不得套用“一车一条”的上界；
-- frontier/request enumeration 与 motion staging 分别得到各 scratch batch 的 exact
-  checked record count；在任何已提交状态改变前，对 claim/decision/transition/event
-  batch 执行 checked `try_reserve` 并复用高水位。必要预留失败使整个 step 原子失败；这些
-  当 tick 实际 count 是各 batch 的有限上界，不新增调用方可配置的 Waiting token
-  budget，也不按理论全路线笛卡尔积常驻预留；
+- claim、decision、transition 和 event 使用各自批次的实际数量，检查算术溢出并
+  复用容量。已知长度的分段结果先合计再准备。非入口决定与转移事件的串行路径
+  可随生成增长，提前扩容被拒后才数完剩余项并按实际追加数精确尝试。必要增长
+  失败时整拍原子失败。不新增宿主可配置的 Waiting token budget，也不按理论
+  全路线笛卡尔积常驻预留；
 - successful steady tick 在 warm-up 后 Waiting phase heap allocation count 必须为零；
 - 预览、计划和非入口决定可以分段生成。协调器保序消费，等待区不另建线程池，
   也不按任务完成次序发放准入；
