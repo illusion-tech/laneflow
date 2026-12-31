@@ -3,7 +3,7 @@ schema_version = 1
 id = "reference-glossary"
 kind = "reference"
 status = "active"
-revised_date = "2026-12-27"
+revised_date = "2026-12-31"
 summary = "按概念统一中文术语、英文辅助名、符号与旧称查询。"
 scope = "LaneFlow 跨文档规范术语与概念关系"
 related = ["governance-terminology-policy", "reference-terminology-catalog", "reference-wording-guide"]
@@ -5022,22 +5022,25 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 点击中文规范名查看完整定义；跨领域概念指向同一词条。
 
-| 中文规范名                                                  | 英文辅助名                   | 精确标识符                |
-| ----------------------------------------------------------- | ---------------------------- | ------------------------- |
-| [规范坐标框架][term-canonical-frame]                        | canonical frame              | ` CanonicalFrame `        |
-| [框架局部键][term-canonical-frame-local-key]                | canonical frame local key    | —                         |
-| [修订内框架序号][term-canonical-frame-ordinal]              | canonical frame ordinal      | ` CanonicalFrameOrdinal ` |
-| [框架稳定身份][term-canonical-frame-stable-id]              | canonical frame stable ID    | ` CanonicalFrameId `      |
-| [路口中心至道路外端距离][term-center-to-outer-end-distance] | center-to-outer-end distance | —                         |
-| [冲突区空间区域][term-conflict-zone-region]                 | conflict zone region         | ` ConflictZoneRegion `    |
-| [路口外部道路][term-external-road-segment]                  | external road segment        | —                         |
-| [几何][term-geometry]                                       | geometry                     | —                         |
-| [相位状态位置][term-phase-state-position]                   | phase state position         | —                         |
-| [放置令牌][term-placement-token]                            | placement token              | —                         |
-| [位姿批次][term-pose-batch]                                 | pose batch                   | —                         |
-| [空间层][term-spatial-layer]                                | Spatial layer                | ` laneflow-spatial `      |
-| [空间会话][term-spatial-session]                            | spatial session              | ` SpatialSession `        |
-| [车体参考姿态][term-vehicle-reference-pose]                 | vehicle reference pose       | —                         |
+| 中文规范名                                                    | 英文辅助名                                | 精确标识符                |
+| ------------------------------------------------------------- | ----------------------------------------- | ------------------------- |
+| [规范坐标框架][term-canonical-frame]                          | canonical frame                           | ` CanonicalFrame `        |
+| [框架局部键][term-canonical-frame-local-key]                  | canonical frame local key                 | —                         |
+| [修订内框架序号][term-canonical-frame-ordinal]                | canonical frame ordinal                   | ` CanonicalFrameOrdinal ` |
+| [框架稳定身份][term-canonical-frame-stable-id]                | canonical frame stable ID                 | ` CanonicalFrameId `      |
+| [路口中心至道路外端距离][term-center-to-outer-end-distance]   | center-to-outer-end distance              | —                         |
+| [冲突区空间区域][term-conflict-zone-region]                   | conflict zone region                      | ` ConflictZoneRegion `    |
+| [路口外部道路][term-external-road-segment]                    | external road segment                     | —                         |
+| [固定参考姿态验证][term-fixed-reference-pose-validation]      | fixed reference pose validation           | —                         |
+| [几何][term-geometry]                                         | geometry                                  | —                         |
+| [相位状态位置][term-phase-state-position]                     | phase state position                      | —                         |
+| [放置令牌][term-placement-token]                              | placement token                           | —                         |
+| [位姿批次][term-pose-batch]                                   | pose batch                                | —                         |
+| [空间层][term-spatial-layer]                                  | Spatial layer                             | ` laneflow-spatial `      |
+| [空间会话][term-spatial-session]                              | spatial session                           | ` SpatialSession `        |
+| [可变车体姿态验证][term-variable-body-pose-validation]        | variable body pose validation             | —                         |
+| [车辆准静态通过性分析][term-vehicle-quasi-static-passability] | quasi-static vehicle passability analysis | —                         |
+| [车体参考姿态][term-vehicle-reference-pose]                   | vehicle reference pose                    | —                         |
 
 <a id="term-canonical-frame"></a>
 ### 规范坐标框架
@@ -5048,7 +5051,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 精确标识符：` CanonicalFrame `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-530]。
+依据：[空间几何设计][source-design-spatial-geometry-533]。
 
 <a id="term-canonical-frame-local-key"></a>
 ### 框架局部键
@@ -5057,7 +5060,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 编制模块内声明及引用规范坐标框架所用的文本。走廊与路口生成器用配置字段 `frame_id` 传入该键，在声明所在的编制命名空间解析。
 
-依据：[空间几何设计][source-design-spatial-geometry-531]。
+依据：[空间几何设计][source-design-spatial-geometry-534]。
 
 <a id="term-canonical-frame-ordinal"></a>
 ### 修订内框架序号
@@ -5068,7 +5071,7 @@ Runtime 拥有的活动聚合失效轴；新安装世界从 `0` 开始，每次�
 
 精确标识符：` CanonicalFrameOrdinal `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-531]。
+依据：[空间几何设计][source-design-spatial-geometry-534]。
 
 <a id="term-canonical-frame-stable-id"></a>
 ### 框架稳定身份
@@ -5079,7 +5082,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` CanonicalFrameId `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-531]。
+依据：[空间几何设计][source-design-spatial-geometry-534]。
 
 <a id="term-center-to-outer-end-distance"></a>
 ### 路口中心至道路外端距离
@@ -5088,7 +5091,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 路口生成器的 `arm_length_meters` 参数；其值从路口中心计量，不能当作扣除路口半径后的外部道路长度。代码与配置键保持原文。
 
-依据：[示例场景设计][source-design-example-scenarios-532]。
+依据：[示例场景设计][source-design-example-scenarios-535]。
 
 <a id="term-conflict-zone-region"></a>
 ### 冲突区空间区域
@@ -5099,7 +5102,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` ConflictZoneRegion `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-530]。
+依据：[空间几何设计][source-design-spatial-geometry-533]。
 
 <a id="term-external-road-segment"></a>
 ### 路口外部道路
@@ -5110,7 +5113,18 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 允许简称“外部道路”：生成场景道路几何语境已明确。
 
-依据：[示例场景设计][source-design-example-scenarios-532]。
+依据：[示例场景设计][source-design-example-scenarios-535]。
+
+<a id="term-fixed-reference-pose-validation"></a>
+### 固定参考姿态验证
+
+英文辅助名：fixed reference pose validation。
+
+沿给定轨迹逐站采用车体参考姿态，不额外调整升降、俯仰或侧倾，验证这条参考运动能否通过。
+
+相关概念：[车体参考姿态][term-vehicle-reference-pose]。
+
+依据：[车辆准静态通过性分析][source-design-vehicle-quasi-static-passability-536]。
 
 <a id="term-geometry"></a>
 ### 几何
@@ -5119,7 +5133,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 坐标框架、曲线、折线、弧长和采样数据。
 
-依据：[空间几何设计][source-design-spatial-geometry-530]。
+依据：[空间几何设计][source-design-spatial-geometry-533]。
 
 <a id="term-phase-state-position"></a>
 ### 相位状态位置
@@ -5128,7 +5142,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 信号相位状态向量中按 `linkIndex` 关联受控连接的位置；“未认领位置”不是一条道路或一条进口道。转换器是否接受及如何报告，以现有信号源健康检查合同为准。
 
-依据：[示例场景设计][source-design-example-scenarios-532]。
+依据：[示例场景设计][source-design-example-scenarios-535]。
 
 <a id="term-placement-token"></a>
 ### 放置令牌
@@ -5137,7 +5151,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 绑定规范坐标框架与宿主放置状态、防止过期位姿写入的令牌。
 
-依据：[空间几何设计][source-design-spatial-geometry-530]。
+依据：[空间几何设计][source-design-spatial-geometry-533]。
 
 <a id="term-pose-batch"></a>
 ### 位姿批次
@@ -5146,7 +5160,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 空间层按稳定顺序批量产生的位置和朝向结果。
 
-依据：[空间几何设计][source-design-spatial-geometry-530]。
+依据：[空间几何设计][source-design-spatial-geometry-533]。
 
 <a id="term-spatial-layer"></a>
 ### 空间层
@@ -5157,7 +5171,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` laneflow-spatial `（包）。
 
-依据：[空间几何设计][source-design-spatial-geometry-530]。
+依据：[空间几何设计][source-design-spatial-geometry-533]。
 
 <a id="term-spatial-session"></a>
 ### 空间会话
@@ -5168,7 +5182,29 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` SpatialSession `（类型）。
 
-依据：[空间几何设计][source-design-spatial-geometry-530]。
+依据：[空间几何设计][source-design-spatial-geometry-533]。
+
+<a id="term-variable-body-pose-validation"></a>
+### 可变车体姿态验证
+
+英文辅助名：variable body pose validation。
+
+在载荷、轮端联动和调姿能力允许的范围内，验证是否存在满足全部约束且能从来路连续到达去路的车体姿态轨迹。
+
+相关概念：[车体参考姿态][term-vehicle-reference-pose]。
+
+依据：[车辆准静态通过性分析][source-design-vehicle-quasi-static-passability-537]。
+
+<a id="term-vehicle-quasi-static-passability"></a>
+### 车辆准静态通过性分析
+
+英文辅助名：quasi-static vehicle passability analysis。
+
+在给定路面、轨迹和载荷下，按选定的姿态假设连续核对车轮行程、车身净空及相关几何约束的只读分析。
+
+相关概念：[车体参考姿态][term-vehicle-reference-pose]、[固定参考姿态验证][term-fixed-reference-pose-validation]、[可变车体姿态验证][term-variable-body-pose-validation]。
+
+依据：[车辆准静态通过性分析][source-design-vehicle-quasi-static-passability-538]。
 
 <a id="term-vehicle-reference-pose"></a>
 ### 车体参考姿态
@@ -5177,7 +5213,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 由同一修订的道路几何、候选轨迹及车型确定的车体参考点和三轴，供交通查询计算轮迹与整车扫过范围，并供宿主派生车辆表现。
 
-依据：[走廊共享里程与横断面几何][source-design-cross-section-stationing-and-lateral-geometry-533]。
+依据：[走廊共享里程与横断面几何][source-design-cross-section-stationing-and-lateral-geometry-539]。
 
 <a id="domain-adapter"></a>
 ## 引擎适配
@@ -5197,7 +5233,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 把运行时快照和空间位姿映射到宿主引擎生命周期与表现对象的组件。
 
-依据：[适配器应用程序接口（API）][source-design-adapter-api-537]。
+依据：[适配器应用程序接口（API）][source-design-adapter-api-543]。
 
 <a id="term-host-transform"></a>
 ### 宿主变换
@@ -5208,7 +5244,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` Transform `（类型）。
 
-依据：[适配器应用程序接口（API）][source-design-adapter-api-537]。
+依据：[适配器应用程序接口（API）][source-design-adapter-api-543]。
 
 <a id="term-level-of-detail"></a>
 ### 细节层次
@@ -5219,7 +5255,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 精确标识符：` LOD `（缩写）。
 
-依据：[适配器应用程序接口（API）][source-design-adapter-api-537]。
+依据：[适配器应用程序接口（API）][source-design-adapter-api-543]。
 
 <a id="domain-measurement"></a>
 ## 测量与记录
@@ -5273,7 +5309,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-aggregate-equivalent-participant-count"></a>
 ### 聚合等价参与单元数
@@ -5286,7 +5322,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-aggregate-traffic-population"></a>
 ### 聚合交通量
@@ -5299,7 +5335,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-aggregate-traffic-record-count"></a>
 ### 聚合交通记录数
@@ -5312,7 +5348,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-chinese-style-city-workload"></a>
 ### 中国特色城市工作负载
@@ -5330,7 +5366,7 @@ Identity v1 按规范坐标框架的实体种类、编制命名空间与框架�
 
 harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、计时等运行信息；其文件摘要独立核对，和测量记录的交叉检查按现有合同执行。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-571]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-577]。
 
 <a id="term-environment-record"></a>
 ### 环境记录
@@ -5339,7 +5375,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 测量前后采集的本机环境、工具链、源码状态、执行者信息、机器指纹与进程快照；不替代测量记录的构建协议字段。
 
-依据：[测量环境与进程观测][source-design-host-observe-572]。
+依据：[测量环境与进程观测][source-design-host-observe-578]。
 
 <a id="term-execution-path"></a>
 ### 执行路径
@@ -5362,7 +5398,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 `result.files` 中文件名到摘要的映射，用于核对同一次运行的文件完整性；摘要和文件在同一可写目录，不提供执行或来源真实性证明。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-571]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-577]。
 
 <a id="term-individual-run"></a>
 ### 单次运行
@@ -5386,7 +5422,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-individual-vehicle-count"></a>
 ### 个体车辆数
@@ -5399,7 +5435,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-intent-update-participant-count"></a>
 ### 意图更新参与单元数
@@ -5412,7 +5448,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-intent-update-vehicle-count"></a>
 ### 意图更新车辆数
@@ -5425,7 +5461,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-measurement-record"></a>
 ### 测量记录
@@ -5434,7 +5470,7 @@ harness 的 `diagnostics.json` 所保存的诊断选择、实际 worker 数、�
 
 harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、来源、运行配置与样本；不因记录存在就证明达到产品预算。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-571]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-577]。
 
 <a id="term-multi-world-ensemble"></a>
 ### 多世界集合
@@ -5474,7 +5510,7 @@ harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、
 
 某操作期间同时存在的最大动态分配量。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-per-tick-timing-log"></a>
 ### 逐拍计时日志
@@ -5483,7 +5519,7 @@ harness 的 `measurements.toml` 所保存的测量载荷，包括协议版本、
 
 harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在性、摘要和计时一致性仍须校验，非确定性耗时不参与跨运行语义相等比较。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-571]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-577]。
 
 <a id="term-presented-traffic-participant-count"></a>
 ### 表现交通参与单元数
@@ -5496,7 +5532,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于长期按执行域分解的规模报告；不替代当前车辆基准或历史证据，也不表示非机动车、行人或轨道执行域已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-presented-vehicle-count"></a>
 ### 表现车辆数
@@ -5509,7 +5545,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-quiet-measurement-window"></a>
 ### 安静测量窗口
@@ -5518,7 +5554,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 维护者批准的一段独占机器的时间，用于运行结果随同机负载变化的正式测量；共享 CI runner 不构成此窗口。
 
-依据：[开发阶段评审][source-governance-development-gates-573]。
+依据：[开发阶段评审][source-governance-development-gates-579]。
 
 <a id="term-reference-machine-asset-identifier"></a>
 ### 参考机资产标识
@@ -5529,7 +5565,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 精确标识符：` referenceMachineId `（字段）。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-reference-machine-hardware-identity-fingerprint"></a>
 ### 参考机硬件身份指纹
@@ -5540,7 +5576,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 精确标识符：` hardwareIdentitySha256 `（字段）。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-retained-memory"></a>
 ### 保留内存
@@ -5549,7 +5585,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 初始化完成后仍由组件持有的内存。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-road-traffic-active-vehicle-count"></a>
 ### 道路交通活动车辆数
@@ -5562,7 +5598,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于道路机动车特化报告；登记计数名称不证明对应能力或容量已经实现。
 
-依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[ADR 0021：交通基础设施定位与宿主边界][source-adr-0021-453]、[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-run-configuration"></a>
 ### 运行配置
@@ -5580,7 +5616,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 单次运行产生的回执、测量记录、诊断记录、日志等信息的统称；具体校验和比较须说明文件及字段，不默认所有记录均参与语义相等比较。
 
-依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-571]。
+依据：[LF-SYNTH-v2 表现与测量接线][source-design-lf-synth-measurement-577]。
 
 <a id="term-target-product-recommended-reference-machine"></a>
 ### 目标产品推荐参考机型
@@ -5591,7 +5627,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 精确标识符：` P100 `（记号）。
 
-依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-570]。
+依据：[Traffic Runtime 产品性能基线][source-design-core-runtime-performance-baseline-576]。
 
 <a id="term-test-case-group"></a>
 ### 测试分组
@@ -5666,7 +5702,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；不表示共享验证实现已交付。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-600]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-606]。
 
 <a id="term-compile-fail-test"></a>
 ### 编译失败测试
@@ -5705,7 +5741,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 在受检点强制返回受控失败以验证失败原子性等硬不变量的测试机制；注入检查点不得进入默认发布构建。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-601]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-607]。
 
 <a id="term-final-sort-key"></a>
 ### 最终排序键
@@ -5735,7 +5771,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 生产路径持有空操作默认探针、研究态注入测量实现的显式接缝；默认发布构建必须与无仪器构建等价。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-601]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-607]。
 
 <a id="term-known-vector"></a>
 ### 已知向量
@@ -5758,7 +5794,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 在生产步进路径的具名阶段边界采集、只用于机制归因的耗时测量；不构成产品延迟取证。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-601]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-607]。
 
 <a id="term-placeholder-output"></a>
 ### 占位输出
@@ -5781,7 +5817,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 为研究取证或测试检查目的嵌入或接入运行时执行路径的测量、观察与注入机制的总称；不是生产语义的一部分。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-601]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-607]。
 
 <a id="term-retained-memory-ledger"></a>
 ### 保留内存账本
@@ -5790,7 +5826,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 按所有权穷尽枚举组件的保留内存核算结构；新增字段必须触发编译失败以强制分类。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-601]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-607]。
 
 <a id="term-semantic-research-prototype"></a>
 ### 语义研究原型
@@ -5799,7 +5835,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 以单线程生产执行为精确预言机、验证候选架构精确等价或在显式保真度预算内有界等价的非生产研究执行器；结论可登记为研究证据，不自动成为生产架构。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-601]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-607]。
 
 <a id="term-semantic-validation"></a>
 ### 语义验证
@@ -5822,7 +5858,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 以编译期门控向测试与研究暴露非生产能力的正式边界；`#[doc(hidden)]` 只控制文档可见性，不构成构建排除。
 
-依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-601]。
+依据：[Traffic Runtime 仿真与管理模块边界][source-design-traffic-runtime-module-boundary-607]。
 
 <a id="term-verification-facts"></a>
 ### 验证事实
@@ -5833,7 +5869,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；事实不包含作为自身合法性依据的生产许可结论。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-602]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-608]。
 
 <a id="term-verification-session"></a>
 ### 验证会话
@@ -5844,7 +5880,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；不拥有交通世界或宿主命令调度。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-603]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-609]。
 
 <a id="term-verification-specification"></a>
 ### 验证规约
@@ -5855,7 +5891,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 用于交通验证组合设计；正式配置档是具名规约组合，诊断性组合不自动具有相同证明范围。
 
-依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-600]。
+依据：[交通验证的显式组合与共享判据][source-design-traffic-verification-606]。
 
 <a id="retired-concepts"></a>
 ## 停止采用的概念
@@ -5871,7 +5907,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-604]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-610]。
 
 <a id="term-core-world"></a>
 ### 核心世界
@@ -5919,7 +5955,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-604]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-610]。
 
 <a id="term-full-audit"></a>
 ### 完整审计
@@ -5930,7 +5966,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-604]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-610]。
 
 <a id="term-geometry-document-frontend"></a>
 ### 几何文档前端
@@ -5969,7 +6005,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-604]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-610]。
 
 <a id="term-laneflow-core"></a>
 ### LaneFlow 核心
@@ -5995,7 +6031,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-604]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-610]。
 
 <a id="term-p100-compile-limits-profile"></a>
 ### P100 编译资源配置档
@@ -6038,7 +6074,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 - [路线][term-route]：现行职责对应；不表示 API 或字节兼容。
 
-依据：[0029 退役预编译静态路线，路线入口只留 register\_route][source-adr-0029-605]。
+依据：[0029 退役预编译静态路线，路线入口只留 register\_route][source-adr-0029-611]。
 
 <a id="term-structurally-verified-image"></a>
 ### 已结构验证镜像
@@ -6064,7 +6100,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：独立静态镜像及其描述符、分块验证和发布审计方案已取消；本条不表示现行可移植制品或共享静态路网提供同名能力。
 
-依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-604]。
+依据：[ADR 0025：受检规范路网与共享静态路网][source-adr-0025-610]。
 
 <a id="term-unverified-image-bytes"></a>
 ### 未验证镜像字节
@@ -6105,7 +6141,7 @@ harness 的 `timings.jsonl` 按完成拍号记录的计时数据；文件存在�
 
 停止采用：后发射检查与最小发布合同已取消独立验证收据，不保留同义现行制品。
 
-依据：[ADR 0024：编译器后发射检查与最小发布闭合][source-adr-0024-606]。
+依据：[ADR 0024：编译器后发射检查与最小发布闭合][source-adr-0024-612]。
 
 <a id="former-names"></a>
 ## 旧称查询
@@ -6372,13 +6408,13 @@ provenance 关系语境。
 [issue-985]: https://github.com/illusion-tech/laneflow/issues/985
 [retired-concepts]: #retired-concepts
 [source-adr-0021-453]: ../adr/0021-traffic-infrastructure-and-host-boundary.md
-[source-adr-0024-606]: ../adr/0024-compiler-post-emission-check-and-minimal-publication-closure.md
+[source-adr-0024-612]: ../adr/0024-compiler-post-emission-check-and-minimal-publication-closure.md
 [source-adr-0025-307]: ../adr/0025-checked-canonical-network-and-shared-static-network.md
-[source-adr-0025-604]: ../adr/0025-checked-canonical-network-and-shared-static-network.md#1-不交付独立静态镜像制品或-abi
-[source-adr-0029-605]: ../adr/0029-retire-precompiled-static-route.md
+[source-adr-0025-610]: ../adr/0025-checked-canonical-network-and-shared-static-network.md#1-不交付独立静态镜像制品或-abi
+[source-adr-0029-611]: ../adr/0029-retire-precompiled-static-route.md
 [source-adr-0033-200]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [source-adr-0035-159]: ../adr/0035-compile-limits-and-resource-ledger.md
-[source-design-adapter-api-537]: ../design/adapter-api.md
+[source-design-adapter-api-543]: ../design/adapter-api.md
 [source-design-agent-run-telemetry-40]: ../design/agent-run-telemetry.md#run-boundaries
 [source-design-agent-run-telemetry-46]: ../design/agent-run-telemetry.md#entity-model
 [source-design-agent-run-telemetry-47]: ../design/agent-run-telemetry.md#work-item-links
@@ -6387,13 +6423,13 @@ provenance 关系语境。
 [source-design-compiler-foundation-160]: ../design/compiler-foundation.md
 [source-design-compiler-post-emission-check-and-minimal-publication-closure-308]: ../design/compiler-post-emission-check-and-minimal-publication-closure.md
 [source-design-compiler-resource-ledger-161]: ../design/compiler-resource-ledger.md
-[source-design-core-runtime-performance-baseline-570]: ../design/core-runtime-performance-baseline.md
+[source-design-core-runtime-performance-baseline-576]: ../design/core-runtime-performance-baseline.md
 [source-design-cross-section-access-250]: ../design/cross-section-access.md
-[source-design-cross-section-stationing-and-lateral-geometry-533]: ../design/cross-section-stationing-and-lateral-geometry.md#traffic-reference-pose
-[source-design-example-scenarios-532]: ../design/example-scenarios.md
-[source-design-host-observe-572]: ../design/host-observe.md
+[source-design-cross-section-stationing-and-lateral-geometry-539]: ../design/cross-section-stationing-and-lateral-geometry.md#traffic-reference-pose
+[source-design-example-scenarios-535]: ../design/example-scenarios.md
+[source-design-host-observe-578]: ../design/host-observe.md
 [source-design-junction-observation-and-validation-456]: ../design/junction-observation-and-validation.md
-[source-design-lf-synth-measurement-571]: ../design/lf-synth-measurement.md
+[source-design-lf-synth-measurement-577]: ../design/lf-synth-measurement.md
 [source-design-network-compiler-42]: ../design/network-compiler.md
 [source-design-parking-system-259]: ../design/parking-system.md
 [source-design-participant-profile-set-252]: ../design/participant-profile-set.md#authoring-body
@@ -6409,13 +6445,13 @@ provenance 关系语境。
 [source-design-route-system-459]: ../design/route-system.md
 [source-design-shared-static-network-199]: ../design/shared-static-network.md
 [source-design-signal-system-260]: ../design/signal-system.md
-[source-design-spatial-geometry-530]: ../design/spatial-geometry.md
-[source-design-spatial-geometry-531]: ../design/spatial-geometry.md#canonical-frame-identity
+[source-design-spatial-geometry-533]: ../design/spatial-geometry.md
+[source-design-spatial-geometry-534]: ../design/spatial-geometry.md#canonical-frame-identity
 [source-design-traffic-observation-and-routing-integration-512]: ../design/traffic-observation-and-routing-integration.md
 [source-design-traffic-runtime-columnar-execution-446]: ../design/traffic-runtime-columnar-execution.md
 [source-design-traffic-runtime-execution-config-454]: ../design/traffic-runtime-execution-config.md
 [source-design-traffic-runtime-integer-geometry-449]: ../design/traffic-runtime-integer-geometry.md
-[source-design-traffic-runtime-module-boundary-601]: ../design/traffic-runtime-module-boundary.md
+[source-design-traffic-runtime-module-boundary-607]: ../design/traffic-runtime-module-boundary.md
 [source-design-traffic-runtime-parallel-execution-445]: ../design/traffic-runtime-parallel-execution.md
 [source-design-traffic-runtime-phase-protocol-447]: ../design/traffic-runtime-phase-protocol.md
 [source-design-traffic-runtime-revision-cutover-513]: ../design/traffic-runtime-revision-cutover.md
@@ -6424,11 +6460,14 @@ provenance 关系语境。
 [source-design-traffic-runtime-snapshot-460]: ../design/traffic-runtime-snapshot.md
 [source-design-traffic-runtime-state-integrity-448]: ../design/traffic-runtime-state-integrity.md
 [source-design-traffic-runtime-vehicle-placement-455]: ../design/traffic-runtime-vehicle-placement.md
-[source-design-traffic-verification-600]: ../design/traffic-verification.md#composition
-[source-design-traffic-verification-602]: ../design/traffic-verification.md#facts
-[source-design-traffic-verification-603]: ../design/traffic-verification.md#lifecycle
+[source-design-traffic-verification-606]: ../design/traffic-verification.md#composition
+[source-design-traffic-verification-608]: ../design/traffic-verification.md#facts
+[source-design-traffic-verification-609]: ../design/traffic-verification.md#lifecycle
 [source-design-vehicle-following-257]: ../design/vehicle-following.md#diverging-leader
 [source-design-vehicle-following-261]: ../design/vehicle-following.md
+[source-design-vehicle-quasi-static-passability-536]: ../design/vehicle-quasi-static-passability.md#fixed-reference
+[source-design-vehicle-quasi-static-passability-537]: ../design/vehicle-quasi-static-passability.md#variable-body
+[source-design-vehicle-quasi-static-passability-538]: ../design/vehicle-quasi-static-passability.md#scope
 [source-design-waiting-zone-conflict-right-of-way-255]: ../design/waiting-zone-conflict-right-of-way.md
 [source-design-waiting-zone-conflict-right-of-way-450]: ../design/waiting-zone-conflict-right-of-way.md#gap-span
 [source-design-waiting-zone-conflict-right-of-way-451]: ../design/waiting-zone-conflict-right-of-way.md#clearance-obligation
@@ -6436,7 +6475,7 @@ provenance 关系语境。
 [source-design-waiting-zone-conflict-right-of-way-461]: ../design/waiting-zone-conflict-right-of-way.md#stacking-gap
 [source-design-waiting-zone-conflict-right-of-way-462]: ../design/waiting-zone-conflict-right-of-way.md#stacking-sequence
 [source-governance-code-language-policy-43]: ../governance/code-language-policy.md
-[source-governance-development-gates-573]: ../governance/development-gates.md#51-负载敏感计量
+[source-governance-development-gates-579]: ../governance/development-gates.md#51-负载敏感计量
 [source-governance-github-workflow-41]: ../governance/github-workflow.md
 [source-reference-commit-convention-44]: ../reference/commit-convention.md#62-执行框架目录与入口登记
 [term-access-rule]: glossary.md#term-access-rule
@@ -6627,6 +6666,7 @@ provenance 关系语境。
 [term-file-digest-manifest]: glossary.md#term-file-digest-manifest
 [term-final-sort-key]: glossary.md#term-final-sort-key
 [term-fingerprint]: glossary.md#term-fingerprint
+[term-fixed-reference-pose-validation]: glossary.md#term-fixed-reference-pose-validation
 [term-fixed-tick]: glossary.md#term-fixed-tick
 [term-fixture]: glossary.md#term-fixture
 [term-flat-range]: glossary.md#term-flat-range
@@ -6935,12 +6975,14 @@ provenance 关系语境。
 [term-validated-compilation-output]: glossary.md#term-validated-compilation-output
 [term-validated-source-map-input]: glossary.md#term-validated-source-map-input
 [term-value-checked-canonical-artifact]: glossary.md#term-value-checked-canonical-artifact
+[term-variable-body-pose-validation]: glossary.md#term-variable-body-pose-validation
 [term-vehicle-directory]: glossary.md#term-vehicle-directory
 [term-vehicle-following]: glossary.md#term-vehicle-following
 [term-vehicle-following-feasibility]: glossary.md#term-vehicle-following-feasibility
 [term-vehicle-following-front-lookahead]: glossary.md#term-vehicle-following-front-lookahead
 [term-vehicle-profile]: glossary.md#term-vehicle-profile
 [term-vehicle-profile-content-digest]: glossary.md#term-vehicle-profile-content-digest
+[term-vehicle-quasi-static-passability]: glossary.md#term-vehicle-quasi-static-passability
 [term-vehicle-reference-pose]: glossary.md#term-vehicle-reference-pose
 [term-vehicle-runtime-unit]: glossary.md#term-vehicle-runtime-unit
 [term-vehicle-state]: glossary.md#term-vehicle-state

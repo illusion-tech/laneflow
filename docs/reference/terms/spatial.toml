@@ -9,6 +9,33 @@ definition = "由同一修订的道路几何、候选轨迹及车型确定的车
 references = [{ document = "design-cross-section-stationing-and-lateral-geometry", anchor = "traffic-reference-pose" }]
 
 [[terms]]
+id = "vehicle-quasi-static-passability"
+name = "车辆准静态通过性分析"
+english_aliases = ["quasi-static vehicle passability analysis"]
+domains = ["spatial"]
+definition = "在给定路面、轨迹和载荷下，按选定的姿态假设连续核对车轮行程、车身净空及相关几何约束的只读分析。"
+references = [{ document = "design-vehicle-quasi-static-passability", anchor = "scope" }]
+related = ["vehicle-reference-pose", "fixed-reference-pose-validation", "variable-body-pose-validation"]
+
+[[terms]]
+id = "fixed-reference-pose-validation"
+name = "固定参考姿态验证"
+english_aliases = ["fixed reference pose validation"]
+domains = ["spatial"]
+definition = "沿给定轨迹逐站采用车体参考姿态，不额外调整升降、俯仰或侧倾，验证这条参考运动能否通过。"
+references = [{ document = "design-vehicle-quasi-static-passability", anchor = "fixed-reference" }]
+related = ["vehicle-reference-pose"]
+
+[[terms]]
+id = "variable-body-pose-validation"
+name = "可变车体姿态验证"
+english_aliases = ["variable body pose validation"]
+domains = ["spatial"]
+definition = "在载荷、轮端联动和调姿能力允许的范围内，验证是否存在满足全部约束且能从来路连续到达去路的车体姿态轨迹。"
+references = [{ document = "design-vehicle-quasi-static-passability", anchor = "variable-body" }]
+related = ["vehicle-reference-pose"]
+
+[[terms]]
 id = "canonical-frame"
 name = "规范坐标框架"
 english_aliases = ["canonical frame"]
