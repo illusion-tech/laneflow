@@ -8,10 +8,7 @@ use super::model::{
     WaitingNoGrantReason, WaitingProjectionReason, WaitingRouteAnchor, WaitingStopConstraint,
     WaitingVehiclePlan,
 };
-use super::preview::{
-    PREVIEW_MAX_PARTS, PREVIEW_PARALLEL_CONSUME_ROWS, prepare_waiting_previews_dispatched,
-    prepare_waiting_previews_fused,
-};
+use super::preview::{prepare_waiting_previews_dispatched, prepare_waiting_previews_fused};
 use super::{
     NON_ENTRY_MAX_PARTS, NON_ENTRY_PARALLEL_ROWS, NonEntryGateAnchor, NonEntryPart, NonEntryStatus,
     front_at_hop_boundary, front_strictly_upstream, next_crossed_waiting, non_entry_gate_anchors,
@@ -46,10 +43,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         self.workspace.waiting_plan_by_vehicle.fill(None);
         #[cfg(test)]
         drop(sparse_clear);
-        reserve_waiting_exact(
-            &mut self.workspace.waiting_plans,
-            self.derived.active_order.len(),
-        )?;
+        self.workspace
+            .waiting_plans
+            .reserve(self.derived.active_order.len())?;
 
         // 同拍缓存按活动车辆顺序保留；非入口 Gate 决策仍使用正式 staged motion。
         // 扩容失败只缩短可复用的前缀，不新增错误，也不改变领域检查的首错。
@@ -110,77 +106,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         }
         #[cfg(test)]
         let _assembly = preview_stage::begin(preview_stage::ASSEMBLY);
-        // 逐预览求本车 Waiting 计划只读已提交状态与路线；大工作集先分段并行
-        // 筛出会产生计划或错误的预览，协调器只对这些按序重算并写入。其余预览
-        // 在串行路径上同样直接跳过，首错与计划集合不变（计划随后整体排序）。
-        let previews = self.workspace.next_states.len();
-        let mut screened = false;
-        if previews >= PREVIEW_PARALLEL_CONSUME_ROWS
-            && let Some(resources) = execution.filter(|resources| resources.coordinator_parallel())
-            && let Some(mut hits) = resources.sparse_indices()
-        {
-            hits.clear();
-            if hits.try_reserve(previews).is_ok() {
-                hits.resize(previews, 0);
-                let parts = resources
-                    .dispatch_threads()
-                    .saturating_mul(4)
-                    .min(PREVIEW_MAX_PARTS)
-                    .min(previews)
-                    .max(1);
-                let span = previews.div_ceil(parts).max(1);
-                // 按段长取整后的实际段数，每段都有输出块。
-                let parts = previews.div_ceil(span);
-                let next_states = &self.workspace.next_states;
-                let found: [usize; PREVIEW_MAX_PARTS] = {
-                    let mut work: [(&mut [u32], usize); PREVIEW_MAX_PARTS] =
-                        std::array::from_fn(|_| (&mut [][..], 0));
-                    for (slot, chunk) in work.iter_mut().zip(hits.chunks_mut(span)) {
-                        slot.0 = chunk;
-                    }
-                    resources.for_each_part(&mut work[..parts], 1, |part, output| {
-                        let (hits, found) = &mut output[0];
-                        let start = part * span;
-                        for (offset, &(update_sequence, preview)) in next_states
-                            [start..(start + span).min(previews)]
-                            .iter()
-                            .enumerate()
-                        {
-                            if !matches!(
-                                waiting_plan_for_preview(view, update_sequence, preview, delta_s),
-                                Ok(None)
-                            ) {
-                                hits[*found] =
-                                    u32::try_from(start + offset).expect("preview index fits u32");
-                                *found += 1;
-                            }
-                        }
-                    });
-                    std::array::from_fn(|part| work[part].1)
-                };
-                for (part, &found) in found[..parts].iter().enumerate() {
-                    for &index in &hits[part * span..part * span + found] {
-                        let (update_sequence, preview) = self.workspace.next_states[index as usize];
-                        if let Some(plan) =
-                            waiting_plan_for_preview(view, update_sequence, preview, delta_s)?
-                        {
-                            self.workspace.waiting_plans.push(plan);
-                        }
-                    }
-                }
-                screened = true;
-            }
-        }
-        if !screened {
-            for preview_index in 0..previews {
-                let (update_sequence, preview) = self.workspace.next_states[preview_index];
-                if let Some(plan) =
-                    waiting_plan_for_preview(view, update_sequence, preview, delta_s)?
-                {
-                    self.workspace.waiting_plans.push(plan);
-                }
-            }
-        }
+        let previews = &self.workspace.next_states;
+        self.workspace
+            .waiting_plans
+            .collect(previews.len(), execution, |index| {
+                let (update_sequence, preview) = previews[index];
+                waiting_plan_for_preview(view, update_sequence, preview, delta_s)
+            })?;
 
         self.workspace.waiting_plans.sort_unstable_by_key(|plan| {
             (

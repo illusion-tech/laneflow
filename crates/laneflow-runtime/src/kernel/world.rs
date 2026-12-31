@@ -420,7 +420,8 @@ impl crate::kernel::state::WorldState {
         let waiting_occupied_storage_mm = vec![0_u64; waiting_zone_count].into_boxed_slice();
         let waiting_member_rows = Vec::with_capacity(vehicle_capacity);
         let waiting_claims = Vec::with_capacity(vehicle_capacity);
-        let waiting_plans = Vec::with_capacity(vehicle_capacity);
+        let waiting_plans =
+            crate::kernel::waiting::WaitingPlans::new(Vec::with_capacity(vehicle_capacity));
         let waiting_plan_by_vehicle = vec![None; vehicle_capacity].into_boxed_slice();
         let next_state_by_vehicle = vec![0; vehicle_capacity].into_boxed_slice();
         let waiting_staged_decisions = Vec::new();

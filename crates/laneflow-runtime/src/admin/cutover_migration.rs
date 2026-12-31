@@ -537,7 +537,8 @@ pub(crate) fn migrate_structural_clone_with_conflict_plan(
     }
     let waiting_member_rows = try_staging_vec(vehicle_capacity)?;
     let waiting_claims = try_staging_vec(vehicle_capacity)?;
-    let waiting_plans = try_staging_vec(vehicle_capacity)?;
+    let waiting_plans =
+        crate::kernel::waiting::WaitingPlans::new(try_staging_vec(vehicle_capacity)?);
     let waiting_plan_by_vehicle = try_staging_slice(vehicle_capacity)?;
     let next_state_by_vehicle = try_staging_slice(vehicle_capacity)?;
     let waiting_staged_decisions = Vec::new();
