@@ -63,6 +63,7 @@ use laneflow_static_contract::{MAX_VEHICLE_LENGTH_MM, VehicleProfileOrdinal};
 use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
 use crate::admin::migration_journal::VehicleDelta;
+use crate::kernel::config::ParkingArrivals;
 use crate::kernel::conflict::DownstreamInterval;
 use crate::kernel::occupancy::LeaderQueryHorizon;
 use crate::kernel::phase::NewVehicle;
@@ -832,24 +833,45 @@ impl MotionPreview {
 /// 谁执行，不改变语义、首错、容量和输出。
 const MOTION_DISPATCH_MIN_ACTIVE: usize = 1_024;
 
-/// 到达观察的规范消费：真实 `try_reserve(1)` + 追加（含注入失败面）。
+/// 第二条到达才需要向量。横移重建可以在这里取回普通收集的空缓冲。
+#[inline]
 pub(super) fn push_parking_arrival(
-    parking_arrivals: &mut Vec<ParkingArrivalObservation>,
+    arrivals: &mut ParkingArrivals,
     arrival: ParkingArrivalObservation,
+    world_id: crate::WorldId,
+    spare: Option<&mut Vec<ParkingArrivalObservation>>,
+) -> Result<(), StepError> {
+    match arrivals {
+        ParkingArrivals::Empty => *arrivals = ParkingArrivals::One(arrival),
+        ParkingArrivals::One(first) => {
+            let mut rows = spare.map(std::mem::take).unwrap_or_default();
+            if rows.capacity() < 2 {
+                grow_arrivals(&mut rows, 2, world_id)?;
+            }
+            rows.extend([*first, arrival]);
+            *arrivals = ParkingArrivals::Many(rows);
+        }
+        ParkingArrivals::Many(rows) => {
+            if rows.len() == rows.capacity() {
+                grow_arrivals(rows, 1, world_id)?;
+            }
+            rows.push(arrival);
+        }
+    }
+    Ok(())
+}
+
+fn grow_arrivals(
+    rows: &mut Vec<ParkingArrivalObservation>,
+    additional: usize,
     _world_id: crate::WorldId,
 ) -> Result<(), StepError> {
     #[cfg(test)]
-    if motion_injection::arrival_reserve_injected(_world_id)
-        && parking_arrivals.len() == parking_arrivals.capacity()
-    {
-        // R4：注入仅在真实必要增长时触发（余量足够不得伪造预留失败）。
+    if motion_injection::arrival_reserve_injected(_world_id) {
         return Err(StepError::ParkingObservationAllocFailed);
     }
-    parking_arrivals
-        .try_reserve(1)
-        .map_err(|_| StepError::ParkingObservationAllocFailed)?;
-    parking_arrivals.push(arrival);
-    Ok(())
+    rows.try_reserve(additional)
+        .map_err(|_| StepError::ParkingObservationAllocFailed)
 }
 
 /// §10.1 跟车查询窗：静止前车最坏情况，SI 有限后 `ceil` 到毫米。
@@ -1079,7 +1101,7 @@ struct CommitPlan {
     handoff_plans: Vec<std::sync::Arc<super::handoff::execution::PreparedRouteHandoff>>,
     changed_handoffs: bool,
     updates: super::motion_updates::MotionUpdates,
-    parking_arrivals: Vec<ParkingArrivalObservation>,
+    parking_arrivals: ParkingArrivals,
     tick_index: u64,
     time_ms: u64,
     observation_state_sequence: crate::ObservationStateSequence,
@@ -1331,14 +1353,14 @@ struct HandoffStaging<'a> {
 
 impl crate::kernel::phase::StepWorkspace<'_> {
     #[cfg(test)]
-    pub(crate) fn stage_vehicle_transitions(
+    pub(super) fn stage_vehicle_transitions(
         &mut self,
         delta_s: f32,
         tick_index: u64,
         time_ms: u64,
         updates: &mut super::motion_updates::MotionUpdates,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
-    ) -> Result<Vec<ParkingArrivalObservation>, StepError> {
+    ) -> Result<ParkingArrivals, StepError> {
         self.stage_vehicle_transitions_with_handoffs(
             delta_s,
             tick_index,
@@ -1362,7 +1384,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         updates: &mut super::motion_updates::MotionUpdates,
         staging: HandoffStaging<'_>,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
-    ) -> Result<Vec<ParkingArrivalObservation>, StepError> {
+    ) -> Result<ParkingArrivals, StepError> {
         let HandoffStaging {
             requests,
             handoffs,
@@ -1387,7 +1409,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             // P2 预览没有本拍新增的保护，不能把旧速度或旧运动提案用于 P5。
             self.workspace.clear_motion_cache();
         }
-        let mut parking_arrivals = Vec::new();
+        let mut parking_arrivals = ParkingArrivals::Empty;
         #[cfg(test)]
         let motion_timer =
             super::performance_profile::begin(super::performance_profile::Stage::MotionLoop);

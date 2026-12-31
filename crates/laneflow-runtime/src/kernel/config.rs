@@ -218,20 +218,53 @@ impl TickInput {
     }
 }
 
+/// 普通收集和横移重建共用，交付时只保留有效记录。
+#[derive(Clone, Default)]
+pub(super) enum ParkingArrivals {
+    #[default]
+    Empty,
+    One(crate::ParkingArrivalObservation),
+    Many(Vec<crate::ParkingArrivalObservation>),
+}
+
+impl ParkingArrivals {
+    pub(super) fn as_slice(&self) -> &[crate::ParkingArrivalObservation] {
+        match self {
+            Self::Empty => &[],
+            Self::One(row) => std::slice::from_ref(row),
+            Self::Many(rows) => rows,
+        }
+    }
+}
+
+impl std::fmt::Debug for ParkingArrivals {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_slice().fmt(f)
+    }
+}
+
+impl PartialEq for ParkingArrivals {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for ParkingArrivals {}
+
 /// 成功步进后的可观察时间。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StepOutcome {
     tick_index: u64,
     time_ms: u64,
-    parking_arrivals: Vec<crate::ParkingArrivalObservation>,
+    parking_arrivals: ParkingArrivals,
 }
 
 impl StepOutcome {
     /// 构造成功步进结果；仅供 world 提交路径使用。
-    pub(crate) const fn new(
+    pub(super) const fn new(
         tick_index: u64,
         time_ms: u64,
-        parking_arrivals: Vec<crate::ParkingArrivalObservation>,
+        parking_arrivals: ParkingArrivals,
     ) -> Self {
         Self {
             tick_index,
@@ -255,7 +288,7 @@ impl StepOutcome {
     /// 本拍从未到达变为 exact committed arrival 的稳定 live-order observation。
     #[must_use]
     pub fn parking_arrivals(&self) -> &[crate::ParkingArrivalObservation] {
-        &self.parking_arrivals
+        self.parking_arrivals.as_slice()
     }
 }
 

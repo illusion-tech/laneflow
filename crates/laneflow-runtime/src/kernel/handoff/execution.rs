@@ -1290,13 +1290,13 @@ impl StepWorkspace<'_> {
         Ok(grants)
     }
 
-    pub(crate) fn stage_handoffs(
+    pub(in crate::kernel) fn stage_handoffs(
         &self,
         grants: &HandoffGrants,
         updates: &mut MotionUpdates,
         result: &mut Vec<ActiveRouteHandoff>,
         plans: &mut Vec<Arc<PreparedRouteHandoff>>,
-        parking_arrivals: &mut Vec<crate::ParkingArrivalObservation>,
+        parking_arrivals: &mut crate::kernel::config::ParkingArrivals,
         slots: &mut HandoffSlots,
     ) -> Result<bool, StepError> {
         slots.reserve(self.committed.handoffs.len(), grants.records.len())?;
