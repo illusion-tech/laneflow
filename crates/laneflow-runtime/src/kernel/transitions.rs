@@ -616,19 +616,19 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 out.events.push(event);
             };
             let mut error = None;
-            for &resource in &rows[start..end] {
+            for (offset, &resource) in rows[start..end].iter().enumerate() {
                 let update = resource.index();
                 let row = updates.row(update, &view.committed.vehicles);
                 let vehicle = row.source.handle();
                 if let Err(found) = view.check_transition_row(vehicle, update) {
-                    error = Some(found);
+                    error = Some((start + offset, found));
                     break;
                 }
                 let sequence = resource.sequence;
                 if let Err(found) =
                     view.visit_row_transitions(&row, tick, sequence, &mut cursor, &mut emit)
                 {
-                    error = Some(found);
+                    error = Some((start + offset, found));
                     break;
                 }
             }
@@ -642,7 +642,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             if out.cursor_start != expected_cursor {
                 return None;
             }
-            if let Some(error) = out.error {
+            if let Some((_, error)) = out.error {
                 return Some(Err(error.into()));
             }
             expected_cursor = out.cursor_end;
@@ -671,8 +671,8 @@ const TRANSITION_PARALLEL_ROWS: usize = 1;
 #[derive(Default)]
 pub(crate) struct TransitionPart {
     events: Vec<TrafficTransitionEvent>,
-    /// 本段首个验证错误。
-    error: Option<ConflictInvariant>,
+    /// 本段首个验证错误的资源行与局部原因。
+    error: Option<(usize, ConflictInvariant)>,
     alloc_failed: bool,
     #[cfg(test)]
     deny_growth: bool,

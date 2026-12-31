@@ -44,6 +44,9 @@ mod dispatch;
 #[path = "waiting/conflict_dispatch.rs"]
 mod conflict_dispatch;
 
+#[path = "waiting/gate_batch.rs"]
+mod gate_batch;
+
 #[test]
 fn non_entry_outputs_discover_once_and_generate_only_present_anchors() {
     let mut world = multi_gate_world(2);

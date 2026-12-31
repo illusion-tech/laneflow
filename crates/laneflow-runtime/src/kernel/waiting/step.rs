@@ -518,12 +518,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     }
 
     /// 正式资源行已给出更新序号。逐行发现并直接生成，省去锚点表与第二次读车。
-    fn visit_non_entry(
+    fn visit_non_entry<E>(
         read: crate::kernel::phase::StepReadView<'_>,
         updates: &crate::kernel::motion_updates::MotionUpdates,
         rows: &[crate::kernel::motion_updates::ResourceRow],
-        mut emit: impl FnMut(WaitingDecision) -> Result<(), crate::StepError>,
-    ) -> Result<(), crate::StepError> {
+        mut emit: impl FnMut(WaitingDecision) -> Result<(), E>,
+    ) -> Result<(), E> {
         let lengths = read.binding.revision.traffic().lane_lengths_millimetres();
         for &resource in rows {
             let row = updates.row(resource.index(), &read.committed.vehicles);
@@ -617,11 +617,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let end = (start + span).min(rows.len());
             out.alloc_failed =
                 Self::visit_non_entry(read, updates, &rows[start..end], |decision| {
-                    out.decisions
-                        .try_reserve(1)
-                        .map_err(|_| crate::StepError::WaitingScratchAllocFailed)?;
+                    out.decisions.try_reserve(1)?;
                     out.decisions.push(decision);
-                    Ok(())
+                    Ok::<_, std::collections::TryReserveError>(())
                 })
                 .is_err();
         });
