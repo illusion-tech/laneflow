@@ -1,5 +1,119 @@
-//! G1-C。原查询保留作逐例对照，隔离入口和正式入口都只给一次完整候选一份预算。
+//! G1-C 与固定偏移对照。原查询保留，隔离入口和正式入口都只给一次完整候选一份预算。
 use super::*;
+
+#[test]
+fn parallel_trace_keeps_the_entire_turn_and_independent_body_budget() {
+    use laneflow_static_network::{
+        attestation_fixtures::parallel_geometry,
+        vehicle::{BodyEnvelope, GeometryWorkLimits, SweepOutcome},
+    };
+    let body = BodyEnvelope {
+        rear_overhang_m: 1.5,
+        front_from_rear_m: 9.5,
+        half_width_m: 1.275,
+        heights_m: [-0.35, 3.],
+    };
+    let mut count = 0;
+    for grade in [0., 0.02, -0.02] {
+        let saved = save_road(bend(grade, -24., 6), &[5.], &[]);
+        let [control, n] = paired(&saved);
+        for offset in [-0.4, 0.4] {
+            for stations in [[15_137, 65_137], [65_137, 15_137]] {
+                for network in [&control, &n] {
+                    let mut q = query(network, MODELS[1], stations);
+                    q.trace = RearAxleTrace::Corridor(CorridorTrace {
+                        stations_mm: stations,
+                        from_m: [offset; 2],
+                        to_m: [offset; 2],
+                    });
+                    let result = prove(network, &q, LIMITS, TRACK_WORK_LIMIT);
+                    if network.network_revision() != n.network_revision() {
+                        assert!(
+                            matches!(
+                                result.outcome,
+                                TrackOutcome::Unproven {
+                                    reason: Failure::SteeringSeam,
+                                    ..
+                                }
+                            ),
+                            "{result:?}"
+                        );
+                        continue;
+                    }
+                    let run = |limits| parallel_geometry(network, &q, LIMITS, body, limits);
+                    let r = run(GeometryWorkLimits::STANDARD);
+                    assert_eq!(r.tracks, result);
+                    assert!(
+                        r.feasible(),
+                        "grade={grade} offset={offset} stations={stations:?} {r:?}"
+                    );
+                    assert_eq!(
+                        r.sweep,
+                        network
+                            .vehicle_geometry(&q, LIMITS, body, GeometryWorkLimits::STANDARD)
+                            .sweep
+                    );
+                    let tracks = covered(r.tracks, 50_000);
+                    let sweep = r.sweep.work;
+                    assert_eq!(r.sweep.covered_prefix_mm, 50_000);
+                    assert_eq!(r.sweep.unchecked_mm, None);
+                    assert_eq!(run(GeometryWorkLimits { tracks, sweep }), r);
+                    let t = run(GeometryWorkLimits {
+                        tracks: tracks - 1,
+                        sweep,
+                    });
+                    assert_eq!(t.sweep, r.sweep);
+                    assert!(!t.feasible() && t.tracks.unchecked_mm.is_some());
+                    let s = run(GeometryWorkLimits {
+                        tracks,
+                        sweep: sweep - 1,
+                    });
+                    assert_eq!(s.tracks, r.tracks);
+                    assert!(!s.feasible() && s.sweep.unchecked_mm.is_some());
+                    assert!(matches!(
+                        s.sweep.outcome,
+                        SweepOutcome::Unproven {
+                            reason: Failure::WorkLimit,
+                            ..
+                        }
+                    ));
+                    eprintln!(
+                        "parallel grade={grade} offset={offset} stations={stations:?} tracks={tracks} sweep={sweep}"
+                    );
+                }
+                count += 1;
+            }
+        }
+    }
+    assert_eq!(count, 12);
+}
+
+#[test]
+fn outward_offset_of_a_wide_front_axle_is_not_hidden_by_the_bound() {
+    use laneflow_static_network::vehicle::Wheel;
+    let saved = save_road(bend(0., -24., 6), &[3.5], &[]);
+    let n = load(&compile(&saved, true).unwrap(), SpatialBuildOption::Omit);
+    for (stations, wheel) in [
+        ([34_000, 34_001], Wheel::FrontLeft),
+        ([34_001, 34_000], Wheel::FrontRight),
+    ] {
+        let mut q = query(&n, MODELS[1], stations);
+        q.trace = RearAxleTrace::Corridor(CorridorTrace {
+            stations_mm: stations,
+            from_m: [0.1; 2],
+            to_m: [0.1; 2],
+        });
+        let r = prove(&n, &q, LIMITS, TRACK_WORK_LIMIT);
+        assert_eq!(
+            r.outcome,
+            n.wheel_tracks(&q, LIMITS, TRACK_WORK_LIMIT).outcome
+        );
+        assert!(
+            matches!(r.outcome, TrackOutcome::Outside { wheel: w, .. } if w == wheel),
+            "{r:?}"
+        );
+    }
+}
 
 #[test]
 fn real_outer_wheel_and_steering_violations_keep_their_witnesses() {
@@ -98,7 +212,7 @@ fn offsets_binding_window_and_lane_eligibility_are_still_checked() {
     assert!(matches!(check(&cut).outcome, TrackOutcome::Unproven { .. }));
     for (from_m, to_m) in [
         ([0.; 2], [0.1; 2]),
-        ([0.1; 2], [0.1; 2]),
+        ([0.1, 0.2], [0.1, 0.2]),
         ([0., 0.1], [0.; 2]),
     ] {
         let offset = TrackQuery {

@@ -9,6 +9,9 @@ use sweep::{Track, separated};
 #[path = "plateau/roads.rs"]
 mod roads;
 
+#[path = "plateau/passage.rs"]
+mod passage;
+
 fn junction_on_grade(rise_mm: i32) -> Junction {
     let mut j = bus_junction();
     j.plateau = Some(turn::Plateau {

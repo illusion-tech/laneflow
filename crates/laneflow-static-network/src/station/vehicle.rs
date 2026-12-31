@@ -552,7 +552,7 @@ impl SharedNetworkRevision {
         self.track_report::<false>(query, limits, budget)
     }
 
-    pub(crate) fn track_report<const CENTERLINE: bool>(
+    pub(crate) fn track_report<const PARALLEL: bool>(
         &self,
         query: &TrackQuery<'_>,
         limits: SteeringLimits,
@@ -567,7 +567,7 @@ impl SharedNetworkRevision {
             let mut bound = Candidate::bind(self, query, &mut work)?;
             bound.supported_pair = footprint::SupportedPair::bind(self, query, &mut work)?;
             #[cfg(feature = "attestation-fixtures")]
-            if CENTERLINE {
+            if PARALLEL {
                 bound.centerline = centerline::Bound::bind(&bound, &mut work)?;
             }
             Ok((bound, s))

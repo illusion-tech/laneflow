@@ -11,7 +11,7 @@ use laneflow_format::FormatLimits;
 use laneflow_static_contract::RoadCorridorOrdinal;
 use laneflow_static_network::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
-    attestation_fixtures::centerline_tracks as prove,
+    attestation_fixtures::parallel_tracks as prove,
     build_shared_network_revision,
     vehicle::{
         AxleDimensions, CorridorTrace, Failure, HandoffSourceEvidence, HandoffSourceModule,

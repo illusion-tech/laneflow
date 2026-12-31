@@ -638,7 +638,17 @@ impl SharedNetworkRevision {
         body: BodyEnvelope,
         budgets: GeometryWorkLimits,
     ) -> GeometryReport<'_> {
-        let tracks = self.wheel_tracks(query, steering, budgets.tracks);
+        self.geometry_report::<false>(query, steering, body, budgets)
+    }
+
+    pub(crate) fn geometry_report<const PARALLEL: bool>(
+        &self,
+        query: &TrackQuery<'_>,
+        steering: SteeringLimits,
+        body: BodyEnvelope,
+        budgets: GeometryWorkLimits,
+    ) -> GeometryReport<'_> {
+        let tracks = self.track_report::<PARALLEL>(query, steering, budgets.tracks);
         let range_mm = [0, query.trace.length_mm()];
         let mut work = Work::new(budgets.sweep.min(SWEEP_WORK_LIMIT));
         let bound = if body.valid(query.axles.wheelbase_m) {
