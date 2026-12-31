@@ -12,6 +12,7 @@ pub(super) mod cars;
 pub(super) mod lamps;
 pub(super) mod look;
 pub(super) mod pin;
+mod record;
 pub(super) mod scenery;
 
 use bevy::{
@@ -43,11 +44,14 @@ pub(super) struct Placed;
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Captioned;
 
-/// 打开窗口的 `App`。出图的尺寸不随显示器的缩放变化。
+/// 打开窗口的 `App`。出图与录屏的尺寸不随显示器的缩放变化。
 pub(super) fn window(title: &str, options: &Options) -> App {
     let mut resolution = WindowResolution::new(1_600, 1_000);
     if options.capture.is_some() {
         resolution.set_scale_factor_override(Some(1.0));
+    }
+    if options.record.is_some() {
+        resolution = record::resolution();
     }
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -63,6 +67,9 @@ pub(super) fn window(title: &str, options: &Options) -> App {
     } else {
         Look::Light
     });
+    if let Some(request) = &options.record {
+        record::install(&mut app, request.clone());
+    }
     app
 }
 

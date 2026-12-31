@@ -101,6 +101,7 @@ fn main() -> Result<AppExit, Box<dyn Error>> {
   --frame N          canonical frame (default: that of the corridor)
   --look LOOK        light | dark (default: light)
   --screenshot PATH  save a .png and exit
+  --record DIR       save numbered frames for a recording, see site/README.md
 Mouse: wheel zoom; left drag pan; right drag orbit
 {HINTS}"
                 );
@@ -111,7 +112,7 @@ Mouse: wheel zoom; left drag pan; right drag orbit
             }
             "--corridor" if corridor.is_none() => corridor = Some(number(args.next())?),
             "--frame" if frame.is_none() => frame = Some(number(args.next())?),
-            "--look" | "--screenshot" => common.read(&flag, &mut args)?,
+            "--look" | "--screenshot" | "--record" | "--ticks" => common.read(&flag, &mut args)?,
             _ => return Err(format!("未知或重复参数：{flag}").into()),
         }
     }

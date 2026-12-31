@@ -1,8 +1,8 @@
-//! 各示例共用的命令行选项：外观，以及在指定 Tick 出图。
+//! 各示例共用的命令行选项：外观、在指定 Tick 出图，以及逐帧存图供录屏使用。
 // 各示例用其中一部分。
 #![allow(dead_code)]
 
-use std::path::PathBuf;
+use std::{ops::Range, path::PathBuf};
 
 const MAX_CAPTURE_TICK: u64 = 50_000;
 
@@ -12,10 +12,41 @@ pub(super) struct CaptureRequest {
     pub tick: u64,
 }
 
+/// 录屏时能按的键。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Key {
+    C,
+    F,
+    One,
+    Two,
+    Three,
+    F2,
+    Tab,
+}
+
+const KEYS: [(&str, Key); 7] = [
+    ("C", Key::C),
+    ("F", Key::F),
+    ("1", Key::One),
+    ("2", Key::Two),
+    ("3", Key::Three),
+    ("F2", Key::F2),
+    ("Tab", Key::Tab),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RecordRequest {
+    pub directory: PathBuf,
+    pub ticks: Range<u64>,
+    /// 在哪一拍按下哪个键，按先后排列。
+    pub presses: Vec<(u64, Key)>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Options {
     pub is_dark: bool,
     pub capture: Option<CaptureRequest>,
+    pub record: Option<RecordRequest>,
 }
 
 /// 读到一半的共用选项。
@@ -24,6 +55,9 @@ pub(super) struct Reader {
     is_dark: Option<bool>,
     path: Option<PathBuf>,
     tick: Option<u64>,
+    directory: Option<PathBuf>,
+    ticks: Option<Range<u64>>,
+    presses: Vec<(u64, Key)>,
 }
 
 impl Reader {
@@ -52,19 +86,58 @@ impl Reader {
                 }
                 self.tick = Some(tick);
             }
+            "--record" if self.directory.is_none() => {
+                self.directory = Some(args.next().ok_or("--record 缺少值")?.into());
+            }
+            "--ticks" if self.ticks.is_none() => {
+                let value = args.next().unwrap_or_default();
+                let (start, end) = value
+                    .split_once("..")
+                    .ok_or("--ticks 的写法是 起点..终点")?;
+                let ticks = number(flag, Some(start.into()))?..number(flag, Some(end.into()))?;
+                if ticks.is_empty() || ticks.end > MAX_CAPTURE_TICK {
+                    return Err(format!("--ticks 须从小到大，且不超过 {MAX_CAPTURE_TICK}"));
+                }
+                self.ticks = Some(ticks);
+            }
+            "--press" => {
+                let value = args.next().unwrap_or_default();
+                let (tick, key) = value.split_once(':').ok_or("--press 的写法是 Tick:按键")?;
+                let key = choice(flag, Some(key.into()), &KEYS)?;
+                self.presses.push((number(flag, Some(tick.into()))?, key));
+            }
             _ => return Err(format!("未知或重复参数：{flag}")),
         }
         Ok(())
     }
 
-    pub fn finish(self, default_tick: u64) -> Result<Options, String> {
+    pub fn finish(mut self, default_tick: u64) -> Result<Options, String> {
         if self.tick.is_some() && self.path.is_none() {
             return Err("--at-tick 需要 --screenshot".into());
         }
         let tick = self.tick.unwrap_or(default_tick);
+        self.presses.sort_by_key(|(tick, _)| *tick);
+        let record = match (self.directory, self.ticks) {
+            (Some(directory), Some(ticks)) => {
+                if !self.presses.iter().all(|(tick, _)| ticks.contains(tick)) {
+                    return Err("--press 须落在 --ticks 的范围内".into());
+                }
+                Some(RecordRequest {
+                    directory,
+                    ticks,
+                    presses: self.presses,
+                })
+            }
+            (None, None) if self.presses.is_empty() => None,
+            _ => return Err("--record 与 --ticks 须同时给出，--press 只用于录屏".into()),
+        };
+        if record.is_some() && self.path.is_some() {
+            return Err("--record 与 --screenshot 不能同时使用".into());
+        }
         Ok(Options {
             is_dark: self.is_dark.unwrap_or_default(),
             capture: self.path.map(|path| CaptureRequest { path, tick }),
+            record,
         })
     }
 }
@@ -82,6 +155,7 @@ pub(super) fn from_command_line(
   --look LOOK        light | dark (default: light)
   --screenshot PATH  save a .png at --at-tick and exit
   --at-tick T        capture tick, requires --screenshot (default: {default_tick})
+  --record DIR       save numbered frames for a recording, see site/README.md
   --help
 Mouse: wheel zoom; left drag pan; right drag orbit
 {keys}"

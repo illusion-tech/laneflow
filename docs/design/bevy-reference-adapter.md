@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-bevy-reference-adapter"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-29"
+revised_date = "2026-12-31"
 summary = "定义 Bevy 参考适配器的接入与生命周期。"
 scope = "Bevy 0.20 Reference Adapter、headless 集成验证、可选调试可视化与最小 native example"
 applicability = "#applicability"
@@ -1014,6 +1014,9 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
   `road_cross_section` 没有交通，不接受 `--at-tick`。
   七个示例出图都经过同一步：左上角的文字与这一帧的数据一致才存图；核对不过或图片没有存成，进程都
   以非零状态退出。缺参数、重复或未知参数在创建窗口之前失败。
+- `--record DIR` 与 `--ticks A..B` 逐帧存图，供官网的录屏使用：每 2 拍一张，即每秒 31.25 张，时间由录制
+  给出，不读时钟；`--press T:KEY` 在指定 Tick 替访客按键，可以重复。画面上没有文字，不能与定时出图同时使用。
+  录制方法见[官网的站点说明][site-readme]。
 
 `street_drawing` 用各示例的路网检验同一套画法：连通城区、复杂路口、信号走廊、`quickstart` 的
 小路口、停车的街道，以及切换前后的两个修订。
@@ -1056,6 +1059,7 @@ cargo run --locked -p laneflow-bevy --example road_cross_section --features nati
 cargo test --locked -p laneflow-bevy --test road_cross_section
 ```
 
+[site-readme]: ../../site/README.md
 [issue-285]: https://github.com/illusion-tech/laneflow/issues/285
 [issue-475]: https://github.com/illusion-tech/laneflow/issues/475
 [corridor-population]: signalized-corridor-population.md

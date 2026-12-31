@@ -6,6 +6,7 @@ pub(super) const HELP: &str = "LaneFlow junction_debug
   --look LOOK        light | dark (default: light)
   --screenshot PATH  save a .png at --at-tick and exit
   --at-tick T        capture tick, requires --screenshot (default: 1800)
+  --record DIR       save numbered frames for a recording, see site/README.md
   --help
 Mouse: wheel zoom; left drag pan; right drag orbit
 F2: why the car stops; Tab: next car; 1: junction; 2: network; N: light or dark";
