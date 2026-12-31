@@ -1,6 +1,8 @@
 use super::*;
 #[path = "gap_wheel_support.rs"]
 mod gap_wheel_support;
+#[path = "graded_replay.rs"]
+mod graded_replay;
 #[path = "handoff_body_side.rs"]
 mod handoff_body_side;
 #[path = "side_clearances.rs"]
@@ -88,19 +90,26 @@ fn enclosed(bounds: [f64; 2], exact: f64) {
     );
 }
 
-// 直接在世界抛物线上求平均高程和轴距；此对照不读发布行、求投影或用生产区间求根。
-fn crest_pose(x: f64, z: f64, sin: f64, cos: f64) -> ([[f64; 3]; 4], f64) {
-    let b = AXLES.half_track_m;
+// 用给定的纵断面直接求两轴平均高程和轴距，不读发布行，也不用生产投影和区间求根。
+fn line_pose(
+    axles: AxleDimensions,
+    x: f64,
+    z: f64,
+    sin: f64,
+    cos: f64,
+    height: impl Fn(f64) -> f64,
+) -> ([[f64; 3]; 4], f64) {
+    let b = axles.half_track_m;
     let axle = |z: f64| {
-        let a = -libm::pow(z - b * sin, 2.) / 2_000.;
-        let c = -libm::pow(z + b * sin, 2.) / 2_000.;
+        let a = height(z - b * sin);
+        let c = height(z + b * sin);
         ((a + c) * 0.5, a - c)
     };
     let (rear, diff_r) = axle(z);
-    let (mut lo, mut hi) = (0., AXLES.wheelbase_m);
+    let (mut lo, mut hi) = (0., axles.wheelbase_m);
     for _ in 0..60 {
         let d = 0.5 * (lo + hi);
-        if libm::hypot(d, axle(z + d * cos).0 - rear) < AXLES.wheelbase_m {
+        if libm::hypot(d, axle(z + d * cos).0 - rear) < axles.wheelbase_m {
             lo = d;
         } else {
             hi = d;
@@ -108,7 +117,7 @@ fn crest_pose(x: f64, z: f64, sin: f64, cos: f64) -> ([[f64; 3]; 4], f64) {
     }
     let d = (lo + hi) * 0.5;
     let (front, diff_f) = axle(z + d * cos);
-    let t = [d * sin, front - rear, d * cos].map(|v| v / AXLES.wheelbase_m);
+    let t = [d * sin, front - rear, d * cos].map(|v| v / axles.wheelbase_m);
     let raw = [2. * b * cos, 0.5 * (diff_r + diff_f), -2. * b * sin];
     let dot: f64 = raw.into_iter().zip(t).map(|(a, b)| a * b).sum();
     let left = std::array::from_fn::<_, 3, _>(|i| raw[i] - dot * t[i]);
@@ -120,7 +129,7 @@ fn crest_pose(x: f64, z: f64, sin: f64, cos: f64) -> ([[f64; 3]; 4], f64) {
         t[0] * left[1] - t[1] * left[0],
     ];
     (
-        [[x, rear + AXLES.reference_height_m, z], t, left, up],
+        [[x, rear + axles.reference_height_m, z], t, left, up],
         (diff_f - diff_r).abs(),
     )
 }
@@ -166,7 +175,8 @@ fn smooth_crest_covers_the_continuous_sweep_in_both_directions() {
                 reports.push(full);
                 for z in [-3.5, 0., 3.5] {
                     let x = z * sin / cos;
-                    let (exact, difference) = crest_pose(x, z, sin, cos);
+                    let (exact, difference) =
+                        line_pose(AXLES, x, z, sin, cos, |z| -libm::pow(z, 2.) / 2_000.);
                     if sin == 0. {
                         assert_eq!(difference, 0.);
                     } else {
