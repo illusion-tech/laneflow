@@ -9,6 +9,7 @@ pub(super) const HELP: &str = "LaneFlow corridor_traffic
   --look LOOK        light | dark (default: light)
   --screenshot PATH  save a .png and a same-frame .toml at --at-tick and exit
   --at-tick T        capture tick, requires --screenshot (default: 12000)
+  --record DIR       save numbered frames for a recording, see site/README.md
   --help
 Mouse: wheel zoom; left drag pan; right drag orbit
 1: follow a car; 2: whole corridor; N: light or dark";

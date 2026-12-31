@@ -24,7 +24,7 @@ use super::{
     culling_scene::{self as scene, SceneConfig},
     culling_view::{Eye, Held, LaneChunks, ViewVolume},
     district::{self, District, Size},
-    options::Options,
+    options::{Key, Options},
     orbit::Shot,
     pose,
 };
@@ -174,6 +174,34 @@ fn e01_cli_accepts_bounds_and_rejects_invalid_arguments() {
         &["--unknown"],
     ] {
         assert!(parse(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn e01_a_recording_takes_a_range_of_ticks_and_the_keys_pressed_in_it() {
+    let parse = |line: &str| culling_cli::parse(line.split_whitespace().map(str::to_owned));
+    let Cli::Run(run) =
+        parse("--record frames --ticks 100..200 --press 150:2 --press 120:F").unwrap()
+    else {
+        panic!("recording must run");
+    };
+    let request = run.options.record.unwrap();
+    assert_eq!(request.directory.to_str(), Some("frames"));
+    assert_eq!(request.ticks, 100..200);
+    assert_eq!(request.presses, [(120, Key::F), (150, Key::Two)]);
+    for bad in [
+        "--record frames",
+        "--ticks 100..200",
+        "--record frames --ticks 200..100",
+        "--record frames --ticks 100",
+        "--record frames --ticks 0..50001",
+        "--record frames --ticks 100..200 --press 200:F",
+        "--record frames --ticks 100..200 --press 150:Q",
+        "--record frames --ticks 100..200 --press 150",
+        "--press 150:F",
+        "--record frames --ticks 100..200 --screenshot a.png",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
     }
 }
 
