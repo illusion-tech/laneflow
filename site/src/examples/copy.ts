@@ -174,7 +174,7 @@ export const copy: Readonly<Record<Language, GalleryCopy>> = {
           { title: '初始路网', text: '四辆车沿街区环路行驶。' },
           {
             title: '新增支路',
-            text: '北侧道路改线后新增了一条通往园区的支路。一辆新车随后经由支路驶入园区。',
+            text: '一辆新车经由北侧道路改线后新增的支路驶入园区。',
           },
           {
             title: '移除支路',
