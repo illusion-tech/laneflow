@@ -2,6 +2,7 @@ use super::decision::{
     ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, EvaluatedGate, GateMotion,
     application_stop_barrier, committed_occupied_marks, evaluate_gate_hop, sort_staged_decisions,
 };
+use super::gate_batch::GateBatch;
 use super::platoon;
 use super::schedule::{
     ConflictMotionPlan, FINALIZE_MAX_PARTS, FINALIZE_PARALLEL_ROWS, FinalizePart, FinalizeView,
@@ -618,22 +619,34 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let previous = self
             .vehicle_state(next.handle)
             .ok_or(StepError::ConflictInvariantViolation)?;
-        self.stage_resource_free_gate_fields(
-            GateMotion {
-                handle: next.handle,
-                route: next.route,
-                profile: next.profile,
-                previous: (&previous).into(),
-                next: next.into(),
-            },
-            update_sequence,
-        )
+        let fields = GateMotion {
+            handle: next.handle,
+            route: next.route,
+            profile: next.profile,
+            previous: (&previous).into(),
+            next: next.into(),
+        };
+        let read = crate::kernel::phase::StepReadView {
+            handoff_grants: None,
+            binding: self.binding,
+            committed: &self.committed,
+            derived: &self.derived,
+            contender_frontier: None,
+            new_vehicle: None,
+        };
+        let out = &mut self.workspace.conflict_staged_decisions;
+        free_gate_decisions(read, fields, update_sequence, |decision| {
+            reserve(out, 1)?;
+            out.push(decision);
+            Ok(())
+        })
     }
 
-    pub(super) fn stage_resource_free_gate_fields(
+    fn stage_resource_free_gate_fields(
         &mut self,
         fields: GateMotion,
         update_sequence: u32,
+        batch: &mut GateBatch,
     ) -> Result<(), StepError> {
         let read = crate::kernel::phase::StepReadView {
             handoff_grants: None,
@@ -645,8 +658,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         };
         let decisions = &mut self.workspace.conflict_staged_decisions;
         free_gate_decisions(read, fields, update_sequence, |decision| {
-            reserve(decisions, 1)?;
-            decisions.push(decision);
+            batch.push(decisions, decision);
             Ok(())
         })
     }
@@ -689,7 +701,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         if !applied {
             let reservation_passages =
                 reservation_passage_total(self.read_view(), updates, updates.resource_rows());
-            self.reserve_finalize_outputs(grant_passages + reservation_passages)?;
+            let limit = grant_passages
+                .checked_add(reservation_passages)
+                .ok_or(StepError::ConflictScratchAllocFailed)?;
+            self.reserve_finalize_outputs(limit)?;
+            let mut batch = GateBatch::new(&mut self.workspace.conflict_staged_decisions);
             // live_order 同时包含 parked/completed，按正式顺序前移。
             let mut update_sequence = 0;
             for resource_index in 0..updates.resource_rows().len() {
@@ -713,9 +729,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 };
                 let live = &self.committed.live_order;
                 let prepared = self.derived.live_order_index.prepared_rank(live, handle);
+                #[cfg(test)]
+                if super::gate_batch::GATE_GROWTH.get().bad_row == Some(resource_index) {
+                    return Err(StepError::ConflictInvariantViolation);
+                }
                 let sequence = resource_sequence(live, &mut update_sequence, handle, prepared)?;
                 updates.set_resource_sequence(resource_index, sequence);
-                self.stage_resource_free_gate_fields(fields, sequence)?;
+                self.stage_resource_free_gate_fields(fields, sequence, &mut batch)?;
                 #[cfg(test)]
                 crate::kernel::conflict::count_conflict_work(|counts| {
                     counts.vehicle_grant_lookups += 1
@@ -740,7 +760,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 let all_clear = match range {
                     Some(range) => {
                         let next = updates.row(index, &self.committed.vehicles).state();
-                        self.stage_passage_transitions(next, range)?
+                        self.stage_passage_transitions(next, range, limit)?
                     }
                     None => true,
                 };
@@ -787,6 +807,15 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     &self.committed.vehicles,
                 )?;
             }
+            let read = crate::kernel::phase::StepReadView {
+                handoff_grants: None,
+                binding: self.binding,
+                committed: &self.committed,
+                derived: &self.derived,
+                contender_frontier: None,
+                new_vehicle: None,
+            };
+            batch.finish(read, updates, &mut self.workspace.conflict_staged_decisions)?;
         }
 
         let now = self.committed.time_ms;
@@ -955,7 +984,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         Ok(())
     }
 
-    /// 按车辆新位置暂存冲突通行段的进入/清空转移；返回是否全部清空。
     /// 资源行收尾的并行版本：各段只读规划连续资源行（Gate 定稿决定、通行区间转移、
     /// 机动穿越状态与资格是否失效），协调器再按资源行顺序落账：推进 live 序号、
     /// 补写决定的更新序号、追加转移、清除失效资格并写控制记录。规划只读拍初
@@ -1055,21 +1083,34 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 part_output.reservation_passages = Some(passages);
             });
         }
-        // 每段正常返回均交付本次统计或 None。只归并有输入的段。
-        let Some(reservation_passages) = guard[..wanted]
-            .iter()
-            .map(|part| part.reservation_passages)
-            .sum::<Option<usize>>()
-        else {
-            return Ok(false);
-        };
-        self.reserve_finalize_outputs(grant_passages + reservation_passages)?;
+        // 私有失败时尚未触碰共享输出。只在段汇总中合计决定，无须按行预扫。
+        let mut limit = grant_passages;
+        let mut additional = Some(0usize);
+        let mut valid = true;
+        for part in &guard[..wanted] {
+            let Some(count) = part.reservation_passages else {
+                return Ok(false);
+            };
+            limit = limit
+                .checked_add(count)
+                .ok_or(StepError::ConflictScratchAllocFailed)?;
+            additional = additional.and_then(|n| n.checked_add(part.decisions.len()));
+            valid &= part.rows.last().is_none_or(|row| row.error.is_none());
+        }
+        self.reserve_finalize_outputs(limit)?;
+        let out = &mut self.workspace.conflict_staged_decisions;
+        let batch = GateBatch::new(out);
+        let prepared = valid && batch.prepare(out, additional);
         let mut update_sequence = 0;
         let mut resource_index = 0;
         for part in guard.iter().take(wanted) {
             let mut decisions_start = 0;
             let mut transitions_start = 0;
             for plan in &part.rows {
+                #[cfg(test)]
+                if super::gate_batch::GATE_GROWTH.get().bad_row == Some(resource_index) {
+                    return Err(StepError::ConflictInvariantViolation);
+                }
                 let sequence = resource_sequence(
                     &self.committed.live_order,
                     &mut update_sequence,
@@ -1079,36 +1120,31 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 debug_assert_eq!(updates.resource_rows()[resource_index].index(), plan.index);
                 updates.set_resource_sequence(resource_index, sequence);
                 resource_index += 1;
-                if let Some(error) = plan.error {
-                    return Err(error.into());
-                }
                 #[cfg(test)]
                 crate::kernel::conflict::count_conflict_work(|counts| {
                     counts.vehicle_grant_lookups += 1
                 });
-                let decisions = &part.decisions[decisions_start..plan.decisions_end];
-                reserve(
-                    &mut self.workspace.conflict_staged_decisions,
-                    decisions.len(),
-                )?;
-                for decision in decisions {
-                    let mut decision = *decision;
-                    decision.vehicle_update_sequence = sequence;
-                    self.workspace.conflict_staged_decisions.push(decision);
+                if prepared {
+                    for decision in &part.decisions[decisions_start..plan.decisions_end] {
+                        let mut decision = *decision;
+                        decision.vehicle_update_sequence = sequence;
+                        out.push(decision);
+                    }
                 }
-                let transitions = &part.transitions[transitions_start..plan.transitions_end];
-                reserve(
-                    &mut self.workspace.conflict_passage_transitions,
-                    transitions.len(),
-                )?;
-                self.workspace
-                    .conflict_passage_transitions
-                    .extend_from_slice(transitions);
-                decisions_start = plan.decisions_end;
-                transitions_start = plan.transitions_end;
                 if plan.clear_eligibility {
                     self.workspace.conflict_next_eligibility[plan.handle.index() as usize] = None;
                 }
+                let transitions = &part.transitions[transitions_start..plan.transitions_end];
+                let staged = &mut self.workspace.conflict_passage_transitions;
+                if transitions.len() > limit - staged.len() {
+                    return Err(StepError::ConflictInvariantViolation);
+                }
+                staged.extend_from_slice(transitions);
+                if let Some(error) = plan.error {
+                    return Err(error.into());
+                }
+                decisions_start = plan.decisions_end;
+                transitions_start = plan.transitions_end;
                 match plan.control_changed {
                     Some(changed) => updates.set_control_changed(
                         plan.index,
@@ -1127,13 +1163,26 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 }
             }
         }
+        #[cfg(test)]
+        batch.check_required(
+            out.len(),
+            if prepared {
+                0
+            } else {
+                additional.unwrap_or(usize::MAX)
+            },
+        )?;
+        if !prepared {
+            return Err(StepError::ConflictScratchAllocFailed);
+        }
         Ok(true)
     }
 
-    pub(crate) fn stage_passage_transitions(
+    fn stage_passage_transitions(
         &mut self,
         next: VehicleState,
         range: ConflictPassageRange,
+        limit: usize,
     ) -> Result<bool, StepError> {
         let read = crate::kernel::phase::StepReadView {
             handoff_grants: None,
@@ -1150,6 +1199,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         );
         let transitions = &mut self.workspace.conflict_passage_transitions;
         passage_transitions(read, conflict, next, range, |transition| {
+            if transitions.len() >= limit {
+                return Err(StepError::ConflictInvariantViolation);
+            }
             transitions.push(transition);
             Ok(())
         })

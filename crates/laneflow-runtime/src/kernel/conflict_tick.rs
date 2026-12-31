@@ -9,6 +9,7 @@ mod commit;
 mod consume;
 mod decision;
 mod finalize;
+pub(crate) mod gate_batch;
 mod injection;
 mod platoon;
 mod schedule;

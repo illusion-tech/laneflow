@@ -457,6 +457,8 @@ pub(super) fn plan_resource_row(
             .map(|index| index.get() as usize - 1);
         let crossed = grant_index
             .is_some_and(|index| position.route_edge_index > view.grants[index].gate_hop);
+        // 越门资格在通行转移检查前失效。后续规划出错时也保留该成功前缀。
+        plan.clear_eligibility = crossed;
         let range = grant_index
             .filter(|_| crossed)
             .and_then(|index| view.grants[index].passage_range())
