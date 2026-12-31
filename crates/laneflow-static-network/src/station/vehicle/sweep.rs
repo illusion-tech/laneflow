@@ -136,6 +136,93 @@ pub struct GeometryReport<'a> {
     pub sweep: SweepReport<'a>,
 }
 impl GeometryReport<'_> {
+    /// 将证据中的局部名改借自目标修订的同一所有者、同一接缝。只处理字符串的寿命。
+    /// 调用方仍须独立核实所有依赖、候选和几何内容，不能据此推断两次核对等价。
+    #[must_use]
+    pub fn resolve_names<'n>(
+        self,
+        net: &'n SharedNetworkRevision,
+        stop: &super::Cancellation,
+    ) -> Option<GeometryReport<'n>> {
+        use SweepOutcome::*;
+        let hit = |old: BoundaryHit<'_>| -> Option<BoundaryHit<'n>> {
+            let key = if let Some(name) = old.key {
+                let entries = net.station_mapping().boundary_extents();
+                let start = entries
+                    .partition_point(|e| (e.owner, e.left_index) < (old.owner, old.left_index));
+                let mut found = None;
+                for row in &entries[start..] {
+                    if stop.is_cancelled() {
+                        return None;
+                    }
+                    if (row.owner, row.left_index) != (old.owner, old.left_index) {
+                        break;
+                    }
+                    if row.local_key() == name {
+                        found = Some(row.local_key());
+                        break;
+                    }
+                }
+                Some(found?)
+            } else {
+                None
+            };
+            Some(BoundaryHit {
+                owner: old.owner,
+                left_index: old.left_index,
+                key,
+            })
+        };
+        let sweep = self.sweep;
+        let outcome = match sweep.outcome {
+            Clear(None) => Clear(None),
+            Clear(Some(c)) => Clear(Some(Clearance {
+                lower_m: c.lower_m,
+                boundary: hit(c.boundary)?,
+                range_nm: c.range_nm,
+            })),
+            Contact {
+                boundary,
+                at_mm,
+                body_point_m,
+            } => Contact {
+                boundary: hit(boundary)?,
+                at_mm,
+                body_point_m,
+            },
+            Denied {
+                boundary,
+                at_mm,
+                touch_station_mm,
+            } => Denied {
+                boundary: hit(boundary)?,
+                at_mm,
+                touch_station_mm,
+            },
+            Unproven {
+                range_mm,
+                boundary,
+                reason,
+            } => Unproven {
+                range_mm,
+                boundary: match boundary {
+                    Some(b) => Some(hit(b)?),
+                    None => None,
+                },
+                reason,
+            },
+        };
+        Some(GeometryReport {
+            tracks: self.tracks,
+            sweep: SweepReport {
+                outcome,
+                covered_prefix_mm: sweep.covered_prefix_mm,
+                work: sweep.work,
+                unchecked_mm: sweep.unchecked_mm,
+            },
+        })
+    }
+
     /// 路幅、转向、跨越许可及净空均取得连续证明。
     #[must_use]
     pub fn feasible(&self) -> bool {

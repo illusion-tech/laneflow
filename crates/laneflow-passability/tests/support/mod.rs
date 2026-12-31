@@ -262,7 +262,10 @@ pub fn build(
 }
 
 pub fn trial(network: &SharedNetworkRevision) -> Trial<'_> {
-    let corridor = RoadCorridorOrdinal::try_from_usize(0).unwrap();
+    on_corridor(network, RoadCorridorOrdinal::try_from_usize(0).unwrap())
+}
+
+pub fn on_corridor(network: &SharedNetworkRevision, corridor: RoadCorridorOrdinal) -> Trial<'_> {
     let relations = network.traffic().relations();
     let laneflow_static_network::CorridorElement::RoadSection(section) =
         relations.corridor_elements(corridor).unwrap()[0]

@@ -3,8 +3,10 @@ use std::{fmt, num::NonZeroU64};
 use laneflow_static_network::{SharedNetworkRevision, vehicle::MeasurementBudget};
 
 use crate::{
-    Cancellation, CoverageRow, FullNetwork, Key, Limits, MotionReport, SearchSummary, Strategy,
-    Trial, Verdict, Witness, control, coverage, motion,
+    Action, Baseline, Cancellation, CoverageRow, Execution, FullNetwork, Key, Limits, MotionReport,
+    SearchSummary, Selection, Strategy, Trial, Update, Verdict, Witness, control, coverage, motion,
+    reuse,
+    scope::{self, Catalog},
 };
 
 /// 独立试算须按稳定键严格递增。关闭时不需要车型、轨迹或预算。
@@ -15,6 +17,8 @@ pub enum Request<'a> {
     Trials(&'a [Trial<'a>]),
     /// 从当前候选展开基本覆盖，再逐工况核对完整运动。
     Full(&'a FullNetwork<'a>),
+    /// 用稳定道路身份及车型载荷筛选完整行程，保留范围内的基本覆盖要求。
+    Selected(&'a Selection<'a>),
 }
 
 /// 整份报告的处理条件。
@@ -42,6 +46,8 @@ pub enum Error {
     Binding(Key),
     Capability(Key),
     InvalidManifest,
+    InvalidSelection,
+    WrongBaseline,
     InvalidExclusion,
     Budget,
     Allocation,
@@ -56,6 +62,8 @@ impl fmt::Display for Error {
             Self::InvalidInput(k) => write!(f, "工况输入无效 {k:?}"),
             Self::Binding(k) => write!(f, "工况与修订、走廊或框架不匹配 {k:?}"),
             Self::Capability(k) => write!(f, "主动调姿能力与工况不匹配 {k:?}"),
+            Self::InvalidSelection => f.write_str("指定范围为空、重复、乱序或目标不存在"),
+            Self::WrongBaseline => f.write_str("旧报告与明确指定的基线修订不匹配"),
             Self::InvalidManifest => f.write_str("行程、覆盖要求或试算清单无效"),
             Self::InvalidExclusion => f.write_str("排除须按本报告的缺口顺序逐项确认并说明理由"),
             Self::Budget => f.write_str("工况、工作或报告额度超限"),
@@ -130,12 +138,16 @@ impl<'a> ReducedScope<'a> {
 
 /// 通过不可变借用绑定当前修订、清单、能力及版本。没有接收外部裁决或拼接报告的入口。
 pub struct Report<'a> {
-    network: &'a SharedNetworkRevision,
-    request: Request<'a>,
-    entries: Vec<TrialReport>,
+    pub(crate) network: &'a SharedNetworkRevision,
+    pub(crate) request: Request<'a>,
+    pub(crate) entries: Vec<TrialReport>,
+    pub(crate) catalog: Catalog,
+    pub(crate) execution: Vec<Execution>,
+    pub(crate) update: Update,
+    pub(crate) rule_version: u32,
     evidence: Vec<MotionReport<'a>>,
     coverage: Vec<CoverageRow>,
-    reserved: Reservation,
+    pub(crate) reserved: Reservation,
 }
 
 impl fmt::Debug for Report<'_> {
@@ -149,10 +161,27 @@ impl fmt::Debug for Report<'_> {
 }
 
 impl<'a> Report<'a> {
-    /// 本版增加一次分窗复核，固化切口、车型外伸与投影排除规则。
-    pub const RULE_VERSION: u32 = 3;
+    /// 本版按稳定身份筛选行程并核实跨修订依赖及跨走廊实体。
+    pub const RULE_VERSION: u32 = 4;
 
-    /// 只有全网请求产生覆盖行。行程已有对应项不表示所选策略已证通过。
+    #[must_use]
+    pub fn rule_version(&self) -> u32 {
+        self.rule_version
+    }
+
+    /// 区分冷算、因缺少依据而全量回退、完整基线上按受影响范围更新。
+    #[must_use]
+    pub fn update(&self) -> Update {
+        self.update
+    }
+
+    /// 与 entries 同序，另列输入位置、变更依据和实际求证工作。
+    #[must_use]
+    pub fn execution(&self) -> &[Execution] {
+        &self.execution
+    }
+
+    /// 全网和指定范围请求均产生覆盖行。行程已有对应项不表示所选策略已证通过。
     #[must_use]
     pub fn coverage(&self) -> &[CoverageRow] {
         &self.coverage
@@ -201,7 +230,8 @@ impl<'a> Report<'a> {
         condition: Condition,
         exclusions: &'r [GapExclusion<'r>],
     ) -> Result<ReducedScope<'r>, Error> {
-        if exclusions.is_empty() || !matches!(self.request, Request::Full(_)) {
+        if exclusions.is_empty() || !matches!(self.request, Request::Full(_) | Request::Selected(_))
+        {
             return Err(Error::InvalidExclusion);
         }
         let decision = self.evaluate(current, request, condition, exclusions)?;
@@ -253,13 +283,17 @@ impl<'a> Report<'a> {
             (Request::Full(a), Request::Full(b)) if std::ptr::eq(a, b) => {
                 (a.trials, self.remaining_gaps(exclusions)?)
             }
+            (Request::Selected(a), Request::Selected(b)) if std::ptr::eq(a, b) => {
+                (a.plan.trials, self.remaining_gaps(exclusions)?)
+            }
             _ => return Err(Error::Stale),
         };
         let mut reasons = Reasons {
             gap,
             ..Reasons::default()
         };
-        for (trial, row) in trials.iter().zip(&self.entries) {
+        for (execution, row) in self.execution.iter().zip(&self.entries) {
+            let trial = &trials[execution.input_index];
             reasons.failed |= row.selected == Verdict::Fail;
             reasons.uncertain |= row.selected == Verdict::Unproven;
             reasons.confirm |= row.report_limit.is_some()
@@ -456,26 +490,53 @@ pub fn analyze<'a>(
     request: Request<'a>,
     stop: &Cancellation,
 ) -> Result<Report<'a>, Error> {
-    let check = || {
-        if stop.is_cancelled() {
-            Err(Error::Cancelled)
-        } else {
-            Ok(())
-        }
-    };
+    execute(network, request, reuse::Source::Cold, stop)
+}
+
+/// 从新候选和完整目标重建覆盖，再按两侧读取和空间依赖更新。返回值只借用新候选与新清单。
+/// 可以用 `Request::Full(plan)` 对结果重新判断提交条件。
+///
+/// # Errors
+/// 明确指定的旧候选与报告不匹配时拒绝。其他错误与 [`analyze`] 相同。
+pub fn analyze_affected<'a>(
+    network: &'a SharedNetworkRevision,
+    plan: &'a FullNetwork<'a>,
+    baseline: Option<Baseline<'_>>,
+    stop: &Cancellation,
+) -> Result<Report<'a>, Error> {
+    execute(
+        network,
+        Request::Full(plan),
+        reuse::Source::Update(baseline),
+        stop,
+    )
+}
+
+fn execute<'a>(
+    network: &'a SharedNetworkRevision,
+    request: Request<'a>,
+    source: reuse::Source<'_>,
+    stop: &Cancellation,
+) -> Result<Report<'a>, Error> {
+    let check = || scope::check(stop);
     check()?;
     let mut report = Report {
         network,
         request,
+        rule_version: Report::RULE_VERSION,
+        update: Update::Cold,
+        catalog: Catalog::default(),
+        execution: Vec::new(),
         entries: Vec::new(),
         evidence: Vec::new(),
         coverage: Vec::new(),
         reserved: Reservation::default(),
     };
-    let trials = match request {
+    let (trials, plan, selected) = match request {
         Request::Disabled => return Ok(report),
-        Request::Trials(trials) => trials,
-        Request::Full(plan) => plan.trials,
+        Request::Trials(t) => (t, None, None),
+        Request::Full(p) => (p.trials, Some(p), None),
+        Request::Selected(filter) => (filter.plan.trials, Some(filter.plan), Some(filter)),
     };
     if trials.is_empty() {
         return Err(Error::InvalidManifest);
@@ -484,8 +545,16 @@ pub fn analyze<'a>(
         return Err(Error::Budget);
     }
     let mut reservation = Reservation::default();
+    if let Some(filter) = selected {
+        filter.validate(network, stop, &mut reservation)?;
+    }
+    report.catalog = Catalog::build(network, stop, &mut reservation)?;
+    reservation.public::<Option<usize>>(trials.len())?;
+    reservation.public::<Execution>(trials.len())?;
+    let mut slots = scope::storage(trials.len())?;
+    report.execution = scope::storage(trials.len())?;
     let mut previous = None;
-    for trial in trials {
+    for (index, trial) in trials.iter().enumerate() {
         check()?;
         if previous.is_some_and(|key| key >= trial.key) {
             return Err(Error::InvalidManifest);
@@ -496,46 +565,82 @@ pub fn analyze<'a>(
         } else {
             2
         };
-        reservation.reserve(trial.limits, trial.track.traversable_lanes.len(), attempts)?;
+        let lanes = trial.track.traversable_lanes.len();
+        // 先限制输入本身。筛掉的工况也须合法，但不预留其求证工作和明细。
+        Reservation::default().reserve(trial.limits, lanes, attempts)?;
         if let Strategy::VariableBody(active) = trial.strategy {
             reservation.public::<crate::ActiveBody<'_>>(1)?;
-            let crate::Modes::Alternatives(list) = active.modes else {
-                continue;
-            };
-            reservation.public::<crate::Schedule<'_>>(list.len())?;
-            for schedule in list {
-                check()?;
-                reservation.public::<crate::Phase>(schedule.phases.len())?;
+            if let crate::Modes::Alternatives(list) = active.modes {
+                reservation.public::<crate::Schedule<'_>>(list.len())?;
+                for schedule in list {
+                    check()?;
+                    reservation.public::<crate::Phase>(schedule.phases.len())?;
+                }
             }
         }
-    }
-    for trial in trials {
-        check()?;
         trial.validate(network, stop)?;
+        if let Some(filter) = selected
+            && !filter.includes(network, &report.catalog, index, stop)?
+        {
+            slots.push(None);
+            reservation.public::<Trial<'_>>(1)?;
+            reservation.public::<laneflow_static_contract::AuthoringLaneOrdinal>(lanes)?;
+            continue;
+        }
+        reservation.reserve(trial.limits, lanes, attempts)?;
+        let envelope = report.catalog.envelope(trial);
+        let foreign_obstacle = report.catalog.foreign(trial, envelope, stop)?;
+        slots.push(Some(report.execution.len()));
+        report.execution.push(Execution {
+            input_index: index,
+            action: Action::Cold,
+            executed_work: 0,
+            road: report.catalog.roads[trial.track.corridor.index()].id,
+            envelope,
+            foreign_obstacle,
+        });
     }
-    let unbound = if let Request::Full(plan) = request {
-        let bindings = coverage::inventory(network, plan, stop, &mut reservation)?;
+    if report.execution.is_empty() {
+        return Err(Error::InvalidSelection);
+    }
+    let unbound = if let Some(p) = plan {
+        let bindings = coverage::inventory(network, p, selected, &slots, stop, &mut reservation)?;
         report.coverage = bindings.rows;
         bindings.unbound
     } else {
         Vec::new()
     };
     report.reserved = reservation;
-    report
-        .entries
-        .try_reserve_exact(trials.len())
-        .map_err(|_| Error::Allocation)?;
-    report
-        .evidence
-        .try_reserve_exact(reservation.motions)
-        .map_err(|_| Error::Allocation)?;
-    for (index, trial) in trials.iter().enumerate() {
+    let baseline = reuse::prepare(&mut report, source, &unbound, stop)?;
+    report.entries = scope::storage(report.execution.len())?;
+    report.evidence = scope::storage(report.reserved.motions)?;
+    for item in &mut report.execution {
         check()?;
-        let mut row = run(network, trial, stop, &mut report.evidence)?;
-        row.unbound_visit = unbound.get(index).copied().flatten();
+        let i = item.input_index;
+        if let Action::Reused { previous } = item.action {
+            let old = baseline.ok_or(Error::WrongBaseline)?;
+            let mut row = old.entries[previous];
+            row.start = report.evidence.len();
+            for motion in old.motions(previous).ok_or(Error::WrongBaseline)? {
+                check()?;
+                report
+                    .evidence
+                    .push(reuse::copy_motion(network, motion, stop)?);
+            }
+            report.entries.push(row);
+            continue;
+        }
+        let mut trial = trials[i];
+        if item.foreign_obstacle.is_some() {
+            // 其他走廊的实体可能进入声明的空间。保留材料缺口及独立违规，不能据此放行。
+            trial.surroundings = None;
+        }
+        let mut row = run(network, &trial, stop, &mut report.evidence)?;
+        row.unbound_visit = unbound.get(i).copied().flatten();
         if row.unbound_visit.is_some() && row.selected == Verdict::Pass {
             row.selected = Verdict::Unproven;
         }
+        item.executed_work = row.work;
         check()?;
         report.entries.push(row);
     }

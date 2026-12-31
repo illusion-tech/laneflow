@@ -320,7 +320,7 @@ fn same_vehicle(a: &Trial<'_>, b: &Trial<'_>, stop: &Cancellation) -> Result<boo
         })
 }
 
-fn target_of(t: &Trial<'_>) -> Target {
+pub(crate) fn target_of(t: &Trial<'_>) -> Target {
     Target {
         model: t.key.model,
         load: t.key.load,
@@ -367,14 +367,22 @@ fn links_match(visits: &[Visit], links: &[Link], stop: &Cancellation) -> Result<
     Ok(true)
 }
 
-struct Inventory {
+struct Template {
+    requirement: Requirement,
+    position: Option<usize>,
+}
+struct Inventory<'a> {
+    targets: &'a [Target],
+    template: Vec<Template>,
+    sequences: Vec<Option<usize>>,
     rows: Vec<CoverageRow>,
     // 按有向连接及其在单车型模板中的位置索引，允许同端点的不同路径。
     links: Vec<std::ops::Range<usize>>,
     stride: usize,
+    first: Vec<Option<usize>>,
 }
 
-impl Inventory {
+impl Inventory<'_> {
     fn connection(&self, l: Link, stop: &Cancellation) -> Result<usize, Error> {
         let range = self
             .links
@@ -382,7 +390,7 @@ impl Inventory {
             .ok_or(Error::InvalidManifest)?;
         for i in range.clone() {
             check(stop)?;
-            if self.rows[i].requirement == Requirement::Connection(l) {
+            if self.template[i].requirement == Requirement::Connection(l) {
                 return Ok(i);
             }
         }
@@ -394,6 +402,7 @@ impl Inventory {
         network: &SharedNetworkRevision,
         plan: &FullNetwork<'_>,
         trial: usize,
+        slot: Option<usize>,
         stop: &Cancellation,
     ) -> Result<Option<usize>, Error> {
         let mut unbound = None;
@@ -403,22 +412,32 @@ impl Inventory {
             .fleet
             .binary_search(&target)
             .map_err(|_| Error::Binding(t.key))?;
-        let offset = owner * self.stride;
-        if let Coverage::Present { trial: first, .. } = self.rows[offset].coverage
+        let offset = if slot.is_some() {
+            self.targets
+                .binary_search(&target)
+                .map_err(|_| Error::InvalidSelection)?
+                * self.stride
+        } else {
+            0
+        };
+        if let Some(first) = self.first[owner]
             && !same_vehicle(&plan.trials[first], t, stop)?
         {
             return Err(Error::Binding(t.key));
         }
+        self.first[owner].get_or_insert(trial);
         let journey = plan.journeys[trial];
         let visits = journey.visits;
         if journey.key != t.key || visits.is_empty() || visits[0].incoming.is_some() {
             return Err(Error::InvalidManifest);
         }
         let present = |i| Coverage::Present {
-            trial,
+            trial: slot.unwrap_or(trial),
             first_visit: i,
         };
-        self.rows[offset].observe(present(0));
+        if slot.is_some() {
+            self.rows[offset].observe(present(0));
+        }
         let mut consecutive = 0;
         let mut path_pending = None;
         for (i, &v) in visits.iter().enumerate() {
@@ -440,7 +459,11 @@ impl Inventory {
             if bound == Coverage::Unbound {
                 unbound.get_or_insert(i);
             }
-            self.rows[offset + 1 + v.edge.index()].observe(bound);
+            if slot.is_some()
+                && let Some(k) = self.template[1 + v.edge.index()].position
+            {
+                self.rows[offset + k].observe(bound);
+            }
             if i == 0 {
                 continue;
             }
@@ -453,8 +476,13 @@ impl Inventory {
                 return Err(Error::InvalidManifest);
             }
             path_pending = following_hop(network, l.via)?;
-            if consecutive >= 2 {
-                self.rows[offset + row].observe(present(i - 1));
+            if slot.is_none() {
+                continue;
+            }
+            if consecutive >= 2
+                && let Some(k) = self.template[row].position
+            {
+                self.rows[offset + k].observe(present(i - 1));
             }
             if consecutive < 3 {
                 continue;
@@ -465,8 +493,10 @@ impl Inventory {
                     continue;
                 }
                 let begin = i - seq.links.len();
-                if links_match(&visits[begin..=i], seq.links, stop)? {
-                    self.rows[plan.fleet.len() * self.stride + index].observe(present(begin));
+                if let Some(k) = self.sequences[index]
+                    && links_match(&visits[begin..=i], seq.links, stop)?
+                {
+                    self.rows[k].observe(present(begin));
                 }
             }
         }
@@ -485,6 +515,8 @@ pub(crate) struct Bindings {
 pub(crate) fn inventory(
     network: &SharedNetworkRevision,
     plan: &FullNetwork<'_>,
+    selected: Option<&crate::Selection<'_>>,
+    slots: &[Option<usize>],
     stop: &Cancellation,
     reservation: &mut Reservation,
 ) -> Result<Bindings, Error> {
@@ -495,6 +527,7 @@ pub(crate) fn inventory(
         return Err(Error::InvalidManifest);
     }
     reservation.public::<Target>(plan.fleet.len())?;
+    reservation.public::<Option<usize>>(plan.fleet.len())?;
     reservation.public::<Option<usize>>(plan.trials.len())?;
     reservation.public::<Journey<'_>>(plan.journeys.len())?;
     reservation.public::<RequiredSequence<'_>>(plan.required.len())?;
@@ -512,54 +545,67 @@ pub(crate) fn inventory(
         check(stop)?;
         reservation.public::<Link>(seq.links.len())?;
     }
+
+    let targets = selected.map_or(plan.fleet, |s| s.targets);
+    let chosen = |r| match selected {
+        Some(filter) => filter.required(network, r, stop),
+        None => Ok(true),
+    };
+    let mut total = 0;
     let mut stride = 0usize;
     let edges = network.traffic().lane_edge_count() as usize;
     reservation.public::<std::ops::Range<usize>>(edges)?;
-    topology(network, stop, |_| {
-        reservation.public::<CoverageRow>(plan.fleet.len())?;
-        stride += 1;
+    // 保留一次全网拓扑供经过核对。只有已选的要求与目标相乘，避免为筛掉的车辆展开全网。
+    topology(network, stop, |r| {
+        reservation.public::<Template>(1)?;
+        total += 1;
+        if chosen(r)? {
+            reservation.public::<CoverageRow>(targets.len())?;
+            stride += 1;
+        }
         Ok(())
     })?;
-    reservation.public::<CoverageRow>(plan.required.len())?;
+    reservation.public::<Option<usize>>(plan.required.len())?;
+    let mut sequences = allocate(plan.required.len())?;
+    let mut size = stride.checked_mul(targets.len()).ok_or(Error::Budget)?;
     let mut out = Inventory {
-        rows: allocate(
-            stride
-                .checked_mul(plan.fleet.len())
-                .and_then(|n| n.checked_add(plan.required.len()))
-                .ok_or(Error::Budget)?,
-        )?,
+        targets,
+        template: allocate(total)?,
+        rows: Vec::new(),
         links: allocate(edges)?,
+        first: allocate(plan.fleet.len())?,
         stride,
+        sequences: Vec::new(),
     };
-    let target = plan.fleet[0];
+    for _ in plan.fleet {
+        check(stop)?;
+        out.first.push(None);
+    }
+    let mut slot = 0;
     topology(network, stop, |requirement| {
         match requirement {
             Requirement::Edge(_) => out.links.push(0..0),
             Requirement::Connection(l) => {
                 let range = &mut out.links[l.from.index()];
                 if range.start == range.end {
-                    range.start = out.rows.len();
+                    range.start = out.template.len();
                 }
-                range.end = out.rows.len() + 1;
+                range.end = out.template.len() + 1;
             }
             _ => (),
         }
-        out.rows.push(CoverageRow {
-            target,
+        let position = if chosen(requirement)? {
+            slot += 1;
+            Some(slot - 1)
+        } else {
+            None
+        };
+        out.template.push(Template {
             requirement,
-            coverage: Coverage::Missing,
+            position,
         });
         Ok(())
     })?;
-    for &target in &plan.fleet[1..] {
-        for j in 0..stride {
-            check(stop)?;
-            out.rows.push(CoverageRow {
-                target,
-                ..out.rows[j]
-            });
-        }
-    }
     for (i, seq) in plan.required.iter().enumerate() {
         check(stop)?;
         if plan.fleet.binary_search(&seq.target).is_err() || seq.links.len() < 2 {
@@ -579,15 +625,52 @@ pub(crate) fn inventory(
             previous = Some(l.to);
             pending = following_hop(network, l.via)?;
         }
-        out.rows.push(CoverageRow {
-            target: seq.target,
-            requirement: Requirement::Sequence(i),
-            coverage: Coverage::Missing,
-        });
+        if targets.binary_search(&seq.target).is_ok() && chosen(Requirement::Sequence(i))? {
+            reservation.public::<CoverageRow>(1)?;
+            sequences.push(Some(size));
+            size += 1;
+        } else {
+            sequences.push(None);
+        }
+    }
+    out.sequences = sequences;
+    out.rows = allocate(size)?;
+    for &target in targets {
+        // 首个车型遍历模板，其余车型仅复制选中部分，保持候选的规范次序。
+        if out.rows.is_empty() {
+            for entry in &out.template {
+                check(stop)?;
+                if entry.position.is_some() {
+                    out.rows.push(CoverageRow {
+                        target,
+                        requirement: entry.requirement,
+                        coverage: Coverage::Missing,
+                    });
+                }
+            }
+        } else {
+            for i in 0..stride {
+                check(stop)?;
+                out.rows.push(CoverageRow {
+                    target,
+                    ..out.rows[i]
+                });
+            }
+        }
+    }
+    for (i, slot) in out.sequences.iter().enumerate() {
+        check(stop)?;
+        if slot.is_some() {
+            out.rows.push(CoverageRow {
+                target: plan.required[i].target,
+                requirement: Requirement::Sequence(i),
+                coverage: Coverage::Missing,
+            });
+        }
     }
     let mut unbound = allocate(plan.trials.len())?;
-    for i in 0..plan.trials.len() {
-        unbound.push(out.observe(network, plan, i, stop)?);
+    for (i, &slot) in slots.iter().enumerate() {
+        unbound.push(out.observe(network, plan, i, slot, stop)?);
     }
     Ok(Bindings {
         rows: out.rows,

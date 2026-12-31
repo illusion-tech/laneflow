@@ -31,6 +31,39 @@
    方向与有向切点一致后，才计入覆盖。相邻两条边各测一次不构成一次续接，同边的两次局部经过
    也不能拼满一边。直线试算或没有站位映射的路口内部边不能据此绑定。具体用例见[全网清点][coverage]。
 
+## 指定道路和车型
+
+将完整 `FullNetwork`、要检查的走廊稳定身份和目标清单放入 `Selection`，调用
+`analyze(network, Request::Selected(&selection), stop)`。通过 `network.identity().stable_id`
+取得 `RoadCorridorId`。道路与车型载荷清单都须非空、严格递增且在候选和车队中存在。
+
+分析仍核对完整输入的合法性。只为选中的工况预留求证和报告明细额度，逐项核对完整行程、
+所有经过及两端延续。车身、轮迹、辅助投影点和保护空间可能进入所选范围时也保留该工况。
+范围内的有向边、接触所选道路的连接、相关路口路径和必经序列仍要清点。没有可验证的匹配
+工况时拒绝请求。筛选报告只能用原 `Request::Selected` 判断。覆盖行中的 `trial` 是报告下标，
+`Report::execution()[trial].input_index` 可查原清单位置。
+
+## 更新受影响的工况
+
+保留旧受检路网及其完整报告。对新候选调用
+`analyze_affected(network, &plan, Some(Baseline { network: old, report: &previous }), stop)`。
+传入的 `plan` 必须列全新目标。用 `Request::Full(&plan)` 重新判断提交条件。旧报告的缺口排除
+不会沿用。返回的新报告只借用新路网和新清单，可作为下一次的基线。
+
+- 每次重列覆盖，按工况键加入新目标、丢弃删除项。即使没有重算项也会重新清点缺口。
+- 按完整走廊对照两侧稳定身份、字段位模式、站位、路面误差、支承、边界和索引查找范围。
+  读取范围包括裁掉的投影段。序号重排或查找成本无法核清时重算。
+- 将整程允许运动和保护空间的三维外包与变化道路的旧、新两侧分别比较。边界相切也重算。
+  共用衔接或冲突保护的行程会连带重查。其他走廊的实体不能按道路层剔除。保守外包不能证明
+  分离时记录 `foreign_obstacle`，阻止通过，仍保留独立的违规见证。
+- `Report::update()` 区分冷算、全量回退和按受影响范围更新。没有完整基线、缺少可靠外包或
+  比较所需临时空间超限时回退全量。明确指定的旧候选与报告不匹配时拒绝。
+- `Report::execution()` 逐项列出空间外包、实际求证工作量和重算原因或旧报告位置。
+  `TrialReport::work` 始终给出等价冷算的逻辑用量。复用行的实际求证量为零，清点、比较和
+  重绑仍有成本。报告超限的工况必须重算，证据完整的失败和未证仍参与新报告的提交判断。
+
+完整例子和逐项冷算对照见[筛选与修订测试][revisions]。
+
 ## 核对连续调姿
 
 `ActiveBody` 绑定适用车型、载荷、速度和能力来源。控制状态依次为竖直升降量（米）、
@@ -87,7 +120,7 @@
 `assess_excluding`。返回的 `ReducedScope` 只适用于剩余范围。确认不能删除已选工况、消除
 已知失败、改变原报告或沿用到另一份报告。需要另行确认继续时仅返回 `Decision::Confirm`。
 
-尚未接入编制工具、指定道路筛选或跨修订复用。本包不签发运行时通行许可。
+尚未接入编制工具。更新以两份完整受检修订为输入，不负责局部路网编制。本包不签发运行时通行许可。
 
 ## 复核
 
@@ -105,4 +138,5 @@ cargo test --locked -p xtask passability_is_opt_in
 [coverage]: tests/network_coverage/mod.rs
 [motion]: tests/active_motion/mod.rs
 [windows]: tests/windows/mod.rs
+[revisions]: tests/revisions/mod.rs
 [design]: ../../docs/design/vehicle-quasi-static-passability.md

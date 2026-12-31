@@ -22,6 +22,11 @@
 `adjustment_box` 只在一个位置包围整组调整，供核对必经点使用。车道边的有向起讫切点由
 `SharedStationMapping::edge_stations_mm` 读取。车型约束、整程衔接和报告由下游的[车辆通过性分析包][passability]处理。
 
+编制分析还可用 `vehicle::road_region` 取得完整走廊及其实体的三维外包，用
+`vehicle::compare_road` 核对稳定身份、同层投影域、路幅、支承、边界和查找布局。
+`GeometryReport::resolve_names` 只把具名边界的字符串改借自目标修订。
+整程输入、受影响范围和复用决定由分析包独立核对。
+
 ## 最小使用入口
 
 ```text

@@ -8,6 +8,8 @@ mod input;
 mod margin;
 mod motion;
 mod request;
+mod reuse;
+mod scope;
 mod windows;
 
 pub use control::{Exclusion, Knot, SearchSummary, Witness};
@@ -24,6 +26,8 @@ pub use margin::{Constraint, Location, Minimum, Part, Verdict};
 pub use motion::{Gap, MotionReport};
 pub use request::{
     Condition, Decision, Error, GapExclusion, ReducedScope, Report, ReportLimit, Request, Search,
-    TrialReport, analyze,
+    TrialReport, analyze, analyze_affected,
 };
+pub use reuse::{Action, Baseline, Execution, Fallback, Update};
+pub use scope::{Envelope, Selection};
 pub use windows::{WindowKind, WindowMode, WindowReport, WindowStep};
