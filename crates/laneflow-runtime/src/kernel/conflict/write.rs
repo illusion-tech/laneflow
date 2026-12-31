@@ -390,18 +390,18 @@ impl<'world> ConflictWrite<'world> {
             .owner_count()
             .checked_add(1)
             .ok_or(ConflictAcquireError::Capacity)?;
-        reserve_for_len(&mut self.workspace.staged_cells, staged_cell_required)?;
-        reserve_for_len(&mut self.committed.committed_cells, committed_cell_required)?;
-        reserve_for_len(&mut self.workspace.staged_grants, staged_grant_required)?;
+        reserve_for_grant(&mut self.workspace.staged_cells, staged_cell_required)?;
+        reserve_for_grant(&mut self.committed.committed_cells, committed_cell_required)?;
+        reserve_for_grant(&mut self.workspace.staged_grants, staged_grant_required)?;
         let staged_owner_required = self.workspace.staged_owners.len() + 1;
-        reserve_for_len(&mut self.workspace.staged_owners, staged_owner_required)?;
-        reserve_for_len(
+        reserve_for_grant(&mut self.workspace.staged_owners, staged_owner_required)?;
+        reserve_for_grant(
             &mut self.committed.committed_owners,
             owner_authority_required,
         )?;
-        reserve_for_len(&mut self.derived.owner_indexes, owner_authority_required)?;
-        reserve_for_len(&mut self.workspace.staged_downstream, staged_required)?;
-        reserve_for_len(&mut self.committed.committed_downstream, committed_required)?;
+        reserve_for_grant(&mut self.derived.owner_indexes, owner_authority_required)?;
+        reserve_for_grant(&mut self.workspace.staged_downstream, staged_required)?;
+        reserve_for_grant(&mut self.committed.committed_downstream, committed_required)?;
         reserve_for_len(&mut self.workspace.staged_duties, staged_duties_required)?;
         reserve_for_len(&mut self.committed.duties, committed_duties_required)?;
         reserve_for_len(
@@ -1052,5 +1052,82 @@ impl<'world> ConflictWrite<'world> {
             ConflictCellWorkspace::default(),
         );
         Ok(())
+    }
+}
+
+/// 只为已通过裁决的资源束增长。按实际需要摊还申请，拒绝超额时再试真实总长。
+fn reserve_for_grant<T>(values: &mut Vec<T>, required: usize) -> Result<(), ConflictAcquireError> {
+    if required <= values.capacity() {
+        return Ok(());
+    }
+    #[cfg(test)]
+    super::check_allocation_failpoint()?;
+    let additional = required - values.len();
+    if grow_grant_table(values, additional) {
+        return Ok(());
+    }
+    // 这八张表的非零大小记录采用 Vec 的最小四项、随后翻倍的增长方式。
+    if required < values.capacity().saturating_mul(2).max(4)
+        && values.try_reserve_exact(additional).is_ok()
+    {
+        return Ok(());
+    }
+    Err(ConflictAcquireError::ScratchAllocFailed)
+}
+
+#[inline]
+fn grow_grant_table<T>(values: &mut Vec<T>, additional: usize) -> bool {
+    #[cfg(test)]
+    if REJECT_AMORTIZED.get() {
+        return false;
+    }
+    values.try_reserve(additional).is_ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    static REJECT_AMORTIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+mod grant_growth_tests {
+    use super::{ConflictAcquireError, REJECT_AMORTIZED, reserve_for_grant};
+
+    #[test]
+    fn grant_growth_uses_spare_capacity_before_charging_a_required_allocation() {
+        let mut rows = Vec::with_capacity(4);
+        rows.extend([7_u32, 8, 9]);
+        super::super::set_allocation_failpoint(Some(0));
+        reserve_for_grant(&mut rows, 4).unwrap();
+        assert_eq!(
+            reserve_for_grant(&mut rows, 5),
+            Err(ConflictAcquireError::ScratchAllocFailed)
+        );
+        assert_eq!(rows, [7, 8, 9]);
+        reserve_for_grant(&mut rows, 5).unwrap();
+        assert!(rows.capacity() >= 8);
+        let capacity = rows.capacity();
+        rows.clear();
+        reserve_for_grant(&mut rows, 0).unwrap();
+        reserve_for_grant(&mut rows, 6).unwrap();
+        assert_eq!(rows.capacity(), capacity);
+    }
+
+    #[test]
+    fn denied_amortized_grant_growth_retries_only_the_actual_need() {
+        let mut rows = Vec::with_capacity(4);
+        rows.extend([1_u32, 2, 3]);
+        REJECT_AMORTIZED.set(true);
+        let result = reserve_for_grant(&mut rows, 5);
+        let failure = reserve_for_grant(&mut rows, 12);
+        REJECT_AMORTIZED.set(false);
+        result.unwrap();
+        assert_eq!(rows.capacity(), 5);
+        assert_eq!(rows, [1, 2, 3]);
+        assert_eq!(failure, Err(ConflictAcquireError::ScratchAllocFailed));
+        assert_eq!(
+            reserve_for_grant(&mut rows, usize::MAX),
+            Err(ConflictAcquireError::ScratchAllocFailed)
+        );
     }
 }
