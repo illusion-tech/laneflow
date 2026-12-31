@@ -224,13 +224,12 @@ fn emit_to_staging(
     )
 }
 
-// 只有目标编制时携带重放声明，才能按隔离规则检查两侧。独立策略检查仍走普通入口。
+// 只有目标编制时携带重放声明，才能按借道规则检查两侧。独立策略检查仍走普通入口。
 fn inspect_artifact<'a>(
     _output: Option<&CompilationOutput>,
     bytes: &'a [u8],
     limits: FormatLimits,
 ) -> Result<ValueCheckedObjectView<'a>, FormatError> {
-    #[cfg(any(test, feature = "borrowed-turn-verification"))]
     if _output.is_some_and(|output| output.compile_limits().turns.is_some()) {
         return laneflow_format::inspect_borrowed_turns(bytes, limits);
     }

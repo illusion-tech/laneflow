@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-committed-road-editing-state"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义已提交道路编辑状态和来源绑定。"
 scope = "committed RoadEditingState 的形状与所属层级、CommittedNetworkSource 编辑 来源变体、EditableDiffBase 的持有与校验、重编译责任与信任边界、编辑来源在安装 / 恢复 / 切换 / 审计各入口的合同、快照中的编辑来源绑定"
 applicability = "#applicability"
@@ -155,10 +155,10 @@ CommittedNetworkSource =
 “发布来源没有差异基线”在类型上无法写错。`EditableDiffBase` 仍不属于可重建来源的持久
 内容：快照只绑定 `RoadEditingState`（§6），差异基线在每次恢复时由重编译重新取得。
 
-[借道转弯][borrowed-lane-turns] §5.3 的隔离验收还要求宿主随来源交付受信工具依据。
+[借道转弯][borrowed-lane-turns] §5.3 和 §8.5 要求宿主随来源交付本次核对的借道几何结果。
 编辑世界核对编制时保留的完整模块集和当前差异基线。发布世界核对资产键以及 LFCA 摘要、
 精确字节长度和修订。工具依据只用于本次世界绑定，捕获的来源副本和 LFRS 都不保留它，
-恢复时须重新取得。普通路网无须提供这份依据，生产入口仍拒绝借道。
+恢复时须重新取得。普通路网无须提供这份依据。
 
 ### 3.2 `EditableDiffBase`
 

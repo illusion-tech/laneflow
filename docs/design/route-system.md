@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-route-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-30"
+revised_date = "2026-12-31"
 summary = "定义每世界路线、注册与车辆跟随。"
 scope = "route definition、route validation、route lifecycle 和 simple route following 边界"
 related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-core-id-handles", "design-lane-graph", "design-parking-system", "design-participant-profile-set", "design-road-junction-model", "design-traffic-observation-and-routing-integration", "roadmap"]
@@ -36,7 +36,7 @@ related = ["adr-0003", "adr-0005", "adr-0017", "adr-0028", "adr-0029", "adr-0036
 类别准入之后，尺寸检查覆盖可达后缀、当前车身，以及尚未清空或仍有相关预约的机动路径，
 见[参与者配置集与设计车辆][participant-profile-set] §5.3。
 
-[借道转弯设计][borrowed-lane-turns] §7 的绑定检查目前只在隔离验收中使用。生产入口仍拒绝借道。
+[借道转弯设计][borrowed-lane-turns] §7 规定了借道路线和车型的绑定检查。
 对每次仍须核对的借道机动，用实际车型的轴距、轮距、转向限值和路径的验证限速核对整个
 曲率区间，包含转向角速率分母可能在区间内部取得的最小值。降低初速不能放宽转向资格。
 前杠所在边的发布限速已计入后轴行程换算。进入时核对实际进入边的限速，无门接缝的两种

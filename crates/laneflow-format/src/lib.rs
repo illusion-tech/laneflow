@@ -5,7 +5,6 @@
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
-#[cfg(feature = "borrowed-turn-verification")]
 pub mod borrowed_geometry;
 mod canonical_network;
 mod error;
@@ -28,6 +27,7 @@ mod writer;
 
 pub use canonical_network::{
     CanonicalNetworkInputError, CheckedCanonicalNetworkInput, check_canonical_network_input,
+    check_network_for_attestation,
 };
 pub use error::{FormatError, FormatErrorClass, FormatStructure, LimitDimension};
 pub use framing::{ObjectFramingView, SectionFramingView, preflight_object_framing};
@@ -60,7 +60,6 @@ pub use writer::{
     SectionWriteInput, TableWriteInput, encode_object, encode_prepared_object, measure_object,
     prepare_object,
 };
-#[cfg(feature = "borrowed-turn-verification")]
 pub use {
     post_emission::{BorrowedTurnSources, inspect_borrowed_sources, verify_borrowed_turn_bundle},
     value::inspect_borrowed_turns,

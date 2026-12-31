@@ -6,7 +6,7 @@ status = "accepted"
 revised_date = "2026-12-31"
 decision_date = "2026-12-30"
 summary = "规定借道路口的单车放行、叠放、清空超时和空间保障，并给出长出口严格时间验证的充分条件。"
-scope = "受信号控制的借道路口冲突预约，含普通流。严格时间验证单独进行，生产入口仍关闭。"
+scope = "受信号控制的借道路口冲突预约，含普通流。严格时间验证单独进行。"
 applicability = "#applicability"
 issues = ["https://github.com/illusion-tech/laneflow/issues/1916"]
 related = ["adr-0037", "design-borrowed-lane-turns", "design-signal-system", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-phase-protocol", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-snapshot", "design-traffic-runtime-vehicle-placement", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
@@ -17,7 +17,7 @@ related = ["adr-0037", "design-borrowed-lane-turns", "design-signal-system", "de
 <a id="applicability"></a>
 ## 1. 适用范围
 
-按 [ADR 0037][adr] 和[借道转弯][turn] §8、§9 保持生产入口关闭，直到全部验收通过。
+按 [ADR 0037][adr] 和[借道转弯][turn] §8、§9 交付和验收。几何核对不承诺按时清空。
 
 **单车放行要求独立清空。** 若前车此后一直停住，申请车
 仍能独立到达车尾清空所需的位置，才允许按单车处理。否则须在越门前查清依赖哪些车、

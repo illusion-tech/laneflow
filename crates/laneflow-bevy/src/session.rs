@@ -427,6 +427,38 @@ impl LaneFlowSession {
         preflight_limits: &CutoverPreflightLimits,
         transaction_limits: &CutoverTransactionLimits,
     ) -> Result<LaneFlowCutoverRecord, LaneFlowAdapterError> {
+        self.cross_revision_cutover_with_sources(
+            target_revision,
+            target_source,
+            semantic_diff,
+            diff_binding,
+            target_spatial,
+            preflight_limits,
+            transaction_limits,
+            None,
+        )
+    }
+
+    /// 与 [`Self::cross_revision_cutover`] 相同，允许额外交付已登记横移窗口的两端来源。
+    /// 来源顺序为当前根、目标根，只在本次同步提交期间借用。
+    ///
+    /// # Errors
+    /// 空间配对失配、缺少必要来源、横移仍在进行或运行时预检与提交失败时保留原配对。
+    #[allow(clippy::too_many_arguments)]
+    pub fn cross_revision_cutover_with_sources<'a>(
+        &mut self,
+        target_revision: Arc<SharedNetworkRevision>,
+        target_source: CommittedNetworkSource,
+        semantic_diff: &[u8],
+        diff_binding: SemanticDiffOriginBinding,
+        target_spatial: LaneFlowTargetSpatial,
+        preflight_limits: &CutoverPreflightLimits,
+        transaction_limits: &CutoverTransactionLimits,
+        handoff_sources: Option<(
+            &'a laneflow_static_network::vehicle::HandoffSourceEvidence<'a>,
+            &'a laneflow_static_network::vehicle::HandoffSourceEvidence<'a>,
+        )>,
+    ) -> Result<LaneFlowCutoverRecord, LaneFlowAdapterError> {
         let target_spatial = Self::validated_target_spatial(target_spatial, &target_revision)?;
         let descriptor = NetworkRevisionCutoverDescriptor::new(
             LfcaOriginBinding::from_canonical_origin(*self.world.revision().canonical_origin()),
@@ -437,13 +469,14 @@ impl LaneFlowSession {
         );
         let transaction = self
             .world
-            .prepare_cross_revision_cutover(
+            .prepare_cross_revision_cutover_with_sources(
                 target_revision,
                 target_source,
                 &descriptor,
                 semantic_diff,
                 preflight_limits,
                 transaction_limits,
+                handoff_sources,
             )
             .map_err(|source| LaneFlowAdapterError::Cutover { source })?;
         let commit = transaction

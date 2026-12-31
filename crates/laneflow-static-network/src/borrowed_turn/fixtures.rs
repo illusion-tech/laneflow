@@ -3,8 +3,7 @@
 
 use super::*;
 
-mod trial;
-pub use trial::{GeometryInput, TrialBuild, build_published, build_trial};
+use std::sync::Arc;
 
 const WORK_LIMIT: u64 = 10_000;
 const STRAIGHT_RATIO_PPM: u32 = 1_000_000;
@@ -70,18 +69,24 @@ pub(crate) fn read_declarations(
 
 /// 只在隔离验收中交付，不能取出内部证明。
 #[derive(Debug)]
-pub struct FixtureProof(CheckedBorrowedTurns);
+pub struct FixtureProof(Arc<CheckedBorrowedTurns>);
+
+impl From<Arc<CheckedBorrowedTurns>> for FixtureProof {
+    fn from(checked: Arc<CheckedBorrowedTurns>) -> Self {
+        Self(checked)
+    }
+}
 
 impl FixtureProof {
     /// 编制证明与来源的绑定值。
     #[must_use]
-    pub const fn binding(&self) -> [u8; 32] {
+    pub fn binding(&self) -> [u8; 32] {
         self.0.binding()
     }
 
     /// 编制时的制品身份。
     #[must_use]
-    pub const fn origin(&self) -> CanonicalNetworkOrigin {
+    pub fn origin(&self) -> CanonicalNetworkOrigin {
         self.0.origin()
     }
 
@@ -145,7 +150,7 @@ pub fn issue(
         }
         geometry.push(tool.straight_geometry(path)?);
         tool.fixture_pairs(path, &mut pairs)?;
-        tool.fixture_contacts(path, &mut contacts, |work, p, s, c, _| {
+        tool.collect_contacts(path, &mut contacts, |work, p, s, c, _| {
             work.fixture_bounds(p, s, c)
         })?;
     }
@@ -164,7 +169,7 @@ pub fn issue(
         binding: [0; 32],
     };
     proof.binding = proof.replay(root)?;
-    Ok(FixtureProof(proof))
+    Ok(FixtureProof(Arc::new(proof)))
 }
 
 impl Replay<'_> {
@@ -270,60 +275,6 @@ impl Replay<'_> {
                     separation_um: [1_000; 2],
                     following_gap_mm: [u32::from(path == other); 2],
                 });
-            }
-        }
-        Ok(())
-    }
-
-    fn fixture_contacts(
-        &mut self,
-        path: Path,
-        contacts: &mut Vec<Contact>,
-        mut resolve: impl FnMut(&mut Self, Path, Stream, ConflictPassage, Path) -> Result<Bounds, Error>,
-    ) -> Result<(), Error> {
-        let conflict = self.root.conflict();
-        let streams = conflict
-            .maneuver_path_participant_streams(path)
-            .filter(|s| !s.is_empty())
-            .ok_or(Error::Path(path))?;
-        self.charge(streams.len())?;
-        for &stream in streams {
-            let own = conflict
-                .participant_stream(stream)
-                .ok_or(Error::Stream(path, stream))?;
-            self.charge(own.passages().len())?;
-            for &passage in own.passages() {
-                let zone = passage.conflict_zone();
-                let participants = conflict
-                    .conflict_zone(zone)
-                    .ok_or(Error::Coverage(stream, zone))?
-                    .participant_streams();
-                self.charge(participants.len())?;
-                for &opposite in participants {
-                    let error = Error::Coverage(opposite, zone);
-                    let other = conflict.participant_stream(opposite).ok_or(error)?;
-                    self.charge(other.passages().len())?;
-                    let &partner = other
-                        .passages()
-                        .iter()
-                        .find(|p| p.conflict_zone() == zone)
-                        .ok_or(error)?;
-                    // 同路径靠逐对分离和跟车交接，不能在出口后借同区预约证明前后车互斥。
-                    let bounds = if other.maneuver_path() == path {
-                        None
-                    } else {
-                        Some([
-                            resolve(self, path, stream, passage, other.maneuver_path())?,
-                            resolve(self, other.maneuver_path(), opposite, partner, path)?,
-                        ])
-                    };
-                    contacts.push(Contact {
-                        zone,
-                        streams: [stream, opposite],
-                        coverage: [passage.coverage(), partner.coverage()],
-                        bounds,
-                    });
-                }
             }
         }
         Ok(())

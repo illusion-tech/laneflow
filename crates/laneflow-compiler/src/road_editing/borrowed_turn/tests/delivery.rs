@@ -3,11 +3,12 @@ use super::*;
 use laneflow_format::borrowed_geometry::{Error, Identity, MAX_BYTES, View};
 use laneflow_static_network::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SpatialBuildOption,
-    borrowed_turn_fixtures::{GeometryInput, build_published},
+    borrowed_network::{GeometryInput, build_published},
 };
 
 fn build(network: &[u8], record: &[u8], expected: Identity) -> bool {
     build_published(
+        "published://turn",
         network,
         Identity::of(network),
         GeometryInput {
@@ -22,6 +23,20 @@ fn build(network: &[u8], record: &[u8], expected: Identity) -> bool {
         ),
     )
     .is_ok()
+}
+
+#[test]
+fn inspecting_declarations_does_not_enable_ordinary_builds() {
+    let t = solve(&junction()).unwrap();
+    let bytes = t.objects().artifacts[0];
+    let limits = laneflow_format::FormatLimits::HARD;
+    assert!(laneflow_format::check_canonical_network_input(bytes, limits).is_err());
+    let inspected = laneflow_format::check_network_for_attestation(bytes, limits).unwrap();
+    let options = SharedNetworkBuildOptions::new(
+        SpatialBuildOption::RetainAvailable,
+        SharedNetworkBuildLimits::new(64 << 20, 16 << 20),
+    );
+    assert!(laneflow_static_network::build_shared_network_revision(inspected, options).is_err());
 }
 
 #[test]

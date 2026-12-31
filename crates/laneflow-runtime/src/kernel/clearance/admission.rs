@@ -13,7 +13,7 @@ use laneflow_static_contract::{
     VehicleProfileOrdinal,
 };
 #[cfg(not(test))]
-use laneflow_static_network::CheckedBorrowedTurns as Geometry;
+type Geometry = Arc<laneflow_static_network::CheckedBorrowedTurns>;
 #[cfg(test)]
 use laneflow_static_network::borrowed_turn_fixtures::FixtureProof as Geometry;
 use laneflow_static_network::{
@@ -22,7 +22,7 @@ use laneflow_static_network::{
 
 /// 与最终制品和编制来源绑定的几何依据，可附专项验证用的时间声明。
 ///
-/// 只允许宿主转交工具结果。生产版本尚不签发借道依据，也不提供反序列化或字段构造入口。
+/// 宿主从已核对的路网创建世界输入，不从快照或自填字段取得依据。
 #[derive(Debug)]
 pub struct BorrowedTurnEvidence {
     geometry: Geometry,
@@ -122,6 +122,66 @@ impl Bound {
 struct Continuation {
     through_mm: u64,
     remaining_ms: u64,
+}
+
+impl crate::WorldInstallInput {
+    /// 为当前来源、路权策略和步长配套交付几何。安装、恢复和换根仍按实际世界重验。
+    /// 只读取已核对的几何，不附加任何按期清空的声明。
+    ///
+    /// # Errors
+    /// 来源、资产键、差异基线、文档或路网不对应，或者没有选择路权策略时拒绝。
+    pub fn with_borrowed_network(
+        mut self,
+        network: &laneflow_static_network::borrowed_network::BorrowedNetwork,
+    ) -> Result<Self, ClearanceError> {
+        if !Arc::ptr_eq(&self.revision, network.revision()) {
+            return Err(Source);
+        }
+        let origin = *self.revision.canonical_origin();
+        let (asset_key, editable) = match &self.source {
+            CommittedNetworkSource::Published { reference }
+                if network.matches_asset(reference.asset_key())
+                    && reference.canonical_artifact_digest()
+                        == origin.canonical_artifact_digest()
+                    && reference.canonical_artifact_byte_length()
+                        == origin.canonical_artifact_byte_length()
+                    && reference.network_revision() == origin.network_revision() =>
+            {
+                (Some(reference.asset_key().into()), None)
+            }
+            CommittedNetworkSource::Editable { state, diff_base }
+                if diff_base.corresponds_to(origin)
+                    && diff_base.network_revision() == origin.network_revision()
+                    && network.matches_documents(
+                        state
+                            .modules()
+                            .iter()
+                            .map(|m| (m.source_document_key(), m.source_bytes())),
+                    ) =>
+            {
+                (None, Some(state.clone()))
+            }
+            _ => return Err(Source),
+        };
+        let crate::WorldPolicySelection::Pinned(pin) = self.policy_selection else {
+            return Err(Policy);
+        };
+        let geometry = Arc::clone(network.proof());
+        #[cfg(test)]
+        let geometry = Geometry::from(geometry);
+        let evidence = BorrowedTurnEvidence {
+            geometry_binding: geometry.binding(),
+            geometry,
+            origin,
+            editable,
+            asset_key,
+            policy: pin.policy,
+            step_ms: self.config.fixed_delta_time_ms(),
+            bounds: Box::default(),
+        };
+        self.source = self.source.with_borrowed_turn_evidence(Arc::new(evidence));
+        Ok(self)
+    }
 }
 
 #[cfg(test)]
@@ -395,11 +455,7 @@ impl TurnBinding {
         result.paths.extend_from_slice(expected);
         result.resolve_gates(revision, policy)?;
         result.visit_windows(revision, profiles, policy, step_ms, |_, _, _, _| Ok(()))?;
-        // 所有生产入口继续关闭。正例必须来自本 crate 隔离的测试签发器。
-        #[cfg(test)]
-        return Ok(result);
-        #[cfg(not(test))]
-        Err(ClearanceError::Unsupported)
+        Ok(result)
     }
 
     pub(super) fn steering(&self, path: Path) -> Option<BorrowedSteering> {

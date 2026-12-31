@@ -7,7 +7,6 @@ mod station;
 
 /// LFCA 构造前一次求出、两遍构造共用的派生输入，全部由发射账本授予。
 struct LfcaInputs<'a> {
-    #[cfg(any(test, feature = "borrowed-turn-verification"))]
     turns: Option<&'a crate::road_editing::borrowed_turn::Declarations>,
     station: station::Inputs<'a>,
     /// 每条交通边是否为路口内部边。
@@ -116,7 +115,6 @@ fn prepare_inputs<'a>(
     }
     drop((flags, counters));
     let inputs = LfcaInputs {
-        #[cfg(any(test, feature = "borrowed-turn-verification"))]
         turns: output.compile_limits().turns.as_deref(),
         station: station::prepare(lir, station_sizes, &pass)?,
         internal_edges,
@@ -457,10 +455,7 @@ fn canonical_entity_tables(
     t.table(
         7,
         lir.maneuver_paths.iter().map(|record| {
-            #[cfg(any(test, feature = "borrowed-turn-verification"))]
             let turn = inputs.turns.and_then(|d| d.on_path(lir, record));
-            #[cfg(not(any(test, feature = "borrowed-turn-verification")))]
-            let turn: Option<laneflow_static_contract::BorrowedSteering> = None;
             let fields = [
                 field(1, Value::U32(record.ordinal.raw())),
                 field(2, Value::StableId128(stable_id_bytes(record.stable_id))),

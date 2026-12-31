@@ -1,4 +1,4 @@
-//! 借道几何结果的无分配读回。只读视图不授予生产导入或安装能力。
+//! 借道几何结果的无分配读回。只读视图不授予安装能力。
 //! 见借道设计 §8.5。制品来源的真实性由持有独立期望值的宿主管线保证。
 
 use crate::{FormatLimits, ValueCheckedObjectView};
@@ -165,7 +165,7 @@ impl<'a> View<'a> {
         self.network
     }
 
-    /// 仅在隔离预检中取出 LFCA 的只读值域视图及来源集合承诺。
+    /// 取出与几何结果对应的 LFCA 只读值域视图及来源集合承诺。
     ///
     /// # Errors
     /// 资产清单、记录内绑定、实际 LFCA、编制工具或值域不符时拒绝。
@@ -185,7 +185,7 @@ impl<'a> View<'a> {
             return Err(Error::Identity);
         }
         let view = crate::inspect_borrowed_turns(bytes, limits).map_err(|_| Error::Path)?;
-        let source = crate::post_emission::borrowed_collection(view).map_err(|_| Error::Version)?;
+        let source = validate_collection(view)?;
         Ok((view, source))
     }
 
@@ -200,6 +200,14 @@ impl<'a> View<'a> {
         let mut r = Reader(self.pairs);
         core::iter::from_fn(move || (!r.0.is_empty()).then(|| r.pair().expect("路径对已逐项检查")))
     }
+}
+
+/// 检查 LFCA 中的工具名称与来源集合版本并取得来源承诺。
+///
+/// # Errors
+/// 不能识别工具或来源时拒绝。
+pub fn validate_collection(view: ValueCheckedObjectView<'_>) -> Result<Sha256Digest, Error> {
+    crate::post_emission::borrowed_collection(view).map_err(|_| Error::Version)
 }
 
 struct Reader<'a>(&'a [u8]);

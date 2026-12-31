@@ -18,6 +18,9 @@ LaneFlow 可移植对象的线格式 crate。它检查并编码 `LFCA`、`LFSM`�
 
 只持有最终 LFCA 字节时，调用 `check_canonical_network_input`。同时持有 LFCA / LFSM / LFSD 时，用 `check_post_emission_bundle` 闭合 digest、长度、修订和跨对象绑定，再视需要取出其中的受检 LFCA。
 
+普通 LFCA 值域检查拒绝借道声明。完整性复核调用 `check_network_for_attestation`，
+共享路网构建还须核对独立的 LFBG 几何结果。它不改变 LFCA、LFCP 或世界快照。
+
 ## 主要约束与限制
 
 - `FormatLimits::HARD` 是格式安全天花板，也是仓库示例的用法。它不是推荐给任意不受信路网的安全预算；调用方只能收紧，不能放大天花板。

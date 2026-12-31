@@ -5,7 +5,6 @@
 //! table 或 verifier 后的借用 view。
 
 mod admission;
-#[cfg(any(test, feature = "borrowed-turn-verification"))]
 pub mod borrowed_turn;
 pub(crate) mod boundary;
 pub(crate) mod boundary_payload;
@@ -51,7 +50,6 @@ fn declared_turn(
     _limits: &crate::CompileProfile,
     _key: &str,
 ) -> Option<laneflow_static_contract::BorrowedSteering> {
-    #[cfg(any(test, feature = "borrowed-turn-verification"))]
     if let Some(plan) = &_limits.turns {
         return plan.by_key(_key);
     }

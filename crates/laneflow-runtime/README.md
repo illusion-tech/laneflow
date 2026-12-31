@@ -26,6 +26,11 @@ cargo run --locked -p laneflow-runtime --example headless
 `restore_lfrs` 要求同一修订和内容相同的全部在用车型。精确回放前还要调用
 `RestoredSnapshot::check_replay_profiles` 核对整份配置集标识。
 
+借道世界在 `WorldInstallInput` 中选定固定路权策略，以
+`with_borrowed_network` 绑定同根的发布或重编结果，然后安装。冷恢复和换根也要交付
+该版依据。编制器不进入运行时依赖。跨版时，已登记的横移窗口另需两版重编来源。
+信号许可不保证按时清空，冲突保护持续到实际清尾。
+
 ## 主要约束与限制
 
 - 发布来源在安装时严格核对 `NetworkRevisionId`。digest / length 不同只用于来源审计，不是拒绝条件。编辑来源的差异基线则必须与 origin 的 LFCA digest / length 对应。

@@ -790,7 +790,6 @@ pub(crate) fn compare_revisions_by_value(
     root: &SharedNetworkRevision,
 ) -> Result<(), MismatchEvidence> {
     compare_traffic(candidate.traffic(), root.traffic())?;
-    #[cfg(feature = "attestation-fixtures")]
     diff_column(
         RootComponent::Traffic,
         "borrowed_turns",

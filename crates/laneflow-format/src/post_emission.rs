@@ -260,11 +260,10 @@ where
     })
 }
 
-/// 对隔离编制的制品执行三对象与实际差异基线的绑定检查。受检能力在本函数内销毁。
+/// 对含借道机动的制品执行三对象与实际差异基线的绑定检查。受检能力在本函数内销毁。
 ///
 /// # Errors
 /// 任一对象值域、预算、修订、来源、摘要或差异基线不符时拒绝。
-#[cfg(feature = "borrowed-turn-verification")]
 pub fn verify_borrowed_turn_bundle(
     lfca: &[u8],
     lfsm: &[u8],
@@ -275,8 +274,7 @@ pub fn verify_borrowed_turn_bundle(
     inspect_borrowed_sources(lfca, lfsm, lfsd, expected_base, limits).map(drop)
 }
 
-/// 隔离验证只保留来源核对需要的视图和绑定。没有网络导入证明，也不能取回受检集合。
-#[cfg(feature = "borrowed-turn-verification")]
+/// 借道核对只保留来源核对需要的视图和绑定。没有网络导入证明，也不能取回受检集合。
 pub struct BorrowedTurnSources<'a> {
     network: ValueCheckedObjectView<'a>,
     map: ValueCheckedObjectView<'a>,
@@ -284,7 +282,6 @@ pub struct BorrowedTurnSources<'a> {
     collection: (u16, Sha256Digest),
 }
 
-#[cfg(feature = "borrowed-turn-verification")]
 impl<'a> BorrowedTurnSources<'a> {
     /// 已核对来源承诺的 LFCA 只读视图。
     #[must_use]
@@ -308,11 +305,10 @@ impl<'a> BorrowedTurnSources<'a> {
     }
 }
 
-/// 按借道隔离规则同时核对三件套与差异基线。检查结束时销毁所有导入能力。
+/// 按借道编制规则同时核对三件套与差异基线。检查结束时销毁所有导入能力。
 ///
 /// # Errors
 /// 预算、值域、来源承诺、修订或实际差异基线不符时拒绝。
-#[cfg(feature = "borrowed-turn-verification")]
 pub fn inspect_borrowed_sources<'a>(
     lfca: &'a [u8],
     lfsm: &'a [u8],
@@ -534,7 +530,6 @@ where
         .expect("checked immutable source length cannot drift")
 }
 
-#[cfg(feature = "borrowed-turn-verification")]
 pub(crate) fn borrowed_collection(
     view: ValueCheckedObjectView<'_>,
 ) -> Result<Sha256Digest, PostEmissionCheckError> {

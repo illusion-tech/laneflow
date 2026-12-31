@@ -164,7 +164,7 @@ impl CommittedNetworkSource {
 
 impl CommittedNetworkSource {
     /// 交付工具签发的整套几何及配时依据。建立世界时仍会重新核对来源与有效范围。
-    /// 该值不随快照交付，当前生产构建不提供借道制品的签发入口。
+    /// 该值不随快照交付。加载时经 [`crate::WorldInstallInput::with_borrowed_network`] 绑定。
     #[must_use]
     pub fn with_borrowed_turn_evidence(
         mut self,

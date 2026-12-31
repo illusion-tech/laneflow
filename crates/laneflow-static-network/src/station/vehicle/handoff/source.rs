@@ -144,9 +144,8 @@ impl<'a> HandoffSourceEvidence<'a> {
         )
     }
 
-    /// 隔离验证须提供本次构建的全部道路编辑文档，且根中确有借道声明。
-    #[cfg(feature = "attestation-fixtures")]
-    pub(crate) fn check_trial(
+    /// 借道重编须提供本次构建的全部道路编辑文档，且根中确有借道声明。
+    pub(crate) fn check_recompiled(
         network: &SharedNetworkRevision,
         views: &laneflow_format::BorrowedTurnSources<'a>,
         modules: &[HandoffSourceModule<'a>],

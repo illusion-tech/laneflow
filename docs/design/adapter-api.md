@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-adapter-api"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义引擎适配器与运行时、空间层的接口边界。"
 scope = "交通运行时（Traffic Runtime）、Spatial 与引擎适配器（Engine Adapter）之间的只读位姿与生命周期契约；具体 Bevy 0.20 specialization 见 bevy-reference-adapter.md"
 applicability = "#applicability"
@@ -305,6 +305,17 @@ LaneFlowSession::cross_revision_cutover(
     transaction_limits: &CutoverTransactionLimits,
 ) -> Result<LaneFlowCutoverRecord, LaneFlowAdapterError>
 
+LaneFlowSession::cross_revision_cutover_with_sources(
+    target_revision: Arc<SharedNetworkRevision>,
+    target_source: CommittedNetworkSource,
+    semantic_diff: &[u8],
+    diff_binding: SemanticDiffOriginBinding,
+    target_spatial: LaneFlowTargetSpatial,
+    preflight_limits: &CutoverPreflightLimits,
+    transaction_limits: &CutoverTransactionLimits,
+    handoff_sources: Option<(&HandoffSourceEvidence, &HandoffSourceEvidence)>,
+) -> Result<LaneFlowCutoverRecord, LaneFlowAdapterError>
+
 LaneFlowSession::same_revision_restore(
     target_revision: Arc<SharedNetworkRevision>,
     target_source: CommittedNetworkSource,
@@ -319,6 +330,12 @@ LaneFlowSession::extract_committed_pose_batch(
 
 LaneFlowSession::{consumption_context, consumption_context_is_current}
 ```
+
+有已登记横移窗口时，跨修订直移须按旧根、目标根的顺序借入两端的来源。
+适配器只在本次同步调用中将来源转交运行时，不复制或保留来源，也不替代运行时核对。
+无来源的调用等价于向同一实现传入 `None`。缺失必要来源、来源不对应或仍在横移时拒绝，
+保留原世界、空间配对、待用申请和消费上下文。借道几何文件本身不能替代横移来源。
+道路只读的宿主可直接使用已绑定来源的世界，位姿提取不需要访问编译器。
 
 失效与消费资格语义（切换合同 §7 的 Adapter 承载面）：
 
