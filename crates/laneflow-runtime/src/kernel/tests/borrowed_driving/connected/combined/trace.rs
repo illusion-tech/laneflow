@@ -83,8 +83,7 @@ impl Trace {
             if !(leg.first..leg.first + p.route_edges().len()).contains(&after) {
                 return false;
             }
-            let head = pos(next, leg);
-            head > 0 && head < (p.clear_mm + self.length) * 1_000
+            expects_reservation(p, next, leg.first, self.length)
         });
         assert_eq!(
             held.map(|c| c.maneuver_occurrence_index() as usize),

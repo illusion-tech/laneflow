@@ -588,6 +588,34 @@ impl Crossings {
             if self.plan == Plan::Car {
                 first.bus_counterexample(&course, &traces[2]);
             }
+            // 1 mm 站位余量和数值外扩都计入。首段取车尾刚好能证实在窗内
+            // 的整数位置，第二段取前角能证实在窗内的最后一个整数位置。
+            let pad: u64 = if first.surface.rise() == 0. { 0 } else { 4 };
+            let [min, max] = match self.plan {
+                Plan::Car => [25_752 + pad, 41_248 - pad],
+                Plan::Bus => [25_402 + pad, 30_498 - pad],
+            };
+            let moved = |visit: Visit, start| Visit {
+                rear: [start, start + self.plan.length_mm()],
+                ..visit
+            };
+            let tight = [moved(first, min), moved(second, max)];
+            let ok = course.prove(&tight, Limits::STANDARD).unwrap();
+            for (visit, area) in tight.iter().zip(ok.crossings) {
+                visit.check_front(area);
+            }
+            assert_eq!(
+                course.prove(&[moved(first, min - 1), tight[1]], Limits::STANDARD),
+                Err(Gap::Envelope)
+            );
+            assert_eq!(
+                course.prove(&[tight[0], moved(second, max + 1)], Limits::STANDARD),
+                Err(Gap::Envelope)
+            );
+            eprintln!(
+                "双端临界 {:?} 后轴起点 [{min}, {max}] 外移 1 mm 车身拒绝 轮迹 {} 扫掠 {}",
+                self.plan, ok.used.tracks, ok.used.sweep
+            );
             // 第二次过 A，前轮仍有支承但前角超出站位窗口。继续后移则前轮也越界。
             let cases = match self.plan {
                 Plan::Car => [(42_000, Gap::Envelope), (43_000, Gap::Support)],
