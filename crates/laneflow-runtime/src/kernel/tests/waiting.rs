@@ -69,9 +69,10 @@ fn non_entry_outputs_discover_once_and_generate_only_present_anchors() {
                 .filter(|decision| decision.zone().is_none())
                 .count()
         );
+        let rows = super::super::resource_rows::LAST_RESOURCE_ROW_COUNT.get();
         assert_eq!(
             NON_ENTRY_DISCOVERY_VISITS.get(),
-            super::super::resource_rows::LAST_RESOURCE_ROW_COUNT.get()
+            if has_non_entry { rows } else { 0 }
         );
         assert!(NON_ENTRY_DISCOVERY_VISITS.get() <= active);
         assert!(decisions.windows(2).all(|pair| {

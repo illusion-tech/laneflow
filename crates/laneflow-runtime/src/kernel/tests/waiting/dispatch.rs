@@ -13,6 +13,7 @@ fn parallel_non_entry_decisions_use_formal_sequence_even_without_motion_cache() 
         for _ in 0..64 {
             NON_ENTRY_GENERATION_VISITS.set(0);
             NON_ENTRY_PARALLEL_VISITS.set(0);
+            NON_ENTRY_DISCOVERY_VISITS.set(0);
             world.step(TickInput::new(100)).unwrap();
             let decisions = world.latest_waiting_decisions().to_vec();
             let generated = decisions
@@ -20,6 +21,7 @@ fn parallel_non_entry_decisions_use_formal_sequence_even_without_motion_cache() 
                 .filter(|decision| decision.zone().is_none())
                 .count();
             assert_eq!(NON_ENTRY_GENERATION_VISITS.get(), generated);
+            assert_eq!(NON_ENTRY_DISCOVERY_VISITS.get() != 0, generated != 0);
             assert_eq!(
                 NON_ENTRY_PARALLEL_VISITS.get(),
                 if workers > 1 { generated } else { 0 }
