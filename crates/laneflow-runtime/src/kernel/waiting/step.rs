@@ -576,20 +576,36 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             new_vehicle: None,
         };
         let out = &mut self.workspace.waiting_staged_decisions;
+        let prefix = out.len();
+        #[cfg(test)]
+        let capacity = out.capacity();
+        let mut missing = 0;
         Self::visit_non_entry(read, updates, updates.resource_rows(), |decision| {
-            if out.len() == out.capacity() {
-                #[cfg(test)]
-                if waiting_reservation_injected_failure() {
-                    return Err(crate::StepError::WaitingScratchAllocFailed);
-                }
-                out.try_reserve(1)
-                    .map_err(|_| crate::StepError::WaitingScratchAllocFailed)?;
-            }
+            crate::kernel::output_batch::append(out, decision, &mut missing);
             #[cfg(test)]
             NON_ENTRY_GENERATION_VISITS.set(NON_ENTRY_GENERATION_VISITS.get() + 1);
-            out.push(decision);
-            Ok(())
-        })
+            Ok::<_, crate::StepError>(())
+        })?;
+        #[cfg(test)]
+        if (out.len() > capacity || missing > 0) && waiting_reservation_injected_failure() {
+            return Err(crate::StepError::WaitingScratchAllocFailed);
+        }
+        if missing == 0 {
+            return Ok(());
+        }
+        crate::kernel::output_batch::refill(
+            out,
+            prefix,
+            missing,
+            crate::StepError::WaitingScratchAllocFailed,
+            crate::StepError::WaitingInvariantViolation,
+            |emit| {
+                Self::visit_non_entry(read, updates, updates.resource_rows(), |decision| {
+                    emit(decision);
+                    Ok(())
+                })
+            },
+        )
     }
 
     /// 段内直接读正式序号，私有暂存不足时尚未拼接，可退回串行。
@@ -637,7 +653,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 .ok_or(crate::StepError::WaitingScratchAllocFailed)?;
         }
         let out = &mut self.workspace.waiting_staged_decisions;
-        reserve_waiting_exact(out, total)?;
+        #[cfg(test)]
+        if total > out.capacity() - out.len() && waiting_reservation_injected_failure() {
+            return Err(crate::StepError::WaitingScratchAllocFailed);
+        }
+        if !crate::kernel::output_batch::prepare(out, total) {
+            return Err(crate::StepError::WaitingScratchAllocFailed);
+        }
         for part in parts {
             out.extend_from_slice(&part.decisions);
         }

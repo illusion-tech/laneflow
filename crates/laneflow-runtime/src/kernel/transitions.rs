@@ -213,8 +213,14 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     view.visit_transition_events_parallel(updates, tick, resources, buffers)
                 })?;
                 Some(result.and_then(|(count, total)| {
-                    crate::kernel::conflict_tick::reserve(&mut events, total)
-                        .map_err(|_| StepError::ConflictScratchAllocFailed)?;
+                    #[cfg(test)]
+                    if total > events.capacity() - events.len() {
+                        crate::kernel::conflict::check_allocation_failpoint()
+                            .map_err(|_| StepError::ConflictScratchAllocFailed)?;
+                    }
+                    if !super::output_batch::prepare(&mut events, total) {
+                        return Err(StepError::ConflictScratchAllocFailed);
+                    }
                     for part in &parts[..count] {
                         events.extend_from_slice(&part.events);
                     }
@@ -224,24 +230,29 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let result = match parallel {
             Some(result) => result,
             None => {
-                let mut alloc_failed = false;
-                let visited = self.visit_finalized_events(updates, tick, |event| {
-                    if alloc_failed {
-                        return;
+                #[cfg(test)]
+                let capacity = events.capacity();
+                let mut missing = 0;
+                self.visit_finalized_events(updates, tick, |event| {
+                    super::output_batch::append(&mut events, event, &mut missing);
+                })
+                .and_then(|()| {
+                    #[cfg(test)]
+                    if events.len() > capacity || missing > 0 {
+                        crate::kernel::conflict::check_allocation_failpoint()
+                            .map_err(|_| StepError::ConflictScratchAllocFailed)?;
                     }
-                    let len = events.len();
-                    if len == events.capacity()
-                        && crate::kernel::conflict_tick::reserve(&mut events, len.max(1)).is_err()
-                    {
-                        alloc_failed = true;
-                        return;
+                    if missing == 0 {
+                        return Ok(());
                     }
-                    events.push(event);
-                });
-                visited.and(if alloc_failed {
-                    Err(StepError::ConflictScratchAllocFailed)
-                } else {
-                    Ok(())
+                    super::output_batch::refill(
+                        &mut events,
+                        0,
+                        missing,
+                        StepError::ConflictScratchAllocFailed,
+                        StepError::ConflictInvariantViolation,
+                        |emit| self.visit_finalized_events(updates, tick, emit),
+                    )
                 })
             }
         };

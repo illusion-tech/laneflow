@@ -36,6 +36,7 @@ pub(crate) mod input;
 pub(crate) mod motion_updates;
 /// 固定步进跟车求解使用的车道边占用索引。
 pub(crate) mod occupancy;
+mod output_batch;
 /// 停车预约、绑定与虚拟容量的运行时状态。
 pub(crate) mod parking;
 /// 串行步进阶段的借用能力视图；准备计算不取得 `&mut TrafficWorld`。
