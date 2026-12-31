@@ -1494,7 +1494,12 @@ fn mixed_vehicles_do_not_change_places_or_routes() {
     assert!(long.iter().all(|plan| plan.initial_speed_mm_s == 8_000));
     assert!(cars.iter().all(|plan| plan.initial_speed_mm_s > 8_000));
 
-    for invalid in [&[][..], &[(PASSENGER_CAR_PROFILE_KEY, 0)]] {
+    // 同一款车拆成两份会多抽随机数，使后续的回流路线与只写一份时不同，因此拒绝。
+    let twice = [
+        (PASSENGER_CAR_PROFILE_KEY, 1),
+        (PASSENGER_CAR_PROFILE_KEY, 1),
+    ];
+    for invalid in [&[][..], &[(PASSENGER_CAR_PROFILE_KEY, 0)], &twice] {
         assert!(matches!(
             prepare_mixed(&revision, invalid),
             Err(CorridorPopulationError::InvalidVehicleShares)

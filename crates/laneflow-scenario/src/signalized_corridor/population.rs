@@ -220,8 +220,8 @@ pub enum CorridorPopulationError {
     /// 要使用的车型不在配置集中。
     #[error("配置集缺少车辆 profile")]
     UnknownVehicleProfile,
-    /// 没有给出车型，或有车型的权重为 0。
-    #[error("混合车流至少要有一款车，且每款车的权重都大于 0")]
+    /// 没有给出车型、有车型的权重为 0，或同一款车出现多次。
+    #[error("混合车流至少要有一款车，每款车只能出现一次，且权重都大于 0")]
     InvalidVehicleShares,
     /// 入口边缺少限速。
     #[error("spawn edge 缺少 speed-limit authority")]
@@ -403,7 +403,7 @@ impl CorridorPopulationPrepare {
     ///
     /// # Errors
     ///
-    /// 与 [`Self::prepare`] 相同；`vehicles` 为空或含权重 0 时返回
+    /// 与 [`Self::prepare`] 相同；`vehicles` 为空、含权重 0 或同一款车出现多次时返回
     /// [`CorridorPopulationError::InvalidVehicleShares`]。
     pub fn prepare_mixed(
         config: CorridorPopulationConfig,
@@ -422,7 +422,11 @@ impl CorridorPopulationPrepare {
                 detail: "人口计划与目录配置集不一致".to_owned(),
             });
         }
-        if vehicles.is_empty() || vehicles.iter().any(|share| share.weight == 0) {
+        let invalid = |(index, share): (usize, &CorridorVehicleShare)| {
+            let earlier = &vehicles[..index];
+            share.weight == 0 || earlier.iter().any(|other| other.profile == share.profile)
+        };
+        if vehicles.is_empty() || vehicles.iter().enumerate().any(invalid) {
             return Err(CorridorPopulationError::InvalidVehicleShares);
         }
         let kinds = vehicles
