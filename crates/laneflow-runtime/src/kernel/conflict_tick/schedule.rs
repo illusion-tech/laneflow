@@ -315,6 +315,14 @@ pub(super) fn reservation_passage_total(
     updates: &crate::kernel::motion_updates::MotionUpdates,
     rows: &[usize],
 ) -> usize {
+    // 这里只统计拍初预约。本拍新授权由收尾调用方独立计入。
+    if read.conflict_read().committed_reservations().is_empty() {
+        return 0;
+    }
+    #[cfg(test)]
+    crate::kernel::conflict::count_conflict_work(|counts| {
+        counts.reservation_rows_scanned += rows.len();
+    });
     rows.iter()
         .map(|index| updates.slot_index(*index))
         .filter_map(|slot| read.committed.vehicles.active_handle(slot))

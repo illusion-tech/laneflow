@@ -451,6 +451,8 @@ fn p2_scope_matches_uncached_reference_through_waiting_hold_and_release() {
 
 #[test]
 fn gate_scope_resource_lifecycle_matches_full_scan() {
+    use crate::kernel::conflict::{conflict_work_counts, reset_conflict_work_counts};
+
     let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
     let _force = super::force_conflict_dispatch();
     let revision = conflict_scale_revision();
@@ -468,7 +470,17 @@ fn gate_scope_resource_lifecycle_matches_full_scan() {
                 let _full = super::full_conflict_scan();
                 reference.step(TickInput::new(4)).unwrap()
             };
+            reset_conflict_work_counts();
             assert_eq!(world.step(TickInput::new(4)).unwrap(), expected);
+            // 线程本地计数只在串行执行时覆盖整个批次。
+            if workers == 1 {
+                let scanned = conflict_work_counts().reservation_rows_scanned;
+                if tick == 0 {
+                    assert_eq!(scanned, 0);
+                } else if held {
+                    assert!(scanned > 0);
+                }
+            }
             assert_eq!(
                 world.capture_snapshot().unwrap(),
                 reference.capture_snapshot().unwrap(),
