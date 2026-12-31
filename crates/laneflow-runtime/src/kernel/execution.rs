@@ -1811,7 +1811,9 @@ mod tests {
         Skipped,
     }
 
-    fn slot_outcomes(slots: &[DispatchSlot<Result<u64, crate::StepError>>]) -> Vec<SlotOutcome> {
+    type TestSlot = DispatchSlot<Result<u64, crate::StepError>>;
+
+    fn slot_outcomes(slots: &[TestSlot]) -> Vec<SlotOutcome> {
         slots
             .iter()
             .map(|slot| match slot {
@@ -1837,12 +1839,7 @@ mod tests {
         started: &'a Mutex<Vec<usize>>,
         finished: &'a Mutex<Vec<usize>>,
         fail_at: usize,
-    ) -> impl Fn(
-        crate::kernel::phase::StepReadView<'_>,
-        usize,
-        &mut [DispatchSlot<Result<u64, crate::StepError>>],
-    ) + Sync
-    + 'a {
+    ) -> impl Fn(crate::kernel::phase::StepReadView<'_>, usize, &mut [TestSlot]) + Sync + 'a {
         move |view, start, chunk| {
             started.lock().unwrap().push(start);
             let vehicle = view.derived.active_order[0];
@@ -1915,8 +1912,7 @@ mod tests {
         let run = |workers: u32| {
             let (mut world, _, _) = world_with_vehicle(true);
             world.execution = WorldExecution::start_private(config(workers), &world.state);
-            let mut output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-                vec![DispatchSlot::Pending; slot_count];
+            let mut output: Vec<TestSlot> = vec![DispatchSlot::Pending; slot_count];
             let first_error = AtomicUsize::new(usize::MAX);
             let barrier = Barrier::new(2);
             let sync_passes = AtomicUsize::new(0);
@@ -1978,8 +1974,7 @@ mod tests {
         }
         let (mut caller_world, _, _) = world_with_vehicle(true);
         caller_world.execution = WorldExecution::start_private(config(1), &caller_world.state);
-        let mut caller_output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-            vec![DispatchSlot::Pending; 16];
+        let mut caller_output: Vec<TestSlot> = vec![DispatchSlot::Pending; 16];
         let caller_stats =
             caller_world
                 .execution
@@ -2006,8 +2001,7 @@ mod tests {
         // 起点更早的两块以错误后多做工作执行，完整 join 后 started == finished。
         let (mut pool_world, _, _) = world_with_vehicle(true);
         pool_world.execution = WorldExecution::start_private(config(4), &pool_world.state);
-        let mut pool_output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-            vec![DispatchSlot::Pending; 16];
+        let mut pool_output: Vec<TestSlot> = vec![DispatchSlot::Pending; 16];
         let pool_stats = pool_world
             .execution
             .run(&mut pool_world.state, |state, resources| {
@@ -2051,8 +2045,7 @@ mod tests {
                 (17, 2),
                 (16, 4),
             ] {
-                let mut output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-                    vec![DispatchSlot::Pending; slot_count];
+                let mut output: Vec<TestSlot> = vec![DispatchSlot::Pending; slot_count];
                 let first_error = AtomicUsize::new(usize::MAX);
                 let stats = world.execution.run(&mut world.state, |state, resources| {
                     resources.try_for_each_chunk(
@@ -2102,8 +2095,7 @@ mod tests {
         // 避免协调线程算完首块后在 scope join 等待、第二波永远凑不齐 4 方而死锁。
         let overlap = Barrier::new(4);
         let visited = Mutex::new(Vec::new());
-        let mut output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-            vec![DispatchSlot::Pending; 8];
+        let mut output: Vec<TestSlot> = vec![DispatchSlot::Pending; 8];
         let first_error = AtomicUsize::new(usize::MAX);
         let stats = world.execution.run(&mut world.state, |state, resources| {
             resources.try_for_each_chunk(
@@ -2143,8 +2135,7 @@ mod tests {
         let finished = Mutex::new(Vec::new());
         let (mut caller_world, _, _) = world_with_vehicle(true);
         caller_world.execution = WorldExecution::start_private(config(1), &caller_world.state);
-        let mut caller_output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-            vec![DispatchSlot::Pending; 6];
+        let mut caller_output: Vec<TestSlot> = vec![DispatchSlot::Pending; 6];
         let caller_stats =
             caller_world
                 .execution
@@ -2171,8 +2162,7 @@ mod tests {
         // 已错位置 2 已存在：池内同块后缀保持 Pending，起点更晚的整块跳过。
         let (mut pool_world, _, _) = world_with_vehicle(true);
         pool_world.execution = WorldExecution::start_private(config(4), &pool_world.state);
-        let mut pool_output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-            vec![DispatchSlot::Pending; 8];
+        let mut pool_output: Vec<TestSlot> = vec![DispatchSlot::Pending; 8];
         let pool_stats = pool_world
             .execution
             .run(&mut pool_world.state, |state, resources| {
@@ -2216,8 +2206,7 @@ mod tests {
         let stored_14 = Barrier::new(2);
         let stored_11 = Barrier::new(2);
         let first_error = AtomicUsize::new(usize::MAX);
-        let mut output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
-            vec![DispatchSlot::Pending; 16];
+        let mut output: Vec<TestSlot> = vec![DispatchSlot::Pending; 16];
         let stats = world.execution.run(&mut world.state, |state, resources| {
             resources.try_for_each_chunk(
                 state.read_view(),
