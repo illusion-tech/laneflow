@@ -1865,6 +1865,37 @@ mod tests {
     }
 
     #[test]
+    fn pooled_replay_reads_only_emitted_prefixes_during_insert_and_clear() {
+        // 超过生产分发阈值，末段不满。每行四个位置，只有中间两项发出。
+        let population = 257;
+        for workers in [4, 16] {
+            let (mut reference, wanted) = cached_world_with_population(1, population, true);
+            let (mut pooled, _) = cached_world_with_population(workers, population, true);
+            assert_matches_serial(&mut reference, &mut pooled, &wanted);
+            {
+                let mut scratch = pooled.execution.resources().frontier_replay().unwrap();
+                assert_eq!(scratch.emitted_positions.len(), 4 * population as usize);
+                // 未写入的段尾不能参与区间筛选、归约或清空登记。
+                scratch.emitted_positions.fill(u32::MAX);
+            }
+            assert_matches_serial(&mut reference, &mut pooled, &wanted);
+            assert_eq!(
+                pooled.state.workspace.frontier_maintenance.insertions.len(),
+                2 * population as usize
+            );
+            assert_matches_serial(&mut reference, &mut pooled, &[]);
+            assert!(
+                pooled
+                    .state
+                    .conflict_read()
+                    .approach_frontier_cells()
+                    .iter()
+                    .all(|cell| *cell == Default::default())
+            );
+        }
+    }
+
+    #[test]
     fn pooled_replay_keeps_order_and_clears_reused_outputs() {
         let (mut reference, wanted) = cached_world(1);
         run(&mut reference, &wanted).unwrap();
