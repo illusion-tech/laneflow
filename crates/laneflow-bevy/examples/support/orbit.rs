@@ -20,22 +20,40 @@ const JUMP: f32 = 20.0;
 const LEAN: f32 = 0.3;
 /// 车转弯时，镜头跟着转过去的快慢。
 const SWING: f32 = 1.4;
+/// 鼠标划过一个窗口高度转过的角度（弧度）。
+const TURN: f32 = 4.0;
+/// 俯角的范围（弧度）：不贴着地面，也不到正上方。
+const LOWEST: f32 = 0.18;
+const STEEPEST: f32 = 1.5;
+/// 滚轮每行按这个比例缩放。
+const ZOOM: f32 = 0.12;
+/// 最远能拉到范围对角线长的这么多倍，四周留出空地。
+const WIDEST: f32 = 1.6;
+/// 飞行途中每秒加快的比例。
+const HASTEN: f32 = 1.2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shot {
+    /// 镜头对准的地面位置。
     pub focus: Vec3,
+    /// 镜头到焦点的距离（米）。
     pub distance: f32,
+    /// 镜头在焦点的哪一边：从 +Z 转向 +X 的角度（弧度）。
     pub yaw: f32,
+    /// 俯角（弧度），0 是平视。
     pub elevation: f32,
 }
 
 impl Shot {
     /// 俯瞰 `low` 到 `high` 的范围；范围太大时停在还看得清车的高度。
     pub fn over(low: Vec2, high: Vec2) -> Self {
+        /// 离开对角线长的这么多倍，整个范围占满画面。
+        const FILLING: f32 = 0.92;
+        const FARTHEST: f32 = 900.0;
         let middle = (low + high) * 0.5;
         Self {
             focus: Vec3::new(middle.x, 0.0, middle.y),
-            distance: (low.distance(high) * 0.92).min(900.0),
+            distance: (low.distance(high) * FILLING).min(FARTHEST),
             yaw: 0.6,
             elevation: 0.88,
         }
@@ -158,12 +176,12 @@ impl Orbit {
         self.rate = HAND;
         self.is_following &= pan == Vec2::ZERO;
         let aim = &mut self.aim;
-        aim.yaw -= rotate.x * 4.0;
-        self.lean -= rotate.x * 4.0;
-        aim.elevation = (aim.elevation + rotate.y * 4.0).clamp(0.18, 1.5);
-        let farthest = self.low.distance(self.high) * 1.6;
+        aim.yaw -= rotate.x * TURN;
+        self.lean -= rotate.x * TURN;
+        aim.elevation = (aim.elevation + rotate.y * TURN).clamp(LOWEST, STEEPEST);
+        let farthest = self.low.distance(self.high) * WIDEST;
         aim.distance =
-            (aim.distance * libm::expf(-scroll_lines * 0.12)).clamp(CLOSEST, farthest.max(CLOSEST));
+            (aim.distance * libm::expf(-scroll_lines * ZOOM)).clamp(CLOSEST, farthest.max(CLOSEST));
         if pan == Vec2::ZERO {
             return;
         }
@@ -187,7 +205,7 @@ impl Orbit {
         let share = 1.0 - libm::expf(-self.rate * seconds.max(0.0));
         self.shown = self.shown.towards(&self.aim, share);
         // 飞行途中逐渐加快跟随，尾段不拖沓。
-        self.rate = (self.rate * libm::expf(seconds * 1.2)).min(HAND);
+        self.rate = (self.rate * libm::expf(seconds * HASTEN)).min(HAND);
     }
 }
 
