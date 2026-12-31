@@ -69,7 +69,13 @@ fn interval(row: &mut Swept, body: Body, h: f64) -> [Wheel; 4] {
     })
 }
 
-fn graded(track: &Track, body: Body, from: i64, to: i64, j: &Junction) -> Vec<Swept> {
+pub(in super::super) fn graded(
+    track: &Track,
+    body: Body,
+    from: i64,
+    to: i64,
+    j: &Junction,
+) -> Vec<Swept> {
     let mut rows = track.sweep(body, from, to);
     for row in &mut rows {
         for wheel in interval(row, body, j.grade_rate) {
