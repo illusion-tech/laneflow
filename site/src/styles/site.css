@@ -56,6 +56,24 @@
   display: none !important;
 }
 
+/* 图形与录屏各有深浅两份，只显示与页面相同的一份。 */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .on-dark {
+    display: none;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .on-light {
+    display: none;
+  }
+}
+
+:root[data-theme='light'] .on-dark,
+:root[data-theme='dark'] .on-light {
+  display: none;
+}
+
 html {
   scroll-padding-top: 40px;
 }
@@ -148,28 +166,6 @@ button {
   display: block;
   width: 26px;
   height: 26px;
-}
-
-.brand .on-dark {
-  display: none;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) .brand .on-light {
-    display: none;
-  }
-
-  :root:not([data-theme='light']) .brand .on-dark {
-    display: block;
-  }
-}
-
-:root[data-theme='dark'] .brand .on-light {
-  display: none;
-}
-
-:root[data-theme='dark'] .brand .on-dark {
-  display: block;
 }
 
 .top nav {
@@ -400,6 +396,11 @@ button {
 
 .code :is(.string, .constant) {
   color: var(--literal);
+}
+
+/* 折行时不拆开 `--features` 这样的参数。 */
+.commands .code .constant {
+  white-space: nowrap;
 }
 
 /* 复制按钮与命令在同一块底色里。命令折行显示，窄屏时也能看到全部参数。 */

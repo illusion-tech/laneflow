@@ -37,8 +37,9 @@ const BUILD_ONLY_POLICY: &str = include_str!("../data/site.toml");
 const DOCUMENTS: &str = "site/src/documents.json";
 const NOTICES: &str = "third-party-notices.txt";
 const NPM: &str = if cfg!(windows) { "npm.cmd" } else { "npm" };
-/// 首页静态图的单张上限（docs/design/website.md §5.5）。
+/// 静态图与录屏的单个上限（docs/design/website.md §5.5）。
 const MAX_IMAGE_BYTES: u64 = 300_000;
+const MAX_CLIP_BYTES: u64 = 4_000_000;
 const IMAGE_EXTENSIONS: [&str; 7] = ["avif", "gif", "jpeg", "jpg", "png", "svg", "webp"];
 /// GitHub Pages 的整站上限。
 const MAX_SITE_BYTES: u64 = 1_000_000_000;
@@ -240,10 +241,13 @@ fn check_sizes(dist: &Path, files: &BTreeSet<String>) -> Result<Vec<String>, Str
             .len();
         total += size;
         let extension = path.extension().unwrap_or_default().to_string_lossy();
-        if size > MAX_IMAGE_BYTES && IMAGE_EXTENSIONS.contains(&extension.as_ref()) {
-            problems.push(format!(
-                "图片 `{file}` 为 {size} 字节，超过上限 {MAX_IMAGE_BYTES} 字节"
-            ));
+        let limit = match extension.as_ref() {
+            "mp4" => MAX_CLIP_BYTES,
+            image if IMAGE_EXTENSIONS.contains(&image) => MAX_IMAGE_BYTES,
+            _ => continue,
+        };
+        if size > limit {
+            problems.push(format!("`{file}` 为 {size} 字节，超过上限 {limit} 字节"));
         }
     }
     println!("整站大小为 {total} 字节，上限 {MAX_SITE_BYTES} 字节");
@@ -395,13 +399,15 @@ mod tests {
     }
 
     #[test]
-    fn oversized_images_are_reported() {
+    fn oversized_images_and_clips_are_reported() {
         let dist = std::env::temp_dir().join(format!("laneflow-site-sizes-{}", std::process::id()));
         fs::create_dir_all(dist.join("zh")).unwrap();
         for (file, size) in [
             ("ok.webp", MAX_IMAGE_BYTES),
             ("zh/large.webp", MAX_IMAGE_BYTES + 1),
             ("large.wasm", MAX_IMAGE_BYTES + 1),
+            ("ok.mp4", MAX_CLIP_BYTES),
+            ("large.mp4", MAX_CLIP_BYTES + 1),
         ] {
             fs::File::create(dist.join(file))
                 .and_then(|created| created.set_len(size))
@@ -410,8 +416,9 @@ mod tests {
         let files = relative_files(&dist).unwrap();
         let problems = check_sizes(&dist, &files).unwrap();
         fs::remove_dir_all(&dist).unwrap();
-        assert_eq!(files.len(), 3);
-        assert_eq!(problems.len(), 1, "{problems:?}");
-        assert!(problems[0].contains("zh/large.webp"), "{problems:?}");
+        assert_eq!(files.len(), 5);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("large.mp4"), "{problems:?}");
+        assert!(problems[1].contains("zh/large.webp"), "{problems:?}");
     }
 }

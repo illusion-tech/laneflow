@@ -1,0 +1,16 @@
+---
+// 示例的静态画面，深浅各一张。文字说明已经写在旁边，图片不再重复。
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+  light: ImageMetadata;
+  dark: ImageMetadata;
+}
+
+const { light, dark } = Astro.props;
+---
+
+<div class="still">
+  <img class="on-light" src={light.src} width={light.width} height={light.height} alt="" loading="lazy" />
+  <img class="on-dark" src={dark.src} width={dark.width} height={dark.height} alt="" loading="lazy" />
+</div>

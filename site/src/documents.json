@@ -2,6 +2,7 @@
   "architecture": "docs/architecture.md",
   "bevyExamples": "crates/laneflow-bevy/README.md",
   "capabilities": "docs/reference/capabilities.md",
+  "corridorTraffic": "crates/laneflow-bevy/examples/corridor_traffic.rs",
   "crosslangWriters": "tools/lfre-crosslang-writer/README.md",
   "cullingExtraction": "crates/laneflow-bevy/examples/culling_extraction.rs",
   "documentation": "docs/README.md",

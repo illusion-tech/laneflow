@@ -1,4 +1,4 @@
-/** 首页与上手页给出的命令与代码。 */
+/** 首页、上手页与示例页给出的命令与代码。 */
 import toolchainFile from '../../rust-toolchain.toml?raw';
 import { repository } from './links';
 
@@ -8,10 +8,14 @@ if (!channel) throw new Error('rust-toolchain.toml 中没有工具链版本');
 /** 仓库钉住的 Rust 版本。 */
 export const toolchain = channel;
 
+/** 在仓库中运行一个带窗口的示例。 */
+export const example = (name: string): string =>
+  `cargo run --locked -p laneflow-bevy --example ${name} --features native-example`;
+
 /** 与首页演示同一份路网，默认 100 辆车。 */
 export const windowed = `git clone ${repository}.git
 cd laneflow
-cargo run --locked -p laneflow-bevy --example corridor_traffic --features native-example`;
+${example('corridor_traffic')}`;
 
 export const headless = 'cargo run --locked -p laneflow-runtime --example headless';
 

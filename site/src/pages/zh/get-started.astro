@@ -39,27 +39,10 @@ import '../../styles/guide.css';
       第一次要编译 Bevy，得等几分钟，大约占 4 GB 磁盘。窗口打开后，就是首页上的那段路，有 100 辆车，镜头跟着其中一辆。按 2 看整条路，按 1 回到这辆车，按 N 切换深浅外观。滚轮缩放，按住左键平移，按住右键旋转。想改车辆数，就在命令末尾加上
       <code class="keep">-- --vehicles 200</code>，可以填 50 到 200。
     </p>
-    <p>另外还有六个示例，把命令里的 <code>corridor_traffic</code> 换成下面的名字就能运行：</p>
-    <dl>
-      <dt><a href={source('junctionDebug')}><code>junction_debug</code></a></dt>
-      <dd>四辆车通过一个复杂路口。按 F2 跟着一辆停下来的车，看它在等什么：红灯，还是正要通过的另一辆车。按 Tab 换一辆。</dd>
-      <dt><a href={source('cullingExtraction')}><code>culling_extraction</code></a></dt>
-      <dd>
-        一片城区，20 个路口，约 500 辆车。所有车都在行驶，但只画出视野里的那些。按 F 固定这块范围，再按 2 拉远，就能看到周围的路是空的，交通并没有停下。
-      </dd>
-      <dt><a href={source('parkingLifecycle')}><code>parking_lifecycle</code></a></dt>
-      <dd>
-        六辆车在一段街道上行驶，有的停到路边，有的开进车库，过一会儿再开出来。按 2 跟着停路边的车，按 3 跟着停车库的车。
-      </dd>
-      <dt><a href={source('revisionCutover')}><code>revision_cutover</code></a></dt>
-      <dd>按 C，街边会多出一条通向园区的支路，再按一次又把它拆掉。路上的车照常行驶。</dd>
-      <dt><a href={source('roadCrossSection')}><code>road_cross_section</code></a></dt>
-      <dd>
-        一段带分隔带和护栏的弯道，没有车。用左右方向键移动橙色的剖线，看每条车道、分隔带和人行道从哪里开始，到哪里结束。
-      </dd>
-      <dt><a href={source('quickstart')}><code>quickstart</code></a></dt>
-      <dd>代码最短：一个带信号灯的小路口，十辆车。想接进自己的 Bevy 项目，从它读起。</dd>
-    </dl>
+    <p>
+      另外还有六个示例，看看<a href="/zh/examples/">示例页</a>上的录屏和说明，挑一个来运行。想接进自己的 Bevy
+      项目，从代码最短的 <a href={source('quickstart')}><code>quickstart</code></a> 读起。
+    </p>
 
     <h2 id="headless">不开窗口运行</h2>
     <Commands language="zh" label="运行无窗口示例的命令" text={headless} />

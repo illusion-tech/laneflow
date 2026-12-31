@@ -1,0 +1,87 @@
+---
+// 一段录屏和它的三步。点了才下载；没有脚本时，按钮是指向录屏文件的普通链接，由浏览器直接播放。
+import { clip, type ClipName } from './clips';
+import Still from './Still.astro';
+
+interface Item {
+  title: string;
+  text: string;
+}
+
+interface Props {
+  name: ClipName;
+  text: {
+    play: string;
+    seconds: (count: number) => string;
+    pause: string;
+    resume: string;
+    again: string;
+    failed: string;
+  };
+  steps: readonly Item[];
+}
+
+const { name, text, steps } = Astro.props;
+const { light, dark, seconds, presses, steps: starts } = clip(name);
+---
+
+<div
+  class="player"
+  role="group"
+  aria-labelledby={`${name}-title`}
+  data-part="player"
+  data-presses={JSON.stringify(presses)}
+>
+  <div class="stage" data-part="stage">
+    <Still light={light.still} dark={dark.still} />
+    {
+      [light, dark].map((look, index) => (
+        <a
+          class:list={['play', index === 0 ? 'on-light' : 'on-dark']}
+          data-part="clip"
+          data-glass="bar"
+          data-failed={text.failed}
+          href={look.video}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 5.2v13.6L19 12z" />
+          </svg>
+          <span data-part="label">{text.play}</span>
+          <span class="seconds">{text.seconds(seconds)}</span>
+        </a>
+      ))
+    }
+    <kbd class="key" data-part="key" data-glass="bar" aria-hidden="true"></kbd>
+    <button
+      type="button"
+      class="toggle"
+      data-part="toggle"
+      data-glass="bar"
+      data-pause={text.pause}
+      data-resume={text.resume}
+      data-again={text.again}
+      hidden
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="pause" d="M8.5 6v12M15.5 6v12"></path>
+        <path class="resume" d="M8 5.2v13.6L19 12z"></path>
+        <path class="again" d="M18.5 12a6.5 6.5 0 1 1-2-4.7M17 3.8v3.9h-3.9"></path>
+      </svg>
+    </button>
+  </div>
+  <ol class="steps">
+    {
+      steps.map((step, index) => (
+        <li>
+          <button type="button" data-part="step" data-at={starts[index]} disabled>
+            {step.title}
+          </button>
+          <p>{step.text}</p>
+        </li>
+      ))
+    }
+  </ol>
+</div>
+<script>
+  import './player';
+</script>
