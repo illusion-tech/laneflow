@@ -235,7 +235,6 @@ fn write_value(chunk: &mut Chunk<'_>, row: usize, next: VehicleState) {
     chunk.progress[row] = next.progress_mm;
     chunk.speed[row] = next.speed_mm_s;
     chunk.carry[row] = next.carry_um;
-    chunk.reports[row].completed = next.status == VehicleStatus::Completed;
 }
 
 #[derive(Clone, Copy)]
@@ -592,7 +591,6 @@ fn compute(
         Some((ordinal, view.read.binding.profiles.get(ordinal)?))
     });
     for (row, route) in routes.iter_mut().enumerate().take(n) {
-        chunk.reports[row] = MotionRowReport::default();
         let Some(state) = current.row(row) else {
             continue;
         };
@@ -602,20 +600,18 @@ fn compute(
         {
             traced[row] = Some(handle);
         }
-        let Some(active_index) = rank[handle.index() as usize]
-            .checked_sub(1)
-            .map(|index| index as usize)
-        else {
+        let canonical_rank = rank[handle.index() as usize];
+        let Some(active_index) = canonical_rank.checked_sub(1).map(|index| index as usize) else {
+            chunk.reports[row] = MotionRowReport::default();
             continue;
         };
-        chunk.reports[row].done = true;
-        chunk.reports[row].canonical_rank = rank[handle.index() as usize];
+        let mut report = MotionRowReport::for_rank(canonical_rank);
         let prepared = (|| {
             #[cfg(test)]
             if motion_injection::nonfinite_injected(view.read.binding.world_id, active_index) {
                 return Err(MotionRowError::NonFiniteMotion);
             }
-            chunk.reports[row].checkpoint = MotionCheckpoint::Parking;
+            report.checkpoint = MotionCheckpoint::Parking;
             let parking_binding = view.read.committed.parking.binding(handle);
             // 行借用已证明 Active；无 binding 时原语只检查该状态，不读取其它字段。
             if parking_binding.is_some()
@@ -629,12 +625,12 @@ fn compute(
             }
             batch.reserved_parking[row] =
                 matches!(parking_binding, Some(ParkingBinding::Reserved(_)));
-            chunk.reports[row].checkpoint = MotionCheckpoint::Waiting;
+            report.checkpoint = MotionCheckpoint::Waiting;
             let compiled = view.read.compiled_route(state.route());
             let waiting = view.waiting_stop_for(state, compiled).map_err(
                 |super::motion::WaitingStopError| MotionRowError::WaitingInvariantViolation,
             )?;
-            chunk.reports[row].checkpoint = MotionCheckpoint::Conflict;
+            report.checkpoint = MotionCheckpoint::Conflict;
             let compiled = compiled.ok_or(MotionRowError::ConflictInvariantViolation)?;
             let cursor_row = cursor_rows
                 .as_deref_mut()
@@ -652,10 +648,10 @@ fn compute(
                     debug_assert_eq!(error, StepError::ConflictInvariantViolation);
                     MotionRowError::ConflictInvariantViolation
                 })?;
-            chunk.reports[row].checkpoint = MotionCheckpoint::Calculation;
+            report.checkpoint = MotionCheckpoint::Calculation;
             let old_control = state.control();
             let slot = handle.index() as usize;
-            chunk.reports[row].finalize_hints = crate::kernel::resource_rows::FinalizeHints::frozen(
+            report.finalize_hints = crate::kernel::resource_rows::FinalizeHints::frozen(
                 old_control.waiting.is_some()
                     || old_control.maneuver.is_some()
                     || view.waiting_plan_by_vehicle[slot].is_some()
@@ -686,16 +682,17 @@ fn compute(
                 note_motion_cache_use(true);
                 #[cfg(test)]
                 note_columnar_work(3, 1);
-                chunk.reports[row].checkpoint = MotionCheckpoint::Arrival;
-                chunk.reports[row].arrival = arrival(view, old, next)?;
+                report.checkpoint = MotionCheckpoint::Arrival;
+                let arrived = arrival(view, old, next)?;
+                let completed = next.status == VehicleStatus::Completed;
                 write_value(&mut chunk, row, next);
-                let hints = chunk.reports[row].finalize_hints;
-                chunk.reports[row].finalize_hints = match cursor_row {
+                let hints = report.finalize_hints;
+                report.finalize_hints = match cursor_row {
                     Some(cursor_row) => hints.with_cursor_row_motion(
                         cursor_row,
                         position,
                         (&next).into(),
-                        chunk.reports[row].completed,
+                        completed,
                     ),
                     None => hints.with_motion(
                         Some(compiled),
@@ -706,10 +703,10 @@ fn compute(
                             .lane_lengths_millimetres(),
                         position,
                         (&next).into(),
-                        chunk.reports[row].completed,
+                        completed,
                     ),
                 };
-                chunk.reports[row].checkpoint = MotionCheckpoint::Complete;
+                report.finish(arrived, completed);
                 return Ok(());
             }
             let reused_basis = cached
@@ -775,8 +772,9 @@ fn compute(
         })();
         if let Err(error) = prepared {
             batch.enabled[row] = false;
-            chunk.reports[row].error = Some(error);
+            report.error = Some(error);
         }
+        chunk.reports[row] = report;
     }
     if !batch.enabled[..n].iter().any(|&enabled| enabled) {
         return;
@@ -1000,7 +998,7 @@ fn compute(
             note_motion_cache_use(false);
             chunk.reports[row].checkpoint = MotionCheckpoint::Arrival;
             // 普通行的数值已在 Next 列中；仅真实停车义务需要逻辑值做到达检查。
-            if batch.reserved_parking[row] {
+            let arrived = if batch.reserved_parking[row] {
                 let state = view
                     .read
                     .committed
@@ -1023,9 +1021,10 @@ fn compute(
                 if route_completed {
                     next.status = VehicleStatus::Completed;
                 }
-                chunk.reports[row].arrival = arrival(view, state, next)?;
-            }
-            chunk.reports[row].completed = route_completed;
+                arrival(view, state, next)?
+            } else {
+                false
+            };
             let previous = MotionPosition {
                 route_edge_index: source.route_cursor[offset + row],
                 progress_mm: source.progress_mm[offset + row],
@@ -1053,7 +1052,7 @@ fn compute(
                     route_completed,
                 ),
             };
-            chunk.reports[row].checkpoint = MotionCheckpoint::Complete;
+            chunk.reports[row].finish(arrived, route_completed);
             Ok(())
         })();
         if let Err(error) = completed {
@@ -1129,7 +1128,7 @@ fn consume_parallel(
                 .active_row(handle)
                 .ok_or(StepError::ConflictInvariantViolation)?;
             let report = updates.reports[physical];
-            if report.arrival {
+            if report.arrived() {
                 let Some(ParkingBinding::Reserved(reservation)) =
                     read.committed.parking.binding(handle)
                 else {
@@ -1144,7 +1143,7 @@ fn consume_parallel(
                     read.binding.world_id,
                 )?;
             }
-            if report.completed {
+            if report.completed() {
                 updates.adopt_completed(rank, &read.committed.vehicles)?;
             }
         }
@@ -1341,7 +1340,7 @@ pub(super) fn prepare(
             && let Some(handle) = read.derived.active_order.get(rank)
             && let Some(physical) = read.committed.vehicles.active_row(*handle)
         {
-            updates.reports[physical].done = false;
+            updates.reports[physical].canonical_rank = 0;
         }
     }
     // 规范首错及每辆车的真实到达 reserve 交错保留，物理块和 ISA 都不改变消费顺序。
@@ -1364,7 +1363,7 @@ pub(super) fn prepare(
             .ok_or(StepError::ConflictInvariantViolation)?;
         let report = updates.reports[physical];
         report.validate(canonical_rank)?;
-        if report.arrival {
+        if report.arrived() {
             let Some(ParkingBinding::Reserved(reservation)) =
                 read.committed.parking.binding(handle)
             else {
@@ -1381,7 +1380,7 @@ pub(super) fn prepare(
         }
         updates.adopt(
             handle,
-            report.completed,
+            report.completed(),
             report.finalize_hints,
             &read.committed.vehicles,
         )?;

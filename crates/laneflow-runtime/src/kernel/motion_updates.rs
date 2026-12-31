@@ -56,19 +56,24 @@ mod tests {
             ),
         ] {
             let mut report = MotionRowReport {
-                canonical_rank: 2,
                 error: Some(error),
                 ..MotionRowReport::default()
             };
             assert_eq!(report.validate(1), Err(Row::ConflictInvariantViolation));
-            report.done = true;
+            report.canonical_rank = 2;
             assert_eq!(report.validate(0), Err(Row::ConflictInvariantViolation));
             assert_eq!(report.validate(1), Err(error));
             assert_eq!(StepError::from(error), expected);
             report.error = None;
             assert_eq!(report.validate(1), Err(Row::ConflictInvariantViolation));
-            report.checkpoint = MotionCheckpoint::Complete;
-            assert_eq!(report.validate(1), Ok(()));
+            for (arrived, completed) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                report.finish(arrived, completed);
+                assert_eq!(report.validate(1), Ok(()));
+                assert_eq!(report.arrived(), arrived);
+                assert_eq!(report.completed(), completed);
+                assert_eq!(report.has_effects(), arrived || completed);
+            }
         }
     }
 
@@ -86,6 +91,7 @@ mod tests {
             unreachable!()
         };
         assert_eq!(first_bad, Some(failure));
+        assert!(size_of::<MotionRowReport>() <= 8);
         assert!(size_of::<AdoptStats>() <= 5 * size_of::<usize>());
         assert!(size_of::<ParallelAdopt>() <= 2 * size_of::<usize>());
     }
@@ -355,17 +361,42 @@ pub(crate) struct MotionRowReport {
     pub(crate) canonical_rank: u32,
     /// 同一车辆内已经到达的检查位置；较早失败永不被后续数值结果覆盖。
     pub(crate) checkpoint: MotionCheckpoint,
-    pub(crate) done: bool,
     pub(super) error: Option<MotionRowError>,
-    pub(crate) completed: bool,
-    pub(crate) arrival: bool,
+    effects: u8,
     pub(crate) finalize_hints: super::resource_rows::FinalizeHints,
 }
 
 impl MotionRowReport {
+    const ARRIVED: u8 = 1;
+    const COMPLETED: u8 = 2;
+
+    pub(super) fn for_rank(canonical_rank: u32) -> Self {
+        Self {
+            canonical_rank,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn finish(&mut self, arrived: bool, completed: bool) {
+        self.effects = u8::from(arrived) | (u8::from(completed) << 1);
+        self.checkpoint = MotionCheckpoint::Complete;
+    }
+
+    pub(super) fn arrived(self) -> bool {
+        self.effects & Self::ARRIVED != 0
+    }
+
+    pub(super) fn completed(self) -> bool {
+        self.effects & Self::COMPLETED != 0
+    }
+
+    fn has_effects(self) -> bool {
+        self.effects != 0
+    }
+
     /// 串行和分段消费均先核对回报身份，再恢复该车首错，只有成功行必须已完成。
     pub(super) fn validate(&self, rank: usize) -> Result<(), MotionRowError> {
-        if !self.done || self.canonical_rank as usize != rank + 1 {
+        if self.canonical_rank as usize != rank + 1 {
             return Err(MotionRowError::ConflictInvariantViolation);
         }
         if let Some(error) = self.error {
@@ -488,7 +519,7 @@ impl MotionUpdates {
                         physical,
                     };
                     stat.retain += usize::from(report.finalize_hints.retain());
-                    stat.special += usize::from(report.arrival || report.completed);
+                    stat.special += usize::from(report.has_effects());
                 }
             });
         }
@@ -565,7 +596,7 @@ impl MotionUpdates {
                             retain[retain_at] = rank;
                             retain_at += 1;
                         }
-                        if report.arrival || report.completed {
+                        if report.has_effects() {
                             special[special_at] = u32::try_from(rank).expect("rank fits u32");
                             special_at += 1;
                         }
@@ -586,7 +617,6 @@ impl MotionUpdates {
                             break;
                         };
                         if source[row / 64] & (1 << (row % 64)) != 0
-                            && report.done
                             && report.canonical_rank != 0
                             && report.canonical_rank as usize <= limit
                         {
