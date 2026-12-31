@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-traffic-runtime-near-gate-frontier"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-23"
+revised_date = "2026-12-31"
 summary = "定义近门车辆集合、入口更新与休眠。"
 scope = "TrafficWorld 冲突接近记录的维护，以及红灯门前的到达下界"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/740", "https://github.com/illusion-tech/laneflow/issues/946", "https://github.com/illusion-tech/laneflow/issues/1838"]
-related = ["adr-0021", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-phase-protocol", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/740", "https://github.com/illusion-tech/laneflow/issues/946", "https://github.com/illusion-tech/laneflow/issues/1838", "https://github.com/illusion-tech/laneflow/issues/1925"]
+related = ["adr-0021", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-phase-protocol", "design-traffic-runtime-right-of-way-policy", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # 近门车辆的入口 frontier
@@ -26,7 +26,8 @@ related = ["adr-0021", "design-signal-system", "design-traffic-runtime-conflict-
 - [`signal-system.md`][signal-system]
 - [`../adr/0021-traffic-infrastructure-and-host-boundary.md`][adr-0021]
 
-不新开 ADR。公开契约、数据格式和 Adapter 都不变。本文只冻结让行本拍看见谁，以及到达下界如何取值。
+本文规定让行本拍看见谁，以及到达下界如何取值。[#1925][issue-1925] 补充目标
+收集中的共享增长和首错顺序，尚待实施与验收。让行规则、数据格式和 Adapter 不变。
 
 ## 1. 结论
 
@@ -85,12 +86,20 @@ v * dt + 0.5 * (a * 1000) * dt^2 + 2 mm
 2. 整段重走失效车辆、本拍增量和缓存已经对不上的近门车辆。重走使用现行 `PreparedApproachEta`，距离仍是路线上的精确剩余距离。证明时窗外的第一处冲突记下距离后停止，和全量重走的提前退出相同。槽位缓存只保留时窗内的出现记录，容量随这些项增长；第一项就在时窗外时，空缓存不预留路线后缀。
 3. 其余车辆不打开路线。反向索引只复用本拍目标里出现的 cell：剩余距离等于记下的距离减去同一条边上的进度差，再套当前速度、余量和最大加速度的下界。
 
-目标或复用名单都按确定的地址顺序和 `live_order` 序号处理。cell 里仍然只保留两个不同 owner，排序规则不变。
+第 1 步按近门名单、本拍增量的顺序遍历。每次发出地址，先兑现共享目标表为
+该项所需的增长，再继续遍历。同一地址多次出现时也逐次处理。若同车稍后遇到
+遍历错误，已发出地址的真实增长失败优先。有余量时保留遍历错误。单遍分段收集
+和两遍收集均遵循[并行执行 §4.2][frontier-targets]，分段暂存不足不直接产生
+公开分配错误。
+
+整批目标收集成功后才按地址排序去重。后续按确定的地址顺序和 `live_order` 序号
+处理复用名单。cell 里仍然只保留两个不同 owner，排序规则不变。
 
 复用计算可在世界私有池中按块执行：协调器先按现有地址成员顺序选择并去重，任务直接
 读取槽位缓存，独占本块 ETA 输出；完整 join 后按选择顺序插入。选择阶段较晚的错误
 要等较早车辆的计算与插入消费完成后才返回。可选暂存区放在执行资源中跨拍复用，
-预留失败时使用同一串行求值原语，不新增领域错误；失效车辆的完整重走仍在复用后进行。
+预留失败时使用同一串行求值原语，不新增领域错误。第 2 步已识别的失效车辆先
+重走，复用选择期间另行发现无法复用的车辆在复用后补做完整遍历。
 
 ### 4.1 零贡献休眠
 
@@ -156,6 +165,8 @@ v * dt + 0.5 * (a * 1000) * dt^2 + 2 mm
 定向测试至少覆盖：
 
 - 本拍新进入 Active，并且位于近门；下一拍让行能看见它的接近记录。
+- 比较串行、单遍分段与两遍收集在同车多目标、重复地址和跨段时的增长位置。
+  让共享增长失败与较晚的遍历错误竞争，再单独解除每处故障并验证重试。
 - 本拍把路线换到近门；这一拍整段重走，不沿用旧路线的缓存。
 - 同一车辆下标、generation 已经变化，并且新车位于近门。
 - 车停在红灯停止线上、入口距离为 0、没有 reservation 时，到达下界不为 0。进度和余量都为 0 的翻边游标也算停在上一 hop 的准入门上。入口比红灯门更近时不抬高。已有 reservation 的车不套用放行下界。按紧急减速度在红灯门前停不住的车保持运动下界。
@@ -170,6 +181,8 @@ v * dt + 0.5 * (a * 1000) * dt^2 + 2 mm
 短窗同边车身重叠必须为 0。一次短窗重叠为 0 不证明所有让行场景都与全量重走等价。
 
 [conflict-occurrence]: traffic-runtime-conflict-occurrence.md
+[frontier-targets]: traffic-runtime-parallel-execution.md#frontier-targets
+[issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
 [right-of-way]: traffic-runtime-right-of-way-policy.md
 [waiting-conflict]: waiting-zone-conflict-right-of-way.md
