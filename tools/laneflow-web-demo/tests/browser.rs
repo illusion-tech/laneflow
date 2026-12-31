@@ -4,7 +4,7 @@
 //! 首页将要导入的同一个文件。本测试不链接演示 crate，只经过公开接口。
 #![cfg(target_arch = "wasm32")]
 
-use js_sys::{Float32Array, Uint8Array, Uint32Array};
+use js_sys::{Array, Float32Array, Uint8Array, Uint32Array};
 use serde_json::Value;
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
@@ -29,8 +29,10 @@ extern "C" {
     fn tick(this: &CorridorDemo) -> f64;
     #[wasm_bindgen(method, getter, js_name = laneWidth)]
     fn lane_width(this: &CorridorDemo) -> f64;
-    #[wasm_bindgen(method, getter, js_name = vehicleLength)]
-    fn vehicle_length(this: &CorridorDemo) -> f64;
+    #[wasm_bindgen(method, js_name = modelNames)]
+    fn model_names(this: &CorridorDemo) -> Array;
+    #[wasm_bindgen(method, js_name = modelLengths)]
+    fn model_lengths(this: &CorridorDemo) -> Float32Array;
     #[wasm_bindgen(method, js_name = trajectoryDigest)]
     fn trajectory_digest(this: &CorridorDemo) -> String;
     #[wasm_bindgen(method, js_name = lanePoints)]
@@ -41,6 +43,8 @@ extern "C" {
     fn stop_lines(this: &CorridorDemo) -> Float32Array;
     #[wasm_bindgen(method, js_name = vehicleIds)]
     fn vehicle_ids(this: &CorridorDemo) -> Uint32Array;
+    #[wasm_bindgen(method, js_name = vehicleModels)]
+    fn vehicle_models(this: &CorridorDemo) -> Uint8Array;
     #[wasm_bindgen(method, js_name = vehicleStates)]
     fn vehicle_states(this: &CorridorDemo) -> Float32Array;
     #[wasm_bindgen(method)]
@@ -85,7 +89,10 @@ async fn arrays_are_copies_with_the_documented_shape() {
     init().await.expect("published module loads");
     let demo = CorridorDemo::new(100.0, 0.0).expect("valid demo");
     assert_eq!((demo.tick(), demo.tick_ms()), (0.0, 16.0));
-    assert!(demo.lane_width() > 0.0 && demo.vehicle_length() > 0.0);
+    assert!(demo.lane_width() > 0.0);
+    let names = demo.model_names();
+    assert!(names.length() > 0 && names.iter().all(|name| name.is_string()));
+    assert_eq!(demo.model_lengths().length(), names.length());
     let starts = demo.lane_starts().to_vec();
     assert_eq!(starts.first(), Some(&0));
     assert_eq!(
@@ -94,6 +101,13 @@ async fn arrays_are_copies_with_the_documented_shape() {
     );
     assert_eq!(demo.stop_lines().length(), demo.signals().length() * 4);
     assert_eq!(demo.vehicle_ids().length(), 100);
+    let models = demo.vehicle_models().to_vec();
+    assert_eq!(models.len(), 100);
+    assert!(
+        models
+            .iter()
+            .all(|model| u32::from(*model) < names.length())
+    );
 
     // 推进不改变已经取出的数组，改写取出的数组也不影响之后的读取。
     let before = demo.vehicle_states();

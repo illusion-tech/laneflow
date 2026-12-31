@@ -9,6 +9,7 @@ import {
   Vector3,
 } from 'three';
 import packed from '../assets/vehicles.bin?url';
+import type { CarModel } from '../demo/simulation';
 import type { Axles } from './axles';
 
 interface PackedLevel {
@@ -41,8 +42,8 @@ const TABLE_WIDTH = 256;
 const TABLE_HEIGHT = 128;
 /** 位置以 0.5 毫米为单位保存。 */
 const UNITS_PER_METRE = 2_000;
-/** 模拟中每辆车同长；货车模型较长，缩小后绘制，前后车才不会相碰。 */
-const SCALES: Readonly<Record<string, number>> = { 'porter-b6': 0.92 };
+/** 模拟与模型的车长允许相差多少，单位为米。模拟以整数毫米保存车长。 */
+const LENGTH_TOLERANCE = 0.001;
 
 /** 前灯的位置（以前保险杠为原点）与尾灯的高度，单位为米。 */
 export interface LampPlaces {
@@ -58,9 +59,7 @@ export interface VehicleModel {
   readonly length: number;
   /** 前左、前右、后左、后右。 */
   readonly hubs: readonly Vector3[];
-  /** 绘制时的缩放。 */
-  readonly scale: number;
-  /** 缩放之后的车轴位置。 */
+  /** 车轴位置。 */
   readonly axles: Axles;
   /** 由精细到简略。 */
   readonly levels: readonly BufferGeometry[];
@@ -86,13 +85,11 @@ export async function loadVehicleModels(): Promise<VehicleModels> {
   return {
     models: header.vehicles.map(({ name, length, hubs, levels }, row) => {
       const geometries = levels.map((level) => readLevel(data, level, row, count));
-      const scale = SCALES[name] ?? 1;
-      const axle = (hub: number): number => -(hubs[hub]?.[0] ?? 0) * scale;
+      const axle = (hub: number): number => -(hubs[hub]?.[0] ?? 0);
       return {
         name,
         length,
         hubs: hubs.map((hub) => new Vector3(...hub)),
-        scale,
         axles: { front: axle(0), rear: axle(2) },
         levels: geometries,
         lamps: findLamps(geometries[0]),
@@ -101,6 +98,17 @@ export async function loadVehicleModels(): Promise<VehicleModels> {
     color: readTable(data, header.color, count, true),
     surface: readTable(data, header.surface, count, false),
   };
+}
+
+/** 核对模拟使用的车型与模型文件逐项相同，否则画出的车会与模拟中的车长短不一。 */
+export function checkModels(models: readonly VehicleModel[], simulated: readonly CarModel[]): void {
+  const isSame =
+    models.length === simulated.length &&
+    models.every(({ name, length }, index) => {
+      const other = simulated[index];
+      return other?.name === name && Math.abs(other.length - length) < LENGTH_TOLERANCE;
+    });
+  if (!isSame) throw new Error('模拟中的车型与车辆模型不一致');
 }
 
 function readLevel(data: Uint8Array, level: PackedLevel, row: number, rows: number): BufferGeometry {

@@ -103,7 +103,6 @@ export class City {
   readonly #modelShadow: Mesh<BufferGeometry, MeshBasicMaterial>;
   readonly #fleet: Fleet;
   readonly #vehicles: VehicleModels;
-  readonly #lengths: readonly number[];
   readonly #trail: Trail;
   readonly #sky = new HemisphereLight();
   readonly #sun = new DirectionalLight();
@@ -114,7 +113,6 @@ export class City {
 
   constructor(vehicles: VehicleModels) {
     this.#vehicles = vehicles;
-    this.#lengths = vehicles.models.map(({ length, scale }) => length * scale);
     const { cityModel, cityCarLight } = this.#uniforms;
     cityModel.value.set(
       (MODEL.west + MODEL.east) / 2,
@@ -157,8 +155,9 @@ export class City {
     );
     this.#stopGlow.renderOrder = 2;
     this.#fleet = new Fleet(this.scene, vehicles, this.#uniforms);
+    // 车身下的阴影，沿车长方向以车长为单位，绘制时按每辆车的长度拉伸；宽度为米。
     this.#carContact = new InstancedMesh(
-      onGround(6, 3.3).translate(-2.25, 0.02, 0),
+      onGround(1.33, 3.3).translate(-0.5, 0.02, 0),
       plain(this.#uniforms, ['CUT'], {
         color: 0,
         alphaMap: carShadow(),
@@ -299,8 +298,8 @@ export class City {
     visible.forEach((car, index) => {
       position.set(car.x, 0, car.z);
       turn.setFromAxisAngle(UP, Math.atan2(-car.dz, car.dx));
-      this.#carContact.setMatrixAt(index, place.compose(position, turn, scale.setScalar(1)));
-      place.compose(position, turn, scale.setScalar(this.#vehicles.models[car.model]?.scale ?? 1));
+      this.#carContact.setMatrixAt(index, place.compose(position, turn, scale.set(this.#lengthOf(car), 1, 1)));
+      place.compose(position, turn, scale.setScalar(1));
       const color = this.#carColors[Math.floor(car.tint * this.#carColors.length)] ?? this.#chosenColor;
       this.#fleet.add(car, place, car === chosen ? this.#chosenColor : color, isClose(car));
       if (isNight && Math.abs(car.x) < 140) this.#lightCar(car, all);
@@ -320,14 +319,16 @@ export class City {
   #lightCar(car: CarView, all: readonly CarView[]): void {
     const model = this.#vehicles.models[car.model];
     if (!model) return;
-    const { scale: size, lamps } = model;
-    const { front, height, side, tailHeight } = lamps;
     this.night.addCar(
       car,
-      this.#lengths[car.model] ?? model.length,
-      { front: front * size, height: height * size, side: side * size, tailHeight: tailHeight * size },
-      blockersOf(car, all, (other) => this.#lengths[other.model] ?? 0),
+      model.length,
+      model.lamps,
+      blockersOf(car, all, (other) => this.#lengthOf(other)),
     );
+  }
+
+  #lengthOf({ model }: CarView): number {
+    return this.#vehicles.models[model]?.length ?? 0;
   }
 
   #showSignals(signals: readonly NearSignal[]): void {

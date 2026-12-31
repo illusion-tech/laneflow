@@ -15,7 +15,7 @@ const WARM_UP_BATCH = 100;
 /** 其中最后这么多步每隔几步记录一帧，正在转弯的车由此得到车身的朝向。 */
 const RECORDED_TICKS = 400;
 const RECORDED_STEP = 5;
-const SEED = 1;
+const SEED = 12;
 const FAST = 4;
 /** 每隔这么多步更新一次页面上记录的步数，供自动核对读取。 */
 const MARK_TICKS = 25;
@@ -57,13 +57,14 @@ export class Hero {
   async start(): Promise<void> {
     this.#status.textContent = strings().loading;
     // three.js 与车辆模型较大，首屏显示之后才下载。
-    const [{ StreetView }, { Traffic }, { loadVehicleModels }] = await Promise.all([
+    const [{ StreetView }, { Traffic }, { checkModels, loadVehicleModels }] = await Promise.all([
       import('../street/view'),
       import('../street/traffic'),
       import('../street/vehicle-models'),
     ]);
     const [models, loaded] = await Promise.all([loadVehicleModels(), this.#load()]);
     if (!loaded) return;
+    checkModels(models.models, loaded.simulation.scene.models);
     const axles = models.models.map((model) => model.axles);
     const toTraffic = ({ simulation, past }: Loaded): Traffic => new Traffic(simulation, past, axles);
     const traffic = toTraffic(loaded);

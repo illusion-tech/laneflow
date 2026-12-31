@@ -3476,6 +3476,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "js-sys",
+ "laneflow-compiler",
  "laneflow-format",
  "laneflow-runtime",
  "laneflow-scenario",

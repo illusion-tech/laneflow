@@ -13,6 +13,8 @@ export interface StopLine extends Point {
 
 export interface Car extends Point {
   readonly id: number;
+  /** 车型，是 `Scene.models` 的下标。 */
+  readonly model: number;
   /** 朝向的单位向量。 */
   readonly dx: number;
   readonly dz: number;
@@ -20,11 +22,18 @@ export interface Car extends Point {
   readonly speed: number;
 }
 
+/** 模拟中的一款车。 */
+export interface CarModel {
+  readonly name: string;
+  /** 米。 */
+  readonly length: number;
+}
+
 export interface Scene {
   readonly lanes: readonly (readonly Point[])[];
   readonly stopLines: readonly StopLine[];
   readonly laneWidth: number;
-  readonly vehicleLength: number;
+  readonly models: readonly CarModel[];
 }
 
 export interface Frame {
@@ -60,11 +69,12 @@ export class Simulation {
   private constructor(demo: CorridorDemo) {
     this.#demo = demo;
     this.tickMs = demo.tickMs;
+    const lengths = demo.modelLengths();
     this.scene = {
       lanes: readLanes(demo.lanePoints(), demo.laneStarts()),
       stopLines: rows(demo.stopLines(), 4).map(([x = 0, z = 0, dx = 0, dz = 0]) => ({ x, z, dx, dz })),
       laneWidth: demo.laneWidth,
-      vehicleLength: demo.vehicleLength,
+      models: demo.modelNames().map((name, index) => ({ name, length: lengths[index] ?? 0 })),
     };
   }
 
@@ -74,8 +84,17 @@ export class Simulation {
 
   frame(): Frame {
     const ids = this.#demo.vehicleIds();
+    const models = this.#demo.vehicleModels();
     const cars = rows(this.#demo.vehicleStates(), 5).map(
-      ([x = 0, z = 0, dx = 0, dz = 0, speed = 0], index) => ({ id: ids[index] ?? 0, x, z, dx, dz, speed }),
+      ([x = 0, z = 0, dx = 0, dz = 0, speed = 0], index) => ({
+        id: ids[index] ?? 0,
+        model: models[index] ?? 0,
+        x,
+        z,
+        dx,
+        dz,
+        speed,
+      }),
     );
     return { tick: this.#demo.tick, cars, signals: [...this.#demo.signals()] };
   }

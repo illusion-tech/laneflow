@@ -14,6 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 blake3 = "1.8"
+laneflow-compiler = { version = "0.0.0", path = "../../crates/laneflow-compiler" }
 laneflow-format = { version = "0.0.0", path = "../../crates/laneflow-format" }
 laneflow-runtime = { version = "0.0.0", path = "../../crates/laneflow-runtime" }
 laneflow-scenario = { version = "0.0.0", path = "../../crates/laneflow-scenario" }
