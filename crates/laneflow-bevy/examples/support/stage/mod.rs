@@ -34,8 +34,8 @@ pub(super) struct Built;
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Framed;
 
-/// 摆好这一帧的车、标记和路面标线，赶在 Bevy 传递位置与可见性、上传网格之前，否则画面会比
-/// 屏幕文字晚一帧。示例把改它们的系统放进来，并让这一组排在写位姿的系统之后。
+/// 摆好这一帧的车、标记和路面标线，点亮信号灯，赶在 Bevy 传递位置与可见性、上传网格之前，
+/// 否则画面会比屏幕文字晚一帧。示例把改它们的系统放进来，并让这一组排在写位姿的系统之后。
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Placed;
 
@@ -71,7 +71,6 @@ pub(super) fn install(app: &mut App, street: Street, orbit: Orbit, hints: &str) 
     prepare(app, orbit, hints);
     app.insert_resource(Script(Some(street)))
         .add_systems(Startup, scenery::build.in_set(Built))
-        .add_systems(Update, lamps::show.after(Framed))
         .add_systems(
             Update,
             (cars::respray, cars::swap)
@@ -86,7 +85,8 @@ pub(super) fn install(app: &mut App, street: Street, orbit: Orbit, hints: &str) 
                 .before(TransformSystems::Propagate)
                 .before(AssetEventSystems),
         )
-        .add_systems(PostUpdate, cars::steer.in_set(Placed));
+        // 灯色和车取自同一个世界，示例中途换世界的那一帧也一样。
+        .add_systems(PostUpdate, (cars::steer, lamps::show).in_set(Placed));
 }
 
 /// 空的舞台：外观、日光、镜头和屏幕文字。布景由示例自己放，不要求有交通世界。

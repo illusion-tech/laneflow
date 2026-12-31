@@ -321,6 +321,7 @@ mod tests {
         stage::assert_placed(install, show_cars);
         stage::assert_placed(install, show_marks);
         stage::assert_placed(install, show_pins);
+        stage::assert_placed(install, stage::lamps::show);
     }
 
     /// 第 0 拍出图时时间一直不走，镜头也要对着正在诊断的车。用真正的镜头系统，只是不开窗口。
