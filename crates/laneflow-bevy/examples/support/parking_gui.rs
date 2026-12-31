@@ -299,16 +299,24 @@ mod tests {
         assert!(changes >= 3, "changes={changes}");
     }
 
+    fn install(app: &mut App) {
+        let scene = parking_scene::build(SceneConfig::new()).unwrap();
+        let street = scene.street().unwrap();
+        host::install(app, scene).unwrap();
+        super::install(app, street);
+    }
+
+    #[test]
+    fn the_first_frame_shows_its_own_numbers() {
+        stage::testing::assert_captioned(install, |world| {
+            world.resource::<Summary>().current.as_ref().unwrap().hud()
+        });
+    }
+
     #[test]
     fn the_fills_and_the_pin_are_in_place_before_the_frame_is_drawn() {
-        let install = |app: &mut App| {
-            let scene = parking_scene::build(SceneConfig::new()).unwrap();
-            let street = scene.street().unwrap();
-            host::install(app, scene).unwrap();
-            super::install(app, street);
-        };
-        stage::assert_placed(install, show_fills);
-        stage::assert_placed(install, track);
+        stage::testing::assert_placed(install, show_fills);
+        stage::testing::assert_placed(install, track);
     }
 
     /// 上一个测试只覆盖调度器恰好选中的一种顺序；反向约束成环才说明顺序是强制的。

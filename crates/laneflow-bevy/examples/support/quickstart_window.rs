@@ -22,7 +22,7 @@ use super::authoring::{LANE_WIDTH, VEHICLE_LENGTH};
 use orbit::{Orbit, Shot};
 use stage::{
     caption::Caption,
-    capture,
+    capture::{self, Reading},
     cars::Garage,
     look::Palette,
     pin::{self, Pin},
@@ -43,11 +43,22 @@ struct Shots {
 }
 
 /// 按命令行打开窗口，搭好街景；只看帮助时返回 `None`。
+#[cfg_attr(test, allow(dead_code))]
 pub fn open(session: &LaneFlowSession) -> Result<Option<App>, String> {
     let options = options::from_command_line(NAME, HINTS, DEFAULT_CAPTURE_TICK)?;
     let Some(options) = options else {
         return Ok(None);
     };
+    let mut app = stage::window(NAME, &options);
+    furnish(&mut app, session)?;
+    if let Some(request) = options.capture {
+        capture::install(&mut app, request, read);
+    }
+    Ok(Some(app))
+}
+
+/// 街景、镜头、车的模型和屏幕文字。
+fn furnish(app: &mut App, session: &LaneFlowSession) -> Result<(), String> {
     let setting = Setting {
         margin: MARGIN,
         tallest: TALLEST,
@@ -62,8 +73,7 @@ pub fn open(session: &LaneFlowSession) -> Result<Option<App>, String> {
         whole: Shot::whole(street.low + MARGIN, street.high - MARGIN, 0.5),
     };
     let orbit = Orbit::new(shots.junction, street.low, street.high);
-    let mut app = stage::window(NAME, &options);
-    stage::install(&mut app, street, orbit, HINTS);
+    stage::install(app, street, orbit, HINTS);
     app.insert_resource(shots)
         .add_systems(Startup, dress.after(stage::Built))
         .add_systems(Update, fly.before(stage::Framed))
@@ -75,15 +85,17 @@ pub fn open(session: &LaneFlowSession) -> Result<Option<App>, String> {
                 write_caption.after(super::sync).in_set(stage::Captioned),
             ),
         );
-    if let Some(request) = options.capture {
-        capture::install(&mut app, request, |world| {
-            let error = &world.resource::<super::Poses>().error;
-            error
-                .clone()
-                .map_or_else(|| Ok(count(world.resource())), Err)
-        });
+    Ok(())
+}
+
+/// 出图时屏幕上应当写着什么。位姿没有写成的那一帧，车还在原处，不出图。
+fn read(world: &World) -> Result<Reading, String> {
+    if let Some(error) = &world.resource::<super::Poses>().error {
+        return Err(error.clone());
     }
-    Ok(Some(app))
+    let text = count(world.resource());
+    let note = text.clone();
+    Ok(Reading { text, note })
 }
 
 /// 给每辆车的实体挂上模型。
@@ -172,5 +184,27 @@ fn count(session: &LaneFlowSession) -> String {
 fn write_caption(session: Res<LaneFlowSession>, mut text: Query<&mut Text, With<Caption>>) {
     for mut text in &mut text {
         text.set_if_neq(Text(count(&session)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{stage::testing, *};
+
+    fn install(app: &mut App) {
+        let session = super::super::session().unwrap();
+        furnish(app, &session).unwrap();
+        super::super::install(app, session).unwrap();
+    }
+
+    #[test]
+    fn the_lamps_and_the_pin_are_in_place_before_the_frame_is_drawn() {
+        testing::assert_placed(install, track);
+        testing::assert_placed(install, stage::lamps::show);
+    }
+
+    #[test]
+    fn the_first_frame_shows_its_own_numbers() {
+        testing::assert_captioned(install, |world| read(world).unwrap().text);
     }
 }

@@ -303,13 +303,21 @@ mod tests {
         assert_eq!(cutover.successes, 1);
     }
 
+    fn install(app: &mut App) {
+        host::install(app, scene::build().unwrap(), Vec::new()).unwrap();
+        super::install(app);
+    }
+
+    #[test]
+    fn the_first_frame_shows_its_own_numbers() {
+        stage::testing::assert_captioned(install, |world| {
+            world.resource::<Summary>().current.as_ref().unwrap().hud()
+        });
+    }
+
     #[test]
     fn the_pins_are_in_place_before_the_frame_is_drawn() {
-        let install = |app: &mut App| {
-            host::install(app, scene::build().unwrap(), Vec::new()).unwrap();
-            super::install(app);
-        };
-        stage::assert_placed(install, track);
+        stage::testing::assert_placed(install, track);
     }
 
     /// 上一个测试只覆盖调度器恰好选中的一种顺序；反向约束成环才说明顺序是强制的。

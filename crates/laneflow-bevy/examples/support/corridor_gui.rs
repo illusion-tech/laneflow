@@ -184,7 +184,7 @@ mod tests {
             corridor_host::install(app, scene).unwrap();
             super::install(app, street, CameraPreset::Car).unwrap();
         };
-        stage::assert_placed(install, show_cars);
-        stage::assert_placed(install, track);
+        stage::testing::assert_placed(install, show_cars);
+        stage::testing::assert_placed(install, track);
     }
 }

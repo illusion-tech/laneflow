@@ -13,7 +13,7 @@ use super::{
     stage::{
         self,
         caption::Caption,
-        capture,
+        capture::{self, Reading},
         cars::Garage,
         look::{Palette, Tint},
         pin::{self, Pin},
@@ -89,11 +89,8 @@ pub(super) fn install_capture(app: &mut App, request: CaptureRequest) {
             world.resource::<Fleet>(),
             world.resource::<Overlay>(),
         );
-        let mut shown = world.query_filtered::<&Text, With<Caption>>();
-        if !shown.single(world).is_ok_and(|shown| shown.0 == text) {
-            return Err("屏幕文字与同帧诊断不符".into());
-        }
-        Ok(format!("caption={text:?}"))
+        let note = format!("caption={text:?}");
+        Ok(Reading { text, note })
     });
 }
 
@@ -309,48 +306,26 @@ mod tests {
     use super::super::{junction_debug_scene as scene, junction_host};
     use super::*;
 
+    fn install(app: &mut App) {
+        let scene = scene::build().unwrap();
+        let revision = scene.session.world().revision();
+        let street = Street::read(&revision, LANE_WIDTH).unwrap();
+        junction_host::install(app, scene, true).unwrap();
+        super::install(app, street, CameraPreset::Car).unwrap();
+    }
+
     #[test]
     fn cars_marks_and_pins_are_in_place_before_the_frame_is_drawn() {
-        let install = |app: &mut App| {
-            let scene = scene::build().unwrap();
-            let revision = scene.session.world().revision();
-            let street = Street::read(&revision, LANE_WIDTH).unwrap();
-            junction_host::install(app, scene, true).unwrap();
-            super::install(app, street, CameraPreset::Car).unwrap();
-        };
-        stage::assert_placed(install, show_cars);
-        stage::assert_placed(install, show_marks);
-        stage::assert_placed(install, show_pins);
-        stage::assert_placed(install, stage::lamps::show);
+        stage::testing::assert_placed(install, show_cars);
+        stage::testing::assert_placed(install, show_marks);
+        stage::testing::assert_placed(install, show_pins);
+        stage::testing::assert_placed(install, stage::lamps::show);
     }
 
     /// 第 0 拍出图时时间一直不走，镜头也要对着正在诊断的车。用真正的镜头系统，只是不开窗口。
     #[test]
     fn the_camera_starts_behind_the_car_without_any_time_passing() {
-        use bevy::{
-            log::LogPlugin,
-            render::{RenderPlugin, settings::WgpuSettings},
-            time::TimeUpdateStrategy,
-            winit::WinitPlugin,
-        };
-        let scene = scene::build().unwrap();
-        let revision = scene.session.world().revision();
-        let street = Street::read(&revision, LANE_WIDTH).unwrap();
-        let settings = WgpuSettings {
-            backends: None,
-            ..default()
-        };
-        let plugins = DefaultPlugins.set(RenderPlugin {
-            render_creation: settings.into(),
-            ..default()
-        });
-        let mut app = App::new();
-        app.add_plugins(plugins.disable::<WinitPlugin>().disable::<LogPlugin>())
-            .insert_resource(TimeUpdateStrategy::ManualDuration(default()));
-        junction_host::install(&mut app, scene, true).unwrap();
-        super::install(&mut app, street, CameraPreset::Car).unwrap();
-        app.finish();
-        app.cleanup();
+        let mut app = stage::testing::app(install);
         for _ in 0..3 {
             app.update();
             let session = app.world().resource::<LaneFlowSession>();
