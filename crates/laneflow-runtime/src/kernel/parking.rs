@@ -2529,26 +2529,41 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
     pub(super) fn rebuild_parking_arrivals(
         self,
         updates: &super::motion_updates::MotionUpdates,
-        arrivals: &mut Vec<ParkingArrivalObservation>,
+        arrivals: &mut super::config::ParkingArrivals,
         next_handoffs: &[super::handoff::execution::ActiveRouteHandoff],
     ) -> Result<(), crate::StepError> {
-        arrivals.clear();
-        for (_, next) in updates.iter(&self.committed.vehicles) {
-            let Some(ParkingBinding::Reserved(r)) = self.committed.parking.binding(next.handle)
-            else {
+        // 重建独立从首条内联开始，仅在第二条出现时接管此前的容量。
+        let mut spare = match std::mem::take(arrivals) {
+            super::config::ParkingArrivals::Many(mut rows) => {
+                rows.clear();
+                rows
+            }
+            _ => Vec::new(),
+        };
+        for (index, slot) in updates.slot_indices().enumerate() {
+            let Some(binding) = self.committed.parking.bindings.get(slot) else {
                 continue;
             };
+            let Some(ParkingBinding::Reserved(r)) = binding.binding else {
+                continue;
+            };
+            let (_, next) = updates.get(index, &self.committed.vehicles);
+            if next.handle.index() as usize != slot
+                || next.handle.generation() != binding.generation
+                || !self.parking_arrived_for(next, r)
+                || next_handoffs.iter().any(|h| h.vehicle == next.handle)
+            {
+                continue;
+            }
             let previous = self
                 .vehicle_state(next.handle)
                 .ok_or(crate::StepError::ParkingInvariantViolation)?;
-            if self.parking_arrived_for(next, r)
-                && !next_handoffs.iter().any(|h| h.vehicle == next.handle)
-                && (!self.parking_arrived_for(previous, r)
-                    || self
-                        .committed
-                        .handoffs
-                        .iter()
-                        .any(|h| h.vehicle == next.handle))
+            if !self.parking_arrived_for(previous, r)
+                || self
+                    .committed
+                    .handoffs
+                    .iter()
+                    .any(|h| h.vehicle == next.handle)
             {
                 super::tick::push_parking_arrival(
                     arrivals,
@@ -2557,6 +2572,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                         target: r.target(),
                     },
                     self.binding.world_id,
+                    Some(&mut spare),
                 )?;
             }
         }
@@ -2759,37 +2775,7 @@ mod tests {
             ParkingRevisionShape::WrongKind
         };
         let revision = compiled_parking_revision(shape);
-        let origin = *revision.canonical_origin();
-        let mut world = TrafficWorld::install(WorldInstallInput {
-            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
-            revision: std::sync::Arc::clone(&revision),
-            config: crate::WorldConfig::try_new(crate::WorldConfigInput {
-                vehicle_capacity: 4,
-                route_capacity: 4,
-                route_edge_occurrence_capacity: 1_024,
-                route_conflict_occurrence_capacity: 1_024,
-                fixed_delta_time_ms: 100,
-            })
-            .expect("有效的交通配置"),
-            execution: crate::ExecutionConfig::new(std::num::NonZeroU32::MIN),
-            source: crate::CommittedNetworkSource::Published {
-                reference: crate::PublishedLfcaReference::new(
-                    "fixture://parking-binding-reuse",
-                    origin.canonical_artifact_digest(),
-                    origin.canonical_artifact_byte_length(),
-                    origin.network_revision(),
-                )
-                .unwrap(),
-            },
-            world_id: WorldId::new(0),
-            policy_selection: crate::test_policy::selection(&revision),
-        })
-        .unwrap();
-        let route = world
-            .register_route(crate::RouteRegisterInput::new(vec![
-                LaneEdgeOrdinal::from_raw(0),
-            ]))
-            .unwrap();
+        let (mut world, route) = parking_test_world(revision, 1, 0);
         let vehicle = world
             .spawn_vehicle(
                 crate::VehicleSpawnInput::new(
@@ -2815,6 +2801,182 @@ mod tests {
             }
         };
         (world, vehicle, target)
+    }
+
+    fn parking_test_world(
+        revision: std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
+        workers: u32,
+        world_id: u64,
+    ) -> (TrafficWorld, RouteHandle) {
+        let origin = *revision.canonical_origin();
+        let mut world = TrafficWorld::install(WorldInstallInput {
+            profiles: laneflow_synth_generator::test_profiles::portable(&revision),
+            revision: std::sync::Arc::clone(&revision),
+            config: crate::WorldConfig::try_new(crate::WorldConfigInput {
+                vehicle_capacity: 4,
+                route_capacity: 4,
+                route_edge_occurrence_capacity: 1_024,
+                route_conflict_occurrence_capacity: 1_024,
+                fixed_delta_time_ms: 100,
+            })
+            .expect("有效的交通配置"),
+            execution: crate::ExecutionConfig::new(std::num::NonZeroU32::new(workers).unwrap()),
+            source: crate::CommittedNetworkSource::Published {
+                reference: crate::PublishedLfcaReference::new(
+                    "fixture://parking-binding-reuse",
+                    origin.canonical_artifact_digest(),
+                    origin.canonical_artifact_byte_length(),
+                    origin.network_revision(),
+                )
+                .unwrap(),
+            },
+            world_id: WorldId::new(world_id),
+            policy_selection: crate::test_policy::selection(&revision),
+        })
+        .unwrap();
+        let route = world
+            .register_route(crate::RouteRegisterInput::new(vec![
+                LaneEdgeOrdinal::from_raw(0),
+            ]))
+            .unwrap();
+        (world, route)
+    }
+
+    fn simultaneous_arrivals(workers: u32) -> TrafficWorld {
+        use crate::admin::cutover_migration::tests::{
+            ParkingRevisionShape, compiled_parking_revision_with_entries,
+        };
+        let revision = compiled_parking_revision_with_entries(
+            ParkingRevisionShape::Facility {
+                capacity: 4,
+                entry_progress_m: 20.0,
+            },
+            &[40.0, 60.0],
+        );
+        let (mut world, route) = parking_test_world(revision, workers, 706_321);
+        // 生成顺序与道路位置不同，以便观察到按道路排序的错误。
+        for index in [1, 2, 0] {
+            let vehicle = world
+                .spawn_vehicle(
+                    crate::VehicleSpawnInput::new(
+                        VehicleProfileOrdinal::from_raw(0),
+                        route,
+                        0,
+                        (index + 1) * 20_000 - 1,
+                        10_000,
+                    )
+                    .with_open_entrance(),
+                )
+                .unwrap();
+            world
+                .reserve_parking(
+                    vehicle,
+                    ReserveParkingTarget::VirtualPool {
+                        facility: ParkingFacilityOrdinal::from_raw(0),
+                        entry_anchor: VirtualEntryAnchorSelector::from_raw(index),
+                        entry_route_occurrence: 0,
+                    },
+                )
+                .unwrap();
+        }
+        world
+    }
+
+    #[test]
+    fn second_parking_arrival_growth_precedes_later_motion_failure_and_retries() {
+        use crate::kernel::tick::{
+            fail_motion_arrival_reserve, force_motion_dispatch, inject_motion_nonfinite,
+        };
+        let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
+        let _force = force_motion_dispatch();
+        let mut fresh = simultaneous_arrivals(1);
+        let expected = fresh.step(crate::TickInput::new(100)).unwrap();
+        let expected_snapshot = fresh.capture_snapshot().unwrap();
+        let handles: Vec<_> = expected
+            .parking_arrivals()
+            .iter()
+            .map(|row| row.vehicle)
+            .collect();
+        assert_eq!(handles.len(), 3);
+        assert_eq!(handles, fresh.live_vehicles());
+        for workers in [1, 4] {
+            let mut world = simultaneous_arrivals(workers);
+            let before = world.capture_snapshot().unwrap();
+            let id = world.state.binding.world_id;
+            {
+                let _allocation = fail_motion_arrival_reserve(id);
+                let _later = inject_motion_nonfinite(id, &[2]);
+                assert_eq!(
+                    world.step(crate::TickInput::new(100)),
+                    Err(crate::StepError::ParkingObservationAllocFailed)
+                );
+            }
+            assert_eq!(world.capture_snapshot().unwrap(), before);
+            let retry = world.step(crate::TickInput::new(100)).unwrap();
+            assert_eq!(retry, expected);
+            assert_eq!(world.capture_snapshot().unwrap(), expected_snapshot);
+        }
+    }
+
+    #[test]
+    fn parking_arrival_rebuild_reuses_capacity_and_drops_unused_storage() {
+        use crate::kernel::config::ParkingArrivals;
+        use crate::kernel::motion_updates::MotionUpdates;
+        use crate::kernel::tick::{fail_motion_arrival_reserve, push_parking_arrival};
+        let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
+        let world = simultaneous_arrivals(1);
+        let view = world.state.read_view();
+        let id = view.binding.world_id;
+        let mut rows = Vec::new();
+        for &vehicle in world.live_vehicles() {
+            let mut next = world.vehicle(vehicle).unwrap();
+            next.progress_mm += 1;
+            next.speed_mm_s = 0;
+            rows.push((vehicle.index() as usize, next));
+        }
+        let updates = |rows: &[_]| MotionUpdates::from_states(rows, &view.committed.vehicles);
+        let mut arrivals = ParkingArrivals::Empty;
+        let all = updates(&rows);
+        view.rebuild_parking_arrivals(&all, &mut arrivals, &[])
+            .unwrap();
+        let expected = arrivals.as_slice().to_vec();
+        assert_eq!(expected.len(), 3);
+        let _guard = fail_motion_arrival_reserve(id);
+        let original = arrivals.as_slice().as_ptr();
+        view.rebuild_parking_arrivals(&all, &mut arrivals, &[])
+            .unwrap();
+        assert_eq!(arrivals.as_slice(), expected);
+        assert_eq!(arrivals.as_slice().as_ptr(), original);
+
+        // 填满剩余空间只允许最后一次追加触发故障。
+        let ParkingArrivals::Many(storage) = &arrivals else {
+            panic!("multiple arrivals")
+        };
+        let capacity = storage.capacity();
+        while arrivals.as_slice().len() < capacity {
+            push_parking_arrival(&mut arrivals, expected[0], id, None).unwrap();
+        }
+        assert_eq!(
+            push_parking_arrival(&mut arrivals, expected[0], id, None),
+            Err(crate::StepError::ParkingObservationAllocFailed)
+        );
+        assert_eq!(arrivals.as_slice().len(), capacity);
+
+        view.rebuild_parking_arrivals(&updates(&rows[..1]), &mut arrivals, &[])
+            .unwrap();
+        assert!(matches!(arrivals, ParkingArrivals::One(_)));
+        assert_eq!(arrivals.as_slice(), &expected[..1]);
+        assert_eq!(
+            push_parking_arrival(&mut arrivals, expected[1], id, None),
+            Err(crate::StepError::ParkingObservationAllocFailed)
+        );
+        assert_eq!(arrivals.as_slice(), &expected[..1]);
+        arrivals = ParkingArrivals::Many(expected);
+        view.rebuild_parking_arrivals(&updates(&[]), &mut arrivals, &[])
+            .unwrap();
+        assert!(matches!(arrivals, ParkingArrivals::Empty));
+        #[cfg(target_pointer_width = "64")]
+        assert!(std::mem::size_of::<crate::StepOutcome>() <= 40);
     }
 
     #[test]
@@ -2844,11 +3006,11 @@ mod tests {
             &view.committed.vehicles,
         );
         assert_eq!((updates.len(), updates.active_len()), (2, 1));
-        let mut arrivals = Vec::new();
+        let mut arrivals = crate::kernel::config::ParkingArrivals::Empty;
         view.rebuild_parking_arrivals(&updates, &mut arrivals, &[])
             .unwrap();
         assert_eq!(
-            arrivals,
+            arrivals.as_slice(),
             [ParkingArrivalObservation {
                 vehicle: arriving.handle,
                 target: target.target()

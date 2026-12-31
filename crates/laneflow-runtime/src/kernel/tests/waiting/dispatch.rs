@@ -738,13 +738,9 @@ fn dispatch_matches_after_same_revision_cutover_first_tick() {
 // 返回、到达观察在此处真实预留、然后 updates 接纳（checkpoint-map §4）。
 // ------------------------------------------------------------------
 
-/// 核心反例（checkpoint-map §4 A1）：逻辑较前 A 车计算成功且首次到达、
-/// 其到达 reserve 注入失败；逻辑较晚 B 车注入 NonFiniteMotion ⇒ 无论 B
-/// 在 worker 上多早完成，规范消费先兑现 A 的到达预留义务，公开
-/// `ParkingObservationAllocFailed`；失败后状态不变，清注入同 tick 重试
-/// 与 fresh 世界同拍一致。
+/// 前车首次到达不需要增长，注入不能掩盖后车已发生的运动错误。
 #[test]
-fn earlier_arrival_reserve_failure_beats_later_motion_error() {
+fn inline_arrival_does_not_mask_later_motion_error() {
     use crate::kernel::execution::RESOURCE_TEST_LOCK;
     let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
     const WORLD_ID: u64 = 706_100;
@@ -766,7 +762,7 @@ fn earlier_arrival_reserve_failure_beats_later_motion_error() {
     let result = world.step(TickInput::new(100));
     drop(reserve_guard);
     drop(nonfinite_guard);
-    assert_eq!(result, Err(crate::StepError::ParkingObservationAllocFailed));
+    assert_eq!(result, Err(crate::StepError::NonFiniteMotion));
     assert_eq!(world.capture_snapshot().unwrap(), before);
     let retry = world.step(TickInput::new(100)).unwrap();
     assert_eq!(retry, fresh_outcome, "同 tick 重试必须等于 fresh 首拍");

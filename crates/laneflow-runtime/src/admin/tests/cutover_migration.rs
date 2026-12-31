@@ -1472,6 +1472,13 @@ pub(crate) enum ParkingRevisionShape {
 }
 
 pub(crate) fn compiled_parking_revision(shape: ParkingRevisionShape) -> Arc<SharedNetworkRevision> {
+    compiled_parking_revision_with_entries(shape, &[])
+}
+
+pub(crate) fn compiled_parking_revision_with_entries(
+    shape: ParkingRevisionShape,
+    additional_entries_m: &[f64],
+) -> Arc<SharedNetworkRevision> {
     let limits = CompileProfile::single_network_10k_stable_entities();
     let digest_byte = match shape {
         ParkingRevisionShape::Facility { capacity, .. } => {
@@ -1513,10 +1520,13 @@ pub(crate) fn compiled_parking_revision(shape: ParkingRevisionShape) -> Arc<Shar
             capacity,
             entry_progress_m,
         } => {
-            let entries = [ParkingLaneAnchorInput {
-                lane_edge: LaneEdgeReference::local("edge"),
-                progress_meters: entry_progress_m,
-            }];
+            let entries: Vec<_> = std::iter::once(entry_progress_m)
+                .chain(additional_entries_m.iter().copied())
+                .map(|progress_meters| ParkingLaneAnchorInput {
+                    lane_edge: LaneEdgeReference::local("edge"),
+                    progress_meters,
+                })
+                .collect();
             let exits = [ParkingLaneAnchorInput {
                 lane_edge: LaneEdgeReference::local("edge"),
                 progress_meters: 80.0,

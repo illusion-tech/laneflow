@@ -779,77 +779,27 @@ fn reserve_probe_records_site_reachability_and_growth() {
     );
 }
 
-/// R4（P5）：到达预留注入仅真实必要增长时触发——到达拍（观察 Vec 空、
-/// 首次增长）+ 注入已启用 → 先公开 ParkingObservationAllocFailed，清注入重试
-/// 与 fresh 一致；其后的无到达拍 + 注入已启用 → 余量足够/未达检查点，不得
-/// 制造错误。（fixture 入口前空间只容一车排队，同拍多到达用每拍观察 Vec
-/// 重新开始的连续到达拍覆盖。）
+/// 注入跨越首条到达与后续空拍，旧结果在再次步进后仍然可读。
 #[test]
 fn parking_arrival_injection_requires_growth_per_step() {
     use crate::kernel::execution::RESOURCE_TEST_LOCK;
-    use crate::kernel::tick::{fail_motion_arrival_reserve, motion_path_counts};
+    use crate::kernel::tick::fail_motion_arrival_reserve;
     let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
     const WORLD_ID: u64 = 706_320;
     let _force = force_motion_dispatch();
-    let counts_before = motion_path_counts();
-
-    let (mut fresh, route, space, entry_progress) = parking_route_world(4, WORLD_ID);
-    let reserve = crate::ReserveParkingTarget::ExplicitSpace {
-        space,
-        entry_route_occurrence: 0,
-    };
-    let a = fresh
-        .spawn_vehicle(
-            VehicleSpawnInput::new(
-                VehicleProfileOrdinal::from_raw(0),
-                route,
-                0,
-                entry_progress - 1,
-                10_000,
-            )
-            .with_open_entrance(),
-        )
-        .unwrap();
-    fresh.reserve_parking(a, reserve).unwrap();
-    let fresh_outcome = fresh.step(TickInput::new(100)).unwrap();
-    assert_eq!(fresh_outcome.parking_arrivals().len(), 1, "到达拍兑现");
-    let fresh_snapshot = fresh.capture_snapshot().unwrap();
-
-    let (mut world, route, _, entry_progress) = parking_route_world(4, WORLD_ID);
-    let a = world
-        .spawn_vehicle(
-            VehicleSpawnInput::new(
-                VehicleProfileOrdinal::from_raw(0),
-                route,
-                0,
-                entry_progress - 1,
-                10_000,
-            )
-            .with_open_entrance(),
-        )
-        .unwrap();
-    world.reserve_parking(a, reserve).unwrap();
-    let guard = fail_motion_arrival_reserve(world.state.binding.world_id);
-    let result = world.step(TickInput::new(100));
-    drop(guard);
-    assert_eq!(
-        result,
-        Err(crate::StepError::ParkingObservationAllocFailed),
-        "到达拍观察 Vec 首次增长 + 注入已启用必须先公开到达预留失败"
-    );
-    let retry = world.step(TickInput::new(100)).unwrap();
-    assert_eq!(retry, fresh_outcome, "清注入重试必须等于 fresh 首拍");
-    assert_eq!(world.capture_snapshot().unwrap(), fresh_snapshot);
-    // 无到达拍 + 注入已启用：不得制造错误。
-    let guard = fail_motion_arrival_reserve(world.state.binding.world_id);
-    world.step(TickInput::new(100)).unwrap();
-    world.step(TickInput::new(100)).unwrap();
-    drop(guard);
-    let counts = motion_path_counts();
-    assert!(
-        counts.dispatched - counts_before.dispatched >= 5,
-        "全程真实分发: {counts:?}"
-    );
+    for workers in [1, 4] {
+        let mut world = parking_arrival_world(workers, WORLD_ID);
+        let _guard = fail_motion_arrival_reserve(world.state.binding.world_id);
+        let first = world.step(TickInput::new(100)).unwrap();
+        let copy = first.clone();
+        for _ in 0..2 {
+            let empty = world.step(TickInput::new(100)).unwrap();
+            assert!(empty.parking_arrivals().is_empty());
+        }
+        assert_eq!(first, copy);
+        assert_eq!(first.parking_arrivals().len(), 1);
+        assert!(format!("{first:?}").contains("parking_arrivals: [ParkingArrivalObservation"));
+    }
 }
 
 /// E1 组合矩阵（审阅者 §8.3）：P2/P3/P5 七个分发/融合组合 + 全融合

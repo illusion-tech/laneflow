@@ -4,9 +4,9 @@
 //! 零分配、零重分配。口径：Caller（worker=1）执行器 + 稳态预热——
 //! P2/P3/P5 在 Caller 下走融合路径且热态零 LaneFlow 自有分配
 //! （#705/#706 既有证据），Rayon 任务节点残差随 Caller 消失；故测量窗内
-//! 的任何分配只能来自提交边界/事件处理。停车到达场景按到达观察次数
-//! 精确断言：增长发生在 P5 的到达观察预留（`parking_arrivals`），
-//! 不在 P7。journal 已开启/溢出场景的分配证据为 arena 容量不变性
+//! 的任何分配只能来自提交边界/事件处理。单条停车到达存入结果自身，
+//! 到达前、到达拍和后续提交均不得分配。
+//! journal 已开启/溢出场景的分配证据为 arena 容量不变性
 //! （`admin::migration_journal` 的 lib 测试：日志开启期间稳态 tick 写入预留
 //! arena、不新增分配；溢出粘性停写、不回滚）。
 
@@ -267,10 +267,8 @@ fn p7_corridor_steady_steps_zero_alloc() {
     );
 }
 
-/// P7 零分配（场景二）：停车到达的增长发生在 P5 到达观察预留，不在
-/// P7。预热至到达前；到达拍分配数必须恰好等于到达观察数（1），其后
-/// Active→Parked 转移拍与稳态拍必须零分配/零再分配。
-fn p7_parking_arrival_growth_is_in_p5_not_p7() {
+/// 预热后验证单条停车到达及随后的 Active→Parked 转移拍和稳态拍。
+fn p7_single_parking_arrival_zero_alloc() {
     let _evidence = EVIDENCE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut world = parking_world();
     // 冷态首拍（工作区预热）不计入测量。
@@ -281,12 +279,13 @@ fn p7_parking_arrival_growth_is_in_p5_not_p7() {
         let outcome = world.step(TickInput::new(100)).expect("pre-arrival step");
         let stats = region.change();
         if !outcome.parking_arrivals().is_empty() {
-            assert_eq!(
-                stats.allocations,
-                outcome.parking_arrivals().len(),
-                "到达拍的唯一分配必须是 P5 到达观察预留"
-            );
+            assert_eq!(outcome.parking_arrivals().len(), 1);
+            assert_eq!(stats.allocations, 0, "首条到达应内联: {stats:?}");
             assert_eq!(stats.reallocations, 0);
+            println!(
+                "p5-single-arrival allocations={} reallocations={}",
+                stats.allocations, stats.reallocations
+            );
             break;
         }
         assert_eq!(stats.allocations, 0, "到达前稳态步必须零分配: {:?}", stats);
@@ -326,9 +325,9 @@ fn main() {
             p7_corridor_steady_steps_zero_alloc();
             Ok(())
         }),
-        libtest_mimic::Trial::test("p7_parking_arrival_growth_is_in_p5_not_p7", move || {
+        libtest_mimic::Trial::test("p7_single_parking_arrival_zero_alloc", move || {
             assert_eq!(std::thread::current().id(), main_thread);
-            p7_parking_arrival_growth_is_in_p5_not_p7();
+            p7_single_parking_arrival_zero_alloc();
             Ok(())
         }),
     ];

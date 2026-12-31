@@ -5,10 +5,10 @@ use super::MotionBasis;
 use super::motion::MotionQuery;
 use super::{
     BoundedDistance, MOTION_DISPATCH_MIN_ACTIVE, MotionInputs, MotionTaskView,
-    ParkingArrivalObservation, ParkingBinding, StepError, VehicleState, VehicleStatus,
-    committed_speed_limit, distance_to_occurrence_start, finite_meters, leader_gap_m,
-    motion_dispatch_fuse_forced, push_parking_arrival, remaining_to_route_end, si_meters, si_speed,
-    speed_drop_within_window,
+    ParkingArrivalObservation, ParkingArrivals, ParkingBinding, StepError, VehicleState,
+    VehicleStatus, committed_speed_limit, distance_to_occurrence_start, finite_meters,
+    leader_gap_m, motion_dispatch_fuse_forced, push_parking_arrival, remaining_to_route_end,
+    si_meters, si_speed, speed_drop_within_window,
 };
 #[cfg(test)]
 use super::{
@@ -1098,7 +1098,7 @@ fn cursor_row_for<'a>(
 fn consume_parallel(
     resources: &crate::kernel::execution::ExecutionResources,
     read: crate::kernel::phase::StepReadView<'_>,
-    arrivals: &mut Vec<ParkingArrivalObservation>,
+    arrivals: &mut ParkingArrivals,
     updates: &mut MotionUpdates,
 ) -> Option<Result<(), StepError>> {
     let mut specials = resources.sparse_indices()?;
@@ -1139,6 +1139,7 @@ fn consume_parallel(
                         target: reservation.target(),
                     },
                     read.binding.world_id,
+                    None,
                 )?;
             }
             if report.completed() {
@@ -1165,7 +1166,7 @@ pub(super) fn prepare(
     read: crate::kernel::phase::StepReadView<'_>,
     execution: Option<&crate::kernel::execution::ExecutionResources>,
     delta_s: f32,
-    arrivals: &mut Vec<ParkingArrivalObservation>,
+    arrivals: &mut ParkingArrivals,
     updates: &mut MotionUpdates,
 ) -> Result<(), StepError> {
     let workload = read.derived.active_order.len();
@@ -1374,6 +1375,7 @@ pub(super) fn prepare(
                     target: reservation.target(),
                 },
                 read.binding.world_id,
+                None,
             )?;
         }
         updates.adopt(
@@ -1759,7 +1761,7 @@ mod tests {
                     }
                     let mut next =
                         MotionUpdates::with_capacity(world.state.committed.vehicles.capacity());
-                    let mut arrivals = Vec::new();
+                    let mut arrivals = super::ParkingArrivals::Empty;
                     prepare(
                         &mut world.state.workspace,
                         read,
@@ -1788,7 +1790,7 @@ mod tests {
                         "P5 must not publish partially computed columns"
                     );
                     assert_eq!(
-                        arrivals,
+                        arrivals.as_slice(),
                         expected
                             .iter()
                             .filter_map(|&(_, _, arrival)| arrival)
