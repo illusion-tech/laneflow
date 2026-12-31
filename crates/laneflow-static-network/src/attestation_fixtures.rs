@@ -5,16 +5,29 @@ use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
 use crate::SharedNetworkRevision;
 
-/// 隔离验证沿参考线行驶的四轮上界，不改变普通查询和修订。
+/// 隔离验证固定横向偏移的四轮上界，不改变普通查询和修订。
 #[cfg(feature = "attestation-fixtures")]
 #[must_use]
-pub fn centerline_tracks(
+pub fn parallel_tracks(
     network: &SharedNetworkRevision,
     query: &crate::vehicle::TrackQuery<'_>,
     limits: crate::vehicle::SteeringLimits,
     budget: u32,
 ) -> crate::vehicle::TrackReport {
     network.track_report::<true>(query, limits, budget)
+}
+
+/// 同一候选同时查固定偏移的轮迹与原整车扫掠。两份预算独立。
+#[cfg(feature = "attestation-fixtures")]
+#[must_use]
+pub fn parallel_geometry<'a>(
+    network: &'a SharedNetworkRevision,
+    query: &crate::vehicle::TrackQuery<'_>,
+    limits: crate::vehicle::SteeringLimits,
+    body: crate::vehicle::BodyEnvelope,
+    budgets: crate::vehicle::GeometryWorkLimits,
+) -> crate::vehicle::GeometryReport<'a> {
+    network.geometry_report::<true>(query, limits, body, budgets)
 }
 
 pub(crate) type Comparison = (

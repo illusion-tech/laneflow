@@ -42,25 +42,29 @@ fn shift(p: Point, d: Point, s: f64) -> Point {
     [p[0] + d[0] * s, p[1] + d[1] * s]
 }
 
-struct Chord {
-    start: Point,
-    end: Point,
-    direction: Point,
-    from: f64,
-    to: f64,
-    error: f64,
+pub(super) struct Chord {
+    pub(super) start: Point,
+    pub(super) end: Point,
+    pub(super) direction: Point,
+    pub(super) from: f64,
+    pub(super) to: f64,
+    pub(super) error: f64,
 }
 
 pub(super) struct Track(Vec<Chord>);
 
 impl Chord {
-    fn point(&self, mm: f64) -> Point {
+    pub(super) fn point(&self, mm: f64) -> Point {
         let t = ((mm - self.from) / (self.to - self.from)).clamp(0., 1.);
         std::array::from_fn(|d| self.start[d] + t * (self.end[d] - self.start[d]))
     }
 }
 
 impl Track {
+    pub(super) fn chords(&self) -> &[Chord] {
+        &self.0
+    }
+
     pub(super) fn straight_point(&self, mm: f64, heading: Point) -> Point {
         let c = &self.0[self.0.partition_point(|c| c.to < mm)];
         let drift = libm::hypot(c.direction[0] - heading[0], c.direction[1] - heading[1]);

@@ -1,4 +1,4 @@
-//! 只给跨包试验使用。后轴位于参考线上时，按同一条曲线约束轮位与投影点。
+//! 只给跨包试验使用。后轴与参考线保持固定横向距离时，按同一条曲线约束轮位与投影点。
 use super::interval::Interval as I;
 use super::surface::Patch;
 use super::{Candidate, Coverage, Failure, Pose, RearAxleTrace, Work, footprint};
@@ -7,6 +7,7 @@ const N: fn(f64) -> I = I::point;
 
 #[derive(Clone, Copy)]
 pub(super) struct Bound {
+    offset: f64,
     curvature: f64,
     position: f64,
     direction: f64,
@@ -17,10 +18,11 @@ impl Bound {
         let RearAxleTrace::Corridor(t) = c.query.trace else {
             return Ok(None);
         };
-        if t.from_m != [0.; 2] || t.to_m != [0.; 2] {
+        if t.from_m != t.to_m || t.from_m[0] != t.from_m[1] {
             return Ok(None);
         }
         let mut out = Self {
+            offset: t.from_m[0].abs(),
             curvature: 0.,
             position: 0.,
             direction: 0.,
@@ -40,7 +42,9 @@ impl Bound {
                 return Ok(None);
             }
         }
-        Ok(Some(out))
+        // (C+eL)′=(1−eκ)C′。不能证明前向时不能假定车头仍平行于参考线。
+        let along = I::ONE - N(out.offset) * N(out.curvature);
+        Ok((along.finite() && along.lo > 0.).then_some(out))
     }
 
     // 每个二分子区间均先扣费。从闭区间多项式取界，不用端点或中点采样代替。
@@ -123,8 +127,9 @@ impl Bound {
         for (wheel, a) in wheels.iter_mut().zip([ell, ell, I::ZERO, I::ZERO]) {
             work.charge()?;
             // 后轴处另计位置、方向误差。转到反向坐标后两个分量的绝对界不变。
-            let error = shift + N(self.position) + (a + b) * N(self.direction);
-            let Some(lateral) = self.lateral(a + shear + error, b + error) else {
+            let transverse = b + N(self.offset);
+            let error = shift + N(self.position) + (a + transverse) * N(self.direction);
+            let Some(lateral) = self.lateral(a + shear + error, transverse + error) else {
                 return Ok(false);
             };
             let Some(tighter) = wheel.lateral.intersect(lateral) else {
@@ -147,6 +152,7 @@ mod tests {
     #[test]
     fn compare_with_exact_outer_wheel_on_a_line_and_circle() {
         let bound = |curvature| Bound {
+            offset: 0.,
             curvature,
             position: 0.,
             direction: 0.,
