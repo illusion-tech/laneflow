@@ -320,20 +320,31 @@ pub(crate) fn build_trial<'a>(
         FormatLimits::HARD,
     )
     .map_err(invalid)?;
-    let view = sources.network();
-    let (digest, len) = sources.identity();
+    let root = build_geometry_view(sources.network(), sources.identity(), options)?;
+    Ok((root, sources))
+}
+
+#[cfg(feature = "attestation-fixtures")]
+pub(crate) fn build_geometry_view(
+    view: ValueCheckedObjectView<'_>,
+    (digest, len): (
+        laneflow_static_contract::Sha256Digest,
+        laneflow_static_contract::ExactByteLength,
+    ),
+    options: SharedNetworkBuildOptions<'_>,
+) -> Result<Arc<SharedNetworkRevision>, BuildError> {
+    check_cancelled(options)?;
     let revision = view
         .checked_network_revision()
         .map_err(|_| BuildError::InputInvariant {
             structure: BuildStructure::ManeuverCandidates,
         })?;
-    let root = build_from_view(
+    build_from_view(
         || view,
         |contracts| CanonicalNetworkOrigin::new(digest, len, revision, contracts),
         options,
         Declarations::Trial(Vec::new()),
-    )?;
-    Ok((root, sources))
+    )
 }
 
 fn build_from_view<'a>(

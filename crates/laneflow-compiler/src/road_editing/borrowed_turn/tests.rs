@@ -3,6 +3,7 @@ use laneflow_static_contract::VehicleMinimums;
 mod adjustments;
 mod boundaries;
 mod connected;
+mod delivery;
 mod geometry;
 
 fn profile() -> CompileProfile {

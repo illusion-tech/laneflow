@@ -5,6 +5,8 @@
 #[cfg(any(feature = "std", test))]
 extern crate std;
 
+#[cfg(feature = "borrowed-turn-verification")]
+pub mod borrowed_geometry;
 mod canonical_network;
 mod error;
 mod framing;

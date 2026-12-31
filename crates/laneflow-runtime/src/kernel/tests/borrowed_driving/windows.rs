@@ -51,7 +51,7 @@ fn link() -> Junction {
     j
 }
 
-fn facility(progress: u32, branch: bool) -> Junction {
+pub(super) fn facility(progress: u32, branch: bool) -> Junction {
     let mut j = link();
     j.accesses.push(Access {
         sides: vec![(4, 20_000, 50_000)],

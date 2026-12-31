@@ -2,8 +2,9 @@
 use super::*;
 use crate::BorrowedTurnEvidence;
 use laneflow_compiler::road_editing::borrowed_turn as turn;
+use laneflow_format::borrowed_geometry::{Identity as FileIdentity, MAX_BYTES};
 use laneflow_static_contract::{NetworkVehicleDesign, VehicleMinimums};
-use laneflow_static_network::borrowed_turn_fixtures::{self as fixtures, TrialPair, TrialPath};
+use laneflow_static_network::borrowed_turn_fixtures as fixtures;
 use laneflow_synth_generator::test_profiles;
 use std::num::NonZeroU32;
 use turn::{Heading, Junction, Movement, Rectangle, Road, Shape, Trial};
@@ -14,6 +15,8 @@ mod boundaries;
 mod commands;
 #[path = "borrowed_driving/connected.rs"]
 mod connected;
+#[path = "borrowed_driving/delivery.rs"]
+mod delivery;
 #[path = "borrowed_driving/demand.rs"]
 mod demand;
 #[path = "borrowed_driving/envelope.rs"]
@@ -172,8 +175,29 @@ fn compile(j: &Junction) -> Trial {
 }
 
 fn rebuild(trial: &Trial) -> (Arc<SharedNetworkRevision>, fixtures::FixtureProof) {
-    let build = rebuild_with_sources(trial, trial.objects()).unwrap();
-    (build.root, build.proof)
+    let network = trial.objects().artifacts[0];
+    let data = trial.geometry_record(MAX_BYTES).unwrap();
+    let expected = FileIdentity::of(network);
+    let record = FileIdentity::of(&data);
+    fixtures::build_published(
+        network,
+        expected,
+        fixtures::GeometryInput {
+            bytes: &data,
+            expected: record,
+            byte_limit: MAX_BYTES,
+        },
+        laneflow_format::FormatLimits::HARD,
+        build_options(),
+    )
+    .unwrap()
+}
+
+fn build_options() -> SharedNetworkBuildOptions<'static> {
+    SharedNetworkBuildOptions::new(
+        SpatialBuildOption::RetainAvailable,
+        SharedNetworkBuildLimits::new(64 << 20, 16 << 20),
+    )
 }
 
 fn rebuild_with_sources<'a>(
@@ -190,40 +214,16 @@ fn rebuild_with_sources<'a>(
     if let Some(bytes) = objects.corridor {
         sources.push(module(turn::CORRIDOR, bytes));
     }
-    let paths = trial
-        .paths()
-        .iter()
-        .map(|p| TrialPath {
-            edges: p.route_edges(),
-            stations_mm: &p.stations_mm,
-            ratio_ppm: &p.ratio_ppm,
-            start_mm: p.start_mm,
-            unwind_mm: p.unwind_mm,
-            exit_mm: p.exit_mm,
-            steering: p.steering,
-        })
-        .collect::<Vec<_>>();
-    let pairs = trial
-        .pairs()
-        .iter()
-        .map(|p| TrialPair {
-            paths: p.pair,
-            coverage: p.coverage,
-            separation_um: p.separation_um,
-            following: p.following,
-            contacts: p.contacts,
-        })
-        .collect::<Vec<_>>();
+    let data = trial.geometry_record(MAX_BYTES).unwrap();
     fixtures::build_trial(
         objects.artifacts,
         &sources,
-        trial.provenance(),
-        &paths,
-        &pairs,
-        SharedNetworkBuildOptions::new(
-            SpatialBuildOption::RetainAvailable,
-            SharedNetworkBuildLimits::new(64 << 20, 16 << 20),
-        ),
+        fixtures::GeometryInput {
+            bytes: &data,
+            expected: FileIdentity::of(&data),
+            byte_limit: MAX_BYTES,
+        },
+        build_options(),
     )
 }
 
@@ -492,19 +492,17 @@ fn audited(setup: WorldInstallInput) -> Result<TrafficWorld, crate::ClearanceErr
     Ok(world)
 }
 
-fn trial_input(
-    trial: &Trial,
+fn published_input(
+    revision: Arc<SharedNetworkRevision>,
     profiles: test_profiles::Profiles,
     workers: u32,
     step_ms: u64,
-    lengths: Option<[u32; 2]>,
 ) -> WorldInstallInput {
-    let (revision, geometry) = rebuild(trial);
     let origin = *revision.canonical_origin();
     let policy = RightOfWayPolicySetId::from_untyped(
         derive_canonical_stable_id_v1(EntityKind::RightOfWayPolicySet, MODULE, "rules").unwrap(),
     );
-    let mut input = WorldInstallInput {
+    WorldInstallInput {
         revision,
         profiles,
         config: config(step_ms),
@@ -520,7 +518,18 @@ fn trial_input(
         },
         world_id: WorldId::new(1_916),
         policy_selection: WorldPolicySelection::Pinned(PolicyPin { policy }),
-    };
+    }
+}
+
+fn trial_input(
+    trial: &Trial,
+    profiles: test_profiles::Profiles,
+    workers: u32,
+    step_ms: u64,
+    lengths: Option<[u32; 2]>,
+) -> WorldInstallInput {
+    let (revision, geometry) = rebuild(trial);
+    let mut input = published_input(revision, profiles, workers, step_ms);
     let mut evidence = BorrowedTurnEvidence::with_geometry(&input, geometry, |gate| {
         // 用最终机动序列反查作者的行号，不能把规范序号当作输入行号。
         let signal = trial.signal().unwrap();
