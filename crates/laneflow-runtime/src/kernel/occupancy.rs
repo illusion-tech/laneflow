@@ -40,6 +40,7 @@ thread_local! {
     /// 并行重建注入：`Some(false)` 返回分配失败，`Some(true)` panic。
     static PARALLEL_OCCUPANCY_FAULT: Cell<Option<bool>> = const { Cell::new(None) };
     static PARALLEL_OCCUPANCY_REBUILDS: Cell<u64> = const { Cell::new(0) };
+    static SKIP_BUCKET_GROUP: Cell<Option<usize>> = const {Cell::new(None)};
 }
 #[cfg(test)]
 crate::kernel::execution::carry_hooks!(
@@ -1816,7 +1817,7 @@ const OCCUPANCY_PARTS_PER_THREAD: usize = 4;
 
 /// 把 live 顺序切成连续段，各段只遍历一次并保存记录。段内与段间都保持 live 顺序，
 /// 首错按段顺序取第一个，与串行遍历遇到的第一个错误相同。
-/// 返回本拍实际使用的段数；更靠后的段已清空。
+/// 只把本拍有输入的前缀交给后续阶段。尾槽复用时由收集者覆盖，缩小时不清扫。
 fn collect_occupancy_parts(
     live_order: &[VehicleHandle],
     committed: &crate::kernel::state::CommittedWorldState,
@@ -1826,33 +1827,31 @@ fn collect_occupancy_parts(
     resources: &crate::kernel::execution::ExecutionResources,
     groups: OccupancyGroups,
 ) -> Result<usize, StepError> {
-    let wanted = resources
+    if live_order.is_empty() {
+        return Ok(0);
+    }
+    let limit = resources
         .dispatch_threads()
         .saturating_mul(OCCUPANCY_PARTS_PER_THREAD)
         .min(live_order.len())
         .max(1);
+    let span = live_order.len().div_ceil(limit);
+    let wanted = live_order.len().div_ceil(span);
     if all_parts.len() < wanted {
         all_parts
             .try_reserve(wanted - all_parts.len())
             .map_err(|_| StepError::OccupancyAllocFailed)?;
         all_parts.resize_with(wanted, OccupancyPart::default);
     }
-    // 上一拍更多的段不得留下旧记录；合并方按全部段顺序读取。
-    for stale in &mut all_parts[wanted..] {
-        stale.records.clear();
-        stale.grouped.clear();
-        stale.group_ends.clear();
-        stale.branches.clear();
-        stale.error = None;
-    }
     let parts = &mut all_parts[..wanted];
-    let span = live_order.len().div_ceil(wanted).max(1);
+    // 每个独占段的所有出口都写入本次结果，不清空旧错误再标记成功。
+    #[cfg(test)]
+    let private_failure = PARALLEL_OCCUPANCY_FAULT.get() == Some(false);
     let collect = |index: usize, part: &mut [OccupancyPart]| {
         let part = &mut part[0];
         part.records.clear();
         part.branches.clear();
-        part.error = None;
-        let start = (index * span).min(live_order.len());
+        let start = index * span;
         let end = (start + span).min(live_order.len());
         let mut alloc_failed = false;
         let mut branch_failed = false;
@@ -1888,6 +1887,10 @@ fn collect_occupancy_parts(
                 });
             },
         );
+        #[cfg(test)]
+        if private_failure && index == 0 {
+            alloc_failed = true;
+        }
         part.error = match visited {
             Err(error) => Some(error),
             Ok(()) if alloc_failed || branch_failed => Some(StepError::OccupancyAllocFailed),
@@ -1914,14 +1917,15 @@ const OCCUPANCY_MAX_GROUPS: usize = 128;
 
 impl OccupancyGroups {
     fn new(bucket_count: usize, threads: usize) -> Self {
-        let count = threads
+        let limit = threads
             .saturating_mul(OCCUPANCY_PARTS_PER_THREAD)
             .min(OCCUPANCY_MAX_GROUPS)
             .min(bucket_count)
             .max(1);
+        let span = bucket_count.div_ceil(limit).max(1);
         Self {
-            count,
-            span: bucket_count.div_ceil(count).max(1),
+            count: bucket_count.div_ceil(span),
+            span,
             bucket_count,
         }
     }
@@ -2049,7 +2053,7 @@ fn place_occupancy_parallel(
             suffix: group_suffix,
             positions: group_positions,
             fronts: group_fronts,
-            error: None,
+            error: Some(StepError::OccupancyIntervalIncomplete),
         });
         base += rows;
     }
@@ -2063,10 +2067,14 @@ fn place_occupancy_parallel(
             part.grouped.get(start..end).unwrap_or(&[]).iter()
         })
     };
+    #[cfg(test)]
+    let skip = SKIP_BUCKET_GROUP.get();
     resources.for_each_part(&mut work[..groups.count], 1, |group, work| {
-        let Some(work) = work[0].as_mut() else {
+        #[cfg(test)]
+        if skip == Some(group) {
             return;
-        };
+        }
+        let work = work[0].as_mut().expect("assigned bucket group");
         work.positions.fill(0);
         for record in records_of(group) {
             work.positions[record.bucket.index() - work.first_bucket] += 1;
@@ -2083,7 +2091,6 @@ fn place_occupancy_parallel(
             *count = head;
         }
         if start != work.records.len() {
-            work.error = Some(StepError::OccupancyIntervalIncomplete);
             return;
         }
         for record in records_of(group) {
@@ -2107,15 +2114,23 @@ fn place_occupancy_parallel(
                 }
             }
         }
+        // 计数与填充遍历相同的不可变区间，每项写一次。空组也在排序和前车更新后交付。
+        work.error = None;
     });
     if let Some(error) = work[..groups.count]
         .iter()
-        .find_map(|work| work.as_ref().and_then(|work| work.error))
+        .find_map(|work| work.as_ref().expect("assigned bucket group").error)
     {
         return Err(error);
     }
     *record_len = total;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Rebuild<'a> {
+    Step(Option<&'a crate::kernel::execution::ExecutionResources>),
+    Command(&'a crate::kernel::execution::ExecutionResources),
 }
 
 /// 横移占用表复用 `scratch` 中的缓冲，跨拍保留容量。
@@ -2126,7 +2141,7 @@ fn rebuild_occupancy_index(
     active_order: &[VehicleHandle],
     occupancy: &mut OccupancyIndex,
     scratch: &mut OccupancyScratch,
-    execution: Option<&crate::kernel::execution::ExecutionResources>,
+    mode: Rebuild<'_>,
 ) -> Result<(), StepError> {
     let mut handoffs = std::mem::take(&mut scratch.handoffs);
     let result = fill_handoff_occupancy(binding, committed, plans, &mut handoffs).and_then(|()| {
@@ -2137,7 +2152,7 @@ fn rebuild_occupancy_index(
             active_order,
             occupancy,
             scratch,
-            execution,
+            mode,
         )
     });
     scratch.handoffs = handoffs;
@@ -2151,7 +2166,7 @@ fn rebuild_occupancy_index_from(
     active_order: &[VehicleHandle],
     occupancy: &mut OccupancyIndex,
     scratch: &mut OccupancyScratch,
-    execution: Option<&crate::kernel::execution::ExecutionResources>,
+    mode: Rebuild<'_>,
 ) -> Result<(), StepError> {
     occupancy.ahead_epoch = 0;
     #[cfg(test)]
@@ -2165,29 +2180,43 @@ fn rebuild_occupancy_index_from(
     occupancy.branches.begin(binding.revision.traffic())?;
     // 多线程时每辆车只遍历一次：分段并行收集记录，随后按段顺序计数、布局与写入。
     // 单线程保留两遍遍历，不为收集段额外保留内存。
-    let execution = execution.filter(|resources| resources.coordinator_parallel());
-    let mut guard = execution.and_then(|resources| resources.occupancy_parts());
-    if let (Some(resources), Some(parts)) = (execution, guard.as_deref_mut()) {
+    let execution = match mode {
+        Rebuild::Step(pool) => pool,
+        Rebuild::Command(pool) => Some(pool),
+    }
+    .filter(|resources| resources.coordinator_parallel());
+    'parallel: {
+        let Some(resources) = execution else {
+            break 'parallel;
+        };
+        let Some(mut parts) = resources.occupancy_parts() else {
+            break 'parallel;
+        };
         #[cfg(test)]
         {
             PARALLEL_OCCUPANCY_REBUILDS.set(PARALLEL_OCCUPANCY_REBUILDS.get() + 1);
-            match PARALLEL_OCCUPANCY_FAULT.get() {
-                Some(false) => return Err(StepError::OccupancyAllocFailed),
-                Some(true) => panic!("injected parallel occupancy panic"),
-                None => {}
+            if PARALLEL_OCCUPANCY_FAULT.get() == Some(true) {
+                panic!("injected parallel occupancy panic");
             }
         }
         // 多线程：每辆车只遍历一次；各段分组后，各桶组并行完成计数到排序。
         let groups = OccupancyGroups::new(bucket_count, resources.dispatch_threads());
-        let used = collect_occupancy_parts(
+        let used = match collect_occupancy_parts(
             active_order,
             committed,
             &binding.revision,
             handoffs,
-            parts,
+            &mut parts,
             resources,
             groups,
-        )?;
+        ) {
+            Ok(used) => used,
+            // 只有这一步的分配全属私有。布局未开始，计数头和分支表仍为空。
+            Err(StepError::OccupancyAllocFailed) if matches!(mode, Rebuild::Step(_)) => {
+                break 'parallel;
+            }
+            Err(error) => return Err(error),
+        };
         let parts = &parts[..used];
         let lengths = binding.revision.traffic().lane_lengths_millimetres();
         let epoch = occupancy.prepare_ahead(committed.vehicles.capacity(), bucket_count);
@@ -2364,6 +2393,10 @@ impl crate::kernel::state::WorldState {
         &mut self,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
     ) -> Result<(), StepError> {
+        self.rebuild_index_in(Rebuild::Step(execution))
+    }
+
+    fn rebuild_index_in(&mut self, mode: Rebuild<'_>) -> Result<(), StepError> {
         #[cfg(test)]
         super::parking_command_research::note(|counts| {
             counts.occupancy_builds += 1;
@@ -2377,7 +2410,7 @@ impl crate::kernel::state::WorldState {
             &self.committed.live_order,
             &mut self.derived.occupancy,
             &mut self.workspace.occupancy_scratch,
-            execution,
+            mode,
         )?;
         self.derived.occupancy.source = Some((
             self.binding.world_generation,
@@ -2553,7 +2586,7 @@ impl crate::kernel::state::WorldState {
         &mut self,
         resources: &crate::kernel::execution::ExecutionResources,
     ) {
-        if !self.occupancy_current() && self.rebuild_occupancy_index_with(Some(resources)).is_err()
+        if !self.occupancy_current() && self.rebuild_index_in(Rebuild::Command(resources)).is_err()
         {
             return;
         }
@@ -2674,6 +2707,68 @@ pub(crate) mod tests {
         ParkedVehicleSpawnInput, ParkingTarget, RouteError, RouteRegisterInput, StepError,
         TickInput, VehicleSpawnInput, WorldConfig,
     };
+
+    #[test]
+    fn step_private_pressure_reuses_serial_layout_and_rejects_missing_bucket_groups() {
+        let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
+        let revision = crate::admin::cutover_migration::tests::conflict_scale_revision();
+        let mut world = crate::admin::cutover_migration::tests::conflict_scale_world(revision, 16);
+        world.execution = crate::kernel::execution::WorldExecution::start_private(
+            crate::ExecutionConfig::new(std::num::NonZeroU32::new(4).unwrap()),
+            &world.state,
+        );
+        let pool = world.execution.resources();
+        let state = &mut world.state;
+        state.rebuild_occupancy_index().unwrap();
+        let reference = occupancy_full_fingerprint(&state.derived.occupancy);
+        state.rebuild_occupancy_index_with(Some(pool)).unwrap();
+        assert_eq!(
+            occupancy_full_fingerprint(&state.derived.occupancy),
+            reference
+        );
+        set_parallel_occupancy_fault(Some(false));
+        let command = state.rebuild_index_in(Rebuild::Command(pool));
+        let step = state.rebuild_occupancy_index_with(Some(pool));
+        set_parallel_occupancy_fault(None);
+        assert_eq!(command, Err(StepError::OccupancyAllocFailed));
+        step.unwrap();
+        assert_eq!(
+            occupancy_full_fingerprint(&state.derived.occupancy),
+            reference
+        );
+
+        // 已经布局，不能串行回退。空记录的桶也有交付义务。
+        for empty in [false, true] {
+            if empty {
+                state.committed.live_order.clear();
+                state.rebuild_occupancy_index().unwrap();
+            }
+            let expected = occupancy_full_fingerprint(&state.derived.occupancy);
+            let failed = pool.install(|| {
+                SKIP_BUCKET_GROUP.set(Some(0));
+                let result = state.rebuild_occupancy_index_with(Some(pool));
+                SKIP_BUCKET_GROUP.set(None);
+                result
+            });
+            assert_eq!(failed, Err(StepError::OccupancyIntervalIncomplete));
+            assert!(!state.occupancy_current());
+            assert_eq!(state.derived.occupancy.ahead_epoch, 0);
+            state.rebuild_occupancy_index_with(Some(pool)).unwrap();
+            assert_eq!(
+                occupancy_full_fingerprint(&state.derived.occupancy),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn bucket_partition_omits_empty_tail_slots() {
+        for buckets in 0..260 {
+            let layout = OccupancyGroups::new(buckets, 4);
+            assert_eq!(layout.count, buckets.div_ceil(layout.span));
+            assert!(layout.count <= 16);
+        }
+    }
 
     fn install_fixture(
         revision: std::sync::Arc<laneflow_static_network::SharedNetworkRevision>,
