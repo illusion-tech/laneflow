@@ -155,6 +155,8 @@ pub(in crate::road_editing) struct GeometryCompilationUsage {
 /// 几何编译的封闭预算：站行字节、点数、scratch 与 live 余量上限。
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::road_editing) struct GeometryCompilationBudget {
+    #[cfg(test)]
+    pub(in crate::road_editing) shared_surface_jets: bool,
     pub(in crate::road_editing) station_row_byte_limit: u64,
     pub(in crate::road_editing) point_limit: u64,
     pub(in crate::road_editing) scratch_limit: u64,

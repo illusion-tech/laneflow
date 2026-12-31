@@ -116,6 +116,8 @@ struct AlignmentReferenceSizing {
 }
 
 struct CompiledAlignmentEntry<'a> {
+    #[cfg(test)]
+    shared_surface_jets: bool,
     declaration: &'a RoadAlignmentDeclaration,
     reference: CompiledAlignmentReference,
 }
@@ -238,6 +240,8 @@ pub(super) fn compile_authoring_geometry(
     budget: GeometryCompilationBudget,
 ) -> Result<GeometryCompilationUsage, GeometryCompilationError> {
     let GeometryCompilationBudget {
+        #[cfg(test)]
+        shared_surface_jets,
         station_row_byte_limit,
         point_limit: geometry_point_limit,
         scratch_limit: geometry_scratch_byte_limit,
@@ -431,6 +435,8 @@ pub(super) fn compile_authoring_geometry(
                 )
             })?;
         compiled_alignments.push(CompiledAlignmentEntry {
+            #[cfg(test)]
+            shared_surface_jets,
             declaration: plan.alignment,
             reference,
         });
