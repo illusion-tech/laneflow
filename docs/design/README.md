@@ -99,7 +99,7 @@ summary = "提供运行时、数据、场景与引擎适配的设计索引。"
 - [交通验证的显式组合与共享判据][doc-design-traffic-verification] — 已接受；无生效取代。定义多个交通验证执行器共享独立判据、显式组合验证规约和管理验证会话的合同。
 - [LF-CN-URBAN 需求计划与无界面验证][doc-design-urban-demand-harness] — 已接受；无生效取代。定义城市需求计划、无界面执行与结果核验。
 - [Vehicle Following 设计][doc-design-vehicle-following] — 已接受；无生效取代。定义跟车、纵向控制、安全距离与投影。
-- [车辆准静态通过性分析][doc-design-vehicle-quasi-static-passability] — 待审阅；无生效取代。调用方按工况选择固定参考姿态或可变车体姿态，独立设定验证范围和提交条件。
+- [车辆准静态通过性分析][doc-design-vehicle-quasi-static-passability] — 待审阅；无生效取代。调用方可关闭分析，或按完整行程选择固定参考姿态或主动可控的可变车体姿态，独立设定验证范围和提交条件。
 - [WaitingZone、ConflictZone 与通行权分层][doc-design-waiting-zone-conflict-right-of-way] — 已接受；无生效取代。定义等待区、冲突区与通行权联合分层。
 - [对外网站][doc-design-website] — 已接受；无生效取代。规定对外网站的技术栈、浏览器演示、语言边界、内容来源、检查接线与托管。
 
