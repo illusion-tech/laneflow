@@ -761,10 +761,12 @@ impl Browser<'_> {
 
     /// 放进页面的各段录屏：文件地址与放到的位置，单位为秒。
     fn clips(&self) -> Result<Vec<(String, f64)>, String> {
+        let start = Instant::now();
         loop {
             // 换外观时，读到一半的一段可能刚被接替并移除，此时重新读一遍。
             match self.read_clips() {
-                Err(error) if error.contains("stale element reference") => {}
+                Err(error)
+                    if error.contains("stale element reference") && start.elapsed() < DEADLINE => {}
                 clips => return clips,
             }
         }
