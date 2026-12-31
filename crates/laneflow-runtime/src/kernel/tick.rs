@@ -1031,7 +1031,9 @@ impl crate::kernel::state::WorldState {
         #[cfg(feature = "execution-evidence")]
         let occupancy_evidence =
             super::execution_evidence::stage(super::execution_evidence::Stage::Occupancy);
-        self.rebuild_occupancy_index_with(execution)?;
+        self.rebuild_occupancy_index_with(
+            execution.filter(|pool| pool.parallel_vehicle_rows(self.committed.live_order.len())),
+        )?;
         self.derived
             .conflict
             .ensure_downstream_index(&self.committed.conflict)

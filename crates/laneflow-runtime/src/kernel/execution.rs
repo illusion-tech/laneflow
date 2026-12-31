@@ -1047,6 +1047,11 @@ impl ExecutionResources {
         self.dispatch_threads() >= 4
     }
 
+    /// 小批车位表或占用记录由协调线程直接处理，省去分段与汇合开销。
+    pub(crate) fn parallel_vehicle_rows(&self, rows: usize) -> bool {
+        rows >= 128 && self.coordinator_parallel()
+    }
+
     /// 在池内一次运行一个多遍并行段：段内各遍的 `for_each_part` 已在池线程上，
     /// 直接内联执行，不再经全局注入队列；每段只向池提交一次。
     pub(crate) fn install<R: Send>(&self, run: impl FnOnce() -> R + Send) -> R {

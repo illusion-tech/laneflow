@@ -158,7 +158,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let next_sparse = writes
             .next
             .clear_noted(&mut self.workspace.conflict_next_eligibility);
-        if let Some(resources) = execution.filter(|resources| resources.coordinator_parallel()) {
+        if let Some(resources) = execution.filter(|pool| {
+            pool.parallel_vehicle_rows(self.workspace.conflict_motion_by_vehicle.len())
+        }) {
             // 两张逐车位表各 vehicle_capacity 项，按连续段并行清空，一次池提交。
             let motion = &mut self.workspace.conflict_motion_by_vehicle;
             let eligibility = &mut self.workspace.conflict_next_eligibility;
@@ -230,8 +232,14 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         // 预留失败回退）；Caller/无执行器保持融合循环。分发或回退后共享
         // 尾部 reserve + sort；两条路径使用同一保守 Gate 筛选。增量 E：fuse 旋钮
         // （组合矩阵融合侧）优先于 force 与 Pool 执行器。
+        // 每辆活动车至多贡献一行输入。活动车数达标后仍按实际发现数决定是否分发。
+        #[cfg(test)]
+        let forced = conflict_dispatch_forced();
+        #[cfg(not(test))]
+        let forced = false;
         let mut dispatched = false;
-        if !conflict_dispatch_fuse_forced()
+        if (active >= CONFLICT_DISPATCH_MIN_ACTIVE || forced)
+            && !conflict_dispatch_fuse_forced()
             && let Some(resources @ crate::kernel::execution::ExecutionResources::Pool(_)) =
                 execution
         {
@@ -242,7 +250,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             #[cfg(feature = "execution-evidence")]
             crate::kernel::execution_evidence::route(
                 crate::kernel::execution_evidence::Phase::ConflictCandidates,
-                crate::kernel::execution_evidence::Route::FusedSerialExecutor,
+                crate::kernel::execution_evidence::fused(
+                    matches!(
+                        execution,
+                        Some(crate::kernel::execution::ExecutionResources::Pool(_))
+                    ) && !conflict_dispatch_fuse_forced(),
+                    active,
+                ),
             );
         }
         if !dispatched {

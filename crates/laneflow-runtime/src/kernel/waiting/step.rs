@@ -82,7 +82,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         drop(_preamble);
         match execution {
             Some(resources @ crate::kernel::execution::ExecutionResources::Pool(_))
-                if !preview_dispatch_fuse_forced() =>
+                if !preview_dispatch_fuse_forced()
+                    && super::preview::preview_dispatch_possible(
+                        self.derived.active_order.len(),
+                    ) =>
             {
                 prepare_waiting_previews_dispatched(
                     self.workspace,
@@ -98,7 +101,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 #[cfg(feature = "execution-evidence")]
                 crate::kernel::execution_evidence::route(
                     crate::kernel::execution_evidence::Phase::WaitingPreview,
-                    crate::kernel::execution_evidence::Route::FusedSerialExecutor,
+                    crate::kernel::execution_evidence::fused(
+                        matches!(
+                            execution,
+                            Some(crate::kernel::execution::ExecutionResources::Pool(_))
+                        ) && !preview_dispatch_fuse_forced(),
+                        self.derived.active_order.len(),
+                    ),
                 );
                 prepare_waiting_previews_fused(self.workspace, view, delta_s, cache_limit)?
             }

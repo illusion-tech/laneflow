@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn small_steps_select_occupancy_and_dispatch_by_their_own_worksets() {
+    use crate::kernel::occupancy::take_parallel_occupancy_rebuilds;
+
+    let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
+    let revision = waiting_scale_revision_with_layout(8.0, 1, ScaleLayout::IdleZones(256));
+    // 固定容量，改变实际车数。占用收集、P3 和 P2 的分发门槛彼此独立。
+    for count in [64, 127, 128, 255, 256] {
+        let (mut serial, _) = install_multi_gate(&revision, 256, count, 82);
+        let (mut pool, _) = install_multi_gate(&revision, 256, count, 82);
+        install_execution(&mut pool, 4);
+        serial.step(TickInput::new(100)).unwrap();
+        take_parallel_occupancy_rebuilds();
+        pool.step(TickInput::new(100)).unwrap();
+        assert_eq!(take_parallel_occupancy_rebuilds(), u64::from(count >= 128));
+        assert_public_outputs_match(&serial, &pool);
+
+        let scratch = &pool.state.workspace;
+        assert_eq!(scratch.waiting_preview_inputs.capacity(), 0);
+        if count < 256 {
+            assert_eq!(scratch.conflict_inputs.capacity(), 0);
+        } else {
+            assert_eq!(scratch.conflict_inputs.len(), count);
+        }
+
+        serial.step(TickInput::new(100)).unwrap();
+        pool.step(TickInput::new(100)).unwrap();
+        assert_public_outputs_match(&serial, &pool);
+    }
+}
+
+#[test]
 fn parallel_non_entry_decisions_use_formal_sequence_even_without_motion_cache() {
     let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
     // 运动缓存完整、缺失和截断时均由收尾提供序号。
