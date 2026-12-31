@@ -10,6 +10,7 @@ pub use sweep::{Correspondence, PairProof, PathProof, Zone};
 mod connected;
 mod crest;
 mod curve;
+mod delivery;
 mod plateau;
 mod readback;
 mod source;
@@ -22,9 +23,7 @@ mod tests;
 pub const DOCUMENT: &str = "borrowed-junction";
 /// 两条连接车道与跨越许可所在的独立来源。
 pub const CORRIDOR: &str = "borrowed-corridor";
-const TOOL: &str = "laneflow-borrowed-right";
-// 同门普通流按区划分，允许将相连路口之间的横移走廊单独编制。
-const RULE: u32 = 12;
+use laneflow_format::borrowed_geometry::{RULE, TOOL};
 type Result<T> = std::result::Result<T, Failure>;
 
 /// 道路的行驶方向。坐标为规范框架的 (x,z)，长度用毫米。
@@ -714,7 +713,7 @@ impl Junction {
         )?;
         let valid = |r: &Rectangle| (0..2).all(|d| r.min[d] < r.max[d]);
         if self.paths.is_empty()
-            || self.paths.len() > 32
+            || self.paths.len() > laneflow_format::borrowed_geometry::MAX_PATHS
             || self.authored_curves.len() > self.paths.len()
             || self.roads.len() > 64
             || self.connections.len() > self.roads.len() / 2
@@ -883,6 +882,35 @@ pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result
         }
     }
     Err(Failure::Missing("作者输入"))
+}
+
+/// 只从完整生成条件和存档保留的 LFRE 模块重建借道几何与本次差异基线。
+/// 模块顺序不影响结果，既不要求保存上一次的 LFCA，也不读取其借道结果。
+///
+/// # Errors
+/// 缺失、重复、多余或与生成条件不符的文档，或重编和连续验证不通过时拒绝。
+pub fn replay_modules<'a>(
+    j: &Junction,
+    modules: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    limits: &CompileProfile,
+    work: u64,
+) -> Result<Trial> {
+    let mut main = None;
+    let mut corridor = None;
+    for (key, bytes) in modules {
+        match key {
+            DOCUMENT if main.is_none() => main = Some(bytes),
+            CORRIDOR if corridor.is_none() => corridor = Some(bytes),
+            _ => return Err(Failure::Stale),
+        }
+    }
+    let main = main.ok_or(Failure::Stale)?;
+    let trial = verify(std::slice::from_ref(j), limits, work)?;
+    let emitted = trial.objects();
+    if emitted.main != main || emitted.corridor != corridor {
+        return Err(Failure::Stale);
+    }
+    Ok(trial)
 }
 
 /// 由完整作者输入独立重编并核对全部 LFRE、LFCA、LFSM 及 LFSD 字节。

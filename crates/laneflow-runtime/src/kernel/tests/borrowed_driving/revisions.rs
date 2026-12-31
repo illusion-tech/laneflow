@@ -10,6 +10,10 @@ pub(super) fn vehicles() -> test_profiles::Profiles {
 }
 
 fn timed(deadline: u32) -> Trial {
+    compile(&timed_source(deadline))
+}
+
+pub(super) fn timed_source(deadline: u32) -> Junction {
     let mut j = junction();
     let base = compile(&j);
     let mut plan = matrix::signal();
@@ -23,7 +27,7 @@ fn timed(deadline: u32) -> Trial {
             STEP as u32 * (claim.lost_steps + claim.distance_mm.div_ceil(claim.progress_mm));
     }
     j.signal = Some(plan);
-    compile(&j)
+    j
 }
 
 fn prepare(

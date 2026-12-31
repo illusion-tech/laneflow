@@ -534,6 +534,19 @@ where
         .expect("checked immutable source length cannot drift")
 }
 
+#[cfg(feature = "borrowed-turn-verification")]
+pub(crate) fn borrowed_collection(
+    view: ValueCheckedObjectView<'_>,
+) -> Result<Sha256Digest, PostEmissionCheckError> {
+    let row = singleton_row(view, 6)?;
+    if checked_utf8(row.field_by_tag(1))? != crate::borrowed_geometry::TOOL
+        || checked_u16(row.field_by_tag(2))? != 1
+    {
+        return Err(PostEmissionCheckError::SourceMapBindingMismatch);
+    }
+    checked_sha256(row.field_by_tag(3))
+}
+
 fn sha256(bytes: &[u8]) -> Sha256Digest {
     Sha256Digest::from_bytes(Sha256::digest(bytes).into())
 }

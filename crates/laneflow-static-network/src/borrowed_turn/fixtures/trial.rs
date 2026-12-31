@@ -2,78 +2,76 @@
 //! 直接读回 LFCA 的门、策略、双方通行段与转向声明，不改写路网。
 
 use super::*;
-use laneflow_static_contract::LaneEdgeId;
+use laneflow_format::borrowed_geometry::{self as record, Identity};
 use std::sync::Arc;
 
-/// 按编制顺序排列。坐标均相对于停止线。
-pub struct TrialPath<'a> {
-    /// 含前后延续的全部边。
-    pub edges: &'a [LaneEdgeId],
-    /// 每条边的起点与最后一条边的终点。
-    pub stations_mm: &'a [i64],
-    /// 逐边行程比上界。
-    pub ratio_ppm: &'a [u32],
-    /// 转向起点下界。
-    pub start_mm: i64,
-    /// 回正点上界。
-    pub unwind_mm: i64,
-    /// 出口起点。
-    pub exit_mm: i64,
-    /// 编制时的转向条件。
-    pub steering: Option<BorrowedSteering>,
+/// 独立的几何结果。期望身份由宿主从发行清单取得，编辑时由本次重编结果给出。
+#[derive(Clone, Copy)]
+pub struct GeometryInput<'a> {
+    /// 待核对文件。
+    pub bytes: &'a [u8],
+    /// 与资产键一起保存的几何文件精确身份。
+    pub expected: Identity,
+    /// 调用方允许的最大几何文件长度。
+    pub byte_limit: usize,
 }
 
-/// 工具对一组无序路径对给出的全部接触与分离依据。
-pub struct TrialPair {
-    /// 对应的编制序号。
-    pub paths: [usize; 2],
-    /// 各侧的适用范围。
-    pub coverage: [PassageCoverage; 2],
-    /// 已排除接触位置的最小分离下界。
-    pub separation_um: Option<u64>,
-    /// 是否依赖跟车净距。
-    pub following: bool,
-    /// 分别为车头下界、车尾上界，每个数组内按路径顺序排列。
-    pub contacts: Option<[[i64; 2]; 2]>,
+fn map_error(err: record::Error) -> Error {
+    match err {
+        record::Error::Budget => Error::Budget,
+        record::Error::Identity => Error::Origin,
+        _ => Error::Source,
+    }
+}
+
+impl<'a> GeometryInput<'a> {
+    fn check(self) -> Result<record::View<'a>, Error> {
+        record::View::check(self.bytes, self.expected, self.byte_limit).map_err(map_error)
+    }
 }
 
 struct Route<'a> {
     path: Path,
-    input: &'a TrialPath<'a>,
+    input: record::Path<'a>,
     entry: usize,
     exit: usize,
     gate: i64,
 }
 
 impl<'a> Route<'a> {
-    fn resolve(root: &SharedNetworkRevision, input: &'a TrialPath<'a>) -> Result<Self, Error> {
+    fn resolve(root: &SharedNetworkRevision, input: record::Path<'a>) -> Result<Self, Error> {
         let traffic = root.traffic();
-        let ids = root.identity();
-        if input.ratio_ppm.len() != input.edges.len()
-            || input.stations_mm.len() != input.edges.len() + 1
-        {
-            return Err(Error::Source);
-        }
-        let edges = input
-            .edges
-            .iter()
-            .map(|&id| ids.ordinal(id).ok_or(Error::Source))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (&e, s) in edges.iter().zip(input.stations_mm.windows(2)) {
-            if s[1].checked_sub(s[0])
-                != Some(i64::from(traffic.lane_lengths_millimetres()[e.index()]))
-            {
+        let mut edges = Vec::new();
+        edges
+            .try_reserve_exact(input.edges().len())
+            .map_err(|_| Error::Budget)?;
+        let mut entry = None;
+        let mut exit = None;
+        let mut next = None;
+        for (i, (id, station, _)) in input.edges().enumerate() {
+            if next.is_some_and(|s| s != station) {
                 return Err(Error::Source);
             }
+            if station == 0 {
+                entry = i.checked_sub(1);
+            }
+            if station == input.exit_mm {
+                exit = Some(i);
+            }
+            let edge = root.identity().ordinal(id).ok_or(Error::Source)?;
+            let length = traffic.lane_lengths_millimetres()[edge.index()];
+            next = Some(
+                station
+                    .checked_add(i64::from(length))
+                    .ok_or(Error::Source)?,
+            );
+            edges.push(edge);
         }
-        let at = |s| {
-            input
-                .stations_mm
-                .binary_search(&s)
-                .map_err(|_| Error::Source)
-        };
-        let entry = at(0)?.checked_sub(1).ok_or(Error::Source)?;
-        let exit = at(input.exit_mm)?;
+        if next != Some(input.end_mm) {
+            return Err(Error::Source);
+        }
+        let entry = entry.ok_or(Error::Source)?;
+        let exit = exit.ok_or(Error::Source)?;
         let sequence = edges.get(entry..=exit).ok_or(Error::Source)?;
         let paths = traffic.maneuvers();
         let mut matches = (0..paths.maneuver_path_count())
@@ -92,9 +90,7 @@ impl<'a> Route<'a> {
         if matches.next().is_some() || input.steering != turn {
             return Err(Error::Path(path));
         }
-        let gate = input.stations_mm[entry]
-            .checked_neg()
-            .ok_or(Error::Source)?;
+        let gate = i64::from(traffic.lane_lengths_millimetres()[edges[entry].index()]);
         Ok(Self {
             path,
             input,
@@ -105,7 +101,7 @@ impl<'a> Route<'a> {
     }
 
     fn geometry(&self, root: &SharedNetworkRevision) -> Result<Geometry, Error> {
-        let p = self.input;
+        let p = &self.input;
         let err = Error::Geometry(self.path);
         let traffic = root.traffic();
         let front = traffic.path_design(self.path).ok_or(err)?.front_mm;
@@ -113,21 +109,26 @@ impl<'a> Route<'a> {
         let unwind = p.unwind_mm.checked_add(self.gate).ok_or(err)?;
         let mut downstream = Vec::new();
         let last = p.unwind_mm.checked_add(i64::from(front)).ok_or(err)?;
-        for n in self.exit + 1..p.edges.len() {
-            if p.stations_mm[n] > last {
+        for (id, station, ratio) in p.edges().skip(self.exit + 1) {
+            if station > last {
                 break;
             }
             downstream.push(Continuation {
-                edge: root.identity().ordinal(p.edges[n]).ok_or(err)?,
-                remaining_mm: last.checked_sub(p.stations_mm[n]).ok_or(err)? as u64,
-                progress_ratio_ppm: p.ratio_ppm[n],
+                edge: root.identity().ordinal(id).ok_or(err)?,
+                remaining_mm: last.checked_sub(station).ok_or(err)? as u64,
+                progress_ratio_ppm: ratio,
             });
         }
         if start < 0 {
             return Err(err);
         }
         Ok(Geometry {
-            progress_ratio_ppm: p.ratio_ppm[self.entry..=self.exit].into(),
+            progress_ratio_ppm: p
+                .edges()
+                .take(self.exit + 1)
+                .skip(self.entry)
+                .map(|(_, _, ratio)| ratio)
+                .collect(),
             steering_from_mm: start,
             unwind_at_mm: u64::try_from(unwind).map_err(|_| err)?,
             upstream: Box::default(),
@@ -167,27 +168,63 @@ pub struct TrialBuild<'a> {
 pub fn build_trial<'a>(
     objects: [&'a [u8]; 3],
     sources: &[crate::vehicle::HandoffSourceModule<'a>],
-    (tool, rule): (&str, u32),
-    paths: &[TrialPath<'_>],
-    pairs: &[TrialPair],
+    input: GeometryInput<'_>,
     options: crate::SharedNetworkBuildOptions<'_>,
 ) -> Result<TrialBuild<'a>, Error> {
-    let n = paths.len();
-    if sources.is_empty()
-        || n == 0
-        || n > 32
-        || pairs.len() != n * (n - 1) / 2 + paths.iter().filter(|p| p.steering.is_some()).count()
-    {
-        return Err(Error::Source);
-    }
+    let view = input.check()?;
     let (root, views) = crate::builder::build_trial(objects, options).map_err(|_| Error::Origin)?;
+    let id = view.network();
+    if (id.digest, id.length) != views.identity() || sources.is_empty() {
+        return Err(Error::Origin);
+    }
     let sources = crate::vehicle::HandoffSourceEvidence::check_trial(&root, &views, sources)
         .map_err(|_| Error::Source)?;
-    let routes = paths
-        .iter()
-        .map(|p| Route::resolve(&root, p))
-        .collect::<Result<Vec<_>, _>>()?;
+    let proof = resolve_proof(&root, &view, views.collection().1.into_bytes())?;
+    Ok(TrialBuild {
+        root,
+        proof,
+        sources,
+    })
+}
+
+/// 单独读回已发布的借道几何与 LFCA。仅隔离验证，不接触编译器、LFRE、LFSM 和 LFSD。
+/// 仅凭此结果不能取得横移来源或可交给生产运行时的证明。
+///
+/// # Errors
+/// 拒绝文件身份、制品、规则或与最终路网逐项核对不通过的几何结果。
+pub fn build_published(
+    network: &[u8],
+    expected: Identity,
+    input: GeometryInput<'_>,
+    limits: laneflow_format::FormatLimits,
+    options: crate::SharedNetworkBuildOptions<'_>,
+) -> Result<(Arc<SharedNetworkRevision>, FixtureProof), Error> {
+    let view = input.check()?;
+    let (artifact, source) = view
+        .inspect_network(network, expected, limits)
+        .map_err(map_error)?;
+    let root =
+        crate::builder::build_geometry_view(artifact, (expected.digest, expected.length), options)
+            .map_err(|_| Error::Origin)?;
+    let proof = resolve_proof(&root, &view, source.into_bytes())?;
+    Ok((root, proof))
+}
+
+// 发行冷读与来源重编共用同一次序的逐项核对。不从记录内的冲突列表枚举义务。
+fn resolve_proof(
+    root: &SharedNetworkRevision,
+    view: &record::View<'_>,
+    source_digest: [u8; 32],
+) -> Result<FixtureProof, Error> {
     let traffic = root.traffic();
+    if traffic.maneuvers().maneuver_path_count() as usize > record::MAX_PATHS {
+        return Err(Error::Source);
+    }
+    let routes = view
+        .paths()
+        .map(|p| Route::resolve(root, p))
+        .collect::<Result<Vec<_>, _>>()?;
+    let pairs = view.pairs().collect::<Vec<_>>();
     if routes.len() != traffic.maneuvers().maneuver_path_count() as usize
         || routes
             .iter()
@@ -205,19 +242,19 @@ pub fn build_trial<'a>(
     let pair = |a, b| {
         let i = route(a)?;
         let j = route(b)?;
-        let mut found = pairs.iter().filter(|p| p.paths == [i.min(j), i.max(j)]);
-        let record = found.next().ok_or(Error::Pair(a, b))?;
-        if found.next().is_some() {
-            return Err(Error::Pair(a, b));
-        }
-        Ok((record, usize::from(i > j)))
+        // 文件预检已逐项核对上三角顺序和唯一性。
+        let key = [i.min(j), i.max(j)];
+        let index = pairs
+            .binary_search_by_key(&key, |p| p.paths)
+            .map_err(|_| Error::Pair(a, b))?;
+        Ok((&pairs[index], usize::from(i > j)))
     };
     let mut geometry = Vec::new();
     let mut ordered = Vec::new();
     let mut contacts = Vec::new();
     let conflict = root.conflict();
     let mut work = Replay {
-        root: &root,
+        root,
         speed_margin_mm_s: 0,
         hash: Sha256::new(),
         pairs: [].iter(),
@@ -226,7 +263,7 @@ pub fn build_trial<'a>(
     };
     for &(path, _) in root.borrowed_turns() {
         let own = &routes[route(path)?];
-        geometry.push(own.geometry(&root)?);
+        geometry.push(own.geometry(root)?);
         let relations = traffic.relations();
         let movement = traffic
             .maneuvers()
@@ -299,9 +336,9 @@ pub fn build_trial<'a>(
         origin: *root.canonical_origin(),
         turns: root.borrowed_turns().into(),
         records: Records {
-            tool_version: tool.into(),
-            rule_version: rule,
-            source_digest: views.collection().1.into_bytes(),
+            tool_version: record::TOOL.into(),
+            rule_version: record::RULE,
+            source_digest,
             geometry: geometry.into(),
             pairs: ordered.into(),
             contacts: contacts.into(),
@@ -309,10 +346,6 @@ pub fn build_trial<'a>(
         },
         binding: [0; 32],
     };
-    proof.binding = proof.replay(&root)?;
-    Ok(TrialBuild {
-        root,
-        proof: FixtureProof(proof),
-        sources,
-    })
+    proof.binding = proof.replay(root)?;
+    Ok(FixtureProof(proof))
 }
