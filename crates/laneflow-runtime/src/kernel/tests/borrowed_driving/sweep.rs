@@ -53,7 +53,27 @@ struct Chord {
 
 pub(super) struct Track(Vec<Chord>);
 
+impl Chord {
+    fn point(&self, mm: f64) -> Point {
+        let t = ((mm - self.from) / (self.to - self.from)).clamp(0., 1.);
+        std::array::from_fn(|d| self.start[d] + t * (self.end[d] - self.start[d]))
+    }
+}
+
 impl Track {
+    pub(super) fn straight_point(&self, mm: f64, heading: Point) -> Point {
+        let c = &self.0[self.0.partition_point(|c| c.to < mm)];
+        let drift = libm::hypot(c.direction[0] - heading[0], c.direction[1] - heading[1]);
+        assert!(
+            c.from <= mm && drift < 1e-12,
+            "station {mm} interval {}..{} heading {:?} expected {heading:?}",
+            c.from,
+            c.to,
+            c.direction
+        );
+        c.point(mm)
+    }
+
     pub(super) fn read(root: &SharedNetworkRevision, p: &turn::PathProof, body: Body) -> Self {
         let pose = root.spatial().unwrap().lane_pose().unwrap();
         let mut chords = Vec::new();
@@ -120,12 +140,8 @@ impl Track {
         let mut rows = Vec::new();
         let first = self.0.partition_point(|c| c.to < lo);
         for c in self.0[first..].iter().take_while(|c| c.from <= hi) {
-            let point = |s: f64| {
-                let t = ((s - c.from) / (c.to - c.from)).clamp(0., 1.);
-                std::array::from_fn(|d| c.start[d] + t * (c.end[d] - c.start[d]))
-            };
-            let tail = shift(point(lo), c.direction, -body.rear);
-            let head = shift(point(hi), c.direction, body.front);
+            let tail = shift(c.point(lo), c.direction, -body.rear);
+            let head = shift(c.point(hi), c.direction, body.front);
             let axis = side(c.direction);
             let corners = [tail, head]
                 .map(|v| {
@@ -141,7 +157,7 @@ impl Track {
                 direction: c.direction,
                 error: c.error,
             };
-            for at in [point(lo), point(hi)] {
+            for at in [c.point(lo), c.point(hi)] {
                 for wheel in [0., body.wheelbase] {
                     for offset in [-body.track / 2., body.track / 2.] {
                         let contact = shift(shift(at, c.direction, wheel), axis, offset);

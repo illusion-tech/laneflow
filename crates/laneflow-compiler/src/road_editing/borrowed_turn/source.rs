@@ -11,7 +11,7 @@ use laneflow_static_contract::{MIN_LANE_EDGE_LENGTH_MM, SignalAspect};
 use std::collections::BTreeMap;
 type Builder<'a> = RoadEditingSourceModuleBuilder<'a>;
 // 与发射的等宽车道共用同一尺寸。
-const LANE_HALF_WIDTH_MM: i64 = 1_750;
+pub(super) const LANE_HALF_WIDTH_MM: i64 = 1_750;
 
 struct Crossing {
     left: usize,
@@ -30,6 +30,7 @@ pub(super) struct Part {
     pub key: String,
     pub id: LaneEdgeId,
     pub stations: [i64; 2],
+    pub ramp: Option<plateau::Ramp>,
     cut_by: [usize; 2],
     separate: bool,
 }
@@ -131,6 +132,12 @@ impl Layout {
             if direction < 0 {
                 ordered.reverse();
             }
+            let ramp = if let Some(p) = j.plateau {
+                budget.charge(i, i as u64 + 1)?;
+                Some(p.ramp(j, i, entry[i], ordered.len())?)
+            } else {
+                None
+            };
             let mut parts = Vec::new();
             for (n, ab) in ordered.windows(2).enumerate() {
                 let key = format!("road-{}-{n}", links.origin(i));
@@ -140,6 +147,7 @@ impl Layout {
                     separate,
                     key,
                     stations: [ab[0].0, ab[1].0],
+                    ramp,
                     cut_by: [ab[0].1, ab[1].1],
                 });
             }
@@ -431,7 +439,10 @@ impl Layout {
                     } else {
                         CanonicalFrameReference::local("frame")?
                     },
-                    line(a, z)?,
+                    match part.ramp {
+                        Some(ramp) => ramp.program()?,
+                        None => line(a, z)?,
+                    },
                 )?)?;
                 let mut corridor = RoadCorridorInput::try_new(
                     key,
@@ -464,6 +475,8 @@ impl Layout {
                         }),
                         canvas_selection: None,
                     });
+                }
+                if paired.is_some() || part.ramp.is_some() {
                     corridor = corridor.with_cross_section(CrossSectionCoverage::Complete, vec![]);
                 }
                 b.add_declaration(D::RoadCorridor(corridor))?;
@@ -485,7 +498,7 @@ impl Layout {
                         None,
                         section.clone(),
                     )?;
-                    if paired.is_some() {
+                    if paired.is_some() || part.ramp.is_some() {
                         input = input.with_wheel_support(Some(true));
                     }
                     b.add_declaration(D::AuthoringLane(input))?;
@@ -874,6 +887,11 @@ impl Junction {
     pub(super) fn digest(&self) -> [u8; 32] {
         let mut hash = sha2::Sha256::new();
         hash.update(TOOL);
+        if let Some(p) = self.plateau {
+            hash.update(b"level-junction-v1");
+            hash.update(p.half_extent_mm.to_le_bytes());
+            hash.update(p.rise_mm.to_le_bytes());
+        }
         macro_rules! fields {
             ($($x:expr),+ $(,)?) => {{ $(hash.update(($x).to_le_bytes());)+ }};
         }

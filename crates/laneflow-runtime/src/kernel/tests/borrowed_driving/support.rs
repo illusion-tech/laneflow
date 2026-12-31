@@ -6,6 +6,9 @@ use sweep::{BUS, Body, SMALL};
 #[path = "support/seams.rs"]
 mod seams;
 
+#[path = "support/plateau.rs"]
+mod plateau;
+
 type Vector = [f64; 3];
 fn dot(a: Vector, b: Vector) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -48,13 +51,23 @@ impl Station {
 }
 
 fn pose(body: Body, at: Station, height: impl Fn(f64) -> f64) -> Pose {
-    let [u, v] = at.tangent();
-    let x = at.x;
+    pose_on(body, [at.x, at.z], at.tangent(), at.k, |x, _| height(x))
+}
+
+// 正交直路直接用来源的精确方向，避免把 cos(π/2) 的舍入残差当作横向分量。
+fn pose_on(
+    body: Body,
+    [x, z]: [f64; 2],
+    [u, v]: [f64; 2],
+    k: f64,
+    height: impl Fn(f64, f64) -> f64,
+) -> Pose {
     let b = body.track * 0.5;
     let axle = |d: f64| {
         let center = x + d * u;
-        let a = height(center + b * v);
-        let c = height(center - b * v);
+        let z = z + d * v;
+        let a = height(center + b * v, z - b * u);
+        let c = height(center - b * v, z + b * u);
         ((a + c) * 0.5, a - c)
     };
     let (rear_y, roll) = axle(0.);
@@ -79,7 +92,7 @@ fn pose(body: Body, at: Station, height: impl Fn(f64) -> f64) -> Pose {
     let lift = |a: f64, c: f64| [a, -(a * normal[0] + c * normal[2]) / normal[1], c];
     let tangent = lift(u, v);
 
-    let bend = lift(-v * at.k, u * at.k);
+    let bend = lift(-v * k, u * k);
     let norm = libm::sqrt(dot(tangent, tangent));
     let curvature = dot(normal, cross(tangent, bend)) / (norm * norm * norm);
     let wheels = std::array::from_fn(|i| {
@@ -88,7 +101,7 @@ fn pose(body: Body, at: Station, height: impl Fn(f64) -> f64) -> Pose {
         let w: Vector = std::array::from_fn(|n| l * forward[n] + j * left[n]);
         assert!((dot(w, forward) - l).abs() < 1e-12 && (dot(w, left) - j).abs() < 1e-12);
         assert!(l <= body.front && j.abs() <= body.width * 0.5);
-        [x + w[0], height(x + w[0]), at.z + w[2]]
+        [x + w[0], height(x + w[0], z + w[2]), z + w[2]]
     });
     Pose {
         forward,
