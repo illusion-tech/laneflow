@@ -336,67 +336,75 @@ fn check_player(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<()
 
 /// 播放中换外观，新的一段先读出时长、后收到画面。等待期间原来的一段继续放，接替时须对上它此刻的位置与状态。
 fn check_handover(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(), String> {
+    let last = format!("{PLAYER} li:last-child button");
     // 换外观的按钮与录屏须同时在屏幕上，否则点按钮时画面滚走，录屏随即暂停。
     browser.show_in(WINDOW)?;
+    let mut end = 0.0;
     for state in ["playing", "paused", "ended"] {
-        browser.open(&format!("http://127.0.0.1:{port}{}", GALLERY[0].0))?;
-        let player = browser.find(PLAYER)?;
-        let is = |state: &str| wait_until(|| Ok(browser.state(&player)? == state));
+        let player = browser.play_first_clip(port)?;
         // 最后一步离结尾最近，不用等很久就放完。
-        browser.press(&browser.find(&format!("{PLAYER} li:last-child button"))?)?;
-        if !is("playing")? {
-            return Err("录屏没有从选中的步骤播放".to_owned());
-        }
-        // 只扣住新的一段，原来的一段也许还没有下载完。
-        let is_dark = browser.clips()?.iter().any(|(clip, _)| clip.contains(DARK));
-        let hold = |late| -> Result<(), String> {
-            *shared.late.lock().map_err(|error| error.to_string())? = late;
-            Ok(())
-        };
-        hold(Some(if is_dark { LIGHT } else { DARK }))?;
-        browser.press(&browser.find(THEME)?)?;
-        let is_waiting = wait_until(|| {
-            Ok(matches!(browser.clips()?.as_slice(),
-                [(_, old), (_, new)] if *new > 0.0 && old - new > 1.0))
+        browser.press(&browser.find(&last)?)?;
+        shared.change_theme(browser)?;
+        let is_apart = wait_until(|| {
+            Ok(matches!(browser.clips()?.as_slice(), [(_, old), (_, new)] if old - new > 1.0))
         })?;
-        let toggle = browser.find(TOGGLE)?;
         if state == "paused" {
-            browser.press(&toggle)?;
+            browser.press(&browser.find(TOGGLE)?)?;
         }
-        if !is_waiting || !is(state)? {
+        if !is_apart || !wait_until(|| Ok(browser.state(&player)? == state))? {
             return Err(format!(
                 "换外观后画面没有到，原来的一段应继续放，直到 {state}，实际为 {:?}",
                 browser.clips()?
             ));
         }
         let before = browser.clips()?;
-        hold(None)?;
-        let is_swapped = wait_until(|| Ok(browser.clips()?.len() == 1))?;
-        let after = browser.clips()?;
-        let is_aligned = match (before.as_slice(), after.as_slice()) {
-            ([(_, from), _], [(_, at)]) if state == "playing" => at >= from,
-            ([(_, from), _], [(_, at)]) => (at - from).abs() < 0.05,
-            _ => false,
+        let after = shared.hand_over(browser)?;
+        let from = before.first().map_or(f64::NAN, |(_, at)| *at);
+        let is_aligned = match state {
+            "playing" => after >= from,
+            _ => (after - from).abs() < 0.05,
         };
-        if !is_swapped || !is_aligned || !is(state)? {
+        if !is_aligned || browser.state(&player)? != state {
             return Err(format!(
-                "换外观的画面到得晚，接替时应对上原来的一段 {before:?}，状态为 {state}，实际为 {after:?}"
+                "换外观的画面到得晚，接替时应对上原来的一段 {before:?}，状态为 {state}，实际在 {after} 秒"
             ));
         }
-        if state != "ended" {
-            continue;
-        }
-        browser.press(&toggle)?;
-        let from_start = |clips: &[(String, f64)]| matches!(clips, [(_, at)] if *at < 2.0);
-        if !is("playing")? || !from_start(&browser.clips()?) {
-            let clips = browser.clips()?;
-            return Err(format!(
-                "放完后换外观，再按播放应从头开始，实际为 {clips:?}"
-            ));
-        }
+        end = from;
     }
+    check_replay(browser)?;
+
+    // 让最后一步离结尾 0.04 秒，比播放器接替时容许的误差略短：原来的一段放完时，新的一段还没有到结尾。
+    let start = browser.attribute(&browser.find(&last)?, "data-at")?;
+    let step = |at: &str| format!("data-at=\"{at}\"");
+    *shared.edit.lock().map_err(|error| error.to_string())? = Some([
+        step(&start.unwrap_or_default()),
+        step(&format!("{:.2}", end - 0.04)),
+    ]);
+    let player = browser.play_first_clip(port)?;
+    shared.change_theme(browser)?;
+    browser.press(&browser.find(&last)?)?;
+    if !wait_until(|| Ok(browser.state(&player)? == "ended"))? {
+        return Err("录屏没有从离结尾很近的位置放完".to_owned());
+    }
+    shared.hand_over(browser)?;
+    check_replay(browser)?;
+    *shared.edit.lock().map_err(|error| error.to_string())? = None;
     println!("录屏播放中换外观，画面到得晚时仍接着原来的位置，暂停与放完的状态不变");
     Ok(())
+}
+
+/// 放完的录屏按一次播放就从头开始。
+fn check_replay(browser: &Browser<'_>) -> Result<(), String> {
+    let player = browser.find(PLAYER)?;
+    browser.press(&browser.find(TOGGLE)?)?;
+    let is_playing = wait_until(|| Ok(browser.state(&player)? == "playing"))?;
+    let clips = browser.clips()?;
+    if is_playing && matches!(clips.as_slice(), [(_, at)] if *at < 2.0) {
+        return Ok(());
+    }
+    Err(format!(
+        "录屏放完后换外观，再按播放应从头开始，实际为 {clips:?}"
+    ))
 }
 
 /// 首页的一个脚本文件没有下载到时，文字仍须可读。
@@ -764,6 +772,17 @@ impl Browser<'_> {
             .collect()
     }
 
+    /// 打开示例页，从中间一步播放第一段录屏，返回它的播放器。
+    fn play_first_clip(&self, port: u16) -> Result<String, String> {
+        self.open(&format!("http://127.0.0.1:{port}{}", GALLERY[0].0))?;
+        let player = self.find(PLAYER)?;
+        self.press(&self.find(&format!("{PLAYER} li:nth-child(2) button"))?)?;
+        if wait_until(|| Ok(self.state(&player)? == "playing"))? {
+            return Ok(player);
+        }
+        Err("录屏没有从选中的步骤播放".to_owned())
+    }
+
     /// 逐次向下滚动，直到录屏暂停。总距离足以让画面离开屏幕，用时远短于录屏。
     fn scroll_until_paused(&self, player: &str) -> Result<bool, String> {
         for _ in 0..NUDGES {
@@ -926,10 +945,41 @@ struct Shared {
     gate: Mutex<()>,
     /// 地址含有这段文字的录屏只送出开头的 [`CLIP_HEAD`]，其余一直等待。
     late: Mutex<Option<&'static str>>,
+    /// 网页中的前一段文字换成后一段。
+    edit: Mutex<Option<[String; 2]>>,
     /// 地址含有这段文字的文件视为不存在。
     missing: Mutex<Option<&'static str>>,
     /// 录屏被请求的次数。
     clips: AtomicU32,
+}
+
+impl Shared {
+    /// 换外观，新的一段只收到开头：已经跳到原来那一段的位置，还没有画面。
+    fn change_theme(&self, browser: &Browser<'_>) -> Result<(), String> {
+        // 只扣住新的一段，原来的一段也许还没有下载完。
+        let is_dark = browser.clips()?.iter().any(|(clip, _)| clip.contains(DARK));
+        let late = if is_dark { LIGHT } else { DARK };
+        *self.late.lock().map_err(|error| error.to_string())? = Some(late);
+        browser.press(&browser.find(THEME)?)?;
+        let is_waiting = || Ok(matches!(browser.clips()?.as_slice(), [_, (_, at)] if *at > 0.0));
+        if wait_until(is_waiting)? {
+            return Ok(());
+        }
+        Err(format!(
+            "换外观后没有载入另一段录屏: {:?}",
+            browser.clips()?
+        ))
+    }
+
+    /// 放行新的一段，等它接替，返回它的位置。
+    fn hand_over(&self, browser: &Browser<'_>) -> Result<f64, String> {
+        *self.late.lock().map_err(|error| error.to_string())? = None;
+        wait_until(|| Ok(browser.clips()?.len() == 1))?;
+        match browser.clips()?.as_slice() {
+            [(_, at)] => Ok(*at),
+            clips => Err(format!("新的一段收到画面后没有接替原来的一段: {clips:?}")),
+        }
+    }
 }
 
 /// 在本机端口上提供静态目录，直到检查结束。只实现浏览器读取文件所需的部分，不存在的地址与
@@ -966,7 +1016,7 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
     }
     let missing = shared.missing.lock().map_or(None, |script| *script);
     let is_missing = missing.is_some_and(|script| path.contains(script));
-    let (status, content) = match fs::read(&file) {
+    let (status, mut content) = match fs::read(&file) {
         Ok(content) if !is_missing => ("200 OK", content),
         _ => {
             file = dist.join("404.html");
@@ -992,6 +1042,12 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
+    let edit = shared.edit.lock().map_or(None, |edit| edit.clone());
+    if let (Some([from, to]), true) = (edit, path.ends_with('/')) {
+        content = String::from_utf8_lossy(&content)
+            .replace(&from, &to)
+            .into_bytes();
+    }
     // 录屏须能按范围读取，否则浏览器不能跳到还没有下载的位置。
     let start = range.filter(|start| status == "200 OK" && *start < content.len());
     let (status, range) = match start {
