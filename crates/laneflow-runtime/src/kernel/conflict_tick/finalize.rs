@@ -597,124 +597,118 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             resources.coordinator_parallel()
                 && updates.resource_rows().len() >= FINALIZE_PARALLEL_ROWS
         });
-        // 多线程时资源行 reservation 区间在规划段内顺带求和，规划只读、无副作用，
-        // 落账前再预留，结果与先预留后规划相同。
-        if parallel.is_none() {
+        // 私有规划只读，不能完成时在任何共享预留之前切换到串行收尾。
+        let applied = if let Some(resources) = parallel {
+            self.finalize_resource_rows_parallel(updates, resources, grant_passages)?
+        } else {
+            false
+        };
+        if !applied {
             let reservation_passages =
                 reservation_passage_total(self.read_view(), updates, updates.resource_rows());
             self.reserve_finalize_outputs(grant_passages + reservation_passages)?;
-        }
-
-        // live_order 同时包含 parked/completed；双游标合并两份有序列表，保留正式更新序号。
-        match parallel {
-            Some(resources) => {
-                self.finalize_resource_rows_parallel(updates, resources, grant_passages)?
-            }
-            None => {
-                let mut update_sequence = 0;
-                for resource_index in 0..updates.resource_rows().len() {
-                    let index = updates.resource_rows()[resource_index];
-                    let row = updates.row(index, &self.committed.vehicles);
-                    let handle = row.source.handle();
-                    let position = row.position();
-                    let waiting = crate::kernel::waiting::WaitingTraversalInput {
-                        route: row.source.route(),
-                        profile: row.source.profile(),
-                        position,
-                        status: row.status(),
-                        waiting_membership: row.control().waiting,
-                    };
-                    let fields = GateMotion {
-                        handle,
-                        route: waiting.route,
-                        profile: waiting.profile,
-                        previous: row.source.position(),
-                        next: position,
-                    };
-                    while self.committed.live_order.get(update_sequence) != Some(&handle) {
-                        update_sequence += 1;
-                        if update_sequence >= self.committed.live_order.len() {
-                            return Err(StepError::ConflictInvariantViolation);
-                        }
-                    }
-                    self.stage_resource_free_gate_fields(
-                        fields,
-                        u32::try_from(update_sequence)
-                            .map_err(|_| StepError::ConflictInvariantViolation)?,
-                    )?;
-                    #[cfg(test)]
-                    crate::kernel::conflict::count_conflict_work(|counts| {
-                        counts.vehicle_grant_lookups += 1
-                    });
-                    let grant_index = self.workspace.conflict_motion_by_vehicle
-                        [handle.index() as usize]
-                        .and_then(|plan| plan.grant_index)
-                        .map(|index| index.get() as usize - 1);
-                    let crossed = grant_index.is_some_and(|index| {
-                        position.route_edge_index > self.workspace.conflict_grants[index].gate_hop
-                    });
-                    if crossed {
-                        self.workspace.conflict_next_eligibility[handle.index() as usize] = None;
-                    }
-                    let range = grant_index
-                        .filter(|_| crossed)
-                        .and_then(|index| self.workspace.conflict_grants[index].passage_range())
-                        .or_else(|| {
-                            self.conflict_reservation(handle)
-                                .map(|reservation| reservation.passage_range())
-                        });
-                    let all_clear = match range {
-                        Some(range) => {
-                            let next = updates.row(index, &self.committed.vehicles).state();
-                            self.stage_passage_transitions(next, range)?
-                        }
-                        None => true,
-                    };
-                    let maneuver = if all_clear {
-                        self.read_view()
-                            .derive_waiting_traversal_input(waiting, true)?
-                    } else {
-                        Some(ManeuverTraversalState {
-                            route: waiting.route,
-                            maneuver_occurrence_index: range
-                                .expect("uncleared coverage")
-                                .maneuver_occurrence_index(),
-                            phase: ManeuverTraversalPhase::Clearing {
-                                admission_gate_hop: range
-                                    .expect("uncleared coverage")
-                                    .admission_gate_hop(),
-                            },
-                        })
-                    };
-                    if (!all_clear && waiting.waiting_membership.is_some())
-                        || (waiting.status != VehicleStatus::Active
-                            && (maneuver.is_some() || waiting.waiting_membership.is_some()))
-                    {
+            // live_order 同时包含 parked/completed，按正式顺序前移。
+            let mut update_sequence = 0;
+            for resource_index in 0..updates.resource_rows().len() {
+                let index = updates.resource_rows()[resource_index];
+                let row = updates.row(index, &self.committed.vehicles);
+                let handle = row.source.handle();
+                let position = row.position();
+                let waiting = crate::kernel::waiting::WaitingTraversalInput {
+                    route: row.source.route(),
+                    profile: row.source.profile(),
+                    position,
+                    status: row.status(),
+                    waiting_membership: row.control().waiting,
+                };
+                let fields = GateMotion {
+                    handle,
+                    route: waiting.route,
+                    profile: waiting.profile,
+                    previous: row.source.position(),
+                    next: position,
+                };
+                while self.committed.live_order.get(update_sequence) != Some(&handle) {
+                    update_sequence += 1;
+                    if update_sequence >= self.committed.live_order.len() {
                         return Err(StepError::ConflictInvariantViolation);
                     }
-                    let slot = handle.index() as usize;
-                    if let Some(eligibility) = self.workspace.conflict_next_eligibility[slot] {
-                        let mut next = updates.row(index, &self.committed.vehicles).state();
-                        next.maneuver_traversal = maneuver;
-                        if !self.conflict_eligibility_valid_with_signals(
-                            &next,
-                            eligibility,
-                            self.read_view()
-                                .next_signals(&self.workspace.next_signal_aspects),
-                        ) {
-                            self.workspace.conflict_next_eligibility[slot] = None;
-                        }
-                    }
-                    updates.set_control(
-                        index,
-                        waiting.status,
-                        maneuver,
-                        waiting.waiting_membership,
-                        &self.committed.vehicles,
-                    )?;
                 }
-
-                // 在 mutation boundary 前验证完整提交计划；失败仍只丢弃 tick-local staging。
+                self.stage_resource_free_gate_fields(
+                    fields,
+                    u32::try_from(update_sequence)
+                        .map_err(|_| StepError::ConflictInvariantViolation)?,
+                )?;
+                #[cfg(test)]
+                crate::kernel::conflict::count_conflict_work(|counts| {
+                    counts.vehicle_grant_lookups += 1
+                });
+                let grant_index = self.workspace.conflict_motion_by_vehicle
+                    [handle.index() as usize]
+                    .and_then(|plan| plan.grant_index)
+                    .map(|index| index.get() as usize - 1);
+                let crossed = grant_index.is_some_and(|index| {
+                    position.route_edge_index > self.workspace.conflict_grants[index].gate_hop
+                });
+                if crossed {
+                    self.workspace.conflict_next_eligibility[handle.index() as usize] = None;
+                }
+                let range = grant_index
+                    .filter(|_| crossed)
+                    .and_then(|index| self.workspace.conflict_grants[index].passage_range())
+                    .or_else(|| {
+                        self.conflict_reservation(handle)
+                            .map(|reservation| reservation.passage_range())
+                    });
+                let all_clear = match range {
+                    Some(range) => {
+                        let next = updates.row(index, &self.committed.vehicles).state();
+                        self.stage_passage_transitions(next, range)?
+                    }
+                    None => true,
+                };
+                let maneuver = if all_clear {
+                    self.read_view()
+                        .derive_waiting_traversal_input(waiting, true)?
+                } else {
+                    Some(ManeuverTraversalState {
+                        route: waiting.route,
+                        maneuver_occurrence_index: range
+                            .expect("uncleared coverage")
+                            .maneuver_occurrence_index(),
+                        phase: ManeuverTraversalPhase::Clearing {
+                            admission_gate_hop: range
+                                .expect("uncleared coverage")
+                                .admission_gate_hop(),
+                        },
+                    })
+                };
+                if (!all_clear && waiting.waiting_membership.is_some())
+                    || (waiting.status != VehicleStatus::Active
+                        && (maneuver.is_some() || waiting.waiting_membership.is_some()))
+                {
+                    return Err(StepError::ConflictInvariantViolation);
+                }
+                let slot = handle.index() as usize;
+                if let Some(eligibility) = self.workspace.conflict_next_eligibility[slot] {
+                    let mut next = updates.row(index, &self.committed.vehicles).state();
+                    next.maneuver_traversal = maneuver;
+                    if !self.conflict_eligibility_valid_with_signals(
+                        &next,
+                        eligibility,
+                        self.read_view()
+                            .next_signals(&self.workspace.next_signal_aspects),
+                    ) {
+                        self.workspace.conflict_next_eligibility[slot] = None;
+                    }
+                }
+                updates.set_control(
+                    index,
+                    waiting.status,
+                    maneuver,
+                    waiting.waiting_membership,
+                    &self.committed.vehicles,
+                )?;
             }
         }
 
@@ -889,41 +883,41 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 机动穿越状态与资格是否失效），协调器再按资源行顺序落账：推进 live 序号、
     /// 补写决定的更新序号、追加转移、清除失效资格并写控制记录。规划只读拍初
     /// 已提交状态与本拍暂存，彼此不依赖；落账顺序与串行循环一致，首错取最早的行。
+    /// 仅在开始共享预留前可以返回 Ok(false)，调用方此时执行一次串行收尾。
     pub(super) fn finalize_resource_rows_parallel(
         &mut self,
         updates: &mut crate::kernel::motion_updates::MotionUpdates,
         resources: &crate::kernel::execution::ExecutionResources,
         grant_passages: usize,
-    ) -> Result<(), StepError> {
+    ) -> Result<bool, StepError> {
         let rows = updates.resource_rows().len();
         let mut guard = resources
             .finalize_parts()
             .expect("private coordinator buffer");
-        let wanted = resources
+        let budget = resources
             .dispatch_threads()
             .saturating_mul(4)
-            .min(FINALIZE_MAX_PARTS)
-            .min(rows)
-            .max(1);
+            .min(FINALIZE_MAX_PARTS);
+        let span = rows.div_ceil(budget);
+        let wanted = rows.div_ceil(span);
         let present = guard.len();
         if present < wanted {
-            guard
-                .try_reserve(wanted - present)
-                .map_err(|_| StepError::ConflictScratchAllocFailed)?;
+            if guard.try_reserve(wanted - present).is_err() {
+                return Ok(false);
+            }
             guard.resize_with(wanted, FinalizePart::default);
         }
-        let span = rows.div_ceil(wanted).max(1);
-        // 段内决定与转移通常每行至多一两条；按段长预留，稳态各拍不再增长。
-        for part in guard.iter_mut().take(wanted) {
-            part.rows.clear();
-            part.decisions.clear();
-            part.transitions.clear();
-            part.reservation_passages = 0;
-            part.rows
-                .try_reserve(span)
-                .and_then(|()| part.decisions.try_reserve(span))
-                .and_then(|()| part.transitions.try_reserve(span))
-                .map_err(|_| StepError::ConflictScratchAllocFailed)?;
+        for (part, output) in guard[..wanted].iter_mut().enumerate() {
+            output.rows.clear();
+            output.decisions.clear();
+            output.transitions.clear();
+            if output
+                .rows
+                .try_reserve((rows - part * span).min(span))
+                .is_err()
+            {
+                return Ok(false);
+            }
         }
         {
             let view = FinalizeView {
@@ -951,34 +945,47 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let view = &view;
             resources.for_each_part(&mut guard[..wanted], 1, |part, output| {
                 let part_output = &mut output[0];
-                let start = (part * span).min(rows);
+                let start = part * span;
                 let end = (start + span).min(rows);
-                part_output.reservation_passages = reservation_passage_total(
+                let passages = reservation_passage_total(
                     view.read,
                     view.updates,
                     &view.updates.resource_rows()[start..end],
                 );
                 for resource_index in start..end {
                     let index = view.updates.resource_rows()[resource_index];
-                    let plan = plan_resource_row(
+                    let Some(plan) = plan_resource_row(
                         view,
                         index,
                         &mut part_output.decisions,
                         &mut part_output.transitions,
-                    );
+                        #[cfg(test)]
+                        part_output.deny_growth,
+                    ) else {
+                        #[cfg(test)]
+                        {
+                            part_output.deny_growth = false;
+                        }
+                        part_output.reservation_passages = None;
+                        return;
+                    };
                     let failed = plan.error.is_some();
                     part_output.rows.push(plan);
                     if failed {
                         break;
                     }
                 }
+                part_output.reservation_passages = Some(passages);
             });
         }
-        let reservation_passages: usize = guard
+        // 每段正常返回均交付本次统计或 None。只归并有输入的段。
+        let Some(reservation_passages) = guard[..wanted]
             .iter()
-            .take(wanted)
             .map(|part| part.reservation_passages)
-            .sum();
+            .sum::<Option<usize>>()
+        else {
+            return Ok(false);
+        };
         self.reserve_finalize_outputs(grant_passages + reservation_passages)?;
         let mut update_sequence = 0;
         for part in guard.iter().take(wanted) {
@@ -1004,7 +1011,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 let sequence = u32::try_from(update_sequence)
                     .map_err(|_| StepError::ConflictInvariantViolation)?;
                 if let Some(error) = plan.error {
-                    return Err(error);
+                    return Err(error.into());
                 }
                 #[cfg(test)]
                 crate::kernel::conflict::count_conflict_work(|counts| {
@@ -1051,7 +1058,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn stage_passage_transitions(
