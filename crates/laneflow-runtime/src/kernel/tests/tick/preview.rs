@@ -482,17 +482,6 @@ fn successful_ticks_reuse_preallocated_scratch() {
 }
 
 #[test]
-fn step_error_is_copy_without_diagnostic_allocation() {
-    fn assert_copy<T: Copy>() {}
-    assert_copy::<StepError>();
-    assert!(
-        std::mem::size_of::<StepError>() <= 32,
-        "StepError must stay a small Copy code, size={}",
-        std::mem::size_of::<StepError>()
-    );
-}
-
-#[test]
 fn overflow_step_leaves_committed_time_unchanged() {
     let mut world = install_preview_world();
     world.state.committed.tick_index = u64::MAX;

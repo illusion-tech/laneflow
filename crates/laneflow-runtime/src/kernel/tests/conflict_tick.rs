@@ -23,8 +23,17 @@ use crate::kernel::conflict::{
 #[test]
 fn preview_and_candidate_slots_keep_local_causes_until_consumption() {
     use crate::kernel::execution::DispatchSlot;
-    use crate::kernel::tick::{PreviewError, WaitingPreviewResult};
+    use crate::kernel::tick::{PreviewError, WaitingPreviewSlot};
     use std::mem::size_of;
+
+    let mut world = crate::kernel::waiting::tests::multi_gate_world(1);
+    type PreviewSlot = DispatchSlot<Result<WaitingPreviewSlot, PreviewError>>;
+    let _: &[PreviewSlot] = &world.state.workspace.waiting_preview_slots;
+    let _: &[DispatchSlot<CandidateReport>] = &world.state.workspace.conflict_slots;
+    let vehicle = world.live_vehicles()[0];
+    let state = world.state.vehicle_state(vehicle).unwrap();
+    let mut step = world.state.step_workspace();
+    step.workspace.conflict_inputs.push((vehicle, 0, 0, state));
     for (local, public) in [
         (
             PreviewError::Invariant(GateInvariant::Waiting),
@@ -40,15 +49,34 @@ fn preview_and_candidate_slots_keep_local_causes_until_consumption() {
         ),
     ] {
         assert_eq!(crate::StepError::from(local), public);
+
+        let scratch = CandidateScratch {
+            cells: Vec::with_capacity(3),
+            claims: Vec::with_capacity(2),
+        };
+        let retained = scratch.cells.capacity() * size_of::<crate::ConflictPassageAddress>()
+            + scratch.claims.capacity() * size_of::<crate::DownstreamInterval>();
+        let buffers = (scratch.cells.as_ptr(), scratch.claims.as_ptr());
+        let report = CandidateReport::Failed {
+            cache: CacheUpdates::default(),
+            error: local,
+            scratch,
+        };
+        assert_eq!(report.retained_logical_bytes(), retained);
+        let mut slots = [DispatchSlot::Done(report)];
+        assert_eq!(step.consume_conflict_slots(&mut slots, 1), Err(public));
+        let [DispatchSlot::Done(spent @ CandidateReport::Spent(_))] = slots else {
+            panic!("失败报告消费后必须归还暂存");
+        };
+        assert_eq!(spent.retained_logical_bytes(), retained);
+        let returned = spent.into_scratch();
+        assert_eq!((returned.cells.as_ptr(), returned.claims.as_ptr()), buffers);
     }
     assert_eq!(size_of::<PreviewError>(), 1);
-    let world = crate::kernel::waiting::tests::multi_gate_world(1);
-    let _: &[DispatchSlot<WaitingPreviewResult>] = &world.state.workspace.waiting_preview_slots;
-    let _: &[DispatchSlot<CandidateReport>] = &world.state.workspace.conflict_slots;
     eprintln!(
         "dispatch-layout preview-error={} preview-slot={} candidate={} candidate-slot={} public-error={}",
         size_of::<PreviewError>(),
-        size_of::<DispatchSlot<WaitingPreviewResult>>(),
+        size_of::<PreviewSlot>(),
         size_of::<CandidateReport>(),
         size_of::<DispatchSlot<CandidateReport>>(),
         size_of::<crate::StepError>()
