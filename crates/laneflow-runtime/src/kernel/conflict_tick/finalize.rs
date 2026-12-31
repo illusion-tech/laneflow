@@ -10,11 +10,94 @@ use super::schedule::{
 };
 use super::{StackMember, map_acquire_error, reserve, stacking};
 use crate::kernel::conflict::{GrantResourceBundle, WaitingAdmissionEntitlement};
+use crate::kernel::motion_updates::MotionUpdates;
 use crate::{
     ConflictPassageRange, ManeuverTraversalPhase, ManeuverTraversalState, StepError, VehicleHandle,
     VehicleState, VehicleStatus,
 };
 use laneflow_static_network::BoundedDistance;
+
+/// 借用绑定本次收尾。未完成、失败或已重新写入的更新不能交给输出阶段。
+#[derive(Clone, Copy)]
+pub(crate) struct FinalizedRows<'a>(&'a MotionUpdates);
+
+impl<'a> FinalizedRows<'a> {
+    pub(crate) fn updates(self) -> &'a MotionUpdates {
+        self.0
+    }
+
+    /// 绕过 P5 的测试独立按正式顺序构造序号。
+    #[cfg(test)]
+    pub(crate) fn reference(
+        updates: &'a mut MotionUpdates,
+        committed: &crate::kernel::state::CommittedWorldState,
+    ) -> Self {
+        for pos in 0..updates.resource_rows().len() {
+            let handle = updates
+                .row(updates.resource_rows()[pos].index(), &committed.vehicles)
+                .source
+                .handle();
+            let rank = committed
+                .live_order
+                .iter()
+                .position(|&h| h == handle)
+                .expect("live fixture");
+            updates.set_resource_sequence(pos, u32::try_from(rank).unwrap());
+        }
+        Self(updates)
+    }
+}
+
+/// 完整索引已在查询时核对代次。缺索引时最多前移一遍，每次从上次命中的下一项开始。
+#[inline]
+fn resource_sequence(
+    live: &[VehicleHandle],
+    next: &mut usize,
+    handle: VehicleHandle,
+    prepared: Option<Option<u32>>,
+) -> Result<u32, super::ConflictInvariant> {
+    let rank = match prepared {
+        Some(Some(rank)) if rank as usize >= *next => rank,
+        Some(_) => return Err(super::ConflictInvariant),
+        None => {
+            while live.get(*next).ok_or(super::ConflictInvariant)? != &handle {
+                *next += 1;
+            }
+            // live 长度由车辆容量限制。
+            *next as u32
+        }
+    };
+    *next = rank as usize + 1;
+    Ok(rank)
+}
+
+#[test]
+fn resource_sequence_rejects_stale_missing_duplicate_and_reversed_rows() {
+    use crate::kernel::active_order::LiveOrderIndex;
+    let live = [
+        VehicleHandle::new(2, 3),
+        VehicleHandle::new(0, 1),
+        VehicleHandle::new(1, 3),
+    ];
+    let stale = VehicleHandle::new(2, 2);
+    for indexed in [false, true] {
+        let mut index = LiveOrderIndex::default();
+        if indexed {
+            index.rank(&live, 3, live[0]).unwrap();
+        }
+        let rank = |next: &mut usize, handle| {
+            resource_sequence(&live, next, handle, index.prepared_rank(&live, handle))
+        };
+        let mut next = 0;
+        assert_eq!(rank(&mut next, live[0]).unwrap(), 0);
+        assert_eq!(rank(&mut next, live[2]).unwrap(), 2);
+        assert!(rank(&mut next, live[2]).is_err());
+        assert!(rank(&mut next, live[1]).is_err());
+        assert!(rank(&mut 0, stale).is_err());
+    }
+    assert!(resource_sequence(&live, &mut 0, live[0], Some(None)).is_err());
+    assert_eq!(size_of::<crate::kernel::motion_updates::ResourceRow>(), 8);
+}
 
 impl crate::kernel::phase::StepWorkspace<'_> {
     /// 按证明时长重建 approach frontier。已发布近门名单时只重走失效车辆。
@@ -574,15 +657,15 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         &mut self,
         updates: &mut crate::kernel::motion_updates::MotionUpdates,
     ) -> Result<(), StepError> {
-        self.finalize_conflict_step_with(updates, None)
+        self.finalize_conflict_step_with(updates, None).map(|_| ())
     }
 
     /// 同 [`Self::finalize_conflict_step`]；多线程时资源行先并行只读规划，再按行序落账。
-    pub(crate) fn finalize_conflict_step_with(
+    pub(crate) fn finalize_conflict_step_with<'a>(
         &mut self,
-        updates: &mut crate::kernel::motion_updates::MotionUpdates,
+        updates: &'a mut MotionUpdates,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
-    ) -> Result<(), StepError> {
+    ) -> Result<FinalizedRows<'a>, StepError> {
         self.workspace.conflict.clearance_events.clear();
         self.workspace.conflict_passage_transitions.clear();
         self.workspace.conflict_changed_owners.clear();
@@ -610,7 +693,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             // live_order 同时包含 parked/completed，按正式顺序前移。
             let mut update_sequence = 0;
             for resource_index in 0..updates.resource_rows().len() {
-                let index = updates.resource_rows()[resource_index];
+                let index = updates.resource_rows()[resource_index].index();
                 let row = updates.row(index, &self.committed.vehicles);
                 let handle = row.source.handle();
                 let position = row.position();
@@ -628,17 +711,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     previous: row.source.position(),
                     next: position,
                 };
-                while self.committed.live_order.get(update_sequence) != Some(&handle) {
-                    update_sequence += 1;
-                    if update_sequence >= self.committed.live_order.len() {
-                        return Err(StepError::ConflictInvariantViolation);
-                    }
-                }
-                self.stage_resource_free_gate_fields(
-                    fields,
-                    u32::try_from(update_sequence)
-                        .map_err(|_| StepError::ConflictInvariantViolation)?,
-                )?;
+                let live = &self.committed.live_order;
+                let prepared = self.derived.live_order_index.prepared_rank(live, handle);
+                let sequence = resource_sequence(live, &mut update_sequence, handle, prepared)?;
+                updates.set_resource_sequence(resource_index, sequence);
+                self.stage_resource_free_gate_fields(fields, sequence)?;
                 #[cfg(test)]
                 crate::kernel::conflict::count_conflict_work(|counts| {
                     counts.vehicle_grant_lookups += 1
@@ -855,7 +932,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         #[cfg(test)]
         drop(sparse_sort);
 
-        Ok(())
+        Ok(FinalizedRows(updates))
     }
 
     /// 预留本拍通行区间转移（及日志开启时的变更 owner）所需容量。
@@ -953,7 +1030,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     &view.updates.resource_rows()[start..end],
                 );
                 for resource_index in start..end {
-                    let index = view.updates.resource_rows()[resource_index];
+                    let index = view.updates.resource_rows()[resource_index].index();
                     let Some(plan) = plan_resource_row(
                         view,
                         index,
@@ -988,28 +1065,20 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         };
         self.reserve_finalize_outputs(grant_passages + reservation_passages)?;
         let mut update_sequence = 0;
+        let mut resource_index = 0;
         for part in guard.iter().take(wanted) {
             let mut decisions_start = 0;
             let mut transitions_start = 0;
             for plan in &part.rows {
-                // 句柄在 live 序中唯一：查到的序号不早于当前游标时就是前移查找
-                // 会停下的位置，否则前移查找必然走到末尾失败。
-                match plan.sequence {
-                    Some(Some(rank)) if rank as usize >= update_sequence => {
-                        update_sequence = rank as usize;
-                    }
-                    Some(_) => return Err(StepError::ConflictInvariantViolation),
-                    None => {
-                        while self.committed.live_order.get(update_sequence) != Some(&plan.handle) {
-                            update_sequence += 1;
-                            if update_sequence >= self.committed.live_order.len() {
-                                return Err(StepError::ConflictInvariantViolation);
-                            }
-                        }
-                    }
-                }
-                let sequence = u32::try_from(update_sequence)
-                    .map_err(|_| StepError::ConflictInvariantViolation)?;
+                let sequence = resource_sequence(
+                    &self.committed.live_order,
+                    &mut update_sequence,
+                    plan.handle,
+                    plan.sequence,
+                )?;
+                debug_assert_eq!(updates.resource_rows()[resource_index].index(), plan.index);
+                updates.set_resource_sequence(resource_index, sequence);
+                resource_index += 1;
                 if let Some(error) = plan.error {
                     return Err(error.into());
                 }

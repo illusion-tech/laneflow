@@ -208,12 +208,14 @@ impl crate::kernel::state::WorldState {
         updates: &[(usize, crate::VehicleState)],
         tick: u64,
     ) -> Result<(), crate::StepError> {
-        let columns = crate::kernel::motion_updates::MotionUpdates::from_states(
+        let mut columns = crate::kernel::motion_updates::MotionUpdates::from_states(
             updates,
             &self.committed.vehicles,
         );
+        let finalized =
+            crate::kernel::conflict_tick::FinalizedRows::reference(&mut columns, &self.committed);
         self.step_workspace()
-            .finalize_waiting_outputs(&columns, tick, None)
+            .finalize_waiting_outputs(finalized, tick, None)
     }
 
     pub(crate) fn derive_waiting_traversal_with_signals(

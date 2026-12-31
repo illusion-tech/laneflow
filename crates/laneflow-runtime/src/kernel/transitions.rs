@@ -189,13 +189,14 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 把本拍已验证转移暂存为规范排序的事件批次；失败时清空暂存，已发布批次不受影响。
     pub(crate) fn stage_transition_events(
         &mut self,
-        updates: &super::motion_updates::MotionUpdates,
+        finalized: super::conflict_tick::FinalizedRows<'_>,
         tick: u64,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
     ) -> Result<(), StepError> {
         // prepare_waiting_step 已清空暂存；一遍验证并生成，容量按已发出的事件摊还增长，
         // 稳态复用上拍容量。增长失败只记下，遍历照常走完：验证错误先于分配错误公开。
         // 提交阶段仍发布空批次，替换上一拍的事件。
+        let updates = finalized.updates();
         let mut events = std::mem::take(&mut self.workspace.staged_transition_events);
         let parallel = execution
             .filter(|resources| {
@@ -224,7 +225,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             Some(result) => result,
             None => {
                 let mut alloc_failed = false;
-                let visited = self.visit_transition_events(updates, tick, |event| {
+                let visited = self.visit_finalized_events(updates, tick, |event| {
                     if alloc_failed {
                         return;
                     }
@@ -260,8 +261,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         result
     }
 
-    /// 按 live-order 逐车发射本拍转移事件；不负责排序或暂存。
-    pub(crate) fn visit_transition_events(
+    /// P5 成功后资源行已携带正式序号。事件阶段只核对行关联与 passage 链。
+    fn visit_finalized_events(
         &self,
         updates: &super::motion_updates::MotionUpdates,
         tick: u64,
@@ -269,9 +270,32 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     ) -> Result<(), StepError> {
         #[cfg(test)]
         TRANSITION_VISITS.set(TRANSITION_VISITS.get() + 1);
+        let mut cursor = 0;
+        for &resource in updates.resource_rows() {
+            let update = resource.index();
+            let row = updates.row(update, &self.committed.vehicles);
+            self.check_transition_row(row.source.handle(), update)?;
+            self.visit_row_transitions(&row, tick, resource.sequence, &mut cursor, &mut emit)?;
+        }
+        if cursor != self.workspace.conflict_passage_transitions.len() {
+            return Err(StepError::ConflictInvariantViolation);
+        }
+        Ok(())
+    }
+
+    /// 独立参考路径直接从 live-order 恢复序号，覆盖未走 P5 的测试。
+    #[cfg(test)]
+    pub(crate) fn visit_transition_events(
+        &self,
+        updates: &super::motion_updates::MotionUpdates,
+        tick: u64,
+        mut emit: impl FnMut(TrafficTransitionEvent),
+    ) -> Result<(), StepError> {
+        TRANSITION_VISITS.set(TRANSITION_VISITS.get() + 1);
         let mut passage_cursor = 0;
         let mut sequence = 0;
-        for &update in updates.resource_rows() {
+        for &resource in updates.resource_rows() {
+            let update = resource.index();
             let row = updates.row(update, &self.committed.vehicles);
             let vehicle = row.source.handle();
             self.check_transition_row(vehicle, update)?;
@@ -537,10 +561,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         Ok(())
     }
 
-    /// 并行版本：资源行分段，各段从 P2 缓存取 live 序号、二分定位本段 passage
-    /// 游标起点后独立发射事件。协调器按段序核对：上一段游标终点等于下一段起点、
-    /// live 序号跨段不回退，首个验证错误按行序公开，验证错误先于分配错误。缓存
-    /// 取不到序号、游标链对不上或私有输出不足时返回 `None`，由调用方走串行。
+    /// 各段按正式序号生成事件，二分定位本段 passage 起点。段序归并保留首个
+    /// 验证错误，游标链不连续或私有输出不足时在发布前退回串行。
     fn visit_transition_events_parallel(
         &self,
         updates: &super::motion_updates::MotionUpdates,
@@ -559,8 +581,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             parts.try_reserve(count - parts.len()).ok()?;
             parts.resize_with(count, TransitionPart::default);
         }
-        let live = &self.committed.live_order;
-        let motion_cache = &self.workspace.motion_cache;
         let transitions = &self.workspace.conflict_passage_transitions;
         let next_state = &self.workspace.next_state_by_vehicle;
         let view = self;
@@ -568,11 +588,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let out = &mut out[0];
             out.events.clear();
             out.alloc_failed = false;
-            out.cache_miss = false;
             let start = part * span;
             let end = (start + span).min(rows.len());
             // 本段起点之前的 passage 暂存都属于更早的资源行；链核对在协调器做。
-            let first_update = rows.get(start).copied().unwrap_or(usize::MAX);
+            let first_update = rows[start].index();
             let mut cursor = transitions.partition_point(|transition| {
                 next_state[transition.vehicle.index() as usize]
                     .checked_sub(1)
@@ -596,70 +615,37 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 }
                 out.events.push(event);
             };
-            let mut ranks = None::<(u32, u32)>;
             let mut error = None;
-            for (row_index, &update) in rows.iter().enumerate().take(end).skip(start) {
+            for &resource in &rows[start..end] {
+                let update = resource.index();
                 let row = updates.row(update, &view.committed.vehicles);
                 let vehicle = row.source.handle();
                 if let Err(found) = view.check_transition_row(vehicle, update) {
-                    error = Some((row_index, found));
+                    error = Some(found);
                     break;
                 }
-                let Some(sequence) = motion_cache
-                    .get(update)
-                    .filter(|entry| {
-                        entry.vehicle == vehicle
-                            && live.get(entry.update_sequence) == Some(&vehicle)
-                    })
-                    .and_then(|entry| u32::try_from(entry.update_sequence).ok())
-                else {
-                    out.cache_miss = true;
-                    break;
-                };
-                // 串行逐项前移 live 游标：序号回退即找不到该车。
-                if ranks.is_some_and(|(_, last)| sequence < last) {
-                    error = Some((row_index, ConflictInvariant));
-                    break;
-                }
-                ranks = Some((ranks.map_or(sequence, |(first, _)| first), sequence));
+                let sequence = resource.sequence;
                 if let Err(found) =
                     view.visit_row_transitions(&row, tick, sequence, &mut cursor, &mut emit)
                 {
-                    error = Some((row_index, found));
+                    error = Some(found);
                     break;
                 }
             }
             out.error = error;
-            out.ranks = ranks;
             out.cursor_end = cursor;
         });
         let mut expected_cursor = 0;
-        let mut last_rank = None::<u32>;
         let mut alloc_failed = false;
         let mut total = 0_usize;
-        for (part, out) in parts[..count].iter().enumerate() {
-            if out.cache_miss || out.cursor_start != expected_cursor {
+        for out in &parts[..count] {
+            if out.cursor_start != expected_cursor {
                 return None;
             }
-            let start = (part * span).min(rows.len());
-            // 段首行：资源行检查先于 live 游标前移。
-            if let Some((row, error)) = out.error
-                && row == start
-            {
-                return Some(Err(error.into()));
-            }
-            if let (Some(last), Some((first, _))) = (last_rank, out.ranks)
-                && first < last
-            {
-                return Some(Err(StepError::ConflictInvariantViolation));
-            }
-            if let Some((_, error)) = out.error {
+            if let Some(error) = out.error {
                 return Some(Err(error.into()));
             }
             expected_cursor = out.cursor_end;
-            if let Some((_, last)) = out.ranks {
-                last_rank = Some(last);
-            }
             alloc_failed |= out.alloc_failed;
             total += out.events.len();
         }
@@ -685,15 +671,11 @@ const TRANSITION_PARALLEL_ROWS: usize = 1;
 #[derive(Default)]
 pub(crate) struct TransitionPart {
     events: Vec<TrafficTransitionEvent>,
-    /// 本段首个验证错误所在的资源行号与错误。
-    error: Option<(usize, ConflictInvariant)>,
+    /// 本段首个验证错误。
+    error: Option<ConflictInvariant>,
     alloc_failed: bool,
     #[cfg(test)]
     deny_growth: bool,
-    /// P2 缓存取不到本段某行的 live 序号。
-    cache_miss: bool,
-    /// 本段首末行的 live 序号。
-    ranks: Option<(u32, u32)>,
     cursor_start: usize,
     cursor_end: usize,
 }
@@ -791,15 +773,19 @@ mod tests {
         world.state.workspace.next_state_by_vehicle[slot] = 1;
         world.state.committed.routes[state.route().index() as usize].compiled = None;
         TRANSITION_VISITS.set(0);
-        let updates = crate::kernel::motion_updates::MotionUpdates::from_states(
+        let mut updates = crate::kernel::motion_updates::MotionUpdates::from_states(
             &[(slot, state)],
             &world.state.committed.vehicles,
+        );
+        let finalized = crate::kernel::conflict_tick::FinalizedRows::reference(
+            &mut updates,
+            &world.state.committed,
         );
         assert_eq!(
             world
                 .state
                 .step_workspace()
-                .stage_transition_events(&updates, 1, None),
+                .stage_transition_events(finalized, 1, None),
             Err(StepError::ConflictInvariantViolation)
         );
         assert_eq!(TRANSITION_VISITS.get(), 1);

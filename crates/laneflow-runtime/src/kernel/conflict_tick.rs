@@ -52,6 +52,7 @@ pub use self::decision::{
     ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, ConflictRouteAnchor,
 };
 pub(super) use self::decision::{application_stop_barrier, gate_may_be_reached_on_route};
+pub(crate) use self::finalize::FinalizedRows;
 #[cfg(test)]
 pub(crate) use self::injection::*;
 pub(super) use self::platoon::covered;
