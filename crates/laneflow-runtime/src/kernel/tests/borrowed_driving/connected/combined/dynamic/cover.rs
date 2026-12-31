@@ -2,8 +2,8 @@
 //! 普通段使用本算例经作者确认的完整路面，横移还须落在发布的两条路幅内。
 use super::*;
 
-fn sections(count: u32) -> impl Iterator<Item = [f64; 2]> {
-    let at = move |i| f64::from(i) * LENGTH / f64::from(count);
+fn sections(count: u32, length: f64) -> impl Iterator<Item = [f64; 2]> {
+    let at = move |i| f64::from(i) * length / f64::from(count);
     (0..count).map(move |n| [at(n), at(n + 1)])
 }
 
@@ -42,6 +42,26 @@ fn joins(end: Point, start: Point) -> Result<()> {
 }
 
 impl Visit {
+    // 独立按真实轴距、轮距和车头前伸二分求交，核对当前版本返回的过线包络。
+    fn check_front(self, [a, b]: [u64; 2]) {
+        let path = self.path();
+        let (mut lo, mut hi) = (0_f64, self.plan.length());
+        for _ in 0..36 {
+            let s = lo.midpoint(hi);
+            if path.rigid(s).point(self.plan.body().front, 0., 0.)[1] > SEAM {
+                lo = s;
+            } else {
+                hi = s;
+            }
+        }
+        let station = path.rigid(lo).point(self.plan.body().front, 0., 0.)[0] * 1_000.;
+        assert!((a as f64..=b as f64).contains(&station));
+        eprintln!(
+            "出现 {} 后轴 {:?} 前杠过线 {station:.3} mm",
+            self.source, self.rear
+        );
+    }
+
     // 从实际制品读回左车道中心线、路面端点及误差和两侧路幅。仅对这组精确的
     // 直线常宽截面使用独立解析式。单侧缺失、未知误差或不连续均不得进入这条证明。
     fn check_surface(self, w: &TrafficWorld, budget: &mut Budget) -> Result<()> {
@@ -51,7 +71,8 @@ impl Visit {
         budget.take(2, 2)?;
         if b.revision() != root.network_revision()
             || !b.increasing()
-            || map.corridor_domain(b.corridor()).unwrap().length_mm() != 100_000
+            || map.corridor_domain(b.corridor()).unwrap().length_mm()
+                != u64::from(self.plan.link_mm())
         {
             return Err(Gap::Occurrence);
         }
@@ -123,22 +144,31 @@ impl Visit {
             }
             start = y;
         }
-        if start != 100_000 {
+        if start != u64::from(self.plan.link_mm()) {
             return Err(Gap::Join);
         }
         Ok(())
     }
 
-    fn continuous(self, vehicle: Body, access: &Access, budget: &mut Budget) -> Result<()> {
+    fn continuous(self, vehicle: Body, access: &Access, budget: &mut Budget) -> Result<u32> {
         let shift = self.path();
         let [s, e] = self.rear;
-        if s < 25_000 || e > 75_000 || e.checked_sub(s) != Some(30_000) {
+        let [min, max] = self.plan.window();
+        if access.sides.len() != 2
+            || !access
+                .sides
+                .iter()
+                .all(|&(_, l, h)| [i64::from(l), i64::from(h)] == [min as i64, max as i64])
+            || s < min
+            || e > max
+            || e.checked_sub(s) != Some(self.plan.length_mm())
+        {
             return Err(Gap::Window);
         }
         let lo = access.trace.min.map(|v| f64::from(v) / 1_000.);
         let hi = access.trace.max.map(|v| f64::from(v) / 1_000.);
         // 后轴沿 s、z 都单调，初末两点给出整个轨迹的外包。
-        for d in [0., LENGTH] {
+        for d in [0., self.plan.length()] {
             let [s, z] = shift.at(d).rear;
             if !(lo[0]..=hi[0]).contains(&(ORIGIN - s)) || !(lo[1]..=hi[1]).contains(&z) {
                 return Err(Gap::Window);
@@ -146,21 +176,28 @@ impl Visit {
         }
         // 半程极值由 span 显式纳入，不依赖分段点命中。
         let mut envelope = true;
-        for [lo, hi] in sections(96) {
+        let mut lateral = f64::INFINITY;
+        for [lo, hi] in sections(96, self.plan.length()) {
             budget.take(5, 2)?;
             let span = shift.span(lo, hi);
             if !span.wheels_for(vehicle).into_iter().all(|bounds| {
                 let heights = self.surface.range(bounds[0]);
-                shift::inside(bounds) && *heights.start() >= -0.024001 && *heights.end() <= 0.024001
+                self.plan.inside(bounds)
+                    && *heights.start() >= -0.024001
+                    && *heights.end() <= 0.024001
             }) {
                 return Err(Gap::Support);
             }
-            envelope &= shift::inside(span.body_for(vehicle));
+            let body = span.body_for(vehicle);
+            envelope &= self.plan.inside(body);
+            let [l, r] = body[1];
+            lateral = lateral.min(l + 1.75).min(5.25 - r);
         }
         if !envelope {
             return Err(Gap::Envelope);
         }
-        Ok(())
+        // 数值保护已随外包计入，再向下取整。这里报告的是横移参数域内的横向余量下界。
+        Ok((lateral * 1_000_000.).floor() as u32)
     }
 
     fn preview(
@@ -174,7 +211,7 @@ impl Visit {
         budget.take(1, 1)?;
         let trial = crate::RouteHandoffTrial {
             profile: w.profiles().profile_set().get(profile).unwrap().id(),
-            station_window_mm: [25_000, 75_000],
+            station_window_mm: self.plan.window(),
             rear_stations_mm: self.rear,
             speed_m_s: 5.,
             limits: budget.0,
@@ -194,8 +231,8 @@ impl Visit {
             return Err(Gap::Sweep);
         }
         if !geometry.feasible()
-            || geometry.tracks.covered_prefix_mm != 30_000
-            || geometry.sweep.covered_prefix_mm != 30_000
+            || geometry.tracks.covered_prefix_mm != self.plan.length_mm()
+            || geometry.sweep.covered_prefix_mm != self.plan.length_mm()
         {
             return Err(Gap::Envelope);
         }
@@ -229,6 +266,7 @@ struct Course<'a> {
 
 #[derive(Debug, PartialEq)]
 struct Proof {
+    lateral_um: Vec<u32>,
     used: Limits,
     intervals: usize,
     crossings: Vec<[u64; 2]>,
@@ -322,7 +360,15 @@ impl<'a> Course<'a> {
                     && matches!(leg.path, 2 | 9)
                     && lo < 0.
                 {
-                    joins(p, [ORIGIN - (100_000. + lo) / 1_000., 0.])?;
+                    joins(
+                        p,
+                        [
+                            ORIGIN
+                                - (lo - self.trial.paths()[leg.path].stations_mm[0] as f64)
+                                    / 1_000.,
+                            0.,
+                        ],
+                    )?;
                     joins(c.direction, [-1., 0.])?;
                     self.join_shift(p, first)?;
                 } else {
@@ -356,6 +402,7 @@ impl<'a> Course<'a> {
         assert!(limits.tracks <= Limits::STANDARD.tracks && limits.sweep <= Limits::STANDARD.sweep);
         let mut budget = Budget(limits);
         let mut crossings = Vec::new();
+        let mut lateral_um = Vec::new();
         let mut intervals = 0;
         let mut cursor = None;
         let mut begin = self.trace.start_mm;
@@ -390,7 +437,8 @@ impl<'a> Course<'a> {
             {
                 return Err(Gap::Occurrence);
             }
-            if end - p.exit_mm != 100_000 || q.stations_mm[..2] != [-100_000, 0] {
+            let link = i64::from(visit.plan.link_mm());
+            if end - p.exit_mm != link || q.stations_mm[..2] != [-link, 0] {
                 return Err(Gap::Join);
             }
             visit.check_surface(self.world, &mut budget)?;
@@ -402,7 +450,7 @@ impl<'a> Course<'a> {
             for c in [leg.track.chords().last().unwrap(), &next.track.chords()[0]] {
                 joins(c.direction, [-1., 0.])?;
             }
-            visit.continuous(self.trace.body, self.access, &mut budget)?;
+            lateral_um.push(visit.continuous(self.trace.body, self.access, &mut budget)?);
             crossings.push(visit.preview(
                 self.world,
                 route,
@@ -423,6 +471,7 @@ impl<'a> Course<'a> {
             sweep: limits.sweep - budget.0.sweep,
         };
         Ok(Proof {
+            lateral_um,
             used,
             intervals,
             crossings,
@@ -449,19 +498,11 @@ impl Crossings {
         n: usize,
     ) {
         assert_eq!(self.visits.len(), n);
-        let trace = Trace::read(w, t, origin, CIRCUIT, SMALL);
+        let trace = Trace::read(w, t, origin, CIRCUIT, self.plan.body());
         let course = Course::read(j, t, w, &trace);
         let bound = course.coupling.as_ref().unwrap();
         let current = *self.visits.last().unwrap();
-        let mut budget = Budget(Limits::STANDARD);
-        current.check_surface(w, &mut budget).unwrap();
-        current
-            .continuous(trace.body, course.access, &mut budget)
-            .unwrap();
-        let area = current
-            .preview(w, bound, course.profile, current.source, &mut budget)
-            .unwrap();
-        if let &[mut first, second] = self.visits.as_slice() {
+        let area = if let &[mut first, second] = self.visits.as_slice() {
             assert_ne!(first.binding.revision(), second.binding.revision());
             assert_eq!(
                 course.prove(&self.visits, Limits::STANDARD),
@@ -475,9 +516,20 @@ impl Crossings {
             first.binding = rebound;
             first.surface = Profile::read(t);
             let proof = course.prove(&[first, second], Limits::STANDARD).unwrap();
-            assert_eq!(proof.crossings[1], area);
             eprintln!("重绑后全程 {proof:?}");
-        }
+            first.check_front(proof.crossings[0]);
+            proof.crossings[1]
+        } else {
+            let mut budget = Budget(Limits::STANDARD);
+            current.check_surface(w, &mut budget).unwrap();
+            current
+                .continuous(trace.body, course.access, &mut budget)
+                .unwrap();
+            current
+                .preview(w, bound, course.profile, current.source, &mut budget)
+                .unwrap()
+        };
+        current.check_front(area);
         eprintln!("第 {n} 次换版后核对出现 {} 过线 {area:?}", current.source);
     }
 
@@ -530,12 +582,20 @@ impl Crossings {
                     Err(Gap::Support)
                 );
             }
+            assert_eq!(proof.lateral_um.len(), 2);
+            assert!(proof.lateral_um.iter().all(|&um| um > 0));
             self.check_holes(j, t, first.path(), proof.used);
-            first.bus_counterexample(&course, &traces[2]);
-            // 第二次过 A，前轮仍有支承但前角超出站位窗口。再后移一米连前轮也越界。
-            for (start, reason) in [(42_000, Gap::Envelope), (43_000, Gap::Support)] {
+            if self.plan == Plan::Car {
+                first.bus_counterexample(&course, &traces[2]);
+            }
+            // 第二次过 A，前轮仍有支承但前角超出站位窗口。继续后移则前轮也越界。
+            let cases = match self.plan {
+                Plan::Car => [(42_000, Gap::Envelope), (43_000, Gap::Support)],
+                Plan::Bus => [(32_000, Gap::Envelope), (35_000, Gap::Support)],
+            };
+            for (start, reason) in cases {
                 let late = Visit {
-                    rear: [start, start + 30_000],
+                    rear: [start, start + self.plan.length_mm()],
                     ..second
                 };
                 assert_eq!(course.prove(&[first, late], Limits::STANDARD), Err(reason));
@@ -547,7 +607,7 @@ impl Crossings {
             assert_eq!(
                 course.ordinary(
                     last,
-                    [end - 100_000 + 1, 0],
+                    [end - i64::from(self.plan.link_mm()) + 1, 0],
                     &mut cursor,
                     &mut Budget(Limits::STANDARD)
                 ),
@@ -571,33 +631,25 @@ impl Crossings {
                 );
                 assert_eq!(wrong, Err(Gap::Window));
             }
-            // 精确读回前杠跨越站位的独立对照。
-            for (visit, [a, b]) in visits.iter().zip(proof.crossings) {
-                let path = visit.path();
-                let (mut lo, mut hi) = (0_f64, LENGTH);
-                for _ in 0..36 {
-                    let s = lo.midpoint(hi);
-                    if path.rigid(s).point(SMALL.front, 0., 0.)[1] > SEAM {
-                        lo = s;
-                    } else {
-                        hi = s;
-                    }
-                }
-                let station = path.rigid(lo).point(SMALL.front, 0., 0.)[0] * 1_000.;
-                assert!((a as f64..=b as f64).contains(&station));
-                eprintln!(
-                    "出现 {} 后轴 {:?} 前杠过线 {station:.3} mm",
-                    visit.source, visit.rear
-                );
+            for (visit, area) in visits.iter().zip(proof.crossings) {
+                visit.check_front(area);
             }
         }
     }
 
     fn check_holes(&self, j: &Junction, t: &Trial, path: Shift, used: Limits) {
         // 两条直行车身之间的缝隙。正向重算说明障碍完整落在车身里。
-        let between = hole(path, 8.4, 3.7, -0.93, 5);
-        for [a, b] in local_corners(path.at(8.4), between) {
-            assert!((0.0..SMALL.front).contains(&a) && b.abs() < SMALL.width / 2.);
+        let vehicle = path.plan.body();
+        let [at, x, z] = match path.plan {
+            Plan::Car => [8.4, 3.7, -0.93],
+            Plan::Bus => [18., 4.5, 0.],
+        };
+        let between = hole(path, at, x, z, 5);
+        for [a, b] in local_corners(path.at(at), between) {
+            assert!(
+                (0.0..vehicle.front - BODY_PAD).contains(&a)
+                    && b.abs() < vehicle.width / 2. - BODY_PAD
+            );
         }
         assert!(between.min[1] > 1_275 && between.max[1] < 2_225);
         let profile = CompileProfile::single_network_1m_stable_entities();
@@ -607,7 +659,7 @@ impl Crossings {
             // 正向覆盖仍按 96 段。障碍从四个闭区间开始，只有未证分离的分支再细分。
             // 不因已有车角扫到障碍而跳过其他段的四轮检查。
             let mut contact = false;
-            for range in sections(4) {
+            for range in sections(4, path.plan.length()) {
                 contact |= check_span(path, range, rect, &mut budget, 8).unwrap();
             }
             assert!(contact);
@@ -641,10 +693,15 @@ impl Crossings {
             Limits::STANDARD.sweep - budget.0.sweep
         );
         // 障碍恰在右后轮上。经细分仍不能证明分离，不得只凭车身结论放行。
-        let wheel = hole(path, 12., 0., -SMALL.track / 2., 5);
+        let wheel = hole(path, 12., 0., -vehicle.track / 2., 5);
         assert_eq!(
             check_span(path, [11.875, 12.1875], wheel, &mut budget, 8),
             Err(Gap::Support)
+        );
+        eprintln!(
+            "另含轮上障碍拒绝 轮迹={} 扫掠={}",
+            Limits::STANDARD.tracks - budget.0.tracks,
+            Limits::STANDARD.sweep - budget.0.sweep
         );
     }
 }
@@ -667,7 +724,7 @@ impl Visit {
             )
             .unwrap();
         let path = self.path();
-        let at = LENGTH * 0.72;
+        let at = self.plan.length() * 0.72;
         let mut split = None;
         for vehicle in [BUS, Body { track: 1.6, ..BUS }] {
             assert_eq!(
@@ -709,7 +766,7 @@ impl Visit {
         );
         let max_length = 40.12;
         assert!(50. - BUS.front - BUS.rear + 2. * BODY_PAD < max_length);
-        let t = at / LENGTH;
+        let t = at / self.plan.length();
         let p = 105. * t * t * (1. - t) * (1. - t) / max_length;
         let reach = ((BUS.front * p + BUS.width / 2.) / libm::hypot(1., p)).min(BUS.front);
         let over = reach - path.at(at).rear[1] - 1.75 - BODY_PAD;

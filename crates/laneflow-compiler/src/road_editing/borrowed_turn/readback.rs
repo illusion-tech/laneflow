@@ -275,7 +275,9 @@ fn geometry(
         } else if let Some((profile, side)) = crest {
             let progress = [previous, end].map(|s| s / total * f64::from(length));
             require(
-                length == 100_000 && native.is_none() && profile.matches(side, a, b, progress),
+                length == profile.length_mm
+                    && native.is_none()
+                    && profile.matches(side, a, b, progress),
             )?;
         } else {
             require(a[1] == 0. && b[1] == 0.)?;

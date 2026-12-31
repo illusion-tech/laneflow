@@ -311,7 +311,8 @@ pub struct Junction {
     pub crossing: Option<usize>,
     /// 单独编制到完整走廊文档的横移包络。两侧均须为相连路口的出口。
     pub corridor_crossing: Option<usize>,
-    /// 独立百米双车道走廊中点的有符号高差，单位毫米。零表示水平。
+    /// 独立双车道走廊在站位 50 米处的有符号高差，单位毫米。零表示水平。
+    /// 非零时仅验证全长 100 或 110 米的走廊，坡段始终在 26 至 74 米之间。
     pub corridor_rise_mm: i32,
     /// 许可相位，缺席为无信号。
     pub signal: Option<Signal>,

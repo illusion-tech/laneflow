@@ -8,8 +8,57 @@ mod trace;
 
 const CIRCUIT: &[usize] = &[8, 2, 4, 6, 8, 9];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum Plan {
+    #[default]
+    Car,
+    Bus,
+}
+
+impl Plan {
+    fn window(self) -> [u64; 2] {
+        match self {
+            Self::Car => [25_000, 75_000],
+            Self::Bus => [25_000, 85_000],
+        }
+    }
+
+    fn link_mm(self) -> u32 {
+        match self {
+            Self::Car => 100_000,
+            Self::Bus => 110_000,
+        }
+    }
+
+    fn length_mm(self) -> u64 {
+        match self {
+            Self::Car => 30_000,
+            Self::Bus => 45_000,
+        }
+    }
+
+    fn body(self) -> sweep::Body {
+        match self {
+            Self::Car => sweep::SMALL,
+            Self::Bus => sweep::BUS,
+        }
+    }
+
+    fn source(self, rise: i32) -> Junction {
+        let mut j = layout(self.link_mm(), self.window());
+        j.corridor_rise_mm = rise;
+        j
+    }
+}
+
 pub(in super::super) fn network() -> Junction {
-    let mut j = loop_roads(bus_junction(), 210_000, 100_000);
+    Plan::Car.source(0)
+}
+
+fn layout(link: u32, window: [u64; 2]) -> Junction {
+    let [lo, hi] = window.map(|s| i32::try_from(s).unwrap());
+    let spacing = 110_000 + link as i32;
+    let mut j = loop_roads(bus_junction(), spacing, link);
     j.pavement.min = [-380_000; 2];
     let west = |junction, corridor, x, z, outside_mm| Road {
         junction,
@@ -17,10 +66,10 @@ pub(in super::super) fn network() -> Junction {
         ..road(corridor, [x, z], Heading::West)
     };
     j.roads.extend([
-        west(1, 0, -55_000, 3_500, 100_000),
-        west(2, 0, -155_000, 3_500, 100_000),
-        west(2, 25, -265_000, 0, 80_000),
-        west(2, 25, -265_000, 3_500, 80_000),
+        west(1, 0, -55_000, 3_500, link),
+        west(2, 0, 55_000 - spacing, 3_500, link),
+        west(2, 25, -spacing - 55_000, 0, 80_000),
+        west(2, 25, -spacing - 55_000, 3_500, 80_000),
     ]);
     j.connections.push(Connection {
         exit: 16,
@@ -45,10 +94,11 @@ pub(in super::super) fn network() -> Junction {
         },
     ]);
     j.accesses.push(Access {
-        sides: vec![(16, 25_000, 75_000), (1, 25_000, 75_000)],
+        sides: vec![(16, lo, hi), (1, lo, hi)],
+        // 轨迹矩形覆盖两侧许可的全部锚点，仍按设计车外扩后检查两端。
         trace: Rectangle {
-            min: [-130_000, -100],
-            max: [-80_000, 3_600],
+            min: [-55_000 - hi, -100],
+            max: [-55_000 - lo, 3_600],
         },
         parking: false,
     });
@@ -57,8 +107,8 @@ pub(in super::super) fn network() -> Junction {
         sides: vec![(18, 25_000, 50_000)],
         parking: true,
         trace: Rectangle {
-            min: [-315_000, -150],
-            max: [-290_000, 150],
+            min: [-spacing - 105_000, -150],
+            max: [-spacing - 80_000, 150],
         },
     });
     let point = |front_mm| turn::ParkingPoint {
@@ -79,7 +129,12 @@ pub(in super::super) fn setup(t: &Trial, workers: u32) -> WorldInstallInput {
     revisions::handoff_input(setup)
 }
 
-fn register_path(w: &mut TrafficWorld, t: &Trial, paths: &[usize]) -> (RouteHandle, Vec<u32>, u32) {
+fn register_path(
+    w: &mut TrafficWorld,
+    t: &Trial,
+    paths: &[usize],
+    plan: Plan,
+) -> (RouteHandle, Vec<u32>, u32) {
     let mut route = Vec::new();
     let mut windows = Vec::new();
     let mut visits = Vec::new();
@@ -101,11 +156,10 @@ fn register_path(w: &mut TrafficWorld, t: &Trial, paths: &[usize]) -> (RouteHand
                 .ordinal(*route.last().unwrap())
                 .unwrap();
             let mut win = windows::window(w, e, n);
-            win.stations_mm = if visits.is_empty() {
-                [40_000, 48_000]
-            } else {
-                [49_000, 58_000]
-            };
+            win.stations_mm = match plan {
+                Plan::Car => [[40_000, 48_000], [49_000, 58_000]],
+                Plan::Bus => [[48_000, 52_000], [52_500, 58_000]],
+            }[visits.len()];
             windows.push(win);
             visits.push(n);
         }
@@ -121,17 +175,31 @@ fn register_path(w: &mut TrafficWorld, t: &Trial, paths: &[usize]) -> (RouteHand
     (r, visits, end)
 }
 
-fn request(w: &TrafficWorld, v: VehicleHandle, index: u32) -> crate::RouteHandoffRequest {
+fn request(
+    w: &TrafficWorld,
+    v: VehicleHandle,
+    index: u32,
+    plan: Plan,
+) -> crate::RouteHandoffRequest {
     let state = w.vehicle(v).unwrap();
-    let rear = u64::from(state.rounded_front_progress_mm() - 3_750);
-    assert!(rear >= 25_000 && rear + 30_000 <= 75_000);
+    let rear_overhang = w
+        .profiles()
+        .get(state.profile)
+        .unwrap()
+        .geometry()
+        .rear_overhang_mm;
+    let front = state.length_mm - rear_overhang;
+    assert_eq!(f64::from(front), plan.body().front * 1_000.);
+    let rear = u64::from(state.rounded_front_progress_mm() - front);
+    let [lo, hi] = plan.window();
+    assert!(rear >= lo && rear + plan.length_mm() <= hi);
     crate::RouteHandoffRequest {
         vehicle: v,
         route: state.route(),
         revision: w.revision().network_revision(),
         source_index: index,
-        station_window_mm: [25_000, 75_000],
-        rear_stations_mm: [rear, rear + 30_000],
+        station_window_mm: plan.window(),
+        rear_stations_mm: [rear, rear + plan.length_mm()],
         speed_m_s: 5.,
         limits: laneflow_static_network::vehicle::GeometryWorkLimits::STANDARD,
     }
@@ -139,6 +207,7 @@ fn request(w: &TrafficWorld, v: VehicleHandle, index: u32) -> crate::RouteHandof
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in super::super) struct Circuit {
+    plan: Plan,
     visits: [u32; 2],
     end: u32,
     granted: usize,
@@ -153,12 +222,22 @@ impl Circuit {
         t: &Trial,
         small: u32,
     ) -> (Self, [RouteHandle; 2]) {
-        let (route, visits, end) = register_path(w, t, CIRCUIT);
-        let (turn, _, _) = register_path(w, t, &[0, 9]);
-        let (straight, _, _) = register_path(w, t, &[1]);
-        spawn(w, route, small, 100_000, 0);
+        Self::start_with(w, t, small, Plan::Car)
+    }
+
+    fn start_with(
+        w: &mut TrafficWorld,
+        t: &Trial,
+        profile: u32,
+        plan: Plan,
+    ) -> (Self, [RouteHandle; 2]) {
+        let (route, visits, end) = register_path(w, t, CIRCUIT, plan);
+        let (turn, _, _) = register_path(w, t, &[0, 9], plan);
+        let (straight, _, _) = register_path(w, t, &[1], plan);
+        spawn(w, route, profile, plan.link_mm(), 0);
         (
             Self {
+                plan,
                 visits: visits.try_into().unwrap(),
                 end,
                 granted: 0,
@@ -173,11 +252,16 @@ impl Circuit {
     pub(in super::super) fn advance(&mut self, w: &mut TrafficWorld) {
         let h = w.state.committed.live_order[0];
         let v = w.vehicle(h).unwrap();
-        let next = self.visits.get(self.granted).copied().filter(|&n| {
-            n == v.route_edge_index() && v.progress_mm() >= [33_750, 40_750][self.granted]
-        });
+        let thresholds = match self.plan {
+            Plan::Car => [33_750, 40_750],
+            Plan::Bus => [35_500, 38_500],
+        };
+        let next =
+            self.visits.get(self.granted).copied().filter(|&n| {
+                n == v.route_edge_index() && v.progress_mm() >= thresholds[self.granted]
+            });
         if let Some(i) = next {
-            let action = request(w, h, i);
+            let action = request(w, h, i, self.plan);
             w.step_with_route_handoffs(TickInput::new(STEP), &[action])
                 .unwrap();
             let handoff = w
@@ -236,21 +320,23 @@ impl Circuit {
 
 #[test]
 fn both_crossings_and_parking_in_the_same_world() {
-    drive(0);
+    drive(Plan::Car, 0);
 }
 
 #[test]
 fn both_crossings_on_crest_and_sag() {
-    assert_eq!(drive(24), drive(-24));
+    assert_eq!(drive(Plan::Car, 24), drive(Plan::Car, -24));
 }
 
 #[test]
 fn signed_grade_is_bound_to_both_documents_and_registered_windows() {
-    let make = |rise| {
-        let mut j = network();
-        j.corridor_rise_mm = rise;
-        j
-    };
+    for plan in [Plan::Car, Plan::Bus] {
+        check_grade_binding(plan);
+    }
+}
+
+fn check_grade_binding(plan: Plan) {
+    let make = |rise| plan.source(rise);
     let profile = CompileProfile::single_network_1m_stable_entities();
     for h in [25, -25, i32::MIN] {
         assert!(matches!(
@@ -272,8 +358,9 @@ fn signed_grade_is_bound_to_both_documents_and_registered_windows() {
     assert!(rebuild_with_sources(&b, mixed).is_err());
     assert!(turn::replay(&make(-24), a.objects(), &profile, u64::MAX).is_err());
     let mut w = TrafficWorld::install(setup(&a, 1)).unwrap();
-    register_path(&mut w, &a, CIRCUIT);
+    register_path(&mut w, &a, CIRCUIT, plan);
     let before = w.capture_snapshot().unwrap();
+    let binding = w.world_binding();
     let cursor = w.event_cursor();
     let old = rebuild_with_sources(&a, a.objects()).unwrap();
     let new = rebuild_with_sources(&b, b.objects()).unwrap();
@@ -288,11 +375,66 @@ fn signed_grade_is_bound_to_both_documents_and_registered_windows() {
     ));
     assert_eq!(before, w.capture_snapshot().unwrap());
     assert_eq!(cursor, w.event_cursor());
+    assert_eq!(binding, w.world_binding());
 }
 
-fn drive(rise: i32) -> Vec<trace::Sample> {
-    let mut source = network();
-    source.corridor_rise_mm = rise;
+#[test]
+fn the_wider_window_cannot_be_squeezed_between_the_old_junctions() {
+    let profile = CompileProfile::single_network_1m_stable_entities();
+    let mut source = Plan::Car.source(24);
+    let check = |j: &Junction| turn::verify(std::slice::from_ref(j), &profile, u64::MAX);
+    // 两侧锚点都要在后轴轨迹矩形内，不能只加宽许可。
+    for side in &mut source.accesses[0].sides {
+        side.2 = 85_000;
+    }
+    assert!(matches!(
+        check(&source),
+        Err(turn::Failure::Missing("锚点未在轨迹内"))
+    ));
+    for (lo, hi, blocked) in [
+        (22_000, 82_000, Some(0)),
+        (23_000, 78_000, Some(2)),
+        (22_500, 77_500, None),
+    ] {
+        let a = &mut source.accesses[0];
+        for side in &mut a.sides {
+            side.1 = lo;
+            side.2 = hi;
+        }
+        a.trace.min[0] = -55_000 - hi;
+        a.trace.max[0] = -55_000 - lo;
+        match blocked {
+            Some(path) => {
+                assert!(
+                    matches!(check(&source), Err(turn::Failure::Intrusion(n, _, 276)) if n == path)
+                );
+            }
+            None => {
+                check(&source).unwrap();
+            }
+        }
+    }
+    let mut different = layout(105_000, Plan::Car.window());
+    different.corridor_rise_mm = 24;
+    assert!(matches!(
+        check(&different),
+        Err(turn::Failure::Geometry(16))
+    ));
+}
+
+#[test]
+fn bus_crosses_twice_on_level_crest_and_sag() {
+    assert_eq!(drive(Plan::Bus, 24), drive(Plan::Bus, -24));
+    drive(Plan::Bus, 0);
+}
+
+fn drive(plan: Plan, rise: i32) -> Vec<trace::Sample> {
+    eprintln!(
+        "混行 {plan:?} 坡高 {rise:+} mm 连接边 {} mm 许可 {:?} mm",
+        plan.link_mm(),
+        plan.window()
+    );
+    let source = plan.source(rise);
     let t = compile(&source);
     let mut w = TrafficWorld::install(setup(&t, 1)).unwrap();
     let bus = fleet()
@@ -300,11 +442,16 @@ fn drive(rise: i32) -> Vec<trace::Sample> {
         .iter()
         .position(|p| p.length_mm() == 9_900)
         .unwrap() as u32;
-    let (mut cycle, [turn, straight]) = Circuit::start(&mut w, &t, 1 - bus);
+    let (mut cycle, [turn, straight]) = Circuit::start_with(
+        &mut w,
+        &t,
+        if plan == Plan::Bus { bus } else { 1 - bus },
+        plan,
+    );
     let h = w.state.committed.live_order[0];
     let s = spawn(&mut w, straight, 1 - bus, 36_000, 0);
     let b = spawn(&mut w, turn, bus, 60_000, 0);
-    let mut check = trace::Check::read(&w, &t, [h, s, b]);
+    let mut check = trace::Check::read(&w, &t, [h, s, b], plan);
     let initial = w.capture_snapshot().unwrap();
     let mut control = matrix::resume_input(&initial, setup(&t, 3));
     let [loop_car, other, _] = control.state.committed.live_order[..] else {
@@ -474,20 +621,27 @@ fn both_access_envelopes_must_fit_the_bus() {
 // 两次经过的物理边完全相同，只有路线下标和车头交接范围能区分它们。
 #[test]
 fn cutover_checks_both_occurrences_before_and_after_the_first_crossing() {
-    migrate(0)
+    migrate(Plan::Car, 0)
 }
 
 #[test]
 fn both_crossings_after_graded_corridor_rebind() {
     for rise in [24, -24] {
-        migrate(rise);
+        migrate(Plan::Car, rise);
     }
 }
 
-fn migrate(rise: i32) {
+#[test]
+fn bus_crosses_twice_after_rebind() {
+    for rise in [0, 24, -24] {
+        migrate(Plan::Bus, rise);
+    }
+}
+
+fn migrate(plan: Plan, rise: i32) {
+    eprintln!("换版 {plan:?} 坡高 {rise:+} mm");
     let sources = [38_000, 39_000, 40_000].map(|front| {
-        let mut j = network();
-        j.corridor_rise_mm = rise;
+        let mut j = plan.source(rise);
         j.parking.as_mut().unwrap().entries[0].front_mm = front;
         j
     });
@@ -498,11 +652,16 @@ fn migrate(rise: i32) {
         .iter()
         .position(|p| p.length_mm() == 9_900)
         .unwrap() as u32;
-    let (mut cycle, _) = Circuit::start(&mut w, &versions[0], 1 - bus);
+    let (mut cycle, _) = Circuit::start_with(
+        &mut w,
+        &versions[0],
+        if plan == Plan::Bus { bus } else { 1 - bus },
+        plan,
+    );
     let h = w.state.committed.live_order[0];
     let origin = w.vehicle(h).unwrap();
     let route = origin.route();
-    let mut crossings = trace::Crossings::default();
+    let mut crossings = trace::Crossings::new(plan);
     let saved = w.capture_snapshot().unwrap();
     let [first, second] = saved.routes[0].windows.as_slice() else {
         panic!()
