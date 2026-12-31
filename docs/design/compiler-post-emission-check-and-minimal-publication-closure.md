@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-compiler-post-emission-check-and-minimal-publication-closure"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义后发射检查与发布绑定的执行合同。"
 scope = "定义后发射检查与发布绑定的执行合同。"
 date = "2026-08-30"
@@ -355,6 +355,10 @@ LFCP v2 只绑定 checked LFCA/LFSM exact bytes 与 publication provenance。生
 已经持久化、认证、发布或激活任何对象；加载方仍必须根据受认证宿主描述符重新验证收到的
 bytes。
 
+含借道的路网按[借道设计 §8.5][borrowed-lane-turns]由宿主成套交付独立的几何编制结果和
+对应的精确 LFCA。普通地图沿用现行发布路径。该结果不改变 LFCP 2 的字段或认证责任，
+不携带运行时放行决定。1.0 发布前统一评审是否纳入 LFCP。当前借道仅作隔离验收。
+
 ## 10. 性能与资源
 
 硬约束：
@@ -427,4 +431,5 @@ file-backed LFCA 必须可直接构造现有 `SharedNetworkRevision`。
 
 [portable-artifact-revision-id]: portable-canonical-artifact.md#38-路网修订标识
 [portable-lfcp]: portable-canonical-artifact.md#6-lfcp-2-与发布闭合
+[borrowed-lane-turns]: borrowed-lane-turns.md
 [lfcp-min-bindings-readme]: ../../crates/laneflow-compiler/tests/fixtures/portable/lfcp-min-bindings/README.md
