@@ -331,7 +331,12 @@ TrafficWorld::step(TickInput) -> Result<StepOutcome, StepError>
   结果，后续步进或失败不会覆盖旧结果。按[停车系统 §6][parking-arrivals]，
   普通收集和横移重建各自的首次追加无需分配。若普通收集的第二条记录增长失败，
   整拍就此失败，即使完成横移后本应只剩一条。宿主不能从最终条数推断整拍分配。
-  该变更不需要适配器新增输出缓冲，也不改变快照和回放输入格式。
+  该变更不需要适配器新增输出缓冲，也不改变快照和回放输入格式。若比较延迟生成，
+  同时计入多拍留存、拷贝和横移变化的成本。
+- 入口前沿的让行目标按一批准备。遍历失败时直接报告冲突不变量，此前发出的
+  部分地址不触发共享增长。资源行收尾按车准备已生成的门决定，仍可能先报该车
+  真实增长失败。宿主按[并行执行 §4.2][batch-errors]的业务批次判定多错，
+  不依赖分配器调用次数或任务分段。
 - 不把 `CoreEvent` 搬进本部分。跟车/信号遵守用已提交 pose 进度与信号组 aspect
   观察。
 - `committed_pose_sources()`：稳定顺序的 `(VehicleHandle, PoseSource)`。车道用
@@ -475,3 +480,4 @@ Runtime 原生测试必须覆盖下列合同。不用第二套运行时轨迹作
 [architecture-crates]: ../architecture.md#3-crate-依赖与所有权
 [named-world-install]: traffic-runtime-execution-config.md#named-world-install
 [frame-identity]: spatial-geometry.md#canonical-frame-identity
+[batch-errors]: traffic-runtime-parallel-execution.md#frontier-targets
