@@ -342,8 +342,10 @@ fn check_handover(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(
     let mut end = 0.0;
     for state in ["playing", "paused", "ended"] {
         let player = browser.play_first_clip(port)?;
-        // 最后一步离结尾最近，不用等很久就放完。
-        browser.press(&browser.find(&last)?)?;
+        if state == "ended" {
+            // 最后一步离结尾最近，不用等很久就放完。
+            browser.press(&browser.find(&last)?)?;
+        }
         shared.change_theme(browser)?;
         let is_apart = wait_until(|| {
             Ok(matches!(browser.clips()?.as_slice(), [(_, old), (_, new)] if old - new > 1.0))
@@ -399,7 +401,8 @@ fn check_replay(browser: &Browser<'_>) -> Result<(), String> {
     browser.press(&browser.find(TOGGLE)?)?;
     let is_playing = wait_until(|| Ok(browser.state(&player)? == "playing"))?;
     let clips = browser.clips()?;
-    if is_playing && matches!(clips.as_slice(), [(_, at)] if *at < 2.0) {
+    // 放完之前的位置都在第 8 秒之后。留出几秒，核对环境慢也不会误判。
+    if is_playing && matches!(clips.as_slice(), [(_, at)] if *at < 5.0) {
         return Ok(());
     }
     Err(format!(
@@ -758,6 +761,16 @@ impl Browser<'_> {
 
     /// 放进页面的各段录屏：文件地址与放到的位置，单位为秒。
     fn clips(&self) -> Result<Vec<(String, f64)>, String> {
+        loop {
+            // 换外观时，读到一半的一段可能刚被接替并移除，此时重新读一遍。
+            match self.read_clips() {
+                Err(error) if error.contains("stale element reference") => {}
+                clips => return clips,
+            }
+        }
+    }
+
+    fn read_clips(&self) -> Result<Vec<(String, f64)>, String> {
         let query = json!({ "using": "css selector", "value": VIDEOS });
         let found = self.command("POST", "/elements", &query)?;
         let ids = found.as_array().into_iter().flatten();
