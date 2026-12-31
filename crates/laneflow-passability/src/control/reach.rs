@@ -1,5 +1,6 @@
 use super::*;
 use crate::input::MAX_PHASES;
+use crate::windows::Plan;
 
 type R = [f64; 2];
 
@@ -19,6 +20,7 @@ fn step(r: R, cap: f64) -> R {
 #[derive(Clone, Copy)]
 pub(super) struct Chain {
     pub len: usize,
+    pub plan: Option<Plan>,
     pub ends: [u64; MAX_PHASES + 1],
     pub outer: [Domain; MAX_PHASES + 1],
     phases: [Domain; MAX_PHASES],
@@ -31,6 +33,7 @@ impl Chain {
     pub fn new(active: ActiveBody<'_>, index: usize, length: u64) -> Self {
         let mut result = Self {
             len: 1,
+            plan: None,
             ends: [0; MAX_PHASES + 1],
             outer: [active.domain; MAX_PHASES + 1],
             phases: [active.domain; MAX_PHASES],
@@ -161,8 +164,13 @@ impl Chain {
         active: ActiveBody<'_>,
         net: &SharedNetworkRevision,
         t: &Trial<'_>,
+        reference: &MotionReport<'_>,
         budget: &mut MeasurementBudget<'_>,
     ) -> Result<Option<Exclusion>, Failure> {
+        self.plan = reference
+            .windows
+            .as_ref()
+            .and_then(|w| Plan::new(t, w.mode));
         for k in 0..self.len {
             budget.charge()?;
             self.outer[k] = self.allowed(k, active);
@@ -175,6 +183,26 @@ impl Chain {
             let [lo, hi] = [self.ends[k - 1], self.ends[k]];
             let factors = if lo == hi {
                 [0.; 2]
+            } else if let Some(plan) = self.plan {
+                // 每个主体只计相交的参数段。跨缝补查不会增加可用的行驶时间。
+                let mut at = lo;
+                let mut result = [f64::INFINITY, 0_f64];
+                while at < hi {
+                    let window = plan.main_at(at);
+                    let end = hi.min(window.travel_mm[1]);
+                    let range = [at * 1_000_000, end * 1_000_000];
+                    let (part, audit) = budget.in_window(&t.track, window, |b| {
+                        factors(net, t, active.rates[0], range, b, 0)
+                    })?;
+                    let bounds = part?;
+                    if audit.conflict.is_some() {
+                        result = [0., f64::INFINITY];
+                        break;
+                    }
+                    result = [result[0].min(bounds[0]), result[1].max(bounds[1])];
+                    at = end;
+                }
+                result
             } else {
                 factors(
                     net,
@@ -275,7 +303,7 @@ impl Chain {
             if k > 0 && self.ends[k] == self.ends[k - 1] {
                 continue;
             }
-            match violation(net, t, self.ends[k], self.outer[k], budget) {
+            match violation(net, t, self.ends[k], self.outer[k], self.plan, budget) {
                 Ok(true) => return Ok(true),
                 Err(Failure::WorkLimit) => return Err(Failure::WorkLimit),
                 _ => (),
@@ -350,19 +378,29 @@ fn factors(
     depth: u8,
 ) -> Result<R, Failure> {
     let unavailable = [0., f64::INFINITY];
-    match budget.section(net, &t.track, range) {
-        Ok(section) => Ok(section
-            .control_factors(t.steering.speed_m_s, lift_rate)
-            .unwrap_or(unavailable)),
-        Err(SectionError::SplitAt(cut)) if depth < 24 => {
-            budget.charge()?;
-            let a = factors(net, t, lift_rate, [range[0], cut], budget, depth + 1)?;
-            let b = factors(net, t, lift_rate, [cut, range[1]], budget, depth + 1)?;
-            Ok([a[0].min(b[0]), a[1].max(b[1])])
-        }
-        Err(SectionError::Geometry(Failure::WorkLimit)) => Err(Failure::WorkLimit),
-        Err(_) => Ok(unavailable),
+    let split = match budget.section(net, &t.track, range) {
+        Ok(section) => match section.control_factors(t.steering.speed_m_s, lift_rate) {
+            Ok(bounds) => return Ok(bounds),
+            Err(Failure::Pose | Failure::TravelResolution) => None,
+            Err(_) => return Ok(unavailable),
+        },
+        Err(SectionError::SplitAt(cut)) => Some(cut),
+        Err(SectionError::Geometry(Failure::WorkLimit)) => return Err(Failure::WorkLimit),
+        Err(SectionError::Geometry(Failure::Pose | Failure::Projection)) => None,
+        Err(_) => return Ok(unavailable),
+    };
+    // 只细分窗口内的导数包络，不变更求根域。任何未核清的子段都使外包退回无穷。
+    if depth >= 24 || (split.is_none() && (depth >= 8 || range[1] - range[0] <= 1)) {
+        return Ok(unavailable);
     }
+    budget.charge()?;
+    let cut = split.unwrap_or_else(|| range[0] + (range[1] - range[0]) / 2);
+    let a = factors(net, t, lift_rate, [range[0], cut], budget, depth + 1)?;
+    if a == unavailable {
+        return Ok(a);
+    }
+    let b = factors(net, t, lift_rate, [cut, range[1]], budget, depth + 1)?;
+    Ok([a[0].min(b[0]), a[1].max(b[1])])
 }
 
 #[derive(Clone, Copy)]
@@ -401,6 +439,7 @@ pub(super) fn exclude(
     t: &Trial<'_>,
     at_mm: u64,
     domain: Domain,
+    plan: Option<Plan>,
     budget: &mut MeasurementBudget<'_>,
 ) -> Result<ExclusionResult, Failure> {
     const DEPTH: usize = 5;
@@ -411,7 +450,7 @@ pub(super) fn exclude(
         budget.charge()?;
         count -= 1;
         let (ranges, depth) = pending[count];
-        match violation(net, t, at_mm, ranges, budget) {
+        match violation(net, t, at_mm, ranges, plan, budget) {
             Ok(true) => {
                 leaves += 1;
                 continue;
@@ -448,6 +487,23 @@ pub(super) fn exclude(
 }
 
 fn violation(
+    net: &SharedNetworkRevision,
+    t: &Trial<'_>,
+    at: u64,
+    domain: Domain,
+    plan: Option<Plan>,
+    budget: &mut MeasurementBudget<'_>,
+) -> Result<bool, Failure> {
+    let Some(plan) = plan else {
+        return at_point(net, t, at, domain, budget);
+    };
+    let (proof, audit) = budget.in_window(&t.track, plan.main_at(at), |b| {
+        at_point(net, t, at, domain, b)
+    })?;
+    Ok(proof? && audit.conflict.is_none())
+}
+
+fn at_point(
     net: &SharedNetworkRevision,
     t: &Trial<'_>,
     at: u64,

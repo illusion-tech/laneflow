@@ -149,8 +149,8 @@ impl fmt::Debug for Report<'_> {
 }
 
 impl<'a> Report<'a> {
-    /// 本版将路网覆盖和整程运动绑定到同一候选。
-    pub const RULE_VERSION: u32 = 2;
+    /// 本版增加一次分窗复核，固化切口、车型外伸与投影排除规则。
+    pub const RULE_VERSION: u32 = 3;
 
     /// 只有全网请求产生覆盖行。行程已有对应项不表示所选策略已证通过。
     #[must_use]
@@ -350,10 +350,13 @@ impl Reservation {
     }
 }
 
-fn detail_limit(limits: Limits, count: u32) -> Option<ReportLimit> {
-    if 1 + count * MOTION_ROWS > limits.rows {
+pub(crate) fn detail_limit(limits: Limits, count: u32, windows: u64) -> Option<ReportLimit> {
+    let rows = u64::from(1 + count * MOTION_ROWS);
+    let bytes = u64::from(STATUS_BYTES + count * MOTION_BYTES);
+    if windows > u64::from(limits.rows).saturating_sub(rows) || rows > u64::from(limits.rows) {
         Some(ReportLimit::Rows)
-    } else if STATUS_BYTES + count * MOTION_BYTES > limits.bytes {
+    } else if bytes + windows * size_of::<crate::WindowStep<'_>>() as u64 > u64::from(limits.bytes)
+    {
         Some(ReportLimit::Bytes)
     } else {
         None
@@ -365,7 +368,7 @@ fn run<'a>(
     trial: &Trial<'_>,
     stop: &Cancellation,
     evidence: &mut Vec<MotionReport<'a>>,
-) -> TrialReport {
+) -> Result<TrialReport, Error> {
     let mut budget = MeasurementBudget::new(trial.limits.work, stop);
     let start = evidence.len();
     let mut row = TrialReport {
@@ -375,26 +378,42 @@ fn run<'a>(
         reference: Verdict::Unproven,
         selected: Verdict::Unproven,
         unbound_visit: None,
-        report_limit: detail_limit(trial.limits, 1),
+        report_limit: detail_limit(trial.limits, 1, 0),
         work: 0,
         start,
         count: 0,
     };
     if row.report_limit.is_some() {
-        return row;
+        return Ok(row);
     }
-    let reference = motion::verify(
+    let limit_row =
+        |mut row: TrialReport, error: motion::Stop, work: u32| -> Result<TrialReport, Error> {
+            let motion::Stop::Report(limit) = error else {
+                return Err(Error::Allocation);
+            };
+            row.search = Search::ReportLimit;
+            row.report_limit = Some(limit);
+            row.reference = Verdict::Unproven;
+            row.selected = Verdict::Unproven;
+            row.work = work;
+            Ok(row)
+        };
+    let reference = match motion::verify(
         network,
         trial,
         Witness::reference(trial.track.trace.length_mm()),
         None,
         &mut budget,
-    );
+        0,
+    ) {
+        Ok(r) => r,
+        Err(e) => return limit_row(row, e, budget.used()),
+    };
     row.reference = reference.verdict;
     row.selected = reference.verdict;
     row.search = Search::FixedReference;
     if let Strategy::VariableBody(active) = trial.strategy {
-        let limit = detail_limit(trial.limits, 2);
+        let limit = detail_limit(trial.limits, 2, reference.reserved_windows());
         let outcome = control::search(
             network,
             trial,
@@ -403,6 +422,9 @@ fn run<'a>(
             &mut budget,
             limit.is_none(),
         );
+        if let Some(e) = outcome.stop {
+            return limit_row(row, e, budget.used());
+        }
         row.control = outcome.summary;
         row.search = outcome.search;
         row.selected = outcome.verdict;
@@ -421,7 +443,7 @@ fn run<'a>(
     }
     row.count = evidence.len() - start;
     row.work = budget.used();
-    row
+    Ok(row)
 }
 
 /// 串行核对全网或独立试算清单。先为全部工况预留额度，再执行任何几何求值。
@@ -509,7 +531,7 @@ pub fn analyze<'a>(
         .map_err(|_| Error::Allocation)?;
     for (index, trial) in trials.iter().enumerate() {
         check()?;
-        let mut row = run(network, trial, stop, &mut report.evidence);
+        let mut row = run(network, trial, stop, &mut report.evidence)?;
         row.unbound_visit = unbound.get(index).copied().flatten();
         if row.unbound_visit.is_some() && row.selected == Verdict::Pass {
             row.selected = Verdict::Unproven;

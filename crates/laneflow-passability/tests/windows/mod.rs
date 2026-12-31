@@ -1,0 +1,576 @@
+use super::*;
+use laneflow_compiler::road_editing::{
+    RoadEditingCurveProgram, RoadEditingCurveSegment, RoadEditingPoint3,
+};
+use laneflow_static_network::{SharedNetworkRevision, vehicle::*};
+use std::sync::Arc;
+
+fn point(z: f64) -> RoadEditingPoint3 {
+    RoadEditingPoint3::try_new(0., 0., z).unwrap()
+}
+
+fn arc(radius: f64, length: f64, ends: f64, two_lanes: bool) -> Arc<SharedNetworkRevision> {
+    let curve = RoadEditingCurveProgram::try_new_with_tangent(
+        point(0.),
+        vec![RoadEditingCurveSegment::circular_arc(length + 2. * ends, radius, 0.).unwrap()],
+        Some([0., 1.]),
+    )
+    .unwrap();
+    support::curve_road(curve, SpatialBuildOption::Omit, &[], false, two_lanes)
+}
+
+fn along(net: &SharedNetworkRevision, stations_mm: [u64; 2], axle: f64) -> Trial<'_> {
+    let mut t = trial(net);
+    t.track.trace = RearAxleTrace::Corridor(CorridorTrace {
+        stations_mm,
+        from_m: [0.; 2],
+        to_m: [0.; 2],
+    });
+    t.track.axles.wheelbase_m = axle;
+    t.body.front_from_rear_m = axle + 0.8;
+    t.body.half_width_m = 0.95;
+    t.surroundings.as_mut().unwrap().interior_m = [[-300., 300.]; 3];
+    t
+}
+
+fn verify_costs(t: &Trial<'_>, m: &MotionReport<'_>) {
+    let w = m.windows.as_ref().unwrap();
+    assert_eq!(w.expected, w.steps.len() as u64);
+    let mut total =
+        w.initial.tracks.work + w.initial.sweep.work + m.initial_projection.outside_work;
+    let mut track = w.initial.tracks.work;
+    let mut sweep = w.initial.sweep.work;
+    for step in &w.steps {
+        assert!(
+            step.geometry.tracks.work <= TRACK_WORK_LIMIT
+                && step.geometry.sweep.work <= SWEEP_WORK_LIMIT
+        );
+        assert!(step.work > step.geometry.tracks.work + step.geometry.sweep.work);
+        assert!(step.projection.outside_work <= step.work);
+        let [lo, hi] = step.window.travel_mm.map(|x| x * 1_000_000);
+        for gap in step.gaps.iter().flatten() {
+            assert!(lo <= gap.at.travel_nm[0] && gap.at.travel_nm[1] <= hi);
+        }
+        total += step.work;
+        track += step.geometry.tracks.work;
+        sweep += step.geometry.sweep.work;
+    }
+    for (i, gap) in m.gaps.iter().enumerate() {
+        assert_eq!(*gap, w.steps.iter().find_map(|s| s.gaps[i]));
+    }
+    assert_eq!(m.work, total);
+    assert_eq!(m.geometry.tracks.work, track);
+    assert_eq!(m.geometry.sweep.work, sweep);
+    assert!(total <= t.limits.work);
+}
+
+#[test]
+fn every_main_window_and_overlap_has_its_own_proof_in_original_coordinates() {
+    let net = arc(100., 79., 10., false);
+    for (stations, axle, nose, front, rear) in [
+        ([10_000, 89_000], 6., 6.8, 6_800, 750),
+        ([89_000, 10_000], 4.2, 5., 5_000, 750),
+        ([10_000, 89_000], 2.6, 3.4, 3_400, 3_000),
+    ] {
+        let mut t = along(&net, stations, axle);
+        t.body.front_from_rear_m = nose;
+        t.body.rear_overhang_m = rear as f64 / 1_000.;
+        let original =
+            net.vehicle_geometry(&t.track, t.steering, t.body, GeometryWorkLimits::STANDARD);
+        let cases = [t];
+        let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let m = &report.motions(0).unwrap()[0];
+        let w = m.windows.as_ref().unwrap();
+        assert_eq!(w.mode, WindowMode::Projection);
+        assert_eq!(w.initial, original);
+        assert!(!original.feasible());
+        assert_eq!(w.steps.len(), 31);
+        assert_eq!(w.extents_mm, Some([rear, front]));
+        let reverse = stations[1] < stations[0];
+        assert_eq!(w.decreasing, Some(reverse));
+        assert_eq!(w.margin_mm, 5_000);
+        assert_eq!(w.domain_mm, [0, 99_000]);
+        for (i, step) in w.steps.iter().enumerate() {
+            let a = i as u64 / 2 * 5_000;
+            let travel = if i % 2 == 0 {
+                assert_eq!(step.kind, WindowKind::Main);
+                [a, (a + 5_000).min(79_000)]
+            } else {
+                assert_eq!(step.kind, WindowKind::Seam(a + 5_000));
+                [a + 4_000, a + 6_000]
+            };
+            let [l, h] = travel;
+            let roots = if reverse {
+                [
+                    (84_000 - h).saturating_sub(front),
+                    99_000.min(94_000 - l + rear),
+                ]
+            } else {
+                [
+                    (5_000 + l).saturating_sub(rear),
+                    99_000.min(15_000 + h + front),
+                ]
+            };
+            assert_eq!(
+                step.window,
+                GeometryWindow {
+                    travel_mm: travel,
+                    projection_mm: roots
+                }
+            );
+            assert!(step.projection.verified > 0 && step.projection.discarded > 0);
+            assert_eq!(step.projection.conflict, None);
+        }
+        verify_costs(&t, m);
+        assert_eq!(
+            m.verdict,
+            Verdict::Pass,
+            "{stations:?} {axle} {:?} {:?}",
+            m.geometry,
+            m.gaps
+        );
+        assert_eq!(m.geometry.tracks.covered_prefix_mm, 79_000);
+        assert_eq!(m.geometry.sweep.covered_prefix_mm, 79_000);
+        assert!(m.minima.iter().all(Option::is_some));
+        assert_eq!(
+            net.vehicle_geometry(&t.track, t.steering, t.body, GeometryWorkLimits::STANDARD),
+            original
+        );
+    }
+}
+
+#[test]
+fn projection_does_not_release_an_unchecked_sweep_or_missing_extension() {
+    for (radius, length, pad) in [(100., 79., 10.), (35., 24., 10.), (100., 79., 5.)] {
+        let net = arc(radius, length, pad, true);
+        let t = along(
+            &net,
+            [(pad * 1000.) as u64, ((pad + length) * 1000.) as u64],
+            6.,
+        );
+        let cases = [t];
+        let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let m = &report.motions(0).unwrap()[0];
+        verify_costs(&t, m);
+        let w = m.windows.as_ref().unwrap();
+        assert_eq!(m.verdict, Verdict::Unproven);
+        assert_eq!(w.mode, WindowMode::Projection);
+        assert!(w.steps.iter().all(|s| s.projection.conflict.is_none()));
+        assert!(matches!(
+            m.geometry.sweep.outcome,
+            SweepOutcome::Unproven { .. }
+        ));
+        if radius == 35. {
+            assert_eq!(w.steps.len(), 9);
+            assert!(matches!(
+                m.geometry.tracks.outcome,
+                TrackOutcome::Unproven { .. }
+            ));
+        } else if pad == 5. {
+            let last = w.steps.last().unwrap();
+            assert_eq!(last.window.projection_mm[1], 89_000);
+            assert!(
+                last.gaps
+                    .iter()
+                    .flatten()
+                    .any(|g| g.reason == Failure::Projection)
+            );
+            assert!(
+                m.gaps
+                    .iter()
+                    .flatten()
+                    .any(|g| g.reason == Failure::Projection)
+            );
+        } else {
+            assert_eq!(m.geometry.tracks.covered_prefix_mm, 79_000);
+            assert!(m.geometry.sweep.covered_prefix_mm < 79_000);
+        }
+    }
+}
+
+fn segmented(jump: bool) -> Arc<SharedNetworkRevision> {
+    let mut pieces: Vec<_> = (1..=25)
+        .map(|i| RoadEditingCurveSegment::line(point(f64::from(i * 2))))
+        .collect();
+    if jump {
+        pieces.push(RoadEditingCurveSegment::circular_arc(25., 100., 0.).unwrap());
+    } else {
+        pieces.push(RoadEditingCurveSegment::line(point(75.)));
+    }
+    let curve = RoadEditingCurveProgram::try_new(point(0.), pieces).unwrap();
+    support::curve_road(curve, SpatialBuildOption::Omit, &[], false, false)
+}
+
+#[test]
+fn limit_route_catches_a_steering_jump_only_visible_across_the_cut() {
+    for jump in [false, true] {
+        let net = segmented(jump);
+        let t = along(&net, [10_000, 65_000], 2.6);
+        let cases = [t];
+        let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let m = &report.motions(0).unwrap()[0];
+        verify_costs(&t, m);
+        let w = m.windows.as_ref().unwrap();
+        assert_eq!(w.mode, WindowMode::WorkLimit);
+        assert_eq!(w.initial.tracks.work, TRACK_WORK_LIMIT);
+        assert_eq!(w.steps.len(), 21);
+        for step in &w.steps {
+            assert_eq!(step.window.projection_mm, t.track.station_window_mm);
+            assert_eq!(step.projection, ProjectionAudit::default());
+            if let WindowKind::Seam(at) = step.kind {
+                assert_eq!(step.window.travel_mm, [at - 1, at + 1]);
+            }
+            if jump && step.kind == WindowKind::Seam(40_000) {
+                assert!(matches!(
+                    step.geometry.tracks.outcome,
+                    TrackOutcome::Infeasible {
+                        constraint: SteeringConstraint::Jump,
+                        at_mm: [40_000, 40_000],
+                        ..
+                    }
+                ));
+            } else {
+                assert!(step.geometry.feasible());
+            }
+        }
+        assert_eq!(m.verdict, if jump { Verdict::Fail } else { Verdict::Pass });
+        if jump {
+            assert_eq!(
+                m.geometry.tracks.outcome,
+                w.steps[15].geometry.tracks.outcome
+            );
+            assert_eq!(m.geometry.tracks.covered_prefix_mm, 40_000);
+        }
+    }
+}
+
+#[test]
+fn no_retry_for_ordinary_failures_and_only_one_shortened_station_window() {
+    let net = arc(100., 79., 10., false);
+    let t = along(&net, [40_000, 43_000], 6.);
+    let cases = [t];
+    let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+    let m = &report.motions(0).unwrap()[0];
+    assert_eq!(m.verdict, Verdict::Pass);
+    let w = m.windows.as_ref().unwrap();
+    assert_eq!(w.steps.len(), 1);
+    assert_eq!(
+        w.steps[0].window,
+        GeometryWindow {
+            travel_mm: [0, 3_000],
+            projection_mm: [34_250, 54_800]
+        }
+    );
+    let net = segmented(true);
+    let mut t = along(&net, [47_000, 57_000], 2.6);
+    // 输入穿过跳变，但整查有足够额度，不能以分窗代替明确的反例。
+    t.steering.max_rate_rad_s = 1.;
+    let cases = [t];
+    let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+    let m = &report.motions(0).unwrap()[0];
+    assert_eq!(m.verdict, Verdict::Fail);
+    assert!(m.windows.is_none());
+}
+
+#[test]
+fn all_windows_charge_the_same_work_and_report_limits() {
+    let net = segmented(false);
+    let original = along(&net, [10_000, 65_000], 2.6);
+    let cases = [original];
+    let result = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+    let work = result.entries()[0].work;
+    let w = result.motions(0).unwrap()[0].windows.as_ref().unwrap();
+    let count = w.steps.len() as u32;
+    let rows = 17 + count;
+    let bytes = 512 + 4096 + count * size_of::<WindowStep<'_>>() as u32;
+    let halfway = w.initial.tracks.work + w.initial.sweep.work + w.steps[0].work;
+    for (work, rows, bytes, limit, verdict) in [
+        (work, rows, bytes, None, Verdict::Pass),
+        (work - 1, rows, bytes, None, Verdict::Unproven),
+        (halfway, rows, bytes, None, Verdict::Unproven),
+        (halfway + 3, rows, bytes, None, Verdict::Unproven),
+        (
+            work,
+            rows - 1,
+            bytes,
+            Some(ReportLimit::Rows),
+            Verdict::Unproven,
+        ),
+        (
+            work,
+            rows,
+            bytes - 1,
+            Some(ReportLimit::Bytes),
+            Verdict::Unproven,
+        ),
+    ] {
+        let t = Trial {
+            limits: Limits { work, rows, bytes },
+            ..original
+        };
+        let cases = [t];
+        let request = Request::Trials(&cases);
+        let report = analyze(&net, request, &Cancellation::default()).unwrap();
+        let row = report.entries()[0];
+        assert_eq!(row.selected, verdict);
+        assert_eq!(row.report_limit, limit);
+        let motions = report.motions(0).unwrap();
+        if limit.is_some() {
+            assert!(motions.is_empty());
+            assert_eq!(
+                report.assess(&net, request, Condition::BlockOnFailure),
+                Ok(Decision::Confirm)
+            );
+        } else {
+            assert_eq!(row.work, work);
+            assert_eq!(motions[0].stopped.is_some(), verdict == Verdict::Unproven);
+            if work == halfway || work == halfway + 3 {
+                let m = &motions[0];
+                let steps = &m.windows.as_ref().unwrap().steps;
+                assert_eq!(steps.len(), if work == halfway { 1 } else { 2 });
+                assert!(!m.geometry.feasible());
+                assert_eq!(m.geometry.tracks.unchecked_mm, Some([4_999, 55_000]));
+                assert_eq!(m.geometry.sweep.unchecked_mm, Some([4_999, 55_000]));
+                if work > halfway {
+                    let seam = &steps[1];
+                    assert_eq!(seam.kind, WindowKind::Seam(5_000));
+                    assert_eq!(seam.work, 3);
+                    assert_eq!(seam.geometry.tracks.covered_prefix_mm, 4_999);
+                    assert_eq!(seam.geometry.tracks.unchecked_mm, Some([4_999, 5_001]));
+                    assert_eq!(seam.geometry.sweep.unchecked_mm, Some([4_999, 5_001]));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_lane_change_and_a_moving_body_are_never_restarted_at_the_cut() {
+    let net = segmented(false);
+    let mut t = along(&net, [10_000, 65_000], 2.6);
+    let active = ActiveBody {
+        entry: [[0.; 2]; 3],
+        exit: [[0.005; 2], [0.; 2], [0.; 2]],
+        ..support::active()
+    };
+    t.strategy = Strategy::VariableBody(&active);
+    t.track.trace = RearAxleTrace::Corridor(CorridorTrace {
+        stations_mm: [10_000, 65_000],
+        from_m: [-1.; 2],
+        to_m: [1.; 2],
+    });
+    let cases = [t];
+    let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+    let row = r.entries()[0];
+    assert_eq!(row.selected, Verdict::Pass, "{row:?}");
+    let both = r.motions(0).unwrap();
+    assert_eq!(both.len(), 2);
+    assert_eq!(row.work, both[0].work + row.control.work);
+    for m in both {
+        verify_costs(&t, m);
+        let w = m.windows.as_ref().unwrap();
+        assert_eq!(w.steps.len(), 21);
+        // 独立计算切口的五次变道进度，包含在同一坐标下的主体和跨缝包络中。
+        for i in (1..21).step_by(2) {
+            let u = (i + 1) as f64 / 22.;
+            let x = -1. + 2. * u * u * u * (10. - 15. * u + 6. * u * u);
+            for step in &w.steps[i - 1..=i + 1] {
+                let TrackOutcome::Covered(bounds) = step.geometry.tracks.outcome else {
+                    panic!("缺少轮迹证明");
+                };
+                let [lo, hi] = bounds.rear_m[0];
+                assert!(lo <= x && x <= hi, "{i} {lo} {x} {hi}");
+            }
+        }
+    }
+    let knots = both[1].witness.knots();
+    assert_eq!(knots[0].state[0], 0.);
+    assert_eq!(knots.last().unwrap().at_mm, 55_000);
+    assert_eq!(knots.last().unwrap().state[0], 0.005);
+    assert!(both[1].minima[1].unwrap().metres[1] < both[0].minima[1].unwrap().metres[0]);
+}
+
+#[test]
+fn an_arc_uses_the_original_time_budget_for_control_and_its_independent_review() {
+    let net = arc(100., 79., 10., false);
+    for (rate, expected) in [(0.01, Verdict::Pass), (0.0005, Verdict::Fail)] {
+        let active = ActiveBody {
+            entry: [[0.; 2]; 3],
+            exit: [[0.005; 2], [0.; 2], [0.; 2]],
+            rates: [rate, 0., 0.],
+            ..support::active()
+        };
+        let mut t = along(&net, [10_000, 89_000], 6.);
+        t.strategy = Strategy::VariableBody(&active);
+        let cases = [t];
+        let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let row = r.entries()[0];
+        let motions = r.motions(0).unwrap();
+        assert_eq!(
+            row.selected,
+            expected,
+            "{row:?} {:?}",
+            motions
+                .iter()
+                .map(|m| (&m.gaps, m.stopped, m.work))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(row.reference, Verdict::Pass);
+        assert_eq!(row.work, motions[0].work + row.control.work);
+        if expected == Verdict::Pass {
+            let last = &motions[1];
+            assert_eq!(last.windows.as_ref().unwrap().steps.len(), 31);
+            assert_eq!(last.witness.knots().last().unwrap().state[0], 0.005);
+            verify_costs(&t, last);
+        } else {
+            assert!(matches!(
+                row.control.exclusions[0],
+                Some(Exclusion::Rate { .. })
+            ));
+            assert!(row.control.review_work > 0);
+        }
+    }
+}
+
+#[test]
+fn scoped_work_preserves_cancellation_and_rejects_invalid_ranges_and_nesting() {
+    fn require_send_sync<T: Send + Sync>() {}
+    require_send_sync::<MeasurementBudget<'_>>();
+    let net = arc(100., 79., 10., false);
+    let t = along(&net, [10_000, 89_000], 6.);
+    let stop = Cancellation::default();
+    let mut budget = MeasurementBudget::new(t.limits.work, &stop);
+    let window = GeometryWindow {
+        travel_mm: [5_000, 10_000],
+        projection_mm: [9_250, 31_800],
+    };
+    for bad in [
+        GeometryWindow {
+            travel_mm: [7, 6],
+            ..window
+        },
+        GeometryWindow {
+            travel_mm: [0, 79_001],
+            ..window
+        },
+        GeometryWindow {
+            projection_mm: [0, 99_001],
+            ..window
+        },
+        GeometryWindow {
+            projection_mm: [4_000, 4_000],
+            ..window
+        },
+    ] {
+        assert_eq!(
+            budget.in_window(&t.track, bad, |_| ()),
+            Err(Failure::InvalidInput)
+        );
+    }
+    let (used, audit) = budget
+        .in_window(&t.track, window, |child| {
+            assert_eq!(
+                child.in_window(&t.track, window, |_| ()),
+                Err(Failure::InvalidInput)
+            );
+            assert!(matches!(
+                child.section(&net, &t.track, [4_999_999_999, 5_000_000_000]),
+                Err(SectionError::Geometry(Failure::InvalidInput))
+            ));
+            stop.cancel();
+            let g = child.geometry(&net, &t.track, t.steering, t.body);
+            assert!(!g.feasible());
+            assert_eq!(g.tracks.work + g.sweep.work, 0);
+            child.used()
+        })
+        .unwrap();
+    assert_eq!(audit, ProjectionAudit::default());
+    assert_eq!(budget.used(), 5 + used);
+    assert!(stop.is_cancelled());
+}
+
+#[test]
+fn a_second_motion_cannot_reuse_the_first_motions_space_or_work() {
+    let net = segmented(false);
+    let active = ActiveBody {
+        entry: [[0.; 2]; 3],
+        exit: [[0.005; 2], [0.; 2], [0.; 2]],
+        ..support::active()
+    };
+    let mut t = along(&net, [10_000, 65_000], 2.6);
+    t.strategy = Strategy::VariableBody(&active);
+    let cases = [t];
+    let result = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+    let work = result.entries()[0].work;
+    let pair = result.motions(0).unwrap();
+    assert_eq!(pair.len(), 2);
+    assert!(
+        pair.iter()
+            .all(|x| x.windows.as_ref().unwrap().steps.len() == 21)
+    );
+    let rows = 1 + 2 * (16 + 21);
+    let bytes = 512 + 2 * (4096 + 21 * size_of::<WindowStep<'_>>() as u32);
+    for (work, rows, bytes, limit, verdict) in [
+        (work, rows, bytes, None, Verdict::Pass),
+        (work - 1, rows, bytes, None, Verdict::Unproven),
+        (
+            work,
+            rows - 1,
+            bytes,
+            Some(ReportLimit::Rows),
+            Verdict::Unproven,
+        ),
+        (
+            work,
+            rows,
+            bytes - 1,
+            Some(ReportLimit::Bytes),
+            Verdict::Unproven,
+        ),
+    ] {
+        let cases = [Trial {
+            limits: Limits { work, rows, bytes },
+            ..t
+        }];
+        let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let row = report.entries()[0];
+        assert_eq!(row.selected, verdict, "{row:?}");
+        assert_eq!(row.report_limit, limit);
+        if limit.is_some() {
+            assert_eq!(row.reference, Verdict::Unproven);
+            assert!(report.motions(0).unwrap().is_empty());
+        } else {
+            assert_eq!(row.work, work);
+            assert_eq!(row.reference, Verdict::Pass);
+        }
+    }
+}
+
+#[test]
+fn the_final_millimetre_has_a_closed_seam_and_a_separate_main_window() {
+    let net = arc(100., 79., 10., false);
+    let t = along(&net, [40_000, 45_001], 6.);
+    let cases = [t];
+    let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+    let m = &report.motions(0).unwrap()[0];
+    let w = m.windows.as_ref().unwrap();
+    assert_eq!(w.mode, WindowMode::Projection);
+    assert_eq!(w.steps.len(), 3);
+    assert_eq!(w.steps[1].kind, WindowKind::Seam(5_000));
+    assert_eq!(
+        w.steps[1].window,
+        GeometryWindow {
+            travel_mm: [4_000, 5_001],
+            projection_mm: [38_250, 56_801]
+        }
+    );
+    assert_eq!(
+        w.steps[2].window,
+        GeometryWindow {
+            travel_mm: [5_000, 5_001],
+            projection_mm: [39_250, 56_801]
+        }
+    );
+    assert_eq!(m.verdict, Verdict::Pass);
+    verify_costs(&t, m);
+}

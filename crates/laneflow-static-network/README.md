@@ -14,6 +14,9 @@
 本 crate 不定义静态镜像文件、ABI、缓存或存档，不依赖编译器、交通运行时、Adapter 或文件系统。最终 worker 数、世界种子和运行时快照都不写入共享修订。
 
 只读试算可以用 `vehicle::MeasurementBudget` 统筹轮迹、扫过和分段求高。
+`initial_geometry` 先按整程核对，投影未证时尝试定位可区分的两个根。`in_window`
+限定原行程的参数范围，并可限定求根站位。每次局部投影仍检查原同层域内被裁去的区间。
+窗口共用总工作额度和取消信号。运行时的 `vehicle_geometry` 仍查完整候选。
 `ReferenceSection::surface_gap` 在原同层投影域内核对实际车身点，返回竖直高差的整段界与中点界。
 `ReferenceSection::controlled` 在同一轨迹参数上重建线性调姿后的刚体，核对轮迹、转向与速率。
 `adjustment_box` 只在一个位置包围整组调整，供核对必经点使用。车道边的有向起讫切点由

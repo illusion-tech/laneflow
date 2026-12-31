@@ -25,7 +25,7 @@ pub(super) fn verify(
             return Ok(false);
         };
         let mut chain = Chain::new(active, index, length);
-        let reason = chain.propagate(active, net, trial, budget)?;
+        let reason = chain.propagate(active, net, trial, reference, budget)?;
         if let Some(reason) = reason {
             if reason != claim || length == 0 || !continuous {
                 return Ok(false);
@@ -44,7 +44,7 @@ pub(super) fn verify(
                 let k = usize::from(knot);
                 k < chain.len
                     && matches!(
-                        reach::exclude(net,trial,chain.ends[k],chain.outer[k],budget)?,
+                        reach::exclude(net,trial,chain.ends[k],chain.outer[k],chain.plan,budget)?,
                         ExclusionResult::All(n) if n==leaves && n>0
                     )
             }

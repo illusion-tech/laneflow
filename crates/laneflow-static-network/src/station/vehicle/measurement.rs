@@ -29,7 +29,7 @@ impl Cancellation {
 }
 
 /// 一次连续测量的公共计数器。几何专项额度和外部求界工作共用总额。
-pub struct MeasurementBudget<'a>(Work<'a>);
+pub struct MeasurementBudget<'a>(pub(super) Work<'a>);
 
 impl<'a> MeasurementBudget<'a> {
     /// 从零开始计量，子查询继承同一取消信号。
@@ -55,9 +55,10 @@ impl<'a> MeasurementBudget<'a> {
         self.0.charge()
     }
 
-    fn child(&self, cap: u32) -> Work<'a> {
+    fn child(&mut self, cap: u32) -> Work<'_> {
         Work {
             stop: self.0.stop,
+            scope: self.0.scope.as_deref_mut(),
             ..Work::new(cap.min(self.0.limit - self.0.used))
         }
     }
@@ -78,7 +79,7 @@ impl<'a> MeasurementBudget<'a> {
         GeometryReport { tracks, sweep }
     }
 
-    /// 按原行程起点量起的闭区间（纳米）求参考姿态，保留原轨迹参数和完整求根范围。
+    /// 按原行程起点量起的闭区间（纳米）求参考姿态，保留原轨迹参数，按完整投影域证明归属。
     /// 这里只核对姿态和求高，车道资格、路幅、转向及实体另由整车查询核对。
     ///
     /// # Errors
@@ -93,7 +94,13 @@ impl<'a> MeasurementBudget<'a> {
         work.charge()?;
         let candidate = Candidate::bind(network, query, work)?;
         let [lo, hi] = range_nm;
-        if lo > hi || hi > candidate.trace_length_nm {
+        if lo > hi
+            || hi > candidate.trace_length_nm
+            || work.scope.as_ref().is_some_and(|scope| {
+                let [a, b] = scope.window.travel_mm;
+                lo < a * super::NM_PER_MM || hi > b * super::NM_PER_MM
+            })
+        {
             return Err(Failure::InvalidInput.into());
         }
         let motion = match candidate.trace.piece(&candidate.surface, range_nm, work)? {

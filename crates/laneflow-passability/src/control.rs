@@ -82,6 +82,13 @@ impl Witness {
     }
 
     pub(crate) fn displacement(&self, body: BodyEnvelope) -> f64 {
+        self.knots()
+            .iter()
+            .map(|k| Self::state_bound(k.state, body))
+            .fold(0., f64::max)
+    }
+
+    pub(crate) fn state_bound(state: State, body: BodyEnvelope) -> f64 {
         // 单位化前的前向和法向长度均至少为 1，故它们的变化分别不超过
         // |纵坡增量|、|纵坡增量|+|横坡增量|。左向是二者叉乘，差不超过两界之和。
         let mul = |a: f64, b: f64| {
@@ -94,18 +101,13 @@ impl Witness {
         let sum = |a, b| add(a, b)[1];
         let longitudinal = body.rear_overhang_m.max(body.front_from_rear_m);
         let height = body.heights_m[0].abs().max(body.heights_m[1].abs());
-        self.knots()
-            .iter()
-            .map(|k| {
-                let [lift, pitch, roll] = k.state.map(f64::abs);
-                let normal = sum(pitch, roll);
-                let side = sum(pitch, normal);
-                sum(
-                    sum(lift, mul(longitudinal, pitch)),
-                    sum(mul(body.half_width_m, side), mul(height, normal)),
-                )
-            })
-            .fold(0., f64::max)
+        let [lift, pitch, roll] = state.map(f64::abs);
+        let normal = sum(pitch, roll);
+        let side = sum(pitch, normal);
+        sum(
+            sum(lift, mul(longitudinal, pitch)),
+            sum(mul(body.half_width_m, side), mul(height, normal)),
+        )
     }
 }
 
@@ -142,6 +144,7 @@ pub(crate) struct Outcome<'a> {
     pub evidence: Option<MotionReport<'a>>,
     pub verdict: Verdict,
     pub search: Search,
+    pub stop: Option<motion::Stop>,
 }
 
 struct Solver<'a, 'b, 'c> {
@@ -150,6 +153,7 @@ struct Solver<'a, 'b, 'c> {
     active: ActiveBody<'b>,
     budget: &'b mut MeasurementBudget<'c>,
     out: Outcome<'a>,
+    prior_windows: u64,
     room: bool,
 }
 
@@ -174,7 +178,8 @@ impl Solver<'_, '_, '_> {
         for (index, pending) in remaining.iter_mut().enumerate().take(schedules) {
             self.budget.charge()?;
             let mut chain = Chain::new(self.active, index, length);
-            let proof = chain.propagate(self.active, self.net, self.trial, self.budget)?;
+            let proof =
+                chain.propagate(self.active, self.net, self.trial, reference, self.budget)?;
             if let Some(reason) = proof {
                 if length > 0 && continuous {
                     self.out.summary.exclusions[index] = Some(reason);
@@ -217,7 +222,7 @@ impl Solver<'_, '_, '_> {
                 }
                 let at = chain.ends[k];
                 let domain = chain.outer[k];
-                match reach::exclude(self.net, self.trial, at, domain, self.budget)? {
+                match reach::exclude(self.net, self.trial, at, domain, chain.plan, self.budget)? {
                     ExclusionResult::All(leaves) => {
                         self.out.summary.exclusions[index] = Some(Exclusion::Domain {
                             knot: k as u8,
@@ -365,13 +370,22 @@ impl Solver<'_, '_, '_> {
             return Ok(false);
         }
         self.out.summary.attempts += 1;
-        let attempt = motion::verify(
+        // 仅留最后一次调姿的证据。先释放旧窗口，避免两次试探的明细同时占用报告空间。
+        self.out.evidence = None;
+        let attempt = match motion::verify(
             self.net,
             self.trial,
             witness,
             self.active.protected,
             self.budget,
-        );
+            self.prior_windows,
+        ) {
+            Ok(m) => m,
+            Err(stop) => {
+                self.out.stop = Some(stop);
+                return Ok(true);
+            }
+        };
         let pass = attempt.verdict == Verdict::Pass;
         if pass {
             self.out.verdict = Verdict::Pass;
@@ -460,7 +474,9 @@ pub(crate) fn search<'a>(
         active,
         budget,
         room,
+        prior_windows: reference.reserved_windows(),
         out: Outcome {
+            stop: None,
             summary: SearchSummary::default(),
             evidence: None,
             verdict: Verdict::Unproven,

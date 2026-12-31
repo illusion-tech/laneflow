@@ -27,6 +27,27 @@ pub fn road_with_cuts(
     cuts: &[f64],
     reverse: bool,
 ) -> Arc<SharedNetworkRevision> {
+    // y = curvature * z² / 2000 + grade * z。在前后端各保留至少 20 米延续。
+    let p = |z: f64, y: f64| RoadEditingPoint3::try_new(0., curvature * y + grade * z, z).unwrap();
+    let curve = RoadEditingCurveProgram::try_new(
+        p(-30., 0.45),
+        vec![RoadEditingCurveSegment::cubic_bezier(
+            p(-10., -0.15),
+            p(10., -0.15),
+            p(30., 0.45),
+        )],
+    )
+    .unwrap();
+    curve_road(curve, spatial, cuts, reverse, false)
+}
+
+pub fn curve_road(
+    curve: RoadEditingCurveProgram,
+    spatial: SpatialBuildOption,
+    cuts: &[f64],
+    reverse: bool,
+    two_lanes: bool,
+) -> Arc<SharedNetworkRevision> {
     let profile = CompileProfile::single_network_1m_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
         NetworkVehicleDesign::PASSENGER,
@@ -48,17 +69,6 @@ pub fn road_with_cuts(
             CanonicalFrameInput::try_new("frame").unwrap(),
         ))
         .unwrap();
-    // y = curvature * z² / 2000 + grade * z。在前后端各保留至少 20 米延续。
-    let p = |z: f64, y: f64| RoadEditingPoint3::try_new(0., curvature * y + grade * z, z).unwrap();
-    let curve = RoadEditingCurveProgram::try_new(
-        p(-30., 0.45),
-        vec![RoadEditingCurveSegment::cubic_bezier(
-            p(-10., -0.15),
-            p(10., -0.15),
-            p(30., 0.45),
-        )],
-    )
-    .unwrap();
     module
         .add_alignment(
             RoadAlignmentInput::try_new(
@@ -73,7 +83,33 @@ pub fn road_with_cuts(
     let lane =
         AuthoringLaneReference::owner_scoped(vec!["part".into(), "section".into()], "through")
             .unwrap();
-    let lanes = vec![lane.clone()];
+    let mut lanes = vec![lane.clone()];
+    let width = if two_lanes { 3.5 } else { 8. };
+    if two_lanes {
+        let beside =
+            AuthoringLaneReference::owner_scoped(vec!["part".into(), "section".into()], "beside")
+                .unwrap();
+        lanes.push(beside);
+        module
+            .add_declaration(RoadEditingDeclaration::LaneEdge(
+                LaneEdgeInput::try_new("adjacent", 10., vec![], None).unwrap(),
+            ))
+            .unwrap();
+        module
+            .add_declaration(RoadEditingDeclaration::AuthoringLane(
+                AuthoringLaneInput::try_new(
+                    "beside",
+                    LaneEdgeReference::local("adjacent").unwrap(),
+                    RoadEditingLaneDirection::Forward,
+                    LinearWidthProfile::try_new(width, width).unwrap(),
+                    None,
+                    section.clone(),
+                )
+                .unwrap()
+                .with_wheel_support(Some(true)),
+            ))
+            .unwrap();
+    }
     let mut elements = vec![RoadEditingCorridorElement::RoadSection(section.clone())];
     let mut reference_section = section.clone();
     let reference = if reverse {
@@ -165,7 +201,7 @@ pub fn road_with_cuts(
                 } else {
                     RoadEditingLaneDirection::Forward
                 },
-                LinearWidthProfile::try_new(8., 8.).unwrap(),
+                LinearWidthProfile::try_new(width, width).unwrap(),
                 None,
                 section,
             )

@@ -8,6 +8,7 @@ mod input;
 mod margin;
 mod motion;
 mod request;
+mod windows;
 
 pub use control::{Exclusion, Knot, SearchSummary, Witness};
 pub use coverage::{
@@ -25,3 +26,4 @@ pub use request::{
     Condition, Decision, Error, GapExclusion, ReducedScope, Report, ReportLimit, Request, Search,
     TrialReport, analyze,
 };
+pub use windows::{WindowKind, WindowMode, WindowReport, WindowStep};

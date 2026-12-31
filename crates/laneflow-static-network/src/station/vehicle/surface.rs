@@ -3,6 +3,8 @@ use super::interval::Interval;
 use super::{Failure, Work};
 use crate::RoadSurfaceSpan;
 
+mod narrowed;
+
 type Curve = [[Interval; 6]; 3];
 type Vector = [Interval; 3];
 pub(super) type Horizontal = [Interval; 2];
@@ -226,6 +228,32 @@ pub(super) struct Surface<'a> {
 impl Surface<'_> {
     pub fn project(&self, p: Horizontal, work: &mut Work) -> Result<Projection, Failure> {
         work.charge()?; // 本次同层求高或投影。
+        if let Some(scope) = &work.scope {
+            let roots = scope.window.projection_mm.map(|p| p * super::NM_PER_MM);
+            if roots != self.window {
+                if roots[0] < self.window[0] || roots[1] > self.window[1] {
+                    return Err(Failure::Binding);
+                }
+                let mut audit = scope.audit;
+                let result = self.narrowed(p, roots, &mut audit, work);
+                work.scope.as_mut().expect("局部投影沿用当前窗口").audit = audit;
+                return result;
+            }
+        }
+        let result = self.full_project(p, work);
+        if matches!(result, Err(Failure::Projection))
+            && let Some(scope) = &mut work.scope
+        {
+            // 首查的候选点只用于触发多根复核。取最窄的未决盒，不据此排除其他点。
+            let width = |q: Horizontal| (q[0].hi - q[0].lo) + (q[1].hi - q[1].lo);
+            if scope.suspect.is_none_or(|old| width(p) < width(old)) {
+                scope.suspect = Some(p);
+            }
+        }
+        result
+    }
+
+    fn full_project(&self, p: Horizontal, work: &mut Work) -> Result<Projection, Failure> {
         let mut total: Option<Projection> = None;
         for (i, row) in self.rows.iter().enumerate() {
             work.charge()?; // 每个访问的原语，包括被排除的行。

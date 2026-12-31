@@ -352,6 +352,13 @@ fn horizontal(p: Vector) -> Horizontal {
 fn mid(x: I) -> f64 {
     x.lo + (x.hi - x.lo) * 0.5
 }
+impl<'a> Clearance<'a> {
+    /// 合并两段净空下界，保留限制更严的实体及其原行程位置。
+    #[must_use]
+    pub fn minimum(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        nearer(a, b)
+    }
+}
 fn nearer<'a>(a: Option<Clearance<'a>>, b: Option<Clearance<'a>>) -> Option<Clearance<'a>> {
     match (a, b) {
         (Some(a), Some(b)) => Some(
@@ -550,11 +557,11 @@ impl<'a> Sweep<'a, '_> {
             reason,
         });
         if work.exhausted {
-            self.unchecked = Some([range[0], self.candidate.trace_length_nm]);
+            self.unchecked = Some([range[0], work.end_nm(self.candidate.trace_length_nm)]);
         }
         if let Verdict::Unproven { reason, .. } = result {
             if reason == Failure::WorkLimit {
-                self.unchecked = Some([range[0], self.candidate.trace_length_nm]);
+                self.unchecked = Some([range[0], work.end_nm(self.candidate.trace_length_nm)]);
             }
             if matches!(
                 reason,
@@ -599,7 +606,8 @@ impl<'a> Sweep<'a, '_> {
                                 split = None;
                             }
                             Err(Failure::WorkLimit) => {
-                                self.unchecked = Some([range[0], self.candidate.trace_length_nm]);
+                                self.unchecked =
+                                    Some([range[0], work.end_nm(self.candidate.trace_length_nm)]);
                                 split = None;
                                 break;
                             }
@@ -660,7 +668,7 @@ impl SharedNetworkRevision {
         body: BodyEnvelope,
         mut work: Work<'_>,
     ) -> SweepReport<'_> {
-        let range_mm = [0, query.trace.length_mm()];
+        let range_mm = work.travel_mm(query);
         let bound = if body.valid(query.axles.wheelbase_m) {
             Candidate::bind(self, query, &mut work)
         } else {
@@ -668,12 +676,12 @@ impl SharedNetworkRevision {
         };
         let (outcome, prefix, unchecked) = match bound {
             Ok(candidate) => {
-                let range = [0, candidate.trace_length_nm];
+                let range = range_mm.map(|p| p * super::NM_PER_MM);
                 let mut sweep = Sweep {
                     candidate,
                     shape: body,
                     result: Verdict::Clear(None),
-                    prefix: 0,
+                    prefix: range[0],
                     unchecked: None,
                     witness: None,
                 };
@@ -693,7 +701,7 @@ impl SharedNetworkRevision {
                     boundary: None,
                     reason,
                 },
-                0,
+                range_mm[0],
                 work.exhausted.then_some(range_mm),
             ),
         };

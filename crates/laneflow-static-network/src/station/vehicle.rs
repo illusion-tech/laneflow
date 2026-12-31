@@ -19,6 +19,8 @@ mod footprint;
 mod handoff;
 mod interval;
 mod measurement;
+mod window;
+pub use window::{GeometryWindow, ProjectionAudit, ProjectionConflict};
 mod path;
 mod pose;
 mod steering;
@@ -102,7 +104,9 @@ pub struct PoseBounds {
     pub up: [[f64; 2]; 3],
 }
 impl PoseBounds {
-    fn hull(self, other: Self) -> Self {
+    /// 取两个姿态包络的外包。此操作不判断两段运动能否衔接。
+    #[must_use]
+    pub fn hull(self, other: Self) -> Self {
         let join = |a: [[f64; 2]; 3], b: [[f64; 2]; 3]| {
             std::array::from_fn(|i| [a[i][0].min(b[i][0]), a[i][1].max(b[i][1])])
         };
@@ -228,6 +232,7 @@ struct Work<'a> {
     limit: u32,
     exhausted: bool,
     stop: Option<&'a Cancellation>,
+    scope: Option<&'a mut window::Scope>,
 }
 impl Work<'_> {
     fn new(limit: u32) -> Self {
@@ -236,6 +241,7 @@ impl Work<'_> {
             limit,
             exhausted: false,
             stop: None,
+            scope: None,
         }
     }
     fn charge(&mut self) -> Result<(), Failure> {
@@ -309,6 +315,9 @@ impl<'a, 'q> Candidate<'a, 'q> {
             || window[0] >= window[1]
         {
             return Err(Failure::InvalidInput);
+        }
+        if let Some(scope) = &work.scope {
+            scope.validate(query)?;
         }
         let trace = Path::bind(query.trace, window)?;
         let mapping = network.station_mapping();
@@ -538,7 +547,7 @@ impl<'a, 'q> Candidate<'a, 'q> {
                 .or_else(|| self.visit([mid, range[1]], depth + 1, steering, work));
         }
         if reason == Failure::WorkLimit {
-            self.unchecked = Some([range[0], self.trace_length_nm]);
+            self.unchecked = Some([range[0], work.end_nm(self.trace_length_nm)]);
         }
         let (range_nm, first) = *self.first_gap.get_or_insert((range, reason));
         if !can_split {
@@ -579,9 +588,9 @@ impl SharedNetworkRevision {
         limits: SteeringLimits,
         mut work: Work<'_>,
     ) -> TrackReport {
-        let range_mm = [0, query.trace.length_mm()];
+        let range_mm = work.travel_mm(query);
         let bound = steering::Steering::new(limits).and_then(|s| {
-            if range_mm[1] > 0 && !s.moving() {
+            if query.trace.length_mm() > 0 && !s.moving() {
                 return Err(Failure::InvalidInput);
             }
             let mut bound = Candidate::bind(self, query, &mut work)?;
@@ -595,11 +604,12 @@ impl SharedNetworkRevision {
         let (outcome, prefix, unchecked_mm) = match bound {
             Err(reason) => (
                 TrackOutcome::Unproven { range_mm, reason },
-                0,
+                range_mm[0],
                 work.exhausted.then_some(range_mm),
             ),
             Ok((mut candidate, steering)) => {
-                let range = [0, candidate.trace_length_nm];
+                let range = range_mm.map(|p| p * NM_PER_MM);
+                candidate.prefix = range[0];
                 let result = candidate.visit(range, 0, &steering, &mut work).unwrap_or({
                     if let Some((range_nm, reason)) = candidate.first_gap {
                         TrackOutcome::Unproven {

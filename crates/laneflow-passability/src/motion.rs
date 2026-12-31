@@ -1,13 +1,22 @@
 use laneflow_static_network::{
     SharedNetworkRevision,
     vehicle::{
-        BodyEnvelope, Failure, GeometryReport, MeasurementBudget, SectionError, SweepOutcome,
-        TrackOutcome,
+        BodyEnvelope, Failure, GeometryReport, MeasurementBudget, ProjectionAudit, SectionError,
+        SweepOutcome, TrackOutcome,
     },
 };
 
 use crate::margin::{Leaf, add};
-use crate::{Location, Minimum, Trial, Verdict, Witness};
+use crate::{
+    Location, Minimum, ReportLimit, Trial, Verdict, WindowMode, WindowReport, WindowStep, Witness,
+    request::detail_limit,
+    windows::{self, Plan},
+};
+
+pub(crate) enum Stop {
+    Report(ReportLimit),
+    Allocation,
+}
 
 /// 未能取得所需高差的第一段。相同部位后续的工作耗尽单独保留。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -20,6 +29,10 @@ pub struct Gap {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotionReport<'n> {
     pub witness: Witness,
+    /// 分窗时保留首查与每个主体、切口的独立结果。几何汇总包含首查的用量。
+    pub windows: Option<WindowReport<'n>>,
+    /// 整程首查的多根复核。多个行命中不足以判定存在不同归属。
+    pub initial_projection: ProjectionAudit,
     pub verdict: Verdict,
     /// 主动调姿时，扫过检查使用包含调整后全部点的扩大包络。
     pub geometry: GeometryReport<'n>,
@@ -98,8 +111,8 @@ fn contains(outer: BodyEnvelope, inner: BodyEnvelope) -> bool {
         && outer.heights_m[1] >= inner.heights_m[1]
 }
 
-struct Check<'a> {
-    network: &'a SharedNetworkRevision,
+struct Check<'n, 'a> {
+    network: &'n SharedNetworkRevision,
     trial: &'a Trial<'a>,
     witness: &'a Witness,
 }
@@ -109,7 +122,114 @@ enum Visit {
     Finish,
 }
 
-impl Check<'_> {
+impl<'n> Check<'n, '_> {
+    fn windows(
+        &self,
+        report: &mut MotionReport<'n>,
+        budget: &mut MeasurementBudget<'_>,
+        shape: BodyEnvelope,
+        plan: Plan,
+    ) -> Result<(), Stop> {
+        let t = self.trial;
+        let mut windows = plan.report(report.geometry);
+        // 计划的全部明细已通过行数和字节数预检，不按原始行程长度无界分配。
+        windows
+            .steps
+            .try_reserve_exact(plan.count() as usize)
+            .map_err(|_| Stop::Allocation)?;
+        let mut joined = None;
+        for index in 0..plan.count() {
+            let before = budget.used();
+            let (kind, window) = plan.step(index);
+            let travel = window.travel_mm;
+            let at = Location {
+                travel_nm: travel.map(|mm| mm * 1_000_000),
+                patch_m: None,
+            };
+            let prior = std::mem::take(&mut report.gaps);
+            let measured = budget.in_window(&t.track, window, |child| {
+                let geometry = child.geometry(self.network, &t.track, t.steering, shape);
+                // 切口和主体各自重新绑定同一条原轨迹。每个求值都须证明整域归属，
+                // 所以重叠处同一物理点不可能仅因选窗不同而改用另一个根。
+                self.cover(report, child, travel, true);
+                geometry
+            });
+            let gaps = report.gaps;
+            for (gap, old) in report.gaps.iter_mut().zip(prior) {
+                *gap = old.or(*gap);
+            }
+            let Ok((geometry, projection)) = measured else {
+                report.stopped = Some(at);
+                break;
+            };
+            if budget.charge().is_err() {
+                report.stopped.get_or_insert(at);
+            }
+            match &mut joined {
+                Some(all) => windows::merge(all, geometry),
+                None => joined = Some(geometry),
+            }
+            windows.steps.push(WindowStep {
+                kind,
+                window,
+                geometry,
+                projection,
+                gaps,
+                work: budget.used() - before,
+            });
+            if report.stopped.is_some() || projection.conflict.is_some() {
+                break;
+            }
+        }
+        if let Some(mut merged) = joined {
+            merged.tracks.work += windows.initial.tracks.work;
+            merged.sweep.work += windows.initial.sweep.work;
+            if windows.steps.len() as u64 != windows.expected
+                || windows
+                    .steps
+                    .last()
+                    .is_some_and(|step| step.projection.conflict.is_some())
+            {
+                let last = windows.steps.last().expect("已归并至少一窗");
+                let conflict = last.projection.conflict.is_some();
+                let reason = if conflict {
+                    Failure::Projection
+                } else {
+                    Failure::WorkLimit
+                };
+                let start = if conflict {
+                    last.window.travel_mm[0]
+                } else {
+                    plan.step(windows.steps.len() as u64).1.travel_mm[0]
+                };
+                let end = t.track.trace.length_mm();
+                let range_mm = [start, end];
+                // 窗内耗尽的后缀只到该窗末端。未开始的后续窗口也要记入整程。
+                for gap in [
+                    &mut merged.tracks.unchecked_mm,
+                    &mut merged.sweep.unchecked_mm,
+                ] {
+                    *gap = Some([gap.map_or(start, |[lo, _]| lo.min(start)), end]);
+                }
+                if matches!(merged.tracks.outcome, TrackOutcome::Covered(_)) {
+                    merged.tracks.outcome = TrackOutcome::Unproven { range_mm, reason };
+                    merged.tracks.covered_prefix_mm = merged.tracks.covered_prefix_mm.min(start);
+                }
+                if matches!(merged.sweep.outcome, SweepOutcome::Clear(_)) {
+                    merged.sweep.outcome = SweepOutcome::Unproven {
+                        range_mm,
+                        reason,
+                        boundary: None,
+                    };
+                    merged.sweep.covered_prefix_mm = merged.sweep.covered_prefix_mm.min(start);
+                }
+            }
+            report.geometry = merged;
+        }
+        report.windows = Some(windows);
+        Ok(())
+    }
+
     fn visit(
         &self,
         part: usize,
@@ -186,7 +306,13 @@ impl Check<'_> {
         Ok(split.map_or(Visit::Finish, Visit::Split))
     }
 
-    fn cover(&self, report: &mut MotionReport<'_>, budget: &mut MeasurementBudget<'_>) {
+    fn cover(
+        &self,
+        report: &mut MotionReport<'_>,
+        budget: &mut MeasurementBudget<'_>,
+        travel_mm: [u64; 2],
+        windowed: bool,
+    ) {
         let trial = self.trial;
         let wheelbase = trial.track.axles.wheelbase_m;
         let shape = trial.body;
@@ -199,7 +325,7 @@ impl Check<'_> {
         ];
         for (index, patch_m) in regions.into_iter().enumerate() {
             let root = Location {
-                travel_nm: [0, trial.track.trace.length_mm() * 1_000_000],
+                travel_nm: travel_mm.map(|mm| mm * 1_000_000),
                 patch_m,
             };
             // 每层最多暂存一个右区间。先查小参数侧，深度和暂存都不随总行程增长。
@@ -219,7 +345,9 @@ impl Check<'_> {
                         | Failure::Footprint(_)
                         | Failure::Steering),
                     ) if refine
-                        && (depth < 8 || matches!(e, Failure::Pose | Failure::Projection)) =>
+                        && (depth < 8
+                            || ((!windowed || depth < 18)
+                                && matches!(e, Failure::Pose | Failure::Projection))) =>
                     {
                         // 求界不足允许缩小行程或局部闭盒，绝不缩小同层求根域。
                         let mut weights = [0.; 3];
@@ -252,12 +380,21 @@ impl Check<'_> {
                     report.stopped = Some(at);
                     return;
                 }
+                // 已经无法覆盖本窗该部位，保留其未查后缀，继续核对其他部位。
+                if windowed && reason == Failure::Projection {
+                    break;
+                }
             }
         }
     }
 }
 
 impl MotionReport<'_> {
+    pub(crate) fn reserved_windows(&self) -> u64 {
+        // 提前停止也已为整轮保留空间，调姿试探不能再次使用。
+        self.windows.as_ref().map_or(0, |w| w.expected)
+    }
+
     fn classify(&self) -> Verdict {
         let geometry = self.geometry;
         if self.witness.is_reference()
@@ -270,6 +407,13 @@ impl MotionReport<'_> {
         }
         // 下轮廓分段可能比保守扫过盒更高。盒内触碰不充当该部位的车身接触证据。
         let mut complete = geometry.feasible()
+            && self.initial_projection.conflict.is_none()
+            && self.windows.as_ref().is_none_or(|w| {
+                w.steps.len() as u64 == w.expected
+                    && w.steps
+                        .last()
+                        .is_some_and(|s| s.projection.conflict.is_none())
+            })
             && self.surroundings_checked
             && self.protection_checked
             && self.gaps.iter().all(Option::is_none)
@@ -295,11 +439,15 @@ pub(crate) fn verify<'n>(
     witness: Witness,
     protection: Option<BodyEnvelope>,
     budget: &mut MeasurementBudget<'_>,
-) -> MotionReport<'n> {
+    prior_windows: u64,
+) -> Result<MotionReport<'n>, Stop> {
     let before = budget.used();
     let shape = envelope(trial.body, witness.displacement(trial.body));
-    let geometry = budget.geometry(network, &trial.track, trial.steering, shape);
+    let (geometry, initial_projection) =
+        budget.initial_geometry(network, &trial.track, trial.steering, shape);
     let mut result = MotionReport {
+        windows: None,
+        initial_projection,
         witness,
         verdict: Verdict::Unproven,
         geometry,
@@ -311,13 +459,29 @@ pub(crate) fn verify<'n>(
             || protection.is_some_and(|b| contains(b, shape)),
         work: 0,
     };
-    Check {
+    let check = Check {
         network,
         trial,
         witness: &witness,
+    };
+    let plan = WindowMode::for_geometry(geometry).and_then(|mode| Plan::new(trial, mode));
+    if let Some(plan) =
+        plan.filter(|_| initial_projection.conflict.is_none() && budget.used() < trial.limits.work)
+    {
+        let count = 1 + u32::from(!witness.is_reference());
+        if let Some(limit) = detail_limit(trial.limits, count, prior_windows + plan.count()) {
+            return Err(Stop::Report(limit));
+        }
+        check.windows(&mut result, budget, shape, plan)?;
+    } else {
+        check.cover(
+            &mut result,
+            budget,
+            [0, trial.track.trace.length_mm()],
+            false,
+        );
     }
-    .cover(&mut result, budget);
     result.verdict = result.classify();
     result.work = budget.used() - before;
-    result
+    Ok(result)
 }
