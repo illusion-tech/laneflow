@@ -531,6 +531,48 @@ fn stale_author_inputs_need_a_fresh_proof() {
 }
 
 #[test]
+fn identical_turns_cannot_substitute_for_the_replayed_source() {
+    let j = junction();
+    let original = solve(&j).unwrap();
+    let a = original.objects();
+    // 不改变任何道路、最终几何或通行段，分别只改作者的一项约束。
+    let edits: [fn(&mut Junction); 3] = [
+        |j| j.pavement.max[1] -= 1,
+        |j| j.roads[0].fixed = true,
+        |j| {
+            j.obstacles.push(Rectangle {
+                min: [80_000, 90_000],
+                max: [81_000, 91_000],
+            })
+        },
+    ];
+    for edit in edits {
+        let mut changed = j.clone();
+        edit(&mut changed);
+        let other = solve(&changed).unwrap();
+        let b = other.objects();
+        assert_eq!(original.paths(), other.paths());
+        assert_eq!(original.zones(), other.zones());
+        assert_eq!(original.pairs(), other.pairs());
+        assert_ne!(a.main, b.main);
+        // 来源摘要也进入制品。相同轨迹不能替代对整套来源和制品的核对。
+        for (old, new) in a.artifacts.into_iter().zip(b.artifacts) {
+            assert_ne!(old, new);
+        }
+        for (author, objects) in [
+            (&j, b),
+            (&changed, a),
+            (&changed, TrialObjects { main: a.main, ..b }),
+        ] {
+            assert!(matches!(
+                replay(author, objects, &profile(), u64::MAX),
+                Err(Failure::Stale)
+            ));
+        }
+    }
+}
+
+#[test]
 fn no_curve_from_a_kink_or_an_unbounded_surface() {
     let mut j = junction();
     j.paths[0].shape = Shape::Right {
@@ -1039,6 +1081,22 @@ fn losing_either_side_of_the_swing_or_the_exterior_part_is_detected() {
         let network = output.canonical_artifact().bytes();
         assert!(matches!(
             readback::read(j, &layout, network, &native, Some(&good.proof), &mut budget),
+            Err(Failure::Stale)
+        ));
+        // 同一错误来源再编译也能得到完全相同的制品。必须重做上游的几何检查。
+        let (again, _) = readback::compile(&layout, &limits, &source, &mut budget).unwrap();
+        assert_eq!(network, again.canonical_artifact().bytes());
+        let objects = TrialObjects {
+            main: source.main.as_bytes(),
+            corridor: None,
+            artifacts: [
+                network,
+                output.source_map().bytes(),
+                output.semantic_diff().bytes(),
+            ],
+        };
+        assert!(matches!(
+            replay(j, objects, &profile(), good.counts().work),
             Err(Failure::Stale)
         ));
         let routes =
