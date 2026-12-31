@@ -11,19 +11,22 @@ use laneflow_runtime::{
 use laneflow_scenario::signalized_corridor::{
     CorridorCatalog, CorridorPopulationConfig, CorridorPopulationController,
     CorridorPopulationError, CorridorPopulationPrepare, CorridorReplaceAttemptOutcome,
-    PASSENGER_CAR_PROFILE_KEY, bind,
+    CorridorVehicleShare, bind_with_profiles,
 };
 use laneflow_spatial::{
     CanonicalPoseBatch, FramePlacementToken, PoseInput, PoseRecordId, SpatialSession,
 };
-use laneflow_static_contract::{LaneEdgeOrdinal, SignalAspect, SignalGroupOrdinal, hypot_rte_f32};
+use laneflow_static_contract::{
+    LaneEdgeOrdinal, SignalAspect, SignalGroupOrdinal, VehicleProfileOrdinal, hypot_rte_f32,
+};
 use laneflow_static_network::{
-    SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
-    build_shared_network_revision,
+    CheckedParticipantProfileSet, SharedNetworkBuildLimits, SharedNetworkBuildOptions,
+    SharedNetworkRevision, SpatialBuildOption, build_shared_network_revision,
 };
 use thiserror::Error;
 
-const LFPS: &[u8] = include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfps");
+use crate::vehicles::{self, MODELS};
+
 const LFCA: &[u8] = include_bytes!("../../../examples/data/v0.2-signalized-corridor.lfca");
 const CATALOG: &str = include_str!("../../../examples/data/v0.2-signalized-corridor.catalog.toml");
 
@@ -37,7 +40,7 @@ pub const STATE_STRIDE: usize = 5;
 pub const STOP_LINE_STRIDE: usize = 4;
 
 /// 内部完整性摘要（ADR 0033）的域分隔前缀；改变原像的内容或顺序时提升版本。
-const TRAJECTORY_DOMAIN: &[u8] = b"laneflow.web-demo.corridor-trajectory.v1\0";
+const TRAJECTORY_DOMAIN: &[u8] = b"laneflow.web-demo.corridor-trajectory.v2\0";
 
 /// 演示创建或推进失败。
 #[derive(Debug, Error)]
@@ -73,8 +76,10 @@ pub struct Scene {
     pub stop_lines: Vec<f32>,
     /// 绘制路面用的车道宽度（米）。
     pub lane_width_m: f32,
-    /// 车身长度（米）。
-    pub vehicle_length_m: f32,
+    /// 各款车的名称，与首页车辆模型的名称相同。
+    pub model_names: Vec<&'static str>,
+    /// 各款车的车身长度（米）；顺序与 `model_names` 相同。
+    pub model_lengths_m: Vec<f32>,
 }
 
 /// 一个已提交拍的输出。
@@ -82,6 +87,8 @@ pub struct Scene {
 pub struct Frame {
     /// 路上每辆车的编号。车辆驶出后补充的新车使用新编号，页面据此不在两辆车之间插值。
     pub vehicle_ids: Vec<u32>,
+    /// 每辆车的车型，是 [`Scene::model_names`] 的下标；顺序与 `vehicle_ids` 相同。
+    pub vehicle_models: Vec<u8>,
     /// 每辆车依次为前杠中心 `x, z`、朝向 `x, z` 与速度（米每秒）；顺序与 `vehicle_ids` 相同。
     pub vehicle_states: Vec<f32>,
     /// 每条停止线的灯色：0 红、1 黄、2 绿。
@@ -95,6 +102,8 @@ pub struct CorridorDemo {
     spatial: SpatialSession,
     scene: Scene,
     signal_groups: Vec<SignalGroupOrdinal>,
+    /// 各款车在配置集中的序号；顺序与 [`Scene::model_names`] 相同。
+    models: Vec<VehicleProfileOrdinal>,
     /// 按人口槽位记录当前车辆与它的编号。
     vehicles: Vec<(VehicleHandle, u32)>,
     next_vehicle_id: u32,
@@ -116,27 +125,34 @@ impl CorridorDemo {
     pub fn new(vehicles: usize, seed: u64) -> Result<Self, DemoError> {
         let config = CorridorPopulationConfig::try_new(vehicles, seed)?;
         let revision = shared_revision()?;
-        let catalog: CorridorCatalog = toml::from_str(CATALOG).map_err(scene_error)?;
+        let compiled = vehicles::compile().map_err(scene_error)?;
         let profiles = Arc::new(
-            laneflow_static_network::CheckedParticipantProfileSet::read(LFPS, FormatLimits::HARD)
+            CheckedParticipantProfileSet::read(compiled.bytes(), FormatLimits::HARD)
                 .map_err(scene_error)?,
         );
-        let bound = bind(&catalog, &revision, &profiles).map_err(scene_error)?;
+        // 路网与路线沿用检入的走廊，车型换成首页的五款车。
+        let mut catalog: CorridorCatalog = toml::from_str(CATALOG).map_err(scene_error)?;
+        catalog.profile_set_id = format!("{:x}", profiles.id().as_digest());
+        let names = MODELS.map(|model| model.name);
+        let bound =
+            bind_with_profiles(&catalog, &revision, &profiles, &names).map_err(scene_error)?;
         let policy_selection = bound.policy_selection;
         let route_capacity = u32::try_from(bound.routes.len()).map_err(scene_error)?;
-        let profile = *bound
-            .profiles
-            .get(PASSENGER_CAR_PROFILE_KEY)
-            .ok_or_else(|| scene_error("缺少乘用车 profile"))?;
-        let vehicle_length_mm = profiles
-            .get(profile)
-            .ok_or_else(|| scene_error("配置集中找不到乘用车配置"))?
-            .length_mm();
+        let models = names.map(|name| bound.profiles[name]).to_vec();
+        let shares: Vec<_> = models
+            .iter()
+            .zip(&MODELS)
+            .map(|(&profile, model)| CorridorVehicleShare {
+                profile,
+                weight: model.percent,
+            })
+            .collect();
         let (mut scene, signal_groups) = scene(&revision)?;
-        scene.vehicle_length_m = vehicle_length_mm as f32 / 1_000.0;
+        scene.model_names = names.to_vec();
+        scene.model_lengths_m = MODELS.iter().map(|model| model.length as f32).collect();
 
         let mut prepared =
-            CorridorPopulationPrepare::prepare(config, bound, &revision, &profiles, profile)?;
+            CorridorPopulationPrepare::prepare_mixed(config, bound, &revision, &profiles, &shares)?;
         let origin = revision.canonical_origin();
         let reference = PublishedLfcaReference::new(
             "scenario://web-demo-corridor",
@@ -178,6 +194,7 @@ impl CorridorDemo {
             trajectory: trajectory_hasher(&scene, seed, next_vehicle_id),
             scene,
             signal_groups,
+            models,
             vehicles,
             next_vehicle_id,
             pose_inputs: Vec::new(),
@@ -276,6 +293,7 @@ impl CorridorDemo {
     fn present(&mut self) -> Result<(), String> {
         self.pose_inputs.clear();
         self.frame.vehicle_ids.clear();
+        self.frame.vehicle_models.clear();
         self.frame.vehicle_states.clear();
         self.frame.signals.clear();
 
@@ -293,6 +311,13 @@ impl CorridorDemo {
             self.pose_inputs
                 .push(PoseInput::from_source(PoseRecordId::new(id), source));
             speeds_mm_s.push(view.speed_mm_s());
+            let model = self
+                .models
+                .iter()
+                .position(|profile| *profile == view.profile())
+                .and_then(|index| u8::try_from(index).ok())
+                .ok_or("车辆的车型不在演示的车型表中")?;
+            self.frame.vehicle_models.push(model);
         }
         self.spatial
             .extract_pose_batch(
@@ -331,9 +356,9 @@ impl CorridorDemo {
         self.trajectory
             .update(&self.world.tick_index().to_le_bytes());
         hash_u32s(&mut self.trajectory, &self.frame.vehicle_ids);
+        hash_bytes(&mut self.trajectory, &self.frame.vehicle_models);
         hash_f32s(&mut self.trajectory, &self.frame.vehicle_states);
-        hash_len(&mut self.trajectory, self.frame.signals.len());
-        self.trajectory.update(&self.frame.signals);
+        hash_bytes(&mut self.trajectory, &self.frame.signals);
         Ok(())
     }
 
@@ -419,8 +444,8 @@ fn point_count(scene: &Scene) -> Result<u32, DemoError> {
     u32::try_from(scene.lane_points.len() / 2).map_err(scene_error)
 }
 
-/// 摘要的开头：域分隔前缀、种子、车辆数、步长与场景几何。此后每一拍依次写入拍号、车辆编号、
-/// 车辆状态与灯色。整数与浮点数的位模式都按小端写入，每个数组前写元素个数。
+/// 摘要的开头：域分隔前缀、种子、车辆数、步长、场景几何与车型表。此后每一拍依次写入拍号、
+/// 车辆编号、车型、车辆状态与灯色。整数与浮点数的位模式都按小端写入，每个数组前写元素个数。
 ///
 /// 页面能读到的每一项输出都在其中；新增输出时须一并写入，并提升 [`TRAJECTORY_DOMAIN`] 的版本。
 fn trajectory_hasher(scene: &Scene, seed: u64, vehicles: u32) -> blake3::Hasher {
@@ -432,13 +457,23 @@ fn trajectory_hasher(scene: &Scene, seed: u64, vehicles: u32) -> blake3::Hasher 
     hash_f32s(&mut hasher, &scene.lane_points);
     hash_u32s(&mut hasher, &scene.lane_starts);
     hash_f32s(&mut hasher, &scene.stop_lines);
-    hash_f32s(&mut hasher, &[scene.lane_width_m, scene.vehicle_length_m]);
+    hash_f32s(&mut hasher, &[scene.lane_width_m]);
+    hash_len(&mut hasher, scene.model_names.len());
+    for name in &scene.model_names {
+        hash_bytes(&mut hasher, name.as_bytes());
+    }
+    hash_f32s(&mut hasher, &scene.model_lengths_m);
     hasher
 }
 
 fn hash_len(hasher: &mut blake3::Hasher, len: usize) {
     // 数组长度受车辆数与路网规模约束，远小于 u64 上限；固定宽度使 32 位与 64 位平台一致。
     hasher.update(&(len as u64).to_le_bytes());
+}
+
+fn hash_bytes(hasher: &mut blake3::Hasher, values: &[u8]) {
+    hash_len(hasher, values.len());
+    hasher.update(values);
 }
 
 fn hash_u32s(hasher: &mut blake3::Hasher, values: &[u32]) {

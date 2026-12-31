@@ -9,13 +9,11 @@ const MAX_TICKS_PER_FRAME = 12;
 /** 减速度超过这个数值（米每二次方秒）或几乎停住时亮刹车灯。 */
 const BRAKING = 0.7;
 const STANDING = 0.3;
-/** 每款车型的累计占比，顺序与模型文件相同：轿车、溜背轿车、旅行车、面包车、厢式货车。 */
-const MODEL_SHARES = [0.33, 0.58, 0.89, 0.95, 1] as const;
 
 /** 一辆车在画面中的样子。位置是前保险杠的中点，以路口为原点。 */
 export interface CarView {
   readonly id: number;
-  /** 车型的序号。 */
+  /** 车型，在模拟与模型文件中的序号相同。 */
   readonly model: number;
   /** 0 到 1，用来选颜色。 */
   readonly tint: number;
@@ -111,7 +109,7 @@ export class Traffic {
       const [x, z] = [mix(before.x, now.x) - JUNCTION_X, mix(before.z, now.z)];
       const course = unit(mix(before.dx, now.dx), mix(before.dz, now.dz));
       const known = this.cars.get(now.id);
-      const view = known ?? create(now.id, x, z, course);
+      const view = known ?? create(now, x, z, course);
       if (!known) this.cars.set(now.id, view);
 
       const axles = this.#axles[view.model];
@@ -128,9 +126,7 @@ export class Traffic {
   }
 }
 
-function create(id: number, x: number, z: number, course: Direction): CarView {
-  const share = hash(id, 3);
-  const model = MODEL_SHARES.findIndex((limit) => share < limit);
+function create({ id, model }: Car, x: number, z: number, course: Direction): CarView {
   return { id, model, tint: hash(id, 1), x, z, ...course, course, speed: 0, brake: 0, rolled: 0, steer: 0 };
 }
 

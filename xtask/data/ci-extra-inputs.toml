@@ -265,7 +265,7 @@ consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow
 
 [[embed]]
 path = "examples/data/v0.2-signalized-corridor.lfps"
-consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow-web-demo", "laneflow-synth-generator"]
+consumers = ["laneflow-bevy", "laneflow-runtime", "laneflow-scenario", "laneflow-synth-generator"]
 
 [[embed]]
 path = "rust-toolchain.toml"

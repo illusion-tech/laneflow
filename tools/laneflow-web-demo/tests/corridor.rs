@@ -78,7 +78,39 @@ fn scene_arrays_are_consistent() {
     for line in scene.stop_lines.as_chunks::<STOP_LINE_STRIDE>().0 {
         assert!((line[2] * line[2] + line[3] * line[3] - 1.0).abs() < 1e-5);
     }
-    assert!(scene.vehicle_length_m > 0.0);
+    assert_eq!(scene.model_names.len(), scene.model_lengths_m.len());
+    assert!(scene.model_lengths_m.iter().all(|length| *length > 0.0));
+}
+
+/// 车流里五款车都有，且前后车之间留有间隔：同一车道上后车的前杠不越过前车的车尾。
+#[test]
+fn vehicles_of_every_model_keep_their_real_length_apart() {
+    let mut demo = demo(200, 0);
+    demo.advance(3_000).unwrap();
+    let (scene, frame) = (demo.scene(), demo.frame());
+    let present: HashSet<_> = frame.vehicle_models.iter().copied().collect();
+    assert_eq!(present.len(), scene.model_names.len());
+
+    let states = frame.vehicle_states.as_chunks::<STATE_STRIDE>().0;
+    let mut pairs = 0;
+    for (leader, model) in states.iter().zip(&frame.vehicle_models) {
+        let length = scene.model_lengths_m[usize::from(*model)];
+        for follower in states {
+            let (dx, dz) = (leader[0] - follower[0], leader[1] - follower[1]);
+            let ahead = dx * follower[2] + dz * follower[3];
+            let aside = dx * follower[3] - dz * follower[2];
+            let aligned = leader[2] * follower[2] + leader[3] * follower[3];
+            // 同向、同车道、相距 12 米以内的一对前后车。
+            if aligned > 0.999 && aside.abs() < 0.5 && ahead > 0.0 && ahead < 12.0 {
+                pairs += 1;
+                assert!(
+                    ahead >= length,
+                    "前车长 {length} 米，两车前杠只差 {ahead} 米"
+                );
+            }
+        }
+    }
+    assert!(pairs > 50, "只找到 {pairs} 对前后车");
 }
 
 /// 推进一段足以让车辆驶出并补充的时间，核对编号从不复用，也不会出现在相距很远的两处。
@@ -87,6 +119,7 @@ fn replacement_vehicles_get_new_ids() {
     let vehicles = 100;
     let mut demo = demo(vehicles, 0);
     let mut last_seen: HashMap<u32, (u64, [f32; 2])> = HashMap::new();
+    let mut models: HashMap<u32, u8> = HashMap::new();
     let mut signals_seen = HashSet::new();
     for _ in 0..4_000 {
         demo.advance(1).unwrap();
@@ -97,6 +130,15 @@ fn replacement_vehicles_get_new_ids() {
             frame.vehicle_ids.len() * STATE_STRIDE
         );
         assert!(frame.vehicle_ids.len() <= vehicles);
+        assert_eq!(frame.vehicle_models.len(), frame.vehicle_ids.len());
+        for (id, model) in frame.vehicle_ids.iter().zip(&frame.vehicle_models) {
+            assert!(usize::from(*model) < demo.scene().model_names.len());
+            assert_eq!(
+                models.entry(*id).or_insert(*model),
+                model,
+                "车辆 {id} 的车型变了"
+            );
+        }
         signals_seen.extend(frame.signals.iter().copied());
         for (id, state) in frame
             .vehicle_ids

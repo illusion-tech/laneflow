@@ -38,11 +38,14 @@ cargo run --locked -p xtask -- check-web-demo
 | `advance(拍数)`                               | 推进整数拍，每拍 `tickMs` 毫秒                                      |
 | `tick`                                        | 已提交的拍数                                                        |
 | `vehicleIds()`、`vehicleStates()`             | 路上车辆的编号；每辆车的前杠中心 `x, z`、朝向 `x, z` 与速度         |
+| `vehicleModels()`                             | 每辆车的车型，是 `modelNames()` 的下标                              |
+| `modelNames()`、`modelLengths()`              | 各款车的名称与车身长度                                              |
 | `signals()`                                   | 每条停止线的灯色：0 红、1 黄、2 绿                                  |
 | `lanePoints()`、`laneStarts()`、`stopLines()` | 车道折线的点、每条折线的起点下标；停止线的位置 `x, z` 与方向 `x, z` |
-| `laneWidth`、`vehicleLength`                  | 车道宽度与车身长度                                                  |
+| `laneWidth`                                   | 车道宽度                                                            |
 | `trajectoryDigest()`                          | 从创建到当前拍的摘要，覆盖上面的全部输出                            |
 
+- 路网与路线来自检入的走廊；五款车的尺寸与占比写在 `src/vehicles.rs`，创建实例时编制成参与者配置集。
 - 坐标是规范坐标的 `x` 与 `z`，长度单位为米，速度单位为米每秒。所有数组都是副本。
 - 车辆驶出后补充的新车使用新编号。页面在两拍之间插值时按编号配对，编号不同就不插值。
 - 参数无效或推进失败时抛出错误。推进失败后该实例不再推进，页面须按失败处理。

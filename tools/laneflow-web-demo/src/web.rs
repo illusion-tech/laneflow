@@ -81,11 +81,19 @@ impl WebCorridorDemo {
         self.0.scene().lane_width_m
     }
 
-    /// 车身长度（米）。
-    #[wasm_bindgen(getter, js_name = vehicleLength)]
+    /// 各款车的名称，与首页车辆模型的名称相同。
+    #[wasm_bindgen(js_name = modelNames)]
     #[must_use]
-    pub fn vehicle_length(&self) -> f32 {
-        self.0.scene().vehicle_length_m
+    pub fn model_names(&self) -> Vec<String> {
+        let names = &self.0.scene().model_names;
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    /// 各款车的车身长度（米）；顺序与 `modelNames()` 相同。
+    #[wasm_bindgen(js_name = modelLengths)]
+    #[must_use]
+    pub fn model_lengths(&self) -> Vec<f32> {
+        self.0.scene().model_lengths_m.clone()
     }
 
     /// 路上每辆车的编号。车辆驶出后补充的新车使用新编号。
@@ -93,6 +101,13 @@ impl WebCorridorDemo {
     #[must_use]
     pub fn vehicle_ids(&self) -> Vec<u32> {
         self.0.frame().vehicle_ids.clone()
+    }
+
+    /// 每辆车的车型，是 `modelNames()` 的下标；顺序与 `vehicleIds()` 相同。
+    #[wasm_bindgen(js_name = vehicleModels)]
+    #[must_use]
+    pub fn vehicle_models(&self) -> Vec<u8> {
+        self.0.frame().vehicle_models.clone()
     }
 
     /// 每辆车依次为前杠中心 `x, z`（米）、朝向 `x, z` 与速度（米每秒）；顺序与

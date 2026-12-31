@@ -4,6 +4,7 @@
 //! 绘制与控件。它是仓库内部工具，不是 LaneFlow 的公开 API，也不表示浏览器是受支持的平台。
 
 mod corridor;
+mod vehicles;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
