@@ -5,6 +5,18 @@ use std::{cell::RefCell, collections::VecDeque, sync::Arc};
 
 use crate::SharedNetworkRevision;
 
+/// 隔离验证沿参考线行驶的四轮上界，不改变普通查询和修订。
+#[cfg(feature = "attestation-fixtures")]
+#[must_use]
+pub fn centerline_tracks(
+    network: &SharedNetworkRevision,
+    query: &crate::vehicle::TrackQuery<'_>,
+    limits: crate::vehicle::SteeringLimits,
+    budget: u32,
+) -> crate::vehicle::TrackReport {
+    network.track_report::<true>(query, limits, budget)
+}
+
 pub(crate) type Comparison = (
     Option<Arc<SharedNetworkRevision>>,
     Option<Arc<SharedNetworkRevision>>,

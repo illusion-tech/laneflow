@@ -13,6 +13,8 @@ use pose::Pose;
 pub use steering::{SteeringConstraint, SteeringLimits};
 use surface::{Projection, Surface};
 
+#[cfg(feature = "attestation-fixtures")]
+mod centerline;
 mod footprint;
 mod handoff;
 mod interval;
@@ -271,6 +273,8 @@ struct Candidate<'a, 'q> {
     prefix: u64,
     first_gap: Option<([u64; 2], Failure)>,
     unchecked: Option<[u64; 2]>,
+    #[cfg(feature = "attestation-fixtures")]
+    centerline: Option<centerline::Bound>,
 }
 impl<'a, 'q> Candidate<'a, 'q> {
     fn bind(
@@ -343,6 +347,8 @@ impl<'a, 'q> Candidate<'a, 'q> {
             prefix: 0,
             first_gap: None,
             unchecked: None,
+            #[cfg(feature = "attestation-fixtures")]
+            centerline: None,
         })
     }
 
@@ -351,6 +357,12 @@ impl<'a, 'q> Candidate<'a, 'q> {
     }
 
     fn wheels(&self, pose: &Pose, work: &mut Work) -> Result<Coverage, Failure> {
+        #[cfg(feature = "attestation-fixtures")]
+        if let Some(bound) = self.centerline
+            && bound.covers(self, pose, work)?
+        {
+            return Ok(Coverage::Inside);
+        }
         let axle = self.query.axles;
         let mut wheel = |a, b| -> Result<Projection, Failure> {
             work.charge()?;
@@ -537,6 +549,15 @@ impl SharedNetworkRevision {
         limits: SteeringLimits,
         budget: u32,
     ) -> TrackReport {
+        self.track_report::<false>(query, limits, budget)
+    }
+
+    pub(crate) fn track_report<const CENTERLINE: bool>(
+        &self,
+        query: &TrackQuery<'_>,
+        limits: SteeringLimits,
+        budget: u32,
+    ) -> TrackReport {
         let range_mm = [0, query.trace.length_mm()];
         let mut work = Work::new(budget.min(TRACK_WORK_LIMIT));
         let bound = steering::Steering::new(limits).and_then(|s| {
@@ -545,6 +566,10 @@ impl SharedNetworkRevision {
             }
             let mut bound = Candidate::bind(self, query, &mut work)?;
             bound.supported_pair = footprint::SupportedPair::bind(self, query, &mut work)?;
+            #[cfg(feature = "attestation-fixtures")]
+            if CENTERLINE {
+                bound.centerline = centerline::Bound::bind(&bound, &mut work)?;
+            }
             Ok((bound, s))
         });
         let (outcome, prefix, unchecked_mm) = match bound {

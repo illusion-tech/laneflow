@@ -11,6 +11,7 @@ use laneflow_format::FormatLimits;
 use laneflow_static_contract::RoadCorridorOrdinal;
 use laneflow_static_network::{
     SharedNetworkBuildLimits, SharedNetworkBuildOptions, SharedNetworkRevision, SpatialBuildOption,
+    attestation_fixtures::centerline_tracks as prove,
     build_shared_network_revision,
     vehicle::{
         AxleDimensions, CorridorTrace, Failure, HandoffSourceEvidence, HandoffSourceModule,
@@ -222,16 +223,20 @@ fn corridor() -> RoadCorridorOrdinal {
     RoadCorridorOrdinal::try_from_usize(0).unwrap()
 }
 
-fn tracks(
+fn tracks(n: &SharedNetworkRevision, model: [f64; 2], stations_mm: [u64; 2]) -> TrackReport {
+    n.wheel_tracks(&query(n, model, stations_mm), LIMITS, TRACK_WORK_LIMIT)
+}
+
+fn query(
     n: &SharedNetworkRevision,
     [wheelbase_m, half_track_m]: [f64; 2],
     stations_mm: [u64; 2],
-) -> TrackReport {
+) -> TrackQuery<'_> {
     let corridor = corridor();
     let r = n.traffic().relations();
     let s = r.corridor_reference_section(corridor).unwrap();
     let m = n.station_mapping();
-    let query = TrackQuery {
+    TrackQuery {
         revision: n.network_revision(),
         corridor,
         frame: m.surface_spans(corridor)[0].frame,
@@ -247,9 +252,11 @@ fn tracks(
             from_m: [0.; 2],
             to_m: [0.; 2],
         }),
-    };
-    n.wheel_tracks(&query, LIMITS, TRACK_WORK_LIMIT)
+    }
 }
+
+#[path = "track_budget.rs"]
+mod track_budget;
 
 fn different(n: &SharedNetworkRevision) -> Vec<u64> {
     n.station_mapping()
@@ -554,6 +561,12 @@ fn sharing_does_not_replace_projection_evidence() {
         ));
         let n = load(&compile(&narrow, shared).unwrap(), SpatialBuildOption::Omit);
         let r = tracks(&n, MODELS[0], [19_137, 20_137]);
+        let q = query(&n, MODELS[0], [19_137, 20_137]);
+        let trial = prove(&n, &q, LIMITS, TRACK_WORK_LIMIT);
+        assert_eq!(trial.outcome, r.outcome);
+        assert!(trial.unchecked_mm.is_some());
+        assert_eq!(trial.work, TRACK_WORK_LIMIT);
+        assert_eq!(prove(&n, &q, LIMITS, u32::MAX), trial);
         assert!(
             matches!(
                 r.outcome,
@@ -662,6 +675,13 @@ fn a_jump_is_not_a_quantization_seam() {
                         assert!(matches!(r.outcome, TrackOutcome::Covered(_)), "{r:?}");
                     }
                     let r = check(joint - 1, joint + 1);
+                    let stations = if reverse {
+                        [joint + 1, joint - 1]
+                    } else {
+                        [joint - 1, joint + 1]
+                    };
+                    let trial = prove(&n, &query(&n, model, stations), LIMITS, TRACK_WORK_LIMIT);
+                    assert_eq!(trial.outcome, r.outcome);
                     assert!(
                         matches!(
                             r.outcome,
