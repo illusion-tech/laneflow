@@ -11,14 +11,14 @@ const PITCH: f32 = 0.54;
 const RADIUS: f32 = 0.24;
 
 #[derive(Component)]
-pub(super) struct Lamp {
+pub(crate) struct Lamp {
     group: u32,
     aspect: SignalAspect,
 }
 
 /// 点亮时按 `ORDER` 排列的三种材质，与熄灭时的一种。
 #[derive(Resource)]
-pub(super) struct Glass {
+pub(crate) struct Glass {
     lit: [Handle<StandardMaterial>; 3],
     out: Handle<StandardMaterial>,
 }
@@ -62,7 +62,7 @@ pub(super) fn spawn(
     commands.insert_resource(glass);
 }
 
-pub(super) fn show(
+pub(crate) fn show(
     session: Res<LaneFlowSession>,
     glass: Option<Res<Glass>>,
     mut lamps: Query<(&Lamp, &mut MeshMaterial3d<StandardMaterial>)>,
