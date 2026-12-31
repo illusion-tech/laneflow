@@ -279,6 +279,12 @@ impl Pose {
         })
     }
 
+    #[cfg(feature = "attestation-fixtures")]
+    pub(super) fn longitudinal_shift(&self) -> Interval {
+        // 正交化后左轴的水平纵向分量至多 |Δy·T_y| / (2b)，再乘半轮距 b。
+        (self.across * self.forward[1]).abs() * Interval::point(0.5)
+    }
+
     pub fn bounds(&self) -> PoseBounds {
         PoseBounds {
             rear_m: self.rear.map(Interval::bounds),
