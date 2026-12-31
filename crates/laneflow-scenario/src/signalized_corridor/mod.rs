@@ -7,7 +7,7 @@ mod prng;
 
 pub use bind::{
     BindError, BoundCorridorCatalog, BoundPortalLane, BoundRouteChoice, BoundRouteExit,
-    BoundSpawnSlot, bind,
+    BoundSpawnSlot, bind, bind_with_profiles,
 };
 pub use catalog::{
     AUTHORING_NAMESPACE, CATALOG_VERSION, CatalogError, CatalogPolicySelection, CorridorCatalog,
@@ -19,7 +19,7 @@ pub use population::{
     CorridorBoundaryReport, CorridorPopulationCapacities, CorridorPopulationConfig,
     CorridorPopulationController, CorridorPopulationCounts, CorridorPopulationError,
     CorridorPopulationPrepare, CorridorReplaceApplyError, CorridorReplaceAttemptOutcome,
-    CorridorVehiclePlan, DEFAULT_SEED, DEFAULT_TARGET_VEHICLE_COUNT, MAX_TARGET_VEHICLE_COUNT,
-    MIN_TARGET_VEHICLE_COUNT,
+    CorridorVehiclePlan, CorridorVehicleShare, DEFAULT_SEED, DEFAULT_TARGET_VEHICLE_COUNT,
+    MAX_TARGET_VEHICLE_COUNT, MIN_TARGET_VEHICLE_COUNT,
 };
 pub use prng::SplitMix64;

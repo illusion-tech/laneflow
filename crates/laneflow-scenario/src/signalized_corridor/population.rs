@@ -98,13 +98,21 @@ pub struct CorridorPopulationConfig {
     seed: u64,
 }
 
+/// 混合车流中的一款车与它的权重。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CorridorVehicleShare {
+    /// 车型。
+    pub profile: VehicleProfileOrdinal,
+    /// 抽样权重；一款车的占比是它的权重除以全部权重之和。
+    pub weight: u32,
+}
+
 /// 两阶段启动的 prepare 结果。
 #[derive(Debug)]
 pub struct CorridorPopulationPrepare {
     config: CorridorPopulationConfig,
     catalog: BoundCorridorCatalog,
-    profile: VehicleProfileOrdinal,
-    route_entry_speeds: Vec<u32>,
+    route_entry_limits: Vec<u32>,
     rng: SplitMix64,
     slots: Vec<PreparedLogicalSlot>,
     initial_vehicles: Option<Vec<CorridorVehiclePlan>>,
@@ -116,8 +124,7 @@ pub struct CorridorPopulationController {
     catalog: BoundCorridorCatalog,
     route_handles: Vec<RouteHandle>,
     route_completion: Vec<RouteCompletionIdentity>,
-    route_entry_speeds: Vec<u32>,
-    profile: VehicleProfileOrdinal,
+    route_entry_limits: Vec<u32>,
     rng: SplitMix64,
     slots: Vec<LogicalSlot>,
     pending: VecDeque<usize>,
@@ -210,9 +217,12 @@ pub enum CorridorPopulationError {
         /// 实际 slot 数。
         actual: usize,
     },
-    /// bind 结果缺少 passenger-car profile。
-    #[error("bound catalog 缺少车辆 profile")]
+    /// 要使用的车型不在配置集中。
+    #[error("配置集缺少车辆 profile")]
     UnknownVehicleProfile,
+    /// 没有给出车型，或有车型的权重为 0。
+    #[error("混合车流至少要有一款车，且每款车的权重都大于 0")]
+    InvalidVehicleShares,
     /// 入口边缺少限速。
     #[error("spawn edge 缺少 speed-limit authority")]
     MissingSpeedLimit,
@@ -366,7 +376,7 @@ impl CorridorPopulationConfig {
 }
 
 impl CorridorPopulationPrepare {
-    /// 规划初始人口，不创建 `TrafficWorld`。
+    /// 规划只有一款车的初始人口，不创建 `TrafficWorld`。
     ///
     /// # Errors
     ///
@@ -381,6 +391,27 @@ impl CorridorPopulationPrepare {
         profiles: &laneflow_static_network::CheckedParticipantProfileSet,
         profile: VehicleProfileOrdinal,
     ) -> Result<Self, CorridorPopulationError> {
+        let only = CorridorVehicleShare { profile, weight: 1 };
+        Self::prepare_mixed(config, catalog, revision, profiles, &[only])
+    }
+
+    /// 规划由多款车组成的初始人口，不创建 `TrafficWorld`。
+    ///
+    /// 每个 logical slot 的车型在这里按权重抽定，此后不变：车辆驶出后，补充的新车沿用同一款车。
+    /// 抽样排在全部位置与路线之后，因此位置与路线不受车型影响；只有一款车时不抽样，
+    /// 与 [`Self::prepare`] 相同。
+    ///
+    /// # Errors
+    ///
+    /// 与 [`Self::prepare`] 相同；`vehicles` 为空或含权重 0 时返回
+    /// [`CorridorPopulationError::InvalidVehicleShares`]。
+    pub fn prepare_mixed(
+        config: CorridorPopulationConfig,
+        catalog: BoundCorridorCatalog,
+        revision: &SharedNetworkRevision,
+        profiles: &laneflow_static_network::CheckedParticipantProfileSet,
+        vehicles: &[CorridorVehicleShare],
+    ) -> Result<Self, CorridorPopulationError> {
         if catalog.network_revision != revision.network_revision() {
             return Err(CorridorPopulationError::BoundWorldCatalogMismatch {
                 detail: "catalog NetworkRevisionId 与共享路网修订不一致".to_owned(),
@@ -391,17 +422,28 @@ impl CorridorPopulationPrepare {
                 detail: "人口计划与目录配置集不一致".to_owned(),
             });
         }
-        let view = profiles
-            .get(profile)
-            .ok_or(CorridorPopulationError::UnknownVehicleProfile)?;
+        if vehicles.is_empty() || vehicles.iter().any(|share| share.weight == 0) {
+            return Err(CorridorPopulationError::InvalidVehicleShares);
+        }
+        let kinds = vehicles
+            .iter()
+            .map(|share| {
+                let view = profiles
+                    .get(share.profile)
+                    .ok_or(CorridorPopulationError::UnknownVehicleProfile)?;
+                Ok(VehicleKind {
+                    profile: share.profile,
+                    desired_speed_mm_s: view.desired_speed_mm_s(),
+                })
+            })
+            .collect::<Result<Vec<_>, CorridorPopulationError>>()?;
         if catalog.spawn_slots.len() < config.target_vehicle_count {
             return Err(CorridorPopulationError::InsufficientSpawnSlots {
                 required: config.target_vehicle_count,
                 actual: catalog.spawn_slots.len(),
             });
         }
-        let desired_speed = view.desired_speed_mm_s();
-        let route_entry_speeds = catalog
+        let route_entry_limits = catalog
             .route_exits
             .iter()
             .map(|route| {
@@ -410,7 +452,7 @@ impl CorridorPopulationPrepare {
                         detail: "catalog 路线没有入口边".to_owned(),
                     },
                 )?;
-                normal_speed_for_edge(revision, entry, desired_speed)
+                speed_limit_of_edge(revision, entry)
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -421,8 +463,7 @@ impl CorridorPopulationPrepare {
             shuffled_slots.swap(index, swap_index);
         }
 
-        let mut slots = Vec::with_capacity(config.target_vehicle_count);
-        let mut initial_vehicles = Vec::with_capacity(config.target_vehicle_count);
+        let mut places = Vec::with_capacity(config.target_vehicle_count);
         for spawn_slot_index in shuffled_slots.into_iter().take(config.target_vehicle_count) {
             let spawn_slot = &catalog.spawn_slots[spawn_slot_index];
             let portal_lane = &catalog.portal_lanes[spawn_slot.portal_lane_index];
@@ -432,10 +473,17 @@ impl CorridorPopulationPrepare {
                     detail: format!("slot {:?} 入口边不是所选路线的第一条边", spawn_slot.slot_id),
                 });
             }
+            places.push((spawn_slot, route_index));
+        }
+
+        let mut slots = Vec::with_capacity(config.target_vehicle_count);
+        let mut initial_vehicles = Vec::with_capacity(config.target_vehicle_count);
+        for (spawn_slot, route_index) in places {
+            let kind = kinds[draw_vehicle_share(&mut rng, vehicles)];
             let route_edge_index = 0;
-            let initial_speed = normal_speed_for_edge(revision, spawn_slot.edge, desired_speed)?;
+            let initial_speed = kind.speed_within(speed_limit_of_edge(revision, spawn_slot.edge)?);
             initial_vehicles.push(CorridorVehiclePlan {
-                profile,
+                profile: kind.profile,
                 route_index,
                 route_edge_index,
                 progress_mm: spawn_slot.progress_mm,
@@ -445,6 +493,7 @@ impl CorridorPopulationPrepare {
                 policy_selection: catalog.policy_selection,
             });
             slots.push(PreparedLogicalSlot {
+                kind,
                 route_index,
                 route_edge_index,
                 edge_progress_mm: spawn_slot.progress_mm,
@@ -455,8 +504,7 @@ impl CorridorPopulationPrepare {
         Ok(Self {
             config,
             catalog,
-            profile,
-            route_entry_speeds,
+            route_entry_limits,
             rng,
             slots,
             initial_vehicles: Some(initial_vehicles),
@@ -726,7 +774,7 @@ impl CorridorPopulationPrepare {
             }
         }
         for (index, (plan, slot)) in plans.iter().zip(self.slots.iter()).enumerate() {
-            if plan.profile != self.profile
+            if plan.profile != slot.kind.profile
                 || plan.route_index != slot.route_index
                 || plan.route_edge_index != slot.route_edge_index
                 || plan.progress_mm != slot.edge_progress_mm
@@ -846,7 +894,7 @@ impl CorridorPopulationPrepare {
                 .vehicle(*vehicle)
                 .ok_or(CorridorPopulationError::InitialVehicleMismatch { slot_index })?;
             let expected_route = route_handles[prepared.route_index];
-            if state.profile() != self.profile
+            if state.profile() != prepared.kind.profile
                 || state.route() != expected_route
                 || state.route_edge_index() != prepared.route_edge_index
                 || state.progress_mm() != prepared.edge_progress_mm
@@ -862,6 +910,7 @@ impl CorridorPopulationPrepare {
             }
             seen.push(*vehicle);
             slots.push(LogicalSlot {
+                kind: prepared.kind,
                 state: LogicalSlotState::Running {
                     vehicle: *vehicle,
                     route_index: prepared.route_index,
@@ -873,8 +922,7 @@ impl CorridorPopulationPrepare {
             catalog: self.catalog,
             route_handles,
             route_completion,
-            route_entry_speeds: self.route_entry_speeds,
-            profile: self.profile,
+            route_entry_limits: self.route_entry_limits,
             rng: self.rng,
             slots,
             pending: VecDeque::with_capacity(target),
@@ -999,7 +1047,7 @@ impl CorridorPopulationController {
             let LogicalSlotState::Pending { old, plan } = self.slots[slot_index].state else {
                 unreachable!("pending FIFO must only contain Pending slots");
             };
-            let input = match self.spawn_input_from_plan(plan) {
+            let input = match self.spawn_input_from_plan(self.slots[slot_index].kind, plan) {
                 Ok(input) => input,
                 Err(error) => {
                     self.pending.push_front(slot_index);
@@ -1251,11 +1299,12 @@ impl CorridorPopulationController {
                 vehicle: self.logical_vehicle(slot_index).expect("slot exists"),
             });
         };
-        self.spawn_input_from_plan(plan)
+        self.spawn_input_from_plan(self.slots[slot_index].kind, plan)
     }
 
     fn spawn_input_from_plan(
         &self,
+        kind: VehicleKind,
         plan: FrozenPlan,
     ) -> Result<VehicleSpawnInput, CorridorPopulationError> {
         let route = self.route_handles[plan.route_index];
@@ -1268,11 +1317,11 @@ impl CorridorPopulationController {
             })?;
         let entry = &self.catalog.spawn_slots[lane.entry_slot_index];
         Ok(VehicleSpawnInput::new(
-            self.profile,
+            kind.profile,
             route,
             0,
             entry.progress_mm,
-            self.route_entry_speeds[plan.route_index],
+            kind.speed_within(self.route_entry_limits[plan.route_index]),
         )
         .with_open_entrance())
     }
@@ -1316,8 +1365,22 @@ impl CorridorReplaceAttemptOutcome {
     }
 }
 
+/// logical slot 固定使用的车型。
+#[derive(Clone, Copy, Debug)]
+struct VehicleKind {
+    profile: VehicleProfileOrdinal,
+    desired_speed_mm_s: u32,
+}
+
+impl VehicleKind {
+    fn speed_within(self, limit_mm_s: u32) -> u32 {
+        self.desired_speed_mm_s.min(limit_mm_s)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PreparedLogicalSlot {
+    kind: VehicleKind,
     route_index: usize,
     route_edge_index: u32,
     edge_progress_mm: u32,
@@ -1326,6 +1389,7 @@ struct PreparedLogicalSlot {
 
 #[derive(Clone, Copy, Debug)]
 struct LogicalSlot {
+    kind: VehicleKind,
     state: LogicalSlotState,
 }
 
@@ -1361,18 +1425,33 @@ fn initial_speed_can_drop(error: &laneflow_runtime::SpawnError) -> bool {
     )
 }
 
-fn normal_speed_for_edge(
+fn speed_limit_of_edge(
     revision: &SharedNetworkRevision,
     edge: LaneEdgeOrdinal,
-    desired_speed_mm_s: u32,
 ) -> Result<u32, CorridorPopulationError> {
-    let limits = revision
+    revision
         .traffic()
-        .lane_speed_limits_millimetres_per_second();
-    let speed_limit = *limits
+        .lane_speed_limits_millimetres_per_second()
         .get(edge.index())
-        .ok_or(CorridorPopulationError::MissingSpeedLimit)?;
-    Ok(desired_speed_mm_s.min(speed_limit))
+        .copied()
+        .ok_or(CorridorPopulationError::MissingSpeedLimit)
+}
+
+/// 按权重抽取车型，返回它在 `shares` 中的下标。只有一款车时不消耗随机数。
+fn draw_vehicle_share(rng: &mut SplitMix64, shares: &[CorridorVehicleShare]) -> usize {
+    if shares.len() == 1 {
+        return 0;
+    }
+    let total = shares.iter().map(|share| u64::from(share.weight)).sum();
+    let mut draw = rng.uniform(total);
+    for (index, share) in shares.iter().enumerate() {
+        let weight = u64::from(share.weight);
+        if draw < weight {
+            return index;
+        }
+        draw -= weight;
+    }
+    unreachable!("抽样结果小于权重之和")
 }
 
 fn draw_weighted_route(rng: &mut SplitMix64, lane: &BoundPortalLane) -> usize {

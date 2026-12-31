@@ -9,11 +9,11 @@ use laneflow_runtime::{
     VehicleStatus, WorldConfig, WorldConfigInput, WorldId, WorldInstallInput,
 };
 use laneflow_scenario::signalized_corridor::{
-    CorridorCatalog, CorridorPopulationCapacities, CorridorPopulationConfig,
+    AUTHORING_NAMESPACE, CorridorCatalog, CorridorPopulationCapacities, CorridorPopulationConfig,
     CorridorPopulationController, CorridorPopulationError, CorridorPopulationPrepare,
-    CorridorReplaceApplyError, CorridorReplaceAttemptOutcome, DEFAULT_SEED,
+    CorridorReplaceApplyError, CorridorReplaceAttemptOutcome, CorridorVehicleShare, DEFAULT_SEED,
     DEFAULT_TARGET_VEHICLE_COUNT, MAX_TARGET_VEHICLE_COUNT, MIN_TARGET_VEHICLE_COUNT,
-    PASSENGER_CAR_PROFILE_KEY, bind,
+    PASSENGER_CAR_PROFILE_KEY, SHUTTLE_BUS_PROFILE_KEY, bind, bind_with_profiles,
 };
 #[cfg(feature = "placement-fixtures")]
 use laneflow_static_contract::VehicleProfileOrdinal;
@@ -1209,42 +1209,65 @@ fn corridor_profiles() -> std::sync::Arc<laneflow_static_network::CheckedPartici
     )
 }
 
+/// 检入走廊的乘用车，编制键可以另取。
+fn passenger_car(key: &str) -> laneflow_compiler::VehicleProfileInput<'_> {
+    use laneflow_compiler::{
+        IidmVehicleProfileInput, ParticipantClassReference, RigidTwoAxleGeometryInput,
+        RoadVehicleGeometryInput, VehicleProfileInput,
+    };
+    VehicleProfileInput {
+        geometry: RoadVehicleGeometryInput::RigidTwoAxle(RigidTwoAxleGeometryInput {
+            wheelbase_m: 2.6,
+            track_width_m: 1.6,
+            reference_height_m: 0.35,
+            rear_overhang_m: 0.75,
+            width_m: 1.9,
+            bottom_height_m: -0.15,
+            top_height_m: 1.15,
+            max_steering_angle_rad: 0.6,
+            max_steering_rate_rad_s: 0.7,
+        }),
+        vehicle_profile_key: key,
+        participant_class: ParticipantClassReference::local("car"),
+        iidm: IidmVehicleProfileInput {
+            length_meters: 4.5,
+            desired_speed_meters_per_second: 20.0,
+            min_gap_meters: 2.0,
+            time_headway_seconds: 1.5,
+            max_acceleration_meters_per_second_squared: 1.5,
+            comfortable_deceleration_meters_per_second_squared: 2.0,
+            emergency_deceleration_meters_per_second_squared: 6.0,
+        },
+    }
+}
+
+fn compile_profiles(
+    rows: &[laneflow_compiler::VehicleProfileInput<'_>],
+) -> Arc<laneflow_static_network::CheckedParticipantProfileSet> {
+    let compiled = laneflow_compiler::profile_set::compile_profile_set(
+        AUTHORING_NAMESPACE,
+        rows,
+        FormatLimits::HARD,
+    )
+    .unwrap();
+    Arc::new(
+        laneflow_static_network::CheckedParticipantProfileSet::read(
+            compiled.bytes(),
+            FormatLimits::HARD,
+        )
+        .unwrap(),
+    )
+}
+
 #[test]
 fn profile_set_shift_rejects_stale_plans_but_rebuilt_plans_have_the_same_trace() {
     use laneflow_compiler::{
         IidmVehicleProfileInput, ParticipantClassReference, VehicleProfileInput,
-        profile_set::compile_profile_set,
     };
-    use laneflow_scenario::signalized_corridor::{AUTHORING_NAMESPACE, SHUTTLE_BUS_PROFILE_KEY};
     use laneflow_static_network::CheckedParticipantProfileSet;
     // 与正式走廊相同的两款车。先核对完整标识，避免夹具与冻结 LFPS 分叉。
     let profiles = [
-        VehicleProfileInput {
-            geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
-                laneflow_compiler::RigidTwoAxleGeometryInput {
-                    wheelbase_m: 2.6,
-                    track_width_m: 1.6,
-                    reference_height_m: 0.35,
-                    rear_overhang_m: 0.75,
-                    width_m: 1.9,
-                    bottom_height_m: -0.15,
-                    top_height_m: 1.15,
-                    max_steering_angle_rad: 0.6,
-                    max_steering_rate_rad_s: 0.7,
-                },
-            ),
-            vehicle_profile_key: PASSENGER_CAR_PROFILE_KEY,
-            participant_class: ParticipantClassReference::local("car"),
-            iidm: IidmVehicleProfileInput {
-                length_meters: 4.5,
-                desired_speed_meters_per_second: 20.0,
-                min_gap_meters: 2.0,
-                time_headway_seconds: 1.5,
-                max_acceleration_meters_per_second_squared: 1.5,
-                comfortable_deceleration_meters_per_second_squared: 2.0,
-                emergency_deceleration_meters_per_second_squared: 6.0,
-            },
-        },
+        passenger_car(PASSENGER_CAR_PROFILE_KEY),
         VehicleProfileInput {
             geometry: laneflow_compiler::RoadVehicleGeometryInput::RigidTwoAxle(
                 laneflow_compiler::RigidTwoAxleGeometryInput {
@@ -1272,12 +1295,8 @@ fn profile_set_shift_rejects_stale_plans_but_rebuilt_plans_have_the_same_trace()
             },
         },
     ];
-    let compile = |rows: &[VehicleProfileInput<'_>]| {
-        let bytes = compile_profile_set(AUTHORING_NAMESPACE, rows, FormatLimits::HARD).unwrap();
-        Arc::new(CheckedParticipantProfileSet::read(bytes.bytes(), FormatLimits::HARD).unwrap())
-    };
     let ordinary = corridor_profiles();
-    assert_eq!(ordinary.id(), compile(&profiles).id());
+    assert_eq!(ordinary.id(), compile_profiles(&profiles).id());
     let revision = revision();
     let selected = fixture_policy(AUTHORING_NAMESPACE, "protected-entry");
     let bind_catalog = |set: &CheckedParticipantProfileSet| {
@@ -1294,7 +1313,7 @@ fn profile_set_shift_rejects_stale_plans_but_rebuilt_plans_have_the_same_trace()
             idle.vehicle_profile_key = &key;
             idle.iidm.min_gap_meters = 30.;
             idle.iidm.max_acceleration_meters_per_second_squared = 8.;
-            let set = compile(&[profiles[0], profiles[1], idle]);
+            let set = compile_profiles(&[profiles[0], profiles[1], idle]);
             (set.ordinal(id).unwrap().raw() > car.raw()).then_some(set)
         })
         .expect("应有排在小客车之前的闲置车型");
@@ -1416,4 +1435,117 @@ fn profile_set_shift_rejects_stale_plans_but_rebuilt_plans_have_the_same_trace()
     for (tick, (a, b)) in left.iter().zip(&right).enumerate() {
         assert_eq!(a, b, "tick {tick}");
     }
+}
+
+const LONG_CAR_PROFILE_KEY: &str = "long-car";
+
+/// 检入走廊的乘用车，加上一款更长、期望速度更低的车。
+fn mixed_profiles() -> Arc<laneflow_static_network::CheckedParticipantProfileSet> {
+    let mut long = passenger_car(LONG_CAR_PROFILE_KEY);
+    long.iidm.length_meters = 6.0;
+    long.iidm.desired_speed_meters_per_second = 8.0;
+    compile_profiles(&[passenger_car(PASSENGER_CAR_PROFILE_KEY), long])
+}
+
+fn prepare_mixed(
+    revision: &laneflow_static_network::SharedNetworkRevision,
+    shares: &[(&str, u32)],
+) -> Result<CorridorPopulationPrepare, CorridorPopulationError> {
+    let profiles = mixed_profiles();
+    let mut catalog = catalog();
+    catalog.profile_set_id = format!("{:x}", profiles.id().as_digest());
+    let keys = [PASSENGER_CAR_PROFILE_KEY, LONG_CAR_PROFILE_KEY];
+    let bound = bind_with_profiles(&catalog, revision, &profiles, &keys).expect("bind");
+    let vehicles: Vec<_> = shares
+        .iter()
+        .map(|&(key, weight)| CorridorVehicleShare {
+            profile: bound.profiles[key],
+            weight,
+        })
+        .collect();
+    let config = CorridorPopulationConfig::try_new(100, DEFAULT_SEED).expect("config");
+    CorridorPopulationPrepare::prepare_mixed(config, bound, revision, &profiles, &vehicles)
+}
+
+#[test]
+fn mixed_vehicles_do_not_change_places_or_routes() {
+    let places = |prepared: &CorridorPopulationPrepare| -> Vec<_> {
+        let plans = prepared.initial_vehicles().iter();
+        plans
+            .map(|plan| (plan.route_index, plan.progress_mm))
+            .collect()
+    };
+    let (checked_in, revision) = prepare(100, DEFAULT_SEED);
+    let single = prepare_mixed(&revision, &[(PASSENGER_CAR_PROFILE_KEY, 7)]).unwrap();
+    assert_eq!(places(&single), places(&checked_in));
+
+    let shares = [(PASSENGER_CAR_PROFILE_KEY, 3), (LONG_CAR_PROFILE_KEY, 1)];
+    let mixed = prepare_mixed(&revision, &shares).unwrap();
+    assert_eq!(places(&mixed), places(&single));
+    let car = single.initial_vehicles()[0].profile;
+    let plans = mixed.initial_vehicles().iter();
+    let (cars, long): (Vec<_>, Vec<_>) = plans.partition(|plan| plan.profile == car);
+    assert!(
+        (15..=35).contains(&long.len()),
+        "100 辆中有 {} 辆长车",
+        long.len()
+    );
+    // 计划初速取各自车型的期望速度，不超过所在道路的限速。
+    assert!(long.iter().all(|plan| plan.initial_speed_mm_s == 8_000));
+    assert!(cars.iter().all(|plan| plan.initial_speed_mm_s > 8_000));
+
+    for invalid in [&[][..], &[(PASSENGER_CAR_PROFILE_KEY, 0)]] {
+        assert!(matches!(
+            prepare_mixed(&revision, invalid),
+            Err(CorridorPopulationError::InvalidVehicleShares)
+        ));
+    }
+}
+
+/// 车辆驶出后，补充的新车沿用同一款车，混合车流的组成不随时间改变。
+#[test]
+fn replacements_keep_the_vehicle_type_of_their_slot() {
+    let revision = revision();
+    let shares = [(PASSENGER_CAR_PROFILE_KEY, 1), (LONG_CAR_PROFILE_KEY, 1)];
+    let mut prepared = prepare_mixed(&revision, &shares).unwrap();
+    let planned: Vec<_> = prepared
+        .initial_vehicles()
+        .iter()
+        .map(|plan| plan.profile)
+        .collect();
+    let mut world = install_with_policy(
+        Arc::clone(&revision),
+        corridor_world_config(100),
+        fixture_policy(AUTHORING_NAMESPACE, "protected-entry"),
+        mixed_profiles(),
+    )
+    .expect("install");
+    let (vehicles, routes) = spawn_population(&mut world, &mut prepared);
+    let mut controller = prepared
+        .bind(&mut world, &vehicles, &routes)
+        .expect("population bind");
+    let mut replaced = 0;
+    while replaced < 20 {
+        replaced += lifecycle_tick(&mut world, &mut controller);
+        assert!(world.tick_index() < 10_000, "只补充了 {replaced} 辆");
+    }
+    for (slot, profile) in planned.iter().enumerate() {
+        let vehicle = controller.logical_vehicle(slot).unwrap();
+        assert_eq!(world.vehicle(vehicle).unwrap().profile(), *profile);
+    }
+}
+
+#[test]
+fn binding_resolves_only_the_listed_vehicle_types() {
+    let (revision, profiles) = (revision(), corridor_profiles());
+    let bind_keys = |keys: &[&str]| bind_with_profiles(&catalog(), &revision, &profiles, keys);
+    let bound = bind_keys(&[PASSENGER_CAR_PROFILE_KEY]).unwrap();
+    assert_eq!(
+        bound.profiles.keys().collect::<Vec<_>>(),
+        [PASSENGER_CAR_PROFILE_KEY]
+    );
+    assert!(matches!(
+        bind_keys(&["unknown"]),
+        Err(laneflow_scenario::signalized_corridor::BindError::UnknownProfile(key)) if key == "unknown"
+    ));
 }

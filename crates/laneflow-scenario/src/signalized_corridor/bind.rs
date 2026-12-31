@@ -116,7 +116,7 @@ pub enum BindError {
     /// catalog laneEdgeKey（路线或 slot）派生的 StableId 未登记在本修订；slot 边表与
     /// 边长回查的构造点在解析之后，属防御路径（`bind`）。
     UnknownEdge(String),
-    /// profile 编制键 passenger-car 或 shuttle-bus 派生的 StableId 未登记在配置集（`bind`）。
+    /// 要使用的 profile 编制键派生的 StableId 未登记在配置集（`bind`）。
     UnknownProfile(String),
     /// slot 所在边不是其 portal lane 某条路线选项的首边，无法作为该路线的生成入口（`bind`）。
     SlotEdgeNotEntry {
@@ -215,6 +215,29 @@ pub fn bind(
     revision: &SharedNetworkRevision,
     profile_set: &laneflow_static_network::CheckedParticipantProfileSet,
 ) -> Result<BoundCorridorCatalog, BindError> {
+    bind_with_profiles(
+        catalog,
+        revision,
+        profile_set,
+        &[PASSENGER_CAR_PROFILE_KEY, SHUTTLE_BUS_PROFILE_KEY],
+    )
+}
+
+/// 与 [`bind`] 相同，但由宿主列出要使用的车型，配置集不必含检入走廊的两款车。
+///
+/// `profile_keys` 是车型在编制命名空间 [`AUTHORING_NAMESPACE`] 中的键，解析结果写入
+/// [`BoundCorridorCatalog::profiles`]。宿主更换配置集时，目录的 `profile_set_id` 须先改为
+/// 新配置集的标识。
+///
+/// # Errors
+///
+/// 与 [`bind`] 相同；`profile_keys` 中有配置集未登记的车型时返回 [`BindError::UnknownProfile`]。
+pub fn bind_with_profiles(
+    catalog: &CorridorCatalog,
+    revision: &SharedNetworkRevision,
+    profile_set: &laneflow_static_network::CheckedParticipantProfileSet,
+    profile_keys: &[&str],
+) -> Result<BoundCorridorCatalog, BindError> {
     validate(catalog)?;
     if catalog.profile_set_id != format!("{:x}", profile_set.id().as_digest()) {
         return Err(BindError::ProfileSetMismatch);
@@ -267,7 +290,7 @@ pub fn bind(
     }
 
     let mut profiles = BTreeMap::new();
-    for key in [PASSENGER_CAR_PROFILE_KEY, SHUTTLE_BUS_PROFILE_KEY] {
+    for &key in profile_keys {
         let ordinal = resolve_profile(profile_set, key)?;
         profiles.insert(key.to_owned(), ordinal);
     }

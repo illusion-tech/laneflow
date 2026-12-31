@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-signalized-corridor-population"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义信号化走廊人口与车辆回流。"
 scope = "信号化走廊目录 0.5 的车型绑定、50 至 200 车人口和回流策略。宿主负责计划与生命周期，遵循 ADR 0016。"
 applicability = "#applicability"
@@ -65,7 +65,10 @@ generator 只复用 scenario crate 公开的 catalog wire DTO；scenario crate �
 1. 宿主从 LFCA 构建共享路网修订，从 LFPS 读取受检参与者配置集，解析 catalog 0.5。
 2. `bind(&catalog, &revision, &profiles)` 校验目录、配置集标识和策略选择，
    在修订的身份索引中解析边键，在配置集中解析车型。此时尚未创建世界或路线句柄。
+   宿主改用自己的配置集时，先把目录的 `profile_set_id` 改为它的标识，再调用 `bind_with_profiles`
+   并列出要使用的车型键；路网与路线不变。
 3. `CorridorPopulationPrepare::prepare` 校验配置、目录绑定与车型，执行一次确定性 Fisher–Yates。
+   `prepare_mixed` 接受多款车与各自的权重，其余相同。
    每份 `CorridorVehiclePlan` 都保存 `NetworkRevisionId`、`WorldPolicySelection` 和 `ParticipantProfileSetId`。
 4. 宿主将同一修订、受检配置集和目录中的 `policy_selection` 显式传入 `TrafficWorld::install`。
 5. caller 在同一个世界调用 `spawn_initial_vehicles`。计划已经取走时，它在注册路线
@@ -136,8 +139,12 @@ PRNG 使用 `example-scenarios.md` 冻结的 SplitMix64 和 rejection sampling�
 Runtime 没有 external ID 字符串。`prepare` 对完整规范 physical slot catalog 执行从末尾
 到开头的 Fisher–Yates 后取前 N 个 slot，再按 logical slot 顺序对其 PortalLane 执行一次
 weighted RouteChoice draw。单 choice 也必须使用原始正整数 weight 作为 `uniform` bound，
-不能跳过 draw。每个 initial slot 与每条 route 的共享 entry slot 都派生
-`min(VehicleProfile.desiredSpeed, spawn edge speedLimit)` 作为计划初速；没有
+不能跳过 draw。
+
+混合车流在全部位置与 Route 抽完之后，再按 logical slot 顺序各抽一次车型，因此同一 seed 下的位置与路线不随
+车型的组成改变；只有一款车时不抽，PRNG state 与单一车型相同。车型在 logical slot 上固定，回流的新车沿用同一款，
+车流的组成因此始终不变。每个 initial slot 与每条 route 的共享 entry slot 都派生
+`min(VehicleProfile.desiredSpeed, spawn edge speedLimit)` 作为计划初速，其中车型取该 slot 的车型；没有
 speed-limit authority 时启动失败。放进世界时，若这个初速过不了新生成的当前停车、
 前方降速或前后车检查，就按 1 m/s 降低到仍能通过的速度。不改的是位置和路线；slot
 记下的初速改成放进世界的速度。车都撤掉之后，计划初速才回到调用前的
@@ -233,7 +240,7 @@ headless world 结果；目标矩阵见 [Bevy 设计 §15][bevy-adapter-acceptan
 ## 8. Replay 与兼容性
 
 catalog 0.5 的配置集标识、策略选择、规范顺序、每条路线的有序边键、SplitMix64 算法、physical-slot
-Fisher–Yates、initial weighted route draw、completion 的 portal/lane/route draw
+Fisher–Yates、initial weighted route draw、混合车流的车型 draw、completion 的 portal/lane/route draw
 order、raw weights、initial ID 和 batch permutation 共同构成 current replay
 contract。blocked retry 不 draw、不改变 frozen plan。修改其中任一项必须通过新的
 设计/迁移决策，不能作为无说明的内部重构。
