@@ -6,7 +6,7 @@
 
 提供信号化走廊目录 0.5 与复杂路口目录 0.2 的 TOML 类型，以及调用方持有的走廊 `50..=200` 辆车回流政策。`validate` 闭合 catalog。`bind(&catalog, &revision, &profiles)` 根据稳定标识从共享路网修订解析道路、从受检参与者配置集解析车型，并记下路网修订标识、世界策略选择和配置集标识。
 
-`CorridorPopulationPrepare` / `CorridorPopulationController` 在世界外面做抽样、阻塞重试和原子替换调度。宿主决定要不要使用它们。无窗口示例只使用 `bind`，然后自己 `register_route` 和 `spawn_vehicle`，不启动控制器。
+`CorridorPopulationPrepare` / `CorridorPopulationController` 在世界外面做抽样、阻塞重试和原子替换调度。车流默认只有一款车，`prepare_mixed` 可以按权重混合多款；宿主使用自己的配置集时，用 `bind_with_profiles` 列出车型。宿主决定要不要使用它们。无窗口示例只使用 `bind`，然后自己 `register_route` 和 `spawn_vehicle`，不启动控制器。
 
 ## 最小使用入口
 
