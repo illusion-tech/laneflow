@@ -40,7 +40,7 @@ related = ["design-traffic-runtime-columnar-execution"]
 
 本决策接受目标架构，不等于生产实施、整拍收益或城市认证完成。具体实验、证据和进度留在 Issue/PR。
 
-[#1925][issue-1925] 将运动行已有的错误隔离延伸到校验与归并。这里接受这一边界，相关实现和验收另行交付。
+[#1925][issue-1925] 将运动行已有的错误隔离延伸到校验与归并。列式路径在切分计算块前复制有效位，按实际命中分发稀疏填充。整拍收益待验收。
 
 [issue-814]: https://github.com/illusion-tech/laneflow/issues/814
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925

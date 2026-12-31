@@ -1465,7 +1465,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             contender_frontier: None,
             new_vehicle: None,
         };
-        columnar_motion::prepare(
+        let coverage = columnar_motion::prepare(
             self.workspace,
             read,
             execution,
@@ -1557,7 +1557,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let _validate_evidence =
             super::execution_evidence::stage(super::execution_evidence::Stage::Validate);
         updates.freeze_controls();
-        updates.validate_with(&self.committed.vehicles, execution)?;
+        coverage.validate(updates)?;
+        #[cfg(test)]
+        updates.validate(&self.committed.vehicles)?;
         self.committed.prepare_vehicle_storage(updates)?;
         Ok(parking_arrivals)
     }

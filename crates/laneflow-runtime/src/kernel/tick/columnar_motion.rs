@@ -592,6 +592,8 @@ fn compute(
     });
     for (row, route) in routes.iter_mut().enumerate().take(n) {
         let Some(state) = current.row(row) else {
+            // 绑定失效不能沿用上一拍同位置的成功回报。
+            chunk.reports[row] = MotionRowReport::default();
             continue;
         };
         let handle = state.handle();
@@ -1161,6 +1163,18 @@ const ADOPT_PARALLEL_ROWS: usize = 4_096;
 #[cfg(test)]
 const ADOPT_PARALLEL_ROWS: usize = 1;
 
+/// 仅本次列式 P5 成功后返回。P6 前的横移与控制冻结不增删或重排运动行。
+pub(super) struct Coverage(usize);
+
+impl Coverage {
+    pub(super) fn validate(self, updates: &MotionUpdates) -> Result<(), StepError> {
+        if self.0 != updates.len() {
+            return Err(StepError::ConflictInvariantViolation);
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn prepare(
     workspace: &mut crate::kernel::state::TickWorkspace,
     read: crate::kernel::phase::StepReadView<'_>,
@@ -1168,7 +1182,7 @@ pub(super) fn prepare(
     delta_s: f32,
     arrivals: &mut ParkingArrivals,
     updates: &mut MotionUpdates,
-) -> Result<(), StepError> {
+) -> Result<Coverage, StepError> {
     let workload = read.derived.active_order.len();
     let extent = read.committed.vehicles.active_extent();
     // P4 也读取停车约束，等它完成后再破坏计划，确保测试走到 P5 的逐车错误转换。
@@ -1284,22 +1298,25 @@ pub(super) fn prepare(
         }
         &mut cursor_rows[..extent]
     });
-    // 递减票据需要估计剩余块数：只数有活动行的存储块，与 `chunks` 的过滤一致。
-    let total_works = read
-        .committed
-        .vehicles
-        .motion
-        .iter()
-        .take(extent.div_ceil(BLOCK_ROWS))
-        .enumerate()
-        .filter(|(_, block)| block.valid.iter().any(|&bits| bits != 0))
-        .map(|(block, _)| {
-            extent
-                .saturating_sub(block * BLOCK_ROWS)
-                .min(BLOCK_ROWS)
-                .div_ceil(rows)
-        })
-        .sum::<usize>();
+    // 切分前逐块复制拍初有效位。覆盖空块和物理尾部，顺手算出调度票据数和应接纳行数。
+    let current = &read.committed.vehicles;
+    if current.motion.len() != updates.motion.len() {
+        return Err(StepError::ConflictInvariantViolation);
+    }
+    let mut live = 0;
+    let mut total_works = 0;
+    for (block, (source, target)) in current.motion.iter().zip(&mut updates.motion).enumerate() {
+        target.valid = source.valid;
+        let valid = source
+            .valid
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum::<usize>();
+        if valid != 0 {
+            live += valid;
+            total_works += (extent - block * BLOCK_ROWS).min(BLOCK_ROWS).div_ceil(rows);
+        }
+    }
     let work = chunks(updates, &read.committed.vehicles, extent, rows, cursor_rows);
     let calculate = |_: crate::kernel::phase::StepReadView<'_>, start, chunk| {
         #[cfg(test)]
@@ -1349,17 +1366,15 @@ pub(super) fn prepare(
         .filter(|resources| resources.coordinator_parallel() && workload >= ADOPT_PARALLEL_ROWS)
         && let Some(done) = consume_parallel(resources, read, arrivals, updates)
     {
-        return done;
+        return done.map(|()| Coverage(live));
     }
     for (canonical_rank, handle) in read.derived.active_order.iter().copied().enumerate() {
-        if read.committed.vehicles.status(handle).is_none() {
-            continue;
-        }
-        let physical = read
-            .committed
-            .vehicles
-            .active_row(handle)
-            .ok_or(StepError::ConflictInvariantViolation)?;
+        let Some(physical) = crate::kernel::motion_updates::accepted_row(current, handle) else {
+            if current.status(handle).is_none() {
+                continue;
+            }
+            return Err(StepError::ConflictInvariantViolation);
+        };
         let report = updates.reports[physical];
         report.validate(canonical_rank)?;
         if report.arrived() {
@@ -1380,12 +1395,13 @@ pub(super) fn prepare(
         }
         updates.adopt(
             handle,
+            physical,
             report.completed(),
             report.finalize_hints,
             &read.committed.vehicles,
         )?;
     }
-    Ok(())
+    Ok(Coverage(live))
 }
 
 #[cfg(test)]
