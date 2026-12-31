@@ -625,19 +625,20 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         apply_current_signals: bool,
     ) -> Result<Option<ManeuverTraversalState>, crate::StepError> {
         self.derive_waiting_traversal_input((&state).into(), apply_current_signals)
+            .map_err(Into::into)
     }
 
     pub(crate) fn derive_waiting_traversal_input(
         self,
         state: WaitingTraversalInput,
         apply_current_signals: bool,
-    ) -> Result<Option<ManeuverTraversalState>, crate::StepError> {
+    ) -> Result<Option<ManeuverTraversalState>, crate::kernel::conflict_tick::GateInvariant> {
         if state.status != crate::VehicleStatus::Active {
             return Ok(None);
         }
         let compiled = self
             .compiled_route(state.route)
-            .ok_or(crate::StepError::WaitingInvariantViolation)?;
+            .ok_or(crate::kernel::conflict_tick::GateInvariant::Waiting)?;
         if compiled.waiting.is_empty() {
             return Ok(None);
         }
@@ -661,7 +662,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }
         let maneuver = &compiled.maneuvers[maneuver_index];
         let first_gate = first_gate_hop(compiled, maneuver)
-            .ok_or(crate::StepError::WaitingInvariantViolation)?;
+            .ok_or(crate::kernel::conflict_tick::GateInvariant::Waiting)?;
         let gate_index = compiled.gate_hops.partition_point({
             #[cfg(test)]
             crate::kernel::route_query_research::note_search("waiting:1457");
@@ -682,7 +683,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 .get(membership.release_hop as usize)
                 .copied()
                 .flatten()
-                .ok_or(crate::StepError::WaitingInvariantViolation)?;
+                .ok_or(crate::kernel::conflict_tick::GateInvariant::Waiting)?;
             if front_at_hop_boundary(
                 compiled,
                 state.position,
@@ -715,7 +716,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         Ok(Some(ManeuverTraversalState {
             route: state.route,
             maneuver_occurrence_index: u32::try_from(maneuver_index)
-                .map_err(|_| crate::StepError::WaitingInvariantViolation)?,
+                .map_err(|_| crate::kernel::conflict_tick::GateInvariant::Waiting)?,
             phase,
         }))
     }

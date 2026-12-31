@@ -3,7 +3,7 @@ use super::decision::{
     gate_green_column_decision, gate_hop_line_distance,
 };
 use super::platoon;
-use super::{reserve, route_front_at_or_beyond};
+use super::{ConflictInvariant, GateInvariant, reserve, route_front_at_or_beyond};
 use crate::kernel::conflict::{ConflictCandidateOrderKey, ConflictGrant};
 use crate::{
     ConflictPassageAddress, ConflictPassageRange, DownstreamRoutePoint, GatePolicyDecision,
@@ -298,7 +298,9 @@ pub(crate) struct FinalizePart {
     pub(super) decisions: Vec<ConflictDecision>,
     pub(super) transitions: Vec<ConflictPassageTransition>,
     /// 本段资源行上已提交 reservation 的通行段数之和，用于落账前预留。
-    pub(super) reservation_passages: usize,
+    pub(super) reservation_passages: Option<usize>,
+    #[cfg(test)]
+    pub(super) deny_growth: bool,
 }
 
 #[cfg(feature = "execution-evidence")]
@@ -331,6 +333,42 @@ pub(super) fn reservation_passage_total(
         .sum()
 }
 
+/// 只有本次私有结果无法存放时，才放弃整批并从收尾入口串行执行。
+enum PlanFailure {
+    Invalid(GateInvariant),
+    Unmaterialized,
+}
+
+impl From<ConflictInvariant> for PlanFailure {
+    fn from(_: ConflictInvariant) -> Self {
+        Self::Invalid(GateInvariant::Conflict)
+    }
+}
+
+impl From<GateInvariant> for PlanFailure {
+    fn from(reason: GateInvariant) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
+#[inline]
+fn push_private<T>(
+    rows: &mut Vec<T>,
+    row: T,
+    #[cfg(test)] deny_growth: bool,
+) -> Result<(), PlanFailure> {
+    if rows.len() == rows.capacity() {
+        #[cfg(test)]
+        if deny_growth {
+            return Err(PlanFailure::Unmaterialized);
+        }
+        rows.try_reserve(1)
+            .map_err(|_| PlanFailure::Unmaterialized)?;
+    }
+    rows.push(row);
+    Ok(())
+}
+
 /// 单条资源行的只读收尾结果；`*_end` 是本行在段内决定/转移中的结束下标。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct FinalizeRowPlan {
@@ -342,7 +380,7 @@ pub(super) struct FinalizeRowPlan {
     pub(super) clear_eligibility: bool,
     pub(super) decisions_end: usize,
     pub(super) transitions_end: usize,
-    pub(super) error: Option<StepError>,
+    pub(super) error: Option<GateInvariant>,
     /// live 序号表已铺好时在规划段查好的 live 序号；`None` 表示未铺好，
     /// 由落账按 live 序前移查找。
     pub(super) sequence: Option<Option<u32>>,
@@ -367,7 +405,8 @@ pub(super) fn plan_resource_row(
     index: usize,
     decisions: &mut Vec<ConflictDecision>,
     transitions: &mut Vec<ConflictPassageTransition>,
-) -> FinalizeRowPlan {
+    #[cfg(test)] deny_growth: bool,
+) -> Option<FinalizeRowPlan> {
     let vehicles = &view.read.committed.vehicles;
     let row = view.updates.row(index, vehicles);
     let handle = row.source.handle();
@@ -403,13 +442,14 @@ pub(super) fn plan_resource_row(
             .prepared_rank(&view.read.committed.live_order, handle),
         control_changed: None,
     };
-    let result = (|| -> Result<(), StepError> {
+    let result = (|| -> Result<(), PlanFailure> {
         free_gate_decisions(view.read, fields, 0, |decision| {
-            decisions
-                .try_reserve(1)
-                .map_err(|_| StepError::ConflictScratchAllocFailed)?;
-            decisions.push(decision);
-            Ok(())
+            push_private(
+                decisions,
+                decision,
+                #[cfg(test)]
+                deny_growth,
+            )
         })?;
         let slot = handle.index() as usize;
         let grant_index = view.motion_by_vehicle[slot]
@@ -429,11 +469,12 @@ pub(super) fn plan_resource_row(
             Some(range) => {
                 let next = view.updates.row(index, vehicles).state();
                 passage_transitions(view.read, view.conflict, next, range, |transition| {
-                    transitions
-                        .try_reserve(1)
-                        .map_err(|_| StepError::ConflictScratchAllocFailed)?;
-                    transitions.push(transition);
-                    Ok(())
+                    push_private(
+                        transitions,
+                        transition,
+                        #[cfg(test)]
+                        deny_growth,
+                    )
                 })?
             }
             None => true,
@@ -455,7 +496,7 @@ pub(super) fn plan_resource_row(
             || (waiting.status != VehicleStatus::Active
                 && (maneuver.is_some() || waiting.waiting_membership.is_some()))
         {
-            return Err(StepError::ConflictInvariantViolation);
+            return Err(ConflictInvariant.into());
         }
         // 越过 Gate 的资格先失效；其余资格按拍后状态与下一时刻信号复核。
         let mut clear = crossed;
@@ -479,31 +520,35 @@ pub(super) fn plan_resource_row(
         );
         Ok(())
     })();
-    plan.error = result.err();
+    plan.error = match result {
+        Ok(()) => None,
+        Err(PlanFailure::Invalid(error)) => Some(error),
+        Err(PlanFailure::Unmaterialized) => return None,
+    };
     plan.decisions_end = decisions.len();
     plan.transitions_end = transitions.len();
-    plan
+    Some(plan)
 }
 
 /// 一条已授权通行区间在本拍后的进入/清空转移；只读，转移按出现记录顺序交给 `push`。
 /// 返回区间是否已全部清空。
-pub(super) fn passage_transitions(
+pub(super) fn passage_transitions<E: From<ConflictInvariant>>(
     read: crate::kernel::phase::StepReadView<'_>,
     conflict: crate::kernel::conflict::ConflictRead<'_>,
     next: VehicleState,
     range: ConflictPassageRange,
-    mut push: impl FnMut(ConflictPassageTransition) -> Result<(), StepError>,
-) -> Result<bool, StepError> {
+    mut push: impl FnMut(ConflictPassageTransition) -> Result<(), E>,
+) -> Result<bool, E> {
     let end = range
         .first_conflict_occurrence_index()
         .checked_add(range.passage_count())
-        .ok_or(StepError::ConflictInvariantViolation)?;
+        .ok_or(ConflictInvariant)?;
     let mut all_clear = true;
     for index in range.first_conflict_occurrence_index()..end {
         let occurrence = *read
             .compiled_route(range.route())
             .and_then(|compiled| compiled.conflicts.get(index as usize))
-            .ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(ConflictInvariant)?;
         let stage = conflict.passage_stage(next.handle, occurrence.address());
         let front_reached = route_front_at_or_beyond(
             next,
@@ -514,7 +559,7 @@ pub(super) fn passage_transitions(
             read.binding.revision.traffic().lane_lengths_millimetres(),
             &read
                 .compiled_route(range.route())
-                .ok_or(StepError::ConflictInvariantViolation)?
+                .ok_or(ConflictInvariant)?
                 .edges,
             next.route_edge_index as usize,
             next.progress_mm,
@@ -522,7 +567,7 @@ pub(super) fn passage_transitions(
             next.length_mm,
             occurrence.clearance,
         )
-        .ok_or(StepError::ConflictInvariantViolation)?;
+        .ok_or(ConflictInvariant)?;
         let already_cleared = matches!(
             stage,
             Some(crate::kernel::conflict::ConflictPassageStage::Cleared)
@@ -548,12 +593,12 @@ pub(super) fn passage_transitions(
 }
 
 /// 车辆本拍越过的、无需资源的普通 Gate 的定稿决定；只读，决定按 hop 顺序交给 `push`。
-pub(super) fn free_gate_decisions(
+pub(super) fn free_gate_decisions<E: From<ConflictInvariant>>(
     read: crate::kernel::phase::StepReadView<'_>,
     fields: GateMotion,
     update_sequence: u32,
-    mut push: impl FnMut(ConflictDecision) -> Result<(), StepError>,
-) -> Result<(), StepError> {
+    mut push: impl FnMut(ConflictDecision) -> Result<(), E>,
+) -> Result<(), E> {
     let previous = fields.previous;
     let next = fields.next;
     let first_hop = if previous.progress_mm == 0 && previous.carry_um == 0 {
@@ -563,7 +608,7 @@ pub(super) fn free_gate_decisions(
     };
     let compiled =
         crate::kernel::tables::compiled_route_for_handle(&read.committed.routes, fields.route)
-            .ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(ConflictInvariant)?;
     // 零进度回看已计入 first_hop；同一 hop 内尚未到边尾时没有可定稿 Gate。
     if first_hop == next.route_edge_index
         && compiled.edges.get(first_hop as usize).is_some_and(|edge| {
@@ -614,8 +659,8 @@ pub(super) fn free_gate_decisions(
             .maneuvers
             .get(maneuver)
             .filter(|entry| entry.entry_route_edge_index <= hop)
-            .ok_or(StepError::ConflictInvariantViolation)?;
-        let gate = compiled.hop_gate[hop as usize].ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(ConflictInvariant)?;
+        let gate = compiled.hop_gate[hop as usize].ok_or(ConflictInvariant)?;
         // F1 复审修 1：无资源门的事件发布消费同一有效决定——拍初困境区
         // 豁免的黄灯门如实发布 NotRequired（车辆合法过门），不被纯灯态
         // 误报为 NotEvaluated。
@@ -655,7 +700,7 @@ pub(super) fn free_gate_decisions(
             anchor: ConflictRouteAnchor {
                 route: fields.route,
                 maneuver_occurrence_index: u32::try_from(maneuver)
-                    .map_err(|_| StepError::ConflictInvariantViolation)?,
+                    .map_err(|_| ConflictInvariant)?,
                 hop,
             },
             passage: None,

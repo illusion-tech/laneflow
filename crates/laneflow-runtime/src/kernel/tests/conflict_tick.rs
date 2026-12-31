@@ -485,6 +485,59 @@ fn p2_scope_matches_uncached_reference_through_waiting_hold_and_release() {
 }
 
 #[test]
+fn private_finalize_growth_failure_retries_only_the_resource_rows_before_publication() {
+    use super::schedule::{FINALIZE_MAX_PARTS, FinalizePart};
+    let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
+    let revision = conflict_scale_revision();
+    let mut reference = conflict_scale_world(Arc::clone(&revision), 32);
+    let mut world = conflict_scale_world(revision, 32);
+    install_execution(&mut world, 4);
+    {
+        let mut parts = world.execution.resources().finalize_parts().unwrap();
+        parts.resize_with(FINALIZE_MAX_PARTS, FinalizePart::default);
+        for part in parts.iter_mut() {
+            part.deny_growth = true;
+        }
+    }
+    let mut fallback_tick = None;
+    for tick in 0..4096 {
+        let expected = reference.step(TickInput::new(4)).unwrap();
+        assert_eq!(world.step(TickInput::new(4)).unwrap(), expected);
+        assert_eq!(
+            world.capture_snapshot().unwrap(),
+            reference.capture_snapshot().unwrap()
+        );
+        assert_eq!(
+            world.latest_conflict_decisions(),
+            reference.latest_conflict_decisions()
+        );
+        assert_eq!(
+            world.latest_transition_events(),
+            reference.latest_transition_events()
+        );
+        let mut parts = world.execution.resources().finalize_parts().unwrap();
+        if let Some(previous) = fallback_tick {
+            if tick >= previous + 2 {
+                return;
+            }
+        } else {
+            assert!(
+                parts
+                    .iter()
+                    .all(|part| part.decisions.capacity() == 0 && part.transitions.capacity() == 0)
+            );
+            if parts.iter().any(|part| !part.deny_growth) {
+                fallback_tick = Some(tick);
+                for part in parts.iter_mut() {
+                    part.deny_growth = false;
+                }
+            }
+        }
+    }
+    panic!("fixture must exercise a private output growth followed by two more steps");
+}
+
+#[test]
 fn gate_scope_resource_lifecycle_matches_full_scan() {
     use crate::kernel::conflict::{conflict_work_counts, reset_conflict_work_counts};
 
