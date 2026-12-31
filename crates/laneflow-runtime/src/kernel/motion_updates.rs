@@ -60,24 +60,34 @@ mod tests {
                 error: Some(error),
                 ..MotionRowReport::default()
             };
-            assert_eq!(
-                report.validate(1),
-                Err(StepError::ConflictInvariantViolation)
-            );
+            assert_eq!(report.validate(1), Err(Row::ConflictInvariantViolation));
             report.done = true;
-            assert_eq!(
-                report.validate(0),
-                Err(StepError::ConflictInvariantViolation)
-            );
-            assert_eq!(report.validate(1), Err(expected));
+            assert_eq!(report.validate(0), Err(Row::ConflictInvariantViolation));
+            assert_eq!(report.validate(1), Err(error));
+            assert_eq!(StepError::from(error), expected);
             report.error = None;
-            assert_eq!(
-                report.validate(1),
-                Err(StepError::ConflictInvariantViolation)
-            );
+            assert_eq!(report.validate(1), Err(Row::ConflictInvariantViolation));
             report.checkpoint = MotionCheckpoint::Complete;
             assert_eq!(report.validate(1), Ok(()));
         }
+    }
+
+    #[test]
+    fn adoption_carries_only_local_motion_failures() {
+        let failure = (9, MotionRowError::WaitingInvariantViolation);
+        let stats = AdoptStats {
+            first_bad: Some(failure),
+            ..AdoptStats::default()
+        };
+        let result = ParallelAdopt::Adopted {
+            first_bad: stats.first_bad,
+        };
+        let ParallelAdopt::Adopted { first_bad } = result else {
+            unreachable!()
+        };
+        assert_eq!(first_bad, Some(failure));
+        assert!(size_of::<AdoptStats>() <= 5 * size_of::<usize>());
+        assert!(size_of::<ParallelAdopt>() <= 2 * size_of::<usize>());
     }
 
     #[test]
@@ -354,15 +364,15 @@ pub(crate) struct MotionRowReport {
 
 impl MotionRowReport {
     /// 串行和分段消费均先核对回报身份，再恢复该车首错，只有成功行必须已完成。
-    pub(super) fn validate(&self, rank: usize) -> Result<(), StepError> {
+    pub(super) fn validate(&self, rank: usize) -> Result<(), MotionRowError> {
         if !self.done || self.canonical_rank as usize != rank + 1 {
-            return Err(StepError::ConflictInvariantViolation);
+            return Err(MotionRowError::ConflictInvariantViolation);
         }
         if let Some(error) = self.error {
-            return Err(error.into());
+            return Err(error);
         }
         if self.checkpoint != MotionCheckpoint::Complete {
-            return Err(StepError::ConflictInvariantViolation);
+            return Err(MotionRowError::ConflictInvariantViolation);
         }
         Ok(())
     }
@@ -391,19 +401,19 @@ const VALIDATE_PARALLEL_ROWS: usize = 4_096;
 const VALIDATE_PARALLEL_ROWS: usize = 1;
 
 /// 并行规范消费的结果。
-pub(crate) enum ParallelAdopt {
+pub(super) enum ParallelAdopt {
     /// 规范顺序中有已不在存储里的句柄，或稀疏缓冲预留失败，交回串行消费。
     Fallback,
     /// `first_bad` 是首个不合格行的 rank 与错误；`specials` 已按 rank 升序写入
     /// 早于它的到达或完成行，`order`、有效位与资源行也只覆盖早于它的前缀。
     Adopted {
-        first_bad: Option<(usize, StepError)>,
+        first_bad: Option<(usize, MotionRowError)>,
     },
 }
 
 #[derive(Clone, Copy, Default)]
 struct AdoptStats {
-    first_bad: Option<(usize, StepError)>,
+    first_bad: Option<(usize, MotionRowError)>,
     skipped: bool,
     retain: usize,
     special: usize,
@@ -414,7 +424,7 @@ impl MotionUpdates {
     /// 资源保留行和稀疏的到达/完成行；协调器只求最小出错 rank，并按前缀和切开
     /// 互斥输出让第二遍并行写入。结果与串行逐行 `adopt` 完全相同；稀疏行留给
     /// 调用方按 rank 串行处理（到达观测和完成控制），再返回首错。
-    pub(crate) fn adopt_parallel(
+    pub(super) fn adopt_parallel(
         &mut self,
         resources: &crate::kernel::execution::ExecutionResources,
         active_order: &[VehicleHandle],
@@ -465,7 +475,7 @@ impl MotionUpdates {
                         return;
                     }
                     let Some(physical) = current.active_row(handle) else {
-                        stat.first_bad = Some((rank, StepError::ConflictInvariantViolation));
+                        stat.first_bad = Some((rank, MotionRowError::ConflictInvariantViolation));
                         return;
                     };
                     let report = reports[physical];

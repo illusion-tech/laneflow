@@ -1149,7 +1149,7 @@ fn consume_parallel(
             }
         }
         match first_bad {
-            Some((_, error)) => Err(error),
+            Some((_, error)) => Err(error.into()),
             None => Ok(()),
         }
     };
