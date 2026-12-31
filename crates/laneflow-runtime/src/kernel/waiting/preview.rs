@@ -1,5 +1,7 @@
 #[cfg(test)]
 use super::*;
+use crate::kernel::conflict_tick::GateInvariant;
+use crate::kernel::tick::PreviewError;
 
 /// P2 活动数低于该阈值时不走向量分发，由协调器内联融合求值同一原语；只决定
 /// 本阶段谁执行，不改变语义、首错位置或输出。初版保守值：机制测量（合成
@@ -24,7 +26,7 @@ fn discover_preview_inputs_parallel(
     view: crate::kernel::phase::StepReadView<'_>,
     execution: &crate::kernel::execution::ExecutionResources,
     inputs: &mut Vec<(crate::VehicleHandle, usize)>,
-) -> Option<crate::StepError> {
+) -> Option<PreviewError> {
     let live = &view.committed.live_order;
     let vehicles = &view.committed.vehicles;
     let count = live.len();
@@ -87,14 +89,14 @@ fn discover_preview_inputs_parallel(
     stats[..parts]
         .iter()
         .any(|stat| stat.1)
-        .then_some(crate::StepError::WaitingInvariantViolation)
+        .then_some(PreviewError::Invariant(GateInvariant::Waiting))
 }
 
 /// 并行预览消费一段的统计：首个不合格槽及其错误、要存的基础与预览、全部预览，
 /// 以及首个载荷值（预留后的占位填充，随即被并行段覆盖）。
 #[derive(Clone, Copy)]
 struct PreviewPartStat {
-    bad: Option<(usize, crate::StepError)>,
+    bad: Option<(usize, PreviewError)>,
     bases: usize,
     stored_previews: usize,
     previews: usize,
@@ -136,7 +138,8 @@ impl PreviewPartStat {
 #[derive(Clone, Copy)]
 struct PreviewReports<'a> {
     inputs: &'a [(crate::VehicleHandle, usize)],
-    slots: &'a [crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewSlot>],
+    slots:
+        &'a [crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewResult>],
     bases: &'a [Vec<crate::kernel::tick::MotionBasis>],
     payloads: &'a [Vec<crate::kernel::tick::MotionPreview>],
     chunk_size: usize,
@@ -249,7 +252,7 @@ fn consume_waiting_previews_parallel(
                         return;
                     }
                     DispatchSlot::Pending | DispatchSlot::Skipped => {
-                        stat.bad = Some((index, crate::StepError::WaitingInvariantViolation));
+                        stat.bad = Some((index, PreviewError::Invariant(GateInvariant::Waiting)));
                         return;
                     }
                 }
@@ -402,7 +405,7 @@ fn consume_waiting_previews_parallel(
         "并行预览消费必须覆盖每一行稠密运动缓存"
     );
     Some(match first_bad {
-        Some((_, error)) => Err(error),
+        Some((_, error)) => Err(error.into()),
         None => Ok(()),
     })
 }
@@ -533,7 +536,7 @@ pub(super) fn prepare_waiting_previews_dispatched(
         for (sequence, vehicle) in view.committed.live_order.iter().copied().enumerate() {
             let Some(status) = view.committed.vehicles.status(vehicle) else {
                 // 身份失败：更晚输入不再收集；先兑现已收集前缀的更早义务。
-                pending_identity_error = Some(crate::StepError::WaitingInvariantViolation);
+                pending_identity_error = Some(PreviewError::Invariant(GateInvariant::Waiting));
                 break;
             };
             if status != crate::VehicleStatus::Active {
@@ -665,7 +668,7 @@ pub(super) fn prepare_waiting_previews_dispatched(
     let compute = |chunk_view: crate::kernel::phase::StepReadView<'_>,
                    start: usize,
                    chunk: &mut [crate::kernel::execution::DispatchSlot<
-        crate::kernel::tick::WaitingPreviewSlot,
+        crate::kernel::tick::WaitingPreviewResult,
     >],
                    (bases, previews): (
         &mut Vec<crate::kernel::tick::MotionBasis>,
@@ -696,7 +699,7 @@ pub(super) fn prepare_waiting_previews_dispatched(
                                 None => {
                                     first_error.fetch_min(index, Ordering::Relaxed);
                                     *slot = crate::kernel::execution::DispatchSlot::Done(Err(
-                                        crate::StepError::WaitingInvariantViolation,
+                                        PreviewError::Invariant(GateInvariant::Waiting),
                                     ));
                                     break;
                                 }
@@ -743,7 +746,7 @@ pub(super) fn prepare_waiting_previews_dispatched(
                         break;
                     }
                     _ => {
-                        stat.bad = Some((index, crate::StepError::WaitingInvariantViolation));
+                        stat.bad = Some((index, PreviewError::Invariant(GateInvariant::Waiting)));
                         break;
                     }
                 }
@@ -873,7 +876,7 @@ pub(super) fn prepare_waiting_previews_dispatched(
     }
     // 前缀全部成功才公开发现阶段记录的身份终止错误；更早预览错误已在上文返回。
     if let Some(error) = pending_identity_error {
-        return Err(error);
+        return Err(error.into());
     }
     for bases in bases.iter_mut() {
         bases.clear();
@@ -938,7 +941,7 @@ fn consume_waiting_previews_serial(
                     &entry,
                 );
             }
-            crate::kernel::execution::DispatchSlot::Done(Err(error)) => return Err(*error),
+            crate::kernel::execution::DispatchSlot::Done(Err(error)) => return Err((*error).into()),
             crate::kernel::execution::DispatchSlot::Pending
             | crate::kernel::execution::DispatchSlot::Skipped => {
                 return Err(crate::StepError::WaitingInvariantViolation);

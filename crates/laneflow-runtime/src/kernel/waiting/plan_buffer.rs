@@ -3,7 +3,7 @@
 
 use super::model::{WaitingDecisionOutcome, WaitingVehiclePlan};
 use super::preview::{PREVIEW_MAX_PARTS, PREVIEW_PARALLEL_CONSUME_ROWS};
-use super::{WaitingPlanError, reserve_waiting_exact};
+use super::{GateInvariant, reserve_waiting_exact};
 use crate::kernel::execution::ExecutionResources;
 use crate::{StepError, VehicleHandle};
 use laneflow_static_contract::WaitingZoneOrdinal;
@@ -57,8 +57,8 @@ impl WaitingPlans {
         &mut self,
         previews: usize,
         execution: Option<&ExecutionResources>,
-        plan: impl Fn(usize) -> Result<Option<WaitingVehiclePlan>, WaitingPlanError> + Sync,
-    ) -> Result<(), WaitingPlanError> {
+        plan: impl Fn(usize) -> Result<Option<WaitingVehiclePlan>, GateInvariant> + Sync,
+    ) -> Result<(), GateInvariant> {
         debug_assert!(previews <= self.storage.capacity());
         debug_assert_eq!(self.used, 0);
         if previews >= PREVIEW_PARALLEL_CONSUME_ROWS
@@ -84,8 +84,8 @@ impl WaitingPlans {
         &mut self,
         previews: usize,
         resources: &ExecutionResources,
-        plan: impl Fn(usize) -> Result<Option<WaitingVehiclePlan>, WaitingPlanError> + Sync,
-    ) -> Result<(), WaitingPlanError> {
+        plan: impl Fn(usize) -> Result<Option<WaitingVehiclePlan>, GateInvariant> + Sync,
+    ) -> Result<(), GateInvariant> {
         // 每份预览至多命中一次，帧前预留已覆盖全部输出，不再需要可选命中表或续算。
         if self.storage.len() < previews {
             self.storage.resize(previews, empty_slot());
@@ -202,12 +202,12 @@ mod tests {
             plans.clear();
             let err = plans
                 .collect(4_103, execution, |i| match i {
-                    3 => Err(WaitingPlanError::Conflict),
-                    4_000 => Err(WaitingPlanError::Waiting),
+                    3 => Err(GateInvariant::Conflict),
+                    4_000 => Err(GateInvariant::Waiting),
                     _ => Ok(Some(empty_slot())),
                 })
                 .unwrap_err();
-            assert_eq!(err, WaitingPlanError::Conflict);
+            assert_eq!(err, GateInvariant::Conflict);
             assert_eq!(plans.len(), 3);
         }
     }

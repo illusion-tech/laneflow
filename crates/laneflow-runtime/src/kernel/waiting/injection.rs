@@ -190,12 +190,12 @@ pub(super) fn inject_preview_panic(
     guard
 }
 
-/// P2 逐车原语内的错误注入检查：命中返回须在原逻辑位置公开的完整领域错误。
+/// P2 逐车原语内的错误注入检查：命中返回须在原逻辑位置公开的本阶段错误。
 #[cfg(test)]
 pub(crate) fn injected_preview_error(
     world_id: crate::WorldId,
     update_sequence: usize,
-) -> Option<crate::StepError> {
+) -> Option<crate::kernel::tick::PreviewError> {
     use std::sync::atomic::Ordering;
     let position = u64::try_from(update_sequence).ok()?;
     if position >= u64::BITS as u64 {
@@ -205,12 +205,12 @@ pub(crate) fn injected_preview_error(
     if preview_injection::NONFINITE_WORLD.load(Ordering::SeqCst) == world_id.get()
         && preview_injection::NONFINITE_POSITIONS.load(Ordering::SeqCst) & bit != 0
     {
-        return Some(crate::StepError::NonFiniteMotion);
+        return Some(crate::kernel::tick::PreviewError::NonFiniteMotion);
     }
     if preview_injection::INVARIANT_WORLD.load(Ordering::SeqCst) == world_id.get()
         && preview_injection::INVARIANT_POSITIONS.load(Ordering::SeqCst) & bit != 0
     {
-        return Some(crate::StepError::WaitingInvariantViolation);
+        return Some(crate::kernel::conflict_tick::GateInvariant::Waiting.into());
     }
     None
 }

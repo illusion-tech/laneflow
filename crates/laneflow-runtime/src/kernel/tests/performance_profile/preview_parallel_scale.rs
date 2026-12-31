@@ -17,7 +17,7 @@ use std::time::Instant;
 use super::{CALLS, ENABLED, NANOS, STAGE_COUNT, Stage};
 use crate::TickInput;
 use crate::kernel::execution::{DispatchStats, WorldExecution, last_dispatch_stats};
-use crate::kernel::tick::{self, MotionCacheUse, WaitingPreviewEntry};
+use crate::kernel::tick::{self, MotionCacheUse, WaitingPreviewResult};
 use crate::kernel::waiting::{
     self, WaitingPreviewPathCounts, force_preview_dispatch, preview_stage,
     set_preview_chunk_multiplier,
@@ -392,7 +392,7 @@ fn run_matrix(specs: &[ArmSpec], references: &mut [((usize, usize), Option<Strin
 fn preview_parallel_scale() {
     println!(
         "preview-parallel-meta slot_bytes={}",
-        std::mem::size_of::<crate::kernel::execution::DispatchSlot<WaitingPreviewEntry>>()
+        std::mem::size_of::<crate::kernel::execution::DispatchSlot<WaitingPreviewResult>>()
     );
     // 基线矩阵：票据认领、块数 = 线程数 × 2。
     let baseline: Vec<ArmSpec> = [1_u32, 2, 4, 8, 16]

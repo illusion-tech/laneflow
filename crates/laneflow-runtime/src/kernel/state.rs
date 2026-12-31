@@ -1051,7 +1051,7 @@ pub(crate) struct TickWorkspace {
     /// P2 独立预览输出槽位，按 Active 紧凑位置索引；任务独占连续切片写入，
     /// 协调器按序消费。预留失败只退回融合求值，不新增领域错误。
     pub(crate) waiting_preview_slots:
-        Vec<crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewSlot>>,
+        Vec<crate::kernel::execution::DispatchSlot<crate::kernel::tick::WaitingPreviewResult>>,
     /// #740 近门名单、冲突距离缓存与生命周期增量。已发布名单只在成功提交时替换。
     pub(crate) frontier_maintenance: crate::kernel::entry_frontier::FrontierMaintenance,
     /// P3 候选求值输入四元组（live 序 -> 句柄 + live 序 + Active 紧凑位 +
@@ -1288,11 +1288,11 @@ impl TickWorkspace {
                 conflict_slots
                     .iter()
                     .map(|slot| match slot {
-                        crate::kernel::execution::DispatchSlot::Done(Ok(report)) => {
+                        crate::kernel::execution::DispatchSlot::Done(report) => {
                             report.retained_logical_bytes()
                         }
                         crate::kernel::execution::DispatchSlot::Pending
-                        | crate::kernel::execution::DispatchSlot::Done(Err(_))
+
                         | crate::kernel::execution::DispatchSlot::Skipped => 0,
                     })
                     .sum::<usize>(),

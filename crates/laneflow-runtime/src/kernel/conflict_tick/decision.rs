@@ -5,7 +5,7 @@ use crate::kernel::conflict::ConflictCandidateOrderKey;
 use crate::kernel::world::AuthorizedEnd;
 use crate::{
     ConflictPassageOccurrenceLocator, ConflictPassageRange, GateCandidateKind, GatePolicyDecision,
-    RouteHandle, StepError, VehicleHandle, VehicleState,
+    RouteHandle, VehicleHandle, VehicleState,
 };
 use laneflow_static_contract::{VehicleProfileOrdinal, WaitingZoneOrdinal};
 use laneflow_static_network::BoundedDistance;
@@ -442,7 +442,7 @@ pub(super) fn evaluate_gate_hop(
     gate_hop: u32,
     waiting: Option<crate::kernel::tables::WaitingOccurrence>,
     waiting_plan: Option<crate::kernel::waiting::WaitingVehiclePlan>,
-) -> Result<GateHopEvaluation, StepError> {
+) -> Result<GateHopEvaluation, super::GateInvariant> {
     let maneuver_index = compiled.maneuvers.partition_point({
         #[cfg(test)]
         crate::kernel::route_query_research::note_search("conflict_tick:249");
@@ -455,23 +455,23 @@ pub(super) fn evaluate_gate_hop(
         .filter(|entry| entry.entry_route_edge_index <= gate_hop)
         .is_none()
     {
-        return Err(StepError::ConflictInvariantViolation);
+        return Err(super::GateInvariant::Conflict);
     }
     let anchor = ConflictRouteAnchor {
         route: state.route,
         maneuver_occurrence_index: u32::try_from(maneuver_index)
-            .map_err(|_| StepError::ConflictInvariantViolation)?,
+            .map_err(|_| super::GateInvariant::Conflict)?,
         hop: gate_hop,
     };
     let passage = if range.len != 0 {
         Some(
             read.conflict_passage_occurrence_locator(state.route, range.start)
-                .ok_or(StepError::ConflictInvariantViolation)?,
+                .ok_or(super::GateInvariant::Conflict)?,
         )
     } else {
         None
     };
-    let gate = compiled.hop_gate[gate_hop as usize].ok_or(StepError::ConflictInvariantViolation)?;
+    let gate = compiled.hop_gate[gate_hop as usize].ok_or(super::GateInvariant::Conflict)?;
     let decision = {
         let decision = read.gate_policy_decision(gate, state.profile);
         // #1272 黄灯困境区逐拍许可：拍初按紧急减速度停不住的黄灯门当拍
@@ -508,7 +508,7 @@ pub(super) fn evaluate_gate_hop(
                     ) => Some(ConflictDecisionOutcome::NoGrant(
                         ConflictNoGrantReason::WaitingPhysicalStorage,
                     )),
-                    _ => return Err(StepError::WaitingInvariantViolation),
+                    _ => return Err(super::GateInvariant::Waiting),
                 },
                 None if waiting.is_some() => Some(ConflictDecisionOutcome::NoGrant(
                     ConflictNoGrantReason::WaitingPhysicalStorage,

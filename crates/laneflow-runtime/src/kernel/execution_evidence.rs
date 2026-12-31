@@ -521,14 +521,15 @@ mod tests {
             let (mut world, _, _) = world_with_vehicle(true);
             world.execution = WorldExecution::start_private(config(workers), &world.state);
             let first_error = AtomicUsize::new(usize::MAX);
-            let mut output: Vec<DispatchSlot<u64>> = vec![DispatchSlot::Pending; 16];
+            let mut output: Vec<DispatchSlot<Result<u64, crate::StepError>>> =
+                vec![DispatchSlot::Pending; 16];
             let stats = world.execution.run(&mut world.state, |state, resources| {
                 resources.try_for_each_chunk(
                     state.read_view(),
                     &mut output,
                     &first_error,
                     4,
-                    |_, start, chunk: &mut [DispatchSlot<u64>]| {
+                    |_, start, chunk: &mut [DispatchSlot<Result<u64, crate::StepError>>]| {
                         for (offset, slot) in chunk.iter_mut().enumerate() {
                             let index = start + offset;
                             if index == 6 {

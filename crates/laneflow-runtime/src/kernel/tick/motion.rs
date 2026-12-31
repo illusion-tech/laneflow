@@ -862,7 +862,7 @@ pub(super) struct MotionTaskView<'a> {
 /// 逐车查询只会因等待计划与路线不一致而失败。用局部错误隔离公开诊断的布局，
 /// 在调用方按原检查顺序转换为本拍错误。
 #[derive(Debug)]
-pub(super) struct WaitingStopError;
+pub(crate) struct WaitingStopError;
 
 impl From<WaitingStopError> for StepError {
     fn from(_: WaitingStopError) -> Self {

@@ -1,5 +1,6 @@
 #[cfg(any(test, feature = "placement-fixtures"))]
 use super::CANDIDATE_ADMISSION_CALLS;
+use super::PreviewError;
 use super::kinematics::{
     MotionCursorRow, MotionReach, closer_stop, unreachable_barrier_classes,
     unreachable_barrier_classes_with, waiting_zone_unavailable,
@@ -12,12 +13,13 @@ use super::{
     PlacementMotionError, ResourceBarrier, ResourceStopOverlay, ResourceStopSurface,
     WaitingPreviewEntry, YieldAdmission, leader_query_horizon, store_motion_payload,
 };
+use crate::VehicleState;
 use crate::kernel::conflict_tick::ConflictInvariant;
+use crate::kernel::conflict_tick::GateInvariant;
 use crate::kernel::occupancy::LeaderQueryHorizon;
 use crate::kernel::phase::NewVehicle;
 use crate::kernel::state::{ApproachNote, ContenderBuilt, ContenderRank};
 use crate::kernel::tables::{CompiledRoute, distance_to_occurrence_start};
-use crate::{StepError, VehicleState};
 use laneflow_static_contract::VehicleProfileOrdinal;
 use laneflow_static_network::{BoundedDistance, VehicleProfileView};
 
@@ -391,7 +393,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         update_sequence: usize,
         delta_s: f32,
         cache_reachability: bool,
-    ) -> Result<WaitingPreviewEntry, StepError> {
+    ) -> Result<WaitingPreviewEntry, PreviewError> {
         self.waiting_preview_entry_with_basis(
             vehicle,
             update_sequence,
@@ -408,7 +410,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         delta_s: f32,
         cache_reachability: bool,
         basis_cache: Option<&mut Vec<MotionBasis>>,
-    ) -> Result<WaitingPreviewEntry, StepError> {
+    ) -> Result<WaitingPreviewEntry, PreviewError> {
         debug_assert_eq!(
             self.committed.live_order.get(update_sequence),
             Some(&vehicle),
@@ -433,10 +435,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .committed
             .vehicles
             .active_binding(vehicle)
-            .ok_or(StepError::WaitingInvariantViolation)?;
+            .ok_or(GateInvariant::Waiting)?;
         let compiled = self
             .compiled_route(row.route())
-            .ok_or(StepError::WaitingInvariantViolation)?;
+            .ok_or(GateInvariant::Waiting)?;
         let position = row.position();
         // 同一 C(T) 的保守原语不产生领域错误；仅缓存前缀需要这次计算。
         let gate_reachable = cache_reachability.then(|| {
@@ -467,9 +469,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .binding
             .profiles
             .get(row.profile())
-            .ok_or(StepError::WaitingInvariantViolation)?;
+            .ok_or(GateInvariant::Waiting)?;
         let horizon = leader_query_horizon(row.speed_mm_s(), profile, delta_s)
-            .ok_or(StepError::NonFiniteMotion)?;
+            .ok_or(PreviewError::NonFiniteMotion)?;
         let gate_distance = distance_to_occurrence_start(
             &compiled.occurrence_segments,
             &compiled.occurrence_offsets,
@@ -478,7 +480,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             position.progress_mm,
             (gate_hop as usize)
                 .checked_add(1)
-                .ok_or(StepError::WaitingInvariantViolation)?,
+                .ok_or(GateInvariant::Waiting)?,
         );
         let Some(BoundedDistance::Finite(gate_distance_mm)) = gate_distance else {
             return Ok(WaitingPreviewEntry {
@@ -538,7 +540,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 Some(horizon),
                 (cache_reachability && basis_cache.is_some()).then_some(&mut basis),
             )
-            .ok_or(StepError::NonFiniteMotion)?;
+            .ok_or(PreviewError::NonFiniteMotion)?;
         let basis_index = basis_cache
             .and_then(|bases| basis.and_then(|basis| store_motion_payload(bases, basis)));
         Ok(WaitingPreviewEntry {
