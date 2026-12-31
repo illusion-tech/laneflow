@@ -11,8 +11,8 @@ use laneflow_runtime::{
 };
 use laneflow_static_contract::{ConflictZoneOrdinal, LaneEdgeOrdinal, SignalAspect};
 
-/// 前方这么远（米）以内的门和冲突区才标出来。
-pub const AHEAD: f32 = 90.0;
+/// 前方这么远（毫米）以内的门和冲突区才标出来，恰好在这里的也算。
+pub const AHEAD_MM: u32 = 90_000;
 
 /// 路线上的一道机动门。同一道门在路线上出现多次时各占一条。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,8 +49,18 @@ pub struct Diagnosis {
     pub holder: Option<VehicleHandle>,
     /// 前方或正在使用的待转区。
     pub waiting: Vec<WaitingZoneOrdinal>,
-    /// 前保险杠到 `AHEAD` 处依次经过的车道，以及在每条车道上的起止里程（米）。
-    pub path: Vec<(LaneEdgeOrdinal, f32, f32)>,
+    /// 前保险杠到 [`AHEAD_MM`] 处依次经过的车道。
+    pub path: Vec<Stretch>,
+}
+
+/// 路径在一条车道上的一段，起止是这条车道上的里程（毫米）。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Stretch {
+    pub edge: LaneEdgeOrdinal,
+    pub from_mm: u32,
+    pub to_mm: u32,
+    /// 走到了车道末端。机动门在末端，没走到就还不在范围内。
+    pub reaches_end: bool,
 }
 
 /// 正在看哪辆车。
@@ -209,22 +219,24 @@ pub fn diagnose(session: &LaneFlowSession, vehicle: VehicleHandle) -> Option<Dia
     })
 }
 
-fn path(
-    session: &LaneFlowSession,
-    state: VehicleState,
-) -> Option<Vec<(LaneEdgeOrdinal, f32, f32)>> {
+fn path(session: &LaneFlowSession, state: VehicleState) -> Option<Vec<Stretch>> {
     let edges = session.world().route_edges(state.route())?;
     let lengths = session.world().traffic().lane_lengths_millimetres();
-    let mut from = state.progress_mm() as f32 / 1_000.0;
-    let mut left = AHEAD;
+    let mut from_mm = state.progress_mm();
+    let mut left_mm = AHEAD_MM;
     let mut path = Vec::new();
     for &edge in edges.get(state.route_edge_index() as usize..)? {
-        let length = *lengths.get(edge.index())? as f32 / 1_000.0;
-        let to = length.min(from + left);
-        path.push((edge, from, to));
-        left -= to - from;
-        from = 0.0;
-        if left <= 0.0 {
+        let length_mm = *lengths.get(edge.index())?;
+        let to_mm = length_mm.min(from_mm + left_mm);
+        path.push(Stretch {
+            edge,
+            from_mm,
+            to_mm,
+            reaches_end: to_mm == length_mm,
+        });
+        left_mm -= to_mm - from_mm;
+        from_mm = 0;
+        if left_mm == 0 {
             break;
         }
     }
@@ -234,7 +246,7 @@ fn path(
 fn gates(
     session: &LaneFlowSession,
     state: VehicleState,
-    path: &[(LaneEdgeOrdinal, f32, f32)],
+    path: &[Stretch],
     held_at: Option<u32>,
 ) -> Vec<Gate> {
     let world = session.world();
@@ -242,6 +254,7 @@ fn gates(
     let signals = world.committed_signal_groups();
     let hops = state.route_edge_index()..;
     hops.zip(path)
+        .filter(|(_, stretch)| stretch.reaches_end)
         .filter_map(|(hop, _)| world.route_gate(state.route(), hop))
         .map(|gate| Gate {
             hop: gate.hop(),

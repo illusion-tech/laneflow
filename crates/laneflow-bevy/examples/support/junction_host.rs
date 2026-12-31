@@ -1,13 +1,13 @@
 //! 四辆车的宿主：绑定实体、按批提交位姿、逐拍诊断选中的车，走完后从头再来。
 //! 窗口程序与无窗口测试安装同一份系统。
-use bevy_app::{App, Last, PostUpdate};
+use bevy_app::{App, PostUpdate};
 use bevy_ecs::{
     component::Component,
     entity::Entity,
     error::Result,
     resource::Resource,
     schedule::{IntoScheduleConfigs, SystemSet},
-    system::{Local, Query, Res, ResMut},
+    system::{Local, Query, Res, ResMut, RunSystemOnce},
 };
 use bevy_transform::{TransformSystems, components::Transform};
 use laneflow_bevy::{
@@ -88,10 +88,15 @@ pub fn install(app: &mut App, scene: JunctionDebugScene, has_overlay: bool) -> R
         .add_systems(LaneFlowFixed, observe.in_set(LaneFlowFixedSet::Observe))
         .add_systems(
             PostUpdate,
-            present.in_set(Present).before(TransformSystems::Propagate),
-        )
-        .add_systems(Last, start_over);
-    Ok(())
+            // 从头再来排在写位姿之前，同一帧的车、标记和文字都取自新的世界。
+            (start_over, present.in_set(Present))
+                .chain()
+                .before(TransformSystems::Propagate),
+        );
+    // 第一帧之前就把车放到位，镜头才有车可对。
+    let world = app.world_mut();
+    let placed = world.run_system_once(present);
+    placed.map_err(|error| format!("启动位姿：{error}"))
 }
 
 impl Fleet {
