@@ -114,7 +114,7 @@ export const copy: Readonly<Record<Language, GalleryCopy>> = {
       },
       parkingLifecycle: {
         title: 'Parking and departure',
-        text: 'Six vehicles on a city street. Two park at the curb and two in a garage, and all four depart after a period of time. Press 2 to follow a curbside vehicle or 3 to follow one that uses the garage.',
+        text: 'This example demonstrates reservation, entry, parking and departure, both at the curb and in a garage. Press 2 or 3 to switch the followed vehicle.',
       },
       roadCrossSection: {
         title: 'Road cross sections',
@@ -195,7 +195,7 @@ export const copy: Readonly<Record<Language, GalleryCopy>> = {
       },
       parkingLifecycle: {
         title: '停车与驶离',
-        text: '六辆车中有四辆会在路侧车位或车库完成从预约到驶离的完整停车流程。按 2 和 3 可以分别跟随路侧停车与车库停车的车辆。',
+        text: '该示例演示路侧停车与车库停车的预约、驶入、停放和驶离流程。按 2 和 3 可以切换跟随的车辆。',
       },
       roadCrossSection: {
         title: '道路横断面',
