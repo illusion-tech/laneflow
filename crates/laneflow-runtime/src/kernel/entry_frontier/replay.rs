@@ -5,12 +5,15 @@ use super::{
     held_entry_mm, hold_stable_ms, insert_owner, raise_signal_bound, signal_hold,
     signal_wake_ticks, vehicle_from_slot,
 };
+#[cfg(test)]
+use crate::VehicleState;
 use crate::kernel::conflict::PreparedApproachEta;
+use crate::kernel::conflict_tick::ConflictInvariant;
 use crate::kernel::execution::ExecutionResources;
 use crate::kernel::held_approach::ChainVehicle;
 use crate::kernel::phase::{StepReadView, StepWorkspace};
 use crate::kernel::vehicle_store::{MotionPosition, MotionRead};
-use crate::{ApproachEstimate, ConflictPassageAddress, StepError, VehicleHandle, VehicleState};
+use crate::{ApproachEstimate, ConflictPassageAddress, StepError, VehicleHandle};
 use laneflow_static_contract::VehicleProfileOrdinal;
 
 #[cfg(not(test))]
@@ -52,7 +55,7 @@ struct Row {
 
 struct ComputedReplay {
     emitted: Option<usize>,
-    first_error: Option<(usize, StepError)>,
+    first_error: Option<usize>,
     /// 各计算分段的（区间起点, 发出数）；发出项位置紧凑存放在区间开头。
     spans: [(usize, usize); MAX_PARTS],
     parts: usize,
@@ -170,9 +173,12 @@ pub(super) fn demanded(
     wanted: &[ConflictPassageAddress],
     execution: Option<&ExecutionResources>,
 ) -> Result<(), StepError> {
+    if wanted.is_empty() {
+        return Ok(());
+    }
     let Some(resources) = execution.filter(|resources| resources.coordinator_parallel()) else {
         return select(step, horizon_ms, wanted, |step, input| {
-            serial(step, input, horizon_ms, Some(wanted))
+            serial(step, input, horizon_ms, wanted)
         });
     };
     let mut scratch = resources.frontier_replay().expect("private pool scratch");
@@ -187,7 +193,7 @@ pub(super) fn demanded(
         &mut scratch.select_parts,
     ) else {
         return select(step, horizon_ms, wanted, |step, input| {
-            serial(step, input, horizon_ms, Some(wanted))
+            serial(step, input, horizon_ms, wanted)
         });
     };
     // 地址成员数是去重前的上界。容量准备在改动 seen 之前，失败直接融合求值。
@@ -196,7 +202,7 @@ pub(super) fn demanded(
     let current_parts = &scratch.select_parts[..gathered.used_parts];
     if !materialize_rows {
         return apply_selection(step, current_parts, |step, input| {
-            serial(step, input, horizon_ms, Some(wanted))
+            serial(step, input, horizon_ms, wanted)
         });
     }
     let rows = &mut scratch.rows;
@@ -216,7 +222,7 @@ pub(super) fn demanded(
         && total.is_some_and(|total| scratch.reserve_estimates(total, scratch.rows.len()));
     if !prepared {
         for row in &scratch.rows {
-            serial(step, row.input, horizon_ms, Some(wanted))?;
+            serial(step, row.input, horizon_ms, wanted)?;
         }
         return selected;
     }
@@ -475,7 +481,7 @@ fn compute(
         base: usize,
         emitted: usize,
         valid: bool,
-        first_error: Option<(usize, StepError)>,
+        first_error: Option<usize>,
         #[cfg(test)]
         work: crate::kernel::conflict::ConflictWorkCounts,
     }
@@ -543,7 +549,7 @@ fn compute(
                 prepared.walk(
                     row.input,
                     cells,
-                    Some(wanted),
+                    replay_filter(cells, wanted),
                     || prepared.held_entry_mm(read, row.input),
                     |index, address, estimate| {
                         output[index] = estimate;
@@ -568,10 +574,9 @@ fn compute(
                 )
             });
             let proof = match result {
-                Err(error) => {
+                Err(ConflictInvariant) => {
                     *valid = false;
-                    part.first_error
-                        .get_or_insert((part_index * span + index, error));
+                    part.first_error.get_or_insert(part_index * span + index);
                     None
                 }
                 Ok(()) if part.emitted == emitted_before => {
@@ -718,17 +723,15 @@ fn consume(
 fn consume_serial(
     step: &mut StepWorkspace<'_>,
     scratch: &ReplayScratch,
-    first_error: Option<(usize, StepError)>,
+    first_error: Option<usize>,
 ) -> Result<(), StepError> {
     let mut conflict = step
         .committed
         .prepare_conflict(&mut step.derived, &mut step.workspace.conflict);
     let mut offset = 0;
     for (index, row) in scratch.rows.iter().enumerate() {
-        if let Some((at, error)) = first_error
-            && at == index
-        {
-            return Err(error);
+        if first_error == Some(index) {
+            return Err(StepError::ConflictInvariantViolation);
         }
         let vehicle = row.input.vehicle;
         let cells = &step.workspace.frontier_maintenance.slots[vehicle.index() as usize].cells;
@@ -757,27 +760,20 @@ fn consume_serial(
     Ok(())
 }
 
-pub(super) fn cached(
-    step: &mut StepWorkspace<'_>,
-    state: VehicleState,
-    sequence: u32,
-    stored_progress: u32,
-    horizon_ms: u64,
-    wanted: Option<&[ConflictPassageAddress]>,
-) -> Result<(), StepError> {
-    serial(
-        step,
-        Input::new(&state, sequence, stored_progress),
-        horizon_ms,
-        wanted,
-    )
+/// 只有从本拍需求地址的反向索引选中的车辆走到这里。缓存只有一次出现时，
+/// 该地址就是选择它的地址。多次出现仍须逐项过滤，避免误发其他地址。
+fn replay_filter<'a>(
+    cells: &[CachedCell],
+    wanted: &'a [ConflictPassageAddress],
+) -> Option<&'a [ConflictPassageAddress]> {
+    (cells.len() != 1).then_some(wanted)
 }
 
 fn serial(
     step: &mut StepWorkspace<'_>,
     input: Input,
     horizon_ms: u64,
-    wanted: Option<&[ConflictPassageAddress]>,
+    wanted: &[ConflictPassageAddress],
 ) -> Result<(), StepError> {
     let read = step.read_view();
     let prepared = PreparedReplay::new(read, input, horizon_ms)?;
@@ -791,7 +787,7 @@ fn serial(
     prepared.walk(
         input,
         cells,
-        wanted,
+        replay_filter(cells, wanted),
         || held_from_mm,
         |_, address, estimate| {
             #[cfg(test)]
@@ -812,12 +808,16 @@ struct PreparedReplay {
 }
 
 impl PreparedReplay {
-    fn new(read: StepReadView<'_>, input: Input, horizon_ms: u64) -> Result<Self, StepError> {
+    fn new(
+        read: StepReadView<'_>,
+        input: Input,
+        horizon_ms: u64,
+    ) -> Result<Self, ConflictInvariant> {
         let profile = read
             .binding
             .profiles
             .get(input.profile)
-            .ok_or(StepError::ConflictInvariantViolation)?;
+            .ok_or(ConflictInvariant)?;
         Ok(Self {
             eta: PreparedApproachEta::new(
                 input.position.carry_um,
@@ -914,14 +914,14 @@ impl PreparedReplay {
         })
     }
 
-    fn walk(
+    fn walk<E>(
         self,
         input: Input,
         cells: &[CachedCell],
         wanted: Option<&[ConflictPassageAddress]>,
         held_from_mm: impl FnOnce() -> u32,
-        mut emit: impl FnMut(usize, ConflictPassageAddress, ApproachEstimate) -> Result<(), StepError>,
-    ) -> Result<(), StepError> {
+        mut emit: impl FnMut(usize, ConflictPassageAddress, ApproachEstimate) -> Result<(), E>,
+    ) -> Result<(), E> {
         let traveled = input
             .position
             .progress_mm
@@ -1129,7 +1129,7 @@ mod tests {
                                     || u32::MAX,
                                     |index, address, estimate| {
                                         actual.push((index, address, estimate));
-                                        Ok(())
+                                        Ok::<_, std::convert::Infallible>(())
                                     },
                                 )
                                 .unwrap();
@@ -1154,7 +1154,7 @@ mod tests {
                     invalid.profile = VehicleProfileOrdinal::from_raw(u32::MAX);
                     assert!(matches!(
                         PreparedReplay::new(read, invalid, 5_000),
-                        Err(StepError::ConflictInvariantViolation)
+                        Err(ConflictInvariant)
                     ));
                 }
             }
@@ -1520,6 +1520,54 @@ mod tests {
         // 重走或拆链接清掉证明。
         maintenance.unlink(vehicle.index());
         assert!(!holds(maintenance, &state, false, 12, 5_000));
+    }
+
+    #[test]
+    fn single_cached_passage_uses_demand_membership_only_for_that_slot() {
+        for workers in [1, 4, 16] {
+            let (mut world, wanted) = cached_world_with_multiple_addresses(workers, true);
+            let live = world.state.committed.live_order.clone();
+            for (index, &vehicle) in live.iter().enumerate() {
+                let state = world.vehicle(vehicle).unwrap();
+                let accel = world.profiles().get(state.profile).unwrap().max_accel();
+                let mut cells = vec![CachedCell {
+                    address: wanted[0],
+                    distance_mm: 1000,
+                }];
+                if index == 0 {
+                    cells.push(CachedCell {
+                        address: wanted[1],
+                        distance_mm: 2000,
+                    });
+                }
+                world
+                    .state
+                    .workspace
+                    .frontier_maintenance
+                    .store(
+                        vehicle,
+                        &state,
+                        NO_DISTANCE_MM,
+                        cells,
+                        NO_DISTANCE_MM,
+                        accel,
+                    )
+                    .unwrap();
+            }
+            for (targets, expected) in [
+                (&wanted[..1], live.len()),
+                (&wanted[..], live.len() + 1),
+                (&[][..], 0),
+                (&wanted[1..], 1),
+            ] {
+                run(&mut world, targets).unwrap();
+                let inserted = &world.state.workspace.frontier_maintenance.insertions;
+                assert_eq!(inserted.len(), expected);
+                assert!(inserted.iter().all(|(address, vehicle, _)| {
+                    targets.contains(address) && (*address == wanted[0] || *vehicle == live[0])
+                }));
+            }
+        }
     }
 
     fn assert_matches_serial(
