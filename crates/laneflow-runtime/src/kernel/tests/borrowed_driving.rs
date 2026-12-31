@@ -147,6 +147,7 @@ fn junction() -> Junction {
         obstacles: vec![],
         authored_curves: Default::default(),
         grade_rate: 0.,
+        plateau: None,
         accesses: vec![],
         parking: None,
         crossing: None,

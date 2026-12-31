@@ -68,6 +68,7 @@ fn junction() -> Junction {
         obstacles: vec![],
         authored_curves: Default::default(),
         grade_rate: 0.,
+        plateau: None,
         accesses: vec![],
         parking: None,
         crossing: None,
@@ -212,9 +213,21 @@ fn inspection_and_comparison_cannot_promote_identical_borrowed_artifacts() {
 
 #[test]
 fn editing_and_publication_stay_closed() {
+    check_closed(junction());
+    let mut graded = junction();
+    graded.plateau = Some(Plateau {
+        half_extent_mm: 30_000,
+        rise_mm: -60,
+    });
+    for road in &mut graded.roads {
+        road.outside_mm = 36_000;
+    }
+    check_closed(graded);
+}
+
+fn check_closed(j: Junction) {
     use laneflow_format::FormatLimits;
     use laneflow_static_contract::PortableObjectKind;
-    let j = junction();
     let proof = solve(&j).unwrap();
     let TrialObjects {
         main: source,
@@ -260,6 +273,28 @@ fn editing_and_publication_stay_closed() {
             Err(Failure::Stale)
         ));
     }
+}
+
+#[test]
+fn approach_height_direction_and_support_are_not_inferred_from_endpoints() {
+    let mut j = junction();
+    j.roads[0].outside_mm = 36_000;
+    let p = Plateau {
+        half_extent_mm: 30_000,
+        rise_mm: 60,
+    };
+    let ramp = p.ramp(&j, 0, true, 2).unwrap();
+    let start = [0., f64::from(-0.06_f32), -66.];
+    let mid = [0., -0.007_5, -48.];
+    let end = [0., 0., -30.];
+    assert!(ramp.matches(start, mid) && ramp.matches(mid, end));
+    assert!(!ramp.matches(mid, start));
+    assert!(!ramp.matches(mid, mid));
+    assert!(!ramp.matches(start, [0., -0.03, -48.]));
+    assert!(!ramp.matches([0.001, mid[1], -48.], end));
+    assert!(!ramp.matches(mid, [0., 1e-9, -30.]));
+    assert!(p.ramp(&j, 0, false, 2).is_err());
+    assert!(p.ramp(&j, 0, true, 3).is_err());
 }
 
 #[test]

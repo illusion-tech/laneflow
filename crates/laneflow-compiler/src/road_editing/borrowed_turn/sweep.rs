@@ -196,6 +196,30 @@ impl Cell {
         let mut depth = f64::NEG_INFINITY;
         for (d, axis) in [X, Z].into_iter().enumerate() {
             let [lo, hi] = self.project(axis);
+            if let Some(p) = j.plateau {
+                let half = metres(p.half_extent_mm);
+                // 转弯时整车必须留在等高区。直行越过端面时整幅包络只许进入本机动的直路。
+                for (outside, side) in [(lo < -half, -half), (hi > half, half)] {
+                    if !outside {
+                        continue;
+                    }
+                    let [a, b] = self.project(lateral(axis));
+                    let width = super::source::LANE_HALF_WIDTH_MM as f64 / 1_000.;
+                    let m = j.paths[i];
+                    if self.part == Part::Bend
+                        || ![m.entry, m.exit].into_iter().any(|r| {
+                            let road = &j.roads[r];
+                            let center = dot(road.at(0.), lateral(axis));
+                            road.at(0.)[d] == side
+                                && self.tangent == road.heading.vector()
+                                && a > center - width
+                                && b < center + width
+                        })
+                    {
+                        return Err(Failure::Geometry(i));
+                    }
+                }
+            }
             depth = depth
                 .max(f64::from(j.pavement.min[d]) / 1_000. - lo)
                 .max(hi - f64::from(j.pavement.max[d]) / 1_000.);
@@ -278,8 +302,11 @@ fn path(
     let mut correspondence = Vec::new();
     let mut cells = Vec::new();
     let k = turn.map_or(0., |s| (1. / s.minimum_rear_radius_m).next_up());
-    let travel = surface.travel_factor(v, k);
+    let surface_travel = surface.travel_factor(v, k);
     for (n, e) in route.edges.iter().enumerate() {
+        let ramp = j.plateau.is_some() && (n <= route.entry || n >= route.exit);
+        // 外接带内只沿直线行驶，sqrt(1 + 0.005²) < 1.000013。所有转弯留在等高区。
+        let travel = if ramp { 1.000_013 } else { surface_travel };
         let mut ratio = 1_f64;
         for c in &e.chords {
             let s = span(c, stations[n]);
@@ -326,6 +353,9 @@ fn path(
                 // 归一化进度，不能把首尾直线的读回弦长当成量化前的来源长度。
                 let source_m = if e.id == connector.id {
                     connector.straight_m[usize::from(!before)]
+                } else if ramp {
+                    // 纵坡的水平投影为直线。每根弦按自身的水平端点对应，不能重复计整条边。
+                    distance.hi
                 } else {
                     (exact(f64::from(e.length)) / exact(1_000.)).hi
                 };

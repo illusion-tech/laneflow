@@ -4,13 +4,13 @@ use std::f64::consts::FRAC_PI_2;
 // 以读回的来源段号和弦端参数为分段。每段从各自的曲率律出发，
 // 独立积分水平位移；编制器的姿态、曲率界和行程界均仅作比较。
 const PARTS: usize = 32;
-struct Piece {
-    stations: [Station; PARTS + 1],
+pub(super) struct Piece {
+    pub(super) stations: [Station; PARTS + 1],
     step: f64,
     ratio: f64,
 }
 
-fn rebuild_curve(j: &Junction, path: &turn::PathProof) -> Vec<Piece> {
+pub(super) fn rebuild_curve(j: &Junction, path: &turn::PathProof) -> Vec<Piece> {
     let Shape::Right {
         radius_mm,
         transition_mm,

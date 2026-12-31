@@ -9,6 +9,7 @@ pub use sweep::{Correspondence, PairProof, PathProof, Zone};
 
 mod connected;
 mod curve;
+mod plateau;
 mod readback;
 mod source;
 mod streams;
@@ -268,6 +269,15 @@ pub struct OrdinaryStream {
     pub priority: i32,
 }
 
+/// 隔离重放试验。路口中心是原点，中央正方形等高，外接直路横断面水平。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plateau {
+    /// 等高区半边长，单位为毫米。
+    pub half_extent_mm: u32,
+    /// 沿行车方向，每条 36 米外接道路的有符号高差，单位为毫米。
+    pub rise_mm: i32,
+}
+
 /// 一次完整的作者调整。以指定路口为起点，明确列出所有相连路口和车道。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Junction {
@@ -290,6 +300,8 @@ pub struct Junction {
     pub obstacles: Vec<Rectangle>,
     /// 支承面 y = h x² / 2 中的 h，单位为每米，零为水平。
     pub grade_rate: f64,
+    /// 用 LFRE 三维参考线重建进出口纵坡。不能与另给的二次支承面叠加。
+    pub plateau: Option<Plateau>,
     /// 编制时已知的相邻窗口和设施。
     pub accesses: Vec<Access>,
     /// 可选的虚拟停车设施。只给出出入轨迹不自动生成停车设施。

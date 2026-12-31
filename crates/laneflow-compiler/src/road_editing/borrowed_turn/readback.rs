@@ -97,6 +97,17 @@ pub(super) fn compile(
     let input = RoadEditingModuleInput::try_new(DOCUMENT, source.main.as_bytes(), None)
         .map_err(|_| Failure::Stale)?;
     let mut reader = RoadEditingCurveReader::try_new(input, limits)?;
+    for (i, parts) in layout.roads.iter().enumerate() {
+        for part in parts {
+            if let Some(ramp) = part.ramp {
+                budget.charge(i, 1)?;
+                require(
+                    reader.read(RoadEditingCurveOwner::Alignment(&part.key))?
+                        == Some(ramp.program()?),
+                )?;
+            }
+        }
+    }
     for (i, c) in layout.connectors.iter().enumerate() {
         budget.charge(i, 1)?;
         let Some(curve) = &c.curve else { continue };
@@ -162,6 +173,16 @@ pub(super) fn compile(
 }
 
 impl Trial {
+    /// 只读本次隔离编制所保存的主文档曲线。不能替换输入或取得编译档。
+    ///
+    /// # Errors
+    /// 来源不能按本次编译档重新准入时拒绝。
+    pub fn source_curves(&self) -> Result<RoadEditingCurveReader<'_>> {
+        let input = RoadEditingModuleInput::try_new(DOCUMENT, self.source.main.as_bytes(), None)
+            .map_err(|_| Failure::Stale)?;
+        Ok(RoadEditingCurveReader::try_new(input, &self.limits)?)
+    }
+
     /// 从目标来源重编，生成以前一份已重放制品为基线的 LFSD。只供隔离切换验收。
     ///
     /// # Errors
@@ -213,6 +234,7 @@ fn geometry(
     row: Row<'_>,
     length: u32,
     native: Option<&[Observed]>,
+    ramp: Option<plateau::Ramp>,
     budget: &mut Budget,
 ) -> Result<Vec<Chord>> {
     let points = records(row, 4)?
@@ -230,7 +252,12 @@ fn geometry(
         let end = float(r, 2)?;
         let a = points[n];
         let b = *points.get(n + 1).ok_or(Failure::Stale)?;
-        require(end > previous && a[1] == 0. && b[1] == 0.)?;
+        require(end > previous)?;
+        if let Some(approach) = ramp {
+            require(native.is_none() && approach.matches(a, b))?;
+        } else {
+            require(a[1] == 0. && b[1] == 0.)?;
+        }
         let mut bounds = None;
         if let Some(observed) = native
             && n != 0
@@ -278,7 +305,7 @@ fn geometry(
     require(previous == total && chords.len() + 1 == points.len())?;
     if let Some(observed) = native {
         require(index == observed.len() && segment == 4 && parameter == 0.)?;
-    } else {
+    } else if ramp.is_none() {
         require(chords.len() == 1)?;
     }
     Ok(chords)
@@ -324,13 +351,25 @@ pub(super) fn read(
             .iter()
             .position(|c| c.id == id && c.bend.is_some())
             .map(|i| native[i].as_slice());
+        let ramp = if j.plateau.is_some() {
+            // 每条外接带只有一段。把逐边比对稳定身份的最坏成本计入两遍编制。
+            budget.charge(0, layout.roads.len() as u64)?;
+            layout
+                .roads
+                .iter()
+                .flatten()
+                .find(|p| p.id == id)
+                .and_then(|p| p.ramp)
+        } else {
+            None
+        };
         let geo = table(4, 1)?.row(n).ok_or(Failure::Stale)?;
         require(number(geo, 1)? == n && number(geo, 2)? == 0)?;
         edges.push(Edge {
             id,
             length,
             speed: number(r, 4)?,
-            chords: geometry(geo, length, observed, budget)?,
+            chords: geometry(geo, length, observed, ramp, budget)?,
         });
         next.push(ordinals(r, 5)?);
     }
@@ -459,7 +498,11 @@ pub(super) fn read(
             let r = &j.roads[road];
             let axis = usize::from(r.heading.vector()[0] == 0.);
             require(actual.speed == r.speed_mm_s && u64::from(actual.length) == a.abs_diff(b))?;
-            for (point, station) in actual.chords[0].endpoints.into_iter().zip([a, b]) {
+            let ends = [
+                actual.chords[0].endpoints[0],
+                actual.chords.last().ok_or(Failure::Stale)?.endpoints[1],
+            ];
+            for (point, station) in ends.into_iter().zip([a, b]) {
                 let mut expected = r.at(0.);
                 expected[axis] = station as f64 / 1_000.;
                 require(point == expected.map(|v| f64::from(v as f32)))?;
