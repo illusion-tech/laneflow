@@ -22,7 +22,7 @@ interface Recording {
   readonly example: string;
   /** 从哪一拍录到哪一拍。 */
   readonly ticks: readonly [number, number];
-  /** 在哪一拍按下哪个键。 */
+  /** 在哪一拍按下哪个键。从起点起每 2 拍一张画面，这一拍须有画面，示例会核对。 */
   readonly presses: readonly (readonly [number, string])[];
   /** 三步各从哪一拍开始。 */
   readonly steps: readonly [number, number, number];
@@ -32,8 +32,8 @@ const recordings = {
   culling: {
     example: 'culling_extraction',
     ticks: [2600, 3350],
-    presses: [[2725, 'F'], [2760, '2'], [3100, 'F']],
-    steps: [2600, 2725, 3100],
+    presses: [[2726, 'F'], [2760, '2'], [3100, 'F']],
+    steps: [2600, 2726, 3100],
   },
   junction: {
     example: 'junction_debug',

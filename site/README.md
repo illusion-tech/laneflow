@@ -105,10 +105,12 @@ npm run preview
 
 示例程序自己逐帧存图，再用 ffmpeg 合成，不需要录屏软件，机器快慢也不影响结果。示例的画面、按键或场景有变化时，
 重新录制受影响的几段；起止与按键写在 `src/examples/clips.ts` 中，页面也从那里读取每一步的时刻，因此命令须与它一致。
+从起点起每 2 拍存一张，按键须落在存图的那一拍上，那一张就是按下之后的画面。目录须是新的或空的，否则示例不会开始，
+以免上一次多出的画面接在后面。
 在仓库根目录执行，下面是深色的一段：
 
 ```powershell
-cargo run --locked -p laneflow-bevy --example culling_extraction --features native-example -- --look dark --record target/site/culling-dark --ticks 2600..3350 --press 2725:F --press 2760:2 --press 3100:F
+cargo run --locked -p laneflow-bevy --example culling_extraction --features native-example -- --look dark --record target/site/culling-dark --ticks 2600..3350 --press 2726:F --press 2760:2 --press 3100:F
 ffmpeg -framerate 125/4 -i target/site/culling-dark/%05d.png -vf "scale=1600:-2:flags=lanczos:out_range=tv:out_color_matrix=bt709,format=yuv420p" -c:v libx264 -preset veryslow -crf 23 -g 125 -color_range tv -colorspace bt709 -color_primaries bt709 -color_trc bt709 -movflags +faststart site/src/assets/examples/culling-dark.mp4
 ffmpeg -i target/site/culling-dark/00000.png -vf scale=1600:-2:flags=lanczos -c:v libwebp -quality 86 site/src/assets/examples/culling-dark.webp
 ```

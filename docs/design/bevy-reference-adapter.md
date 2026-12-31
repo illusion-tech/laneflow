@@ -1016,7 +1016,7 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
   以非零状态退出。缺参数、重复或未知参数在创建窗口之前失败。
 - `--record DIR` 与 `--ticks A..B` 逐帧存图，供官网的录屏使用：每 2 拍一张，即每秒 31.25 张，时间由录制
   给出，不读时钟；`--press T:KEY` 在指定 Tick 替访客按键，可以重复。画面上没有文字，不能与定时出图同时使用。
-  录制方法见[官网的站点说明][site-readme]。
+  按键的 Tick 须是存图的 Tick，目录须是新的或空的，否则在创建窗口之前失败。录制方法见[官网的站点说明][site-readme]。
 
 `street_drawing` 用各示例的路网检验同一套画法：连通城区、复杂路口、信号走廊、`quickstart` 的
 小路口、停车的街道，以及切换前后的两个修订。

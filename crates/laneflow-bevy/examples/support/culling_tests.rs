@@ -206,6 +206,52 @@ fn e01_a_recording_takes_a_range_of_ticks_and_the_keys_pressed_in_it() {
 }
 
 #[test]
+fn e01_a_key_is_only_accepted_on_a_tick_that_is_saved() {
+    let presses = |ticks: &str, tick: u64| {
+        let line = format!("--record frames --ticks {ticks} --press {tick}:F");
+        culling_cli::parse(line.split_whitespace().map(str::to_owned)).is_ok()
+    };
+    // 100、102、104……198 存图，最后一张之后的 199 没有画面。
+    for (tick, is_saved) in [
+        (100, true),
+        (125, false),
+        (126, true),
+        (198, true),
+        (199, false),
+    ] {
+        assert_eq!(presses("100..200", tick), is_saved, "{tick}");
+    }
+    // 从起点数起，起点是奇数时存的就是奇数拍。
+    for (tick, is_saved) in [(101, true), (102, false), (103, true), (104, false)] {
+        assert_eq!(presses("101..105", tick), is_saved, "{tick}");
+    }
+}
+
+#[test]
+fn e01_a_recording_does_not_mix_with_the_frames_of_an_earlier_one() {
+    let directory = std::env::temp_dir().join(format!("laneflow-record-{}", std::process::id()));
+    let record = || {
+        let path = directory.to_str().unwrap();
+        let args = ["--record", path, "--ticks", "100..106"];
+        culling_cli::parse(args.map(str::to_owned))
+    };
+    assert!(record().is_ok(), "目录还不存在");
+    std::fs::create_dir(&directory).unwrap();
+    assert!(record().is_ok(), "目录是空的");
+    // 上一次录了五张，这一次只有三张。
+    let frames = [0, 1, 2, 3, 4].map(|index| directory.join(format!("{index:05}.png")));
+    for frame in &frames {
+        std::fs::write(frame, "earlier").unwrap();
+    }
+    let refused = record().is_err();
+    let is_kept = frames
+        .iter()
+        .all(|frame| std::fs::read_to_string(frame).is_ok_and(|text| text == "earlier"));
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(refused && is_kept, "拒绝：{refused}，旧文件还在：{is_kept}");
+}
+
+#[test]
 fn e01_startup_binds_every_vehicle_and_repeats_the_same_plan() {
     let first = app(few(32), ViewVolume::ALL);
     let second = app(few(32), ViewVolume::ALL);

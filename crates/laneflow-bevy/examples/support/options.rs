@@ -2,9 +2,15 @@
 // 各示例用其中一部分。
 #![allow(dead_code)]
 
-use std::{ops::Range, path::PathBuf};
+use std::{
+    fs, io,
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 const MAX_CAPTURE_TICK: u64 = 50_000;
+/// 录屏每两拍存一张。
+pub(super) const TICKS_PER_FRAME: u32 = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct CaptureRequest {
@@ -37,8 +43,9 @@ const KEYS: [(&str, Key); 7] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RecordRequest {
     pub directory: PathBuf,
+    /// 从起点起每 [`TICKS_PER_FRAME`] 拍存一张，不含终点。
     pub ticks: Range<u64>,
-    /// 在哪一拍按下哪个键，按先后排列。
+    /// 在哪一拍按下哪个键，按先后排列；每一拍都存图，那一张就是按下之后的画面。
     pub presses: Vec<(u64, Key)>,
 }
 
@@ -47,6 +54,22 @@ pub(super) struct Options {
     pub is_dark: bool,
     pub capture: Option<CaptureRequest>,
     pub record: Option<RecordRequest>,
+}
+
+/// 录屏的目录须是空的：上一次留下的画面若比这一次多，合成时会接在后面。
+fn check_empty(directory: &Path) -> Result<(), String> {
+    let is_empty = match fs::read_dir(directory) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+        Err(error) => return Err(format!("读不到 {}：{error}", directory.display())),
+    };
+    if is_empty {
+        return Ok(());
+    }
+    Err(format!(
+        "{} 里已有文件，请给 --record 换一个新的目录",
+        directory.display()
+    ))
 }
 
 /// 读到一半的共用选项。
@@ -119,9 +142,16 @@ impl Reader {
         self.presses.sort_by_key(|(tick, _)| *tick);
         let record = match (self.directory, self.ticks) {
             (Some(directory), Some(ticks)) => {
-                if !self.presses.iter().all(|(tick, _)| ticks.contains(tick)) {
-                    return Err("--press 须落在 --ticks 的范围内".into());
+                if let Some((tick, _)) = self.presses.iter().find(|(tick, _)| {
+                    !ticks.contains(tick)
+                        || !(tick - ticks.start).is_multiple_of(TICKS_PER_FRAME.into())
+                }) {
+                    return Err(format!(
+                        "--press 的 {tick} 没有对应的画面：从 {} 起每 {TICKS_PER_FRAME} 拍存一张，到 {} 之前为止",
+                        ticks.start, ticks.end
+                    ));
                 }
+                check_empty(&directory)?;
                 Some(RecordRequest {
                     directory,
                     ticks,

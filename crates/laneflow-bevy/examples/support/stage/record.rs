@@ -1,4 +1,5 @@
 //! 逐帧存图供录屏使用：从起点到终点每两拍存一张，按给定的时刻替访客按键，画面上不留文字。
+//! 按键落在存图的那一拍上，那一张就是按下之后的画面。
 //!
 //! 时间由这里给出，机器快慢不影响画面；合成视频的命令见 `site/README.md`。
 use std::{fs, time::Duration};
@@ -11,12 +12,11 @@ use bevy::{
     window::WindowResolution,
 };
 
-use super::super::options::{Key, RecordRequest};
+use super::super::options::{Key, RecordRequest, TICKS_PER_FRAME};
 
 /// 等渲染管线就绪。
 const WARMUP_FRAMES: u32 = 150;
 const TICK: Duration = Duration::from_millis(16);
-const TICKS_PER_FRAME: u32 = 2;
 /// 到起点之前走得快一些，也不绘制。
 const TICKS_PER_SKIP: u32 = 4;
 
