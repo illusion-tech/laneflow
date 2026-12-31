@@ -68,7 +68,7 @@ generator 只复用 scenario crate 公开的 catalog wire DTO；scenario crate �
    宿主改用自己的配置集时，先把目录的 `profile_set_id` 改为它的标识，再调用 `bind_with_profiles`
    并列出要使用的车型键；路网与路线不变。
 3. `CorridorPopulationPrepare::prepare` 校验配置、目录绑定与车型，执行一次确定性 Fisher–Yates。
-   `prepare_mixed` 接受多款车与各自的权重，其余相同。
+   `prepare_mixed` 接受多款车与各自的权重，每款车只能出现一次，其余相同。
    每份 `CorridorVehiclePlan` 都保存 `NetworkRevisionId`、`WorldPolicySelection` 和 `ParticipantProfileSetId`。
 4. 宿主将同一修订、受检配置集和目录中的 `policy_selection` 显式传入 `TrafficWorld::install`。
 5. caller 在同一个世界调用 `spawn_initial_vehicles`。计划已经取走时，它在注册路线
