@@ -52,6 +52,7 @@ fn compilation_budget_with_live(
     live_headroom: u64,
 ) -> GeometryCompilationBudget {
     GeometryCompilationBudget {
+        shared_surface_jets: false,
         station_row_byte_limit,
         point_limit,
         scratch_limit,

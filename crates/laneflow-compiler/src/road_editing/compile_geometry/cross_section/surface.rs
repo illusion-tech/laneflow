@@ -4,6 +4,8 @@ use crate::road_editing::boundary::SurfaceRow;
 use crate::road_editing::native_curve::{Scalar, Vector, exact_point, norm};
 
 mod seam;
+#[cfg(test)]
+mod shared_jets;
 
 type Result<T> = std::result::Result<T, GeometryCompilationError>;
 const S: fn(f64) -> Scalar = Scalar::exact;
@@ -444,6 +446,14 @@ pub(super) fn build(
                     if source_seam.is_none() || !seam::same_stored_heading(last_jet, jets[0]) {
                         jets[0][3] = last_jet[3];
                         jets[0][5] = last_jet[5];
+                    }
+                    #[cfg(test)]
+                    if alignment.shared_surface_jets
+                        && shared_jets::eligible(&program.segments, si, incoming.is_none())
+                    {
+                        // 左段终点不动。右段用共同端值重新计算五次曲线、各阶误差与投影锥。
+                        jets[0][6] = last_jet[6];
+                        jets[0][8] = last_jet[8];
                     }
                 }
                 let cone = cone.get_or_insert_with(|| {

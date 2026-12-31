@@ -459,6 +459,9 @@ impl<'a> CanonicalConsumerPolicy<'a> {
 /// 由宿主显式选择的编译配置档：三份独立领域政策的不可变组合。
 #[derive(Clone)]
 pub struct CompileProfile {
+    // 仅单元测试对照端点量化规则。外部配置档和借道验证特性均不能启用。
+    #[cfg(test)]
+    pub(crate) shared_surface_jets: bool,
     // 只在隔离编制操作中持有。外部配置档不能提供或取出声明。
     #[cfg(any(test, feature = "borrowed-turn-verification"))]
     pub(crate) turns: Option<std::sync::Arc<crate::road_editing::borrowed_turn::Declarations>>,
@@ -486,6 +489,8 @@ impl CompileProfile {
     #[must_use]
     pub const fn single_network_10k_stable_entities() -> Self {
         Self {
+            #[cfg(test)]
+            shared_surface_jets: false,
             #[cfg(any(test, feature = "borrowed-turn-verification"))]
             turns: None,
             profile: ProfileId::SingleNetwork10k,
@@ -524,6 +529,8 @@ impl CompileProfile {
     #[must_use]
     pub const fn single_network_1m_stable_entities() -> Self {
         Self {
+            #[cfg(test)]
+            shared_surface_jets: false,
             #[cfg(any(test, feature = "borrowed-turn-verification"))]
             turns: None,
             profile: ProfileId::SingleNetwork1m,

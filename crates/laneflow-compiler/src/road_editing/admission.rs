@@ -584,6 +584,8 @@ fn lower_verified_source(
         profiles.accuracy,
         profiles.direction,
         GeometryCompilationBudget {
+            #[cfg(test)]
+            shared_surface_jets: limits.shared_surface_jets,
             station_row_byte_limit: geometry_scratch_allowance.live_headroom,
             point_limit: remaining_geometry_points
                 .saturating_sub(counts.conflict_region_point_count()),
