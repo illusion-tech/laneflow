@@ -3,12 +3,12 @@ schema_version = 1
 id = "design-traffic-runtime-waiting-zone"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2026-12-31"
 summary = "定义等待区准入、存储、队列与持久化。"
 scope = "laneflow-runtime / TrafficWorld 的 WaitingZone 准入、物理存储、 成员关系、队列、固定步进、只读观察、快照与路网修订切换"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/1512"]
-related = ["adr-0019", "design-parking-system", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1925"]
+related = ["adr-0019", "design-parking-system", "design-signal-system", "design-traffic-runtime-conflict-occurrence", "design-traffic-runtime-integer-geometry", "design-traffic-runtime-parallel-execution", "design-traffic-runtime-revision-cutover", "design-traffic-runtime-shared-consumption", "design-traffic-runtime-snapshot", "design-vehicle-following", "design-waiting-zone-conflict-right-of-way"]
 +++
 
 # Traffic Runtime WaitingZone 运行时
@@ -544,12 +544,15 @@ claim，不等同于实际 successful entry。
 输出 `NotEvaluated`，允许通行且无需新 Waiting admission 时才输出 `NotRequired`。
 tick 结束时的信号刷新不改写该批次的历史决定。
 
-非入口 Gate 的出现记录只从正式 staged motion 发现一次，暂存更新位置、机动出现记录和
-hop，随后按实际条数预留决定批次。暂存按实际发现行摊还增长并复用高水位，不按车辆
-容量或理论路线全量预留；其分配失败属于 `WaitingScratchAllocFailed`，仍保持整个
-step 原子失败。成功输出与回滚均清空暂存逻辑内容。正式更新序号可复用同拍、完整
-车辆句柄匹配的运动缓存；可选缓存缺失时按 `live_order` 保序合并，不能使用 Active
-下标代替正式序号。
+非入口 Gate 只从正式 staged motion 发现。正常路径发现一次。串行按实际发现量
+暂存更新位置、机动出现记录和 hop，复用高水位。并行可分段直接生成决定。
+复用同拍更新序号时须匹配完整车辆句柄。所需缓存缺失时按 `live_order` 保序合并，
+不能用 Active 下标代替正式序号。入口和非入口决定最终合并排序。
+
+[#1925][issue-1925] 的分段交付与回退按[并行执行 §5][parallel-execution]实施。
+私有段表或段内空间不足时保留入口决定，放弃非入口试算并串行重算。零条也须完成，
+缺段不可视为空段。只有必要的串行锚点或共享决定表增长失败才在此处报告
+`WaitingScratchAllocFailed`。成功与回滚均使本批暂存失效。
 
 ### 8.3 事件
 
@@ -705,12 +708,12 @@ feature flag、双读或双写。摘要纳入在用车型表、显式世界策�
   event，因此这些输出 scratch 不得套用“一车一条”的上界；
 - frontier/request enumeration 与 motion staging 分别得到各 scratch batch 的 exact
   checked record count；在任何已提交状态改变前，对 claim/decision/transition/event
-  batch 执行 checked `try_reserve` 并复用高水位。预留失败使整个 step 原子失败；这些
+  batch 执行 checked `try_reserve` 并复用高水位。必要预留失败使整个 step 原子失败；这些
   当 tick 实际 count 是各 batch 的有限上界，不新增调用方可配置的 Waiting token
   budget，也不按理论全路线笛卡尔积常驻预留；
 - successful steady tick 在 warm-up 后 Waiting phase heap allocation count 必须为零；
-- 当前只实现一个 worker；数据布局和 stable reducer 不得阻止未来并行 producer，
-  但 #282 不创建线程池、锁、CAS winner 或 worker-specific state；
+- 预览、计划和非入口决定可以分段生成。协调器保序消费，等待区不另建线程池，
+  也不按任务完成次序发放准入；
 - 一万道路机动车在项目基线硬件/协议下报告 Waiting 增量 phase p50/p95，沿联合设计
   保持 p95 目标 `<= 1 ms/tick`、硬门槛 `<= 4 ms/tick`；
 - 十万道路机动车执行相同 correctness/determinism 合同，报告 elapsed scaling、
@@ -852,3 +855,5 @@ leader/RouteEnd/no-overlap attribution。优先级只决定观察记录，不改
   与 Adapter debug surface 已交付。
 
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
+[parallel-execution]: traffic-runtime-parallel-execution.md
+[issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
