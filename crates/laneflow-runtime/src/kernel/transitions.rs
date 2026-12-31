@@ -1,5 +1,6 @@
 //! 已验证的 Waiting/Conflict 转移到唯一公开事件批次的投影。
 
+use super::conflict_tick::ConflictInvariant;
 use laneflow_static_contract::{ManeuverGateOrdinal, WaitingZoneOrdinal};
 
 use crate::{
@@ -210,10 +211,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 let result = resources.install(|| {
                     view.visit_transition_events_parallel(updates, tick, resources, buffers)
                 })?;
-                Some(result.and_then(|total| {
+                Some(result.and_then(|(count, total)| {
                     crate::kernel::conflict_tick::reserve(&mut events, total)
                         .map_err(|_| StepError::ConflictScratchAllocFailed)?;
-                    for part in parts.iter() {
+                    for part in &parts[..count] {
                         events.extend_from_slice(&part.events);
                     }
                     Ok(())
@@ -291,11 +292,15 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     }
 
     /// 资源行必须是本车唯一的下一状态行。
-    fn check_transition_row(&self, vehicle: VehicleHandle, update: usize) -> Result<(), StepError> {
+    fn check_transition_row(
+        &self,
+        vehicle: VehicleHandle,
+        update: usize,
+    ) -> Result<(), ConflictInvariant> {
         if self.workspace.next_state_by_vehicle[vehicle.index() as usize].checked_sub(1)
             != u32::try_from(update).ok()
         {
-            return Err(StepError::ConflictInvariantViolation);
+            return Err(ConflictInvariant);
         }
         Ok(())
     }
@@ -308,12 +313,12 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         sequence: u32,
         passage_cursor: &mut usize,
         emit: &mut impl FnMut(TrafficTransitionEvent),
-    ) -> Result<(), StepError> {
+    ) -> Result<(), ConflictInvariant> {
         let vehicle = row.source.handle();
         {
             let compiled = self
                 .compiled_route(row.source.route())
-                .ok_or(StepError::ConflictInvariantViolation)?;
+                .ok_or(ConflictInvariant)?;
             let prepared = self.workspace.conflict_motion_by_vehicle[vehicle.index() as usize]
                 .and_then(|plan| plan.grant_index)
                 .and_then(|index| self.workspace.conflict_grants.get(index.get() as usize - 1))
@@ -387,8 +392,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     super::route_query_research::note_search("transitions:273");
                     |item| item.exit_route_edge_index <= hop
                 });
-                let gate =
-                    compiled.hop_gate[hop as usize].ok_or(StepError::ConflictInvariantViolation)?;
+                let gate = compiled.hop_gate[hop as usize].ok_or(ConflictInvariant)?;
                 push(
                     TrafficTransitionAnchor::at_gate(WaitingRouteAnchor {
                         route: old.route,
@@ -419,7 +423,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     let [_, position] = self
                         .read_view()
                         .reservation_clearance(range, next.length_mm)
-                        .map_err(|_| StepError::ConflictInvariantViolation)?;
+                        .map_err(|_| ConflictInvariant)?;
                     let anchor = TrafficTransitionAnchor { position, ..anchor };
                     push(
                         anchor,
@@ -441,7 +445,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 let occurrence = compiled.conflicts[transition.occurrence_index as usize];
                 let passage = self
                     .conflict_passage_occurrence_locator(old.route, transition.occurrence_index)
-                    .ok_or(StepError::ConflictInvariantViolation)?;
+                    .ok_or(ConflictInvariant)?;
                 let anchor = TrafficTransitionAnchor {
                     route: old.route,
                     maneuver_occurrence_index: occurrence.maneuver_index,
@@ -451,7 +455,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         occurrence.entry.progress_mm,
                         0,
                     )
-                    .ok_or(StepError::ConflictInvariantViolation)?,
+                    .ok_or(ConflictInvariant)?,
                 };
                 if transition.enter {
                     push(anchor, TrafficTransitionKind::ConflictEntered { passage });
@@ -465,10 +469,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                             occurrence.clearance.progress_mm,
                             0,
                         )
-                        .ok_or(StepError::ConflictInvariantViolation)?,
+                        .ok_or(ConflictInvariant)?,
                         next.length_mm,
                     )
-                    .map_err(|_| StepError::ConflictInvariantViolation)?;
+                    .map_err(|_| ConflictInvariant)?;
                     push(
                         TrafficTransitionAnchor { position, ..anchor },
                         TrafficTransitionKind::ConflictCleared { passage },
@@ -502,10 +506,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 })
                 .map(|traversal| traversal.maneuver_occurrence_index as usize);
             for index in delayed.into_iter().chain(first_exit..last_exit) {
-                let maneuver = compiled
-                    .maneuvers
-                    .get(index)
-                    .ok_or(StepError::ConflictInvariantViolation)?;
+                let maneuver = compiled.maneuvers.get(index).ok_or(ConflictInvariant)?;
                 let pending_clearance = next.maneuver_traversal.is_some_and(|traversal| {
                     traversal.maneuver_occurrence_index as usize == index
                         && matches!(traversal.phase, ManeuverTraversalPhase::Clearing { .. })
@@ -517,7 +518,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         hop: maneuver
                             .exit_route_edge_index
                             .checked_sub(1)
-                            .ok_or(StepError::ConflictInvariantViolation)?,
+                            .ok_or(ConflictInvariant)?,
                     });
                     if let Some(release) = release_anchor
                         .filter(|release| release.maneuver_occurrence_index as usize == index)
@@ -539,29 +540,24 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 并行版本：资源行分段，各段从 P2 缓存取 live 序号、二分定位本段 passage
     /// 游标起点后独立发射事件。协调器按段序核对：上一段游标终点等于下一段起点、
     /// live 序号跨段不回退，首个验证错误按行序公开，验证错误先于分配错误。缓存
-    /// 取不到序号或游标链对不上时返回 `None`，由调用方走串行。
+    /// 取不到序号、游标链对不上或私有输出不足时返回 `None`，由调用方走串行。
     fn visit_transition_events_parallel(
         &self,
         updates: &super::motion_updates::MotionUpdates,
         tick: u64,
         resources: &crate::kernel::execution::ExecutionResources,
         parts: &mut Vec<TransitionPart>,
-    ) -> Option<Result<usize, StepError>> {
+    ) -> Option<Result<(usize, usize), StepError>> {
         let rows = updates.resource_rows();
-        let count = resources
+        let budget = resources
             .dispatch_threads()
             .saturating_mul(4)
-            .min(TRANSITION_MAX_PARTS)
-            .min(rows.len())
-            .max(1);
-        let span = rows.len().div_ceil(count).max(1);
+            .min(TRANSITION_MAX_PARTS);
+        let span = rows.len().div_ceil(budget);
+        let count = rows.len().div_ceil(span);
         if parts.len() < count {
             parts.try_reserve(count - parts.len()).ok()?;
             parts.resize_with(count, TransitionPart::default);
-        }
-        // 调用方合并全部段；上拍多出的段清空，免得残留事件混入本拍。
-        for stale in &mut parts[count..] {
-            stale.events.clear();
         }
         let live = &self.committed.live_order;
         let motion_cache = &self.workspace.motion_cache;
@@ -571,11 +567,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         resources.for_each_part(&mut parts[..count], 1, |part, out| {
             let out = &mut out[0];
             out.events.clear();
-            out.error = None;
             out.alloc_failed = false;
             out.cache_miss = false;
-            out.ranks = None;
-            let start = (part * span).min(rows.len());
+            let start = part * span;
             let end = (start + span).min(rows.len());
             // 本段起点之前的 passage 暂存都属于更早的资源行；链核对在协调器做。
             let first_update = rows.get(start).copied().unwrap_or(usize::MAX);
@@ -589,12 +583,16 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 if out.alloc_failed {
                     return;
                 }
-                let len = out.events.len();
-                if len == out.events.capacity()
-                    && crate::kernel::conflict_tick::reserve(&mut out.events, len.max(1)).is_err()
-                {
-                    out.alloc_failed = true;
-                    return;
+                if out.events.len() == out.events.capacity() {
+                    #[cfg(test)]
+                    if std::mem::take(&mut out.deny_growth) {
+                        out.alloc_failed = true;
+                        return;
+                    }
+                    if out.events.try_reserve(1).is_err() {
+                        out.alloc_failed = true;
+                        return;
+                    }
                 }
                 out.events.push(event);
             };
@@ -620,7 +618,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 };
                 // 串行逐项前移 live 游标：序号回退即找不到该车。
                 if ranks.is_some_and(|(_, last)| sequence < last) {
-                    error = Some((row_index, StepError::ConflictInvariantViolation));
+                    error = Some((row_index, ConflictInvariant));
                     break;
                 }
                 ranks = Some((ranks.map_or(sequence, |(first, _)| first), sequence));
@@ -648,7 +646,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             if let Some((row, error)) = out.error
                 && row == start
             {
-                return Some(Err(error));
+                return Some(Err(error.into()));
             }
             if let (Some(last), Some((first, _))) = (last_rank, out.ranks)
                 && first < last
@@ -656,7 +654,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 return Some(Err(StepError::ConflictInvariantViolation));
             }
             if let Some((_, error)) = out.error {
-                return Some(Err(error));
+                return Some(Err(error.into()));
             }
             expected_cursor = out.cursor_end;
             if let Some((_, last)) = out.ranks {
@@ -669,9 +667,9 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             return Some(Err(StepError::ConflictInvariantViolation));
         }
         if alloc_failed {
-            return Some(Err(StepError::ConflictScratchAllocFailed));
+            return None;
         }
-        Some(Ok(total))
+        Some(Ok((count, total)))
     }
 }
 
@@ -688,8 +686,10 @@ const TRANSITION_PARALLEL_ROWS: usize = 1;
 pub(crate) struct TransitionPart {
     events: Vec<TrafficTransitionEvent>,
     /// 本段首个验证错误所在的资源行号与错误。
-    error: Option<(usize, StepError)>,
+    error: Option<(usize, ConflictInvariant)>,
     alloc_failed: bool,
+    #[cfg(test)]
+    deny_growth: bool,
     /// P2 缓存取不到本段某行的 live 序号。
     cache_miss: bool,
     /// 本段首末行的 live 序号。
@@ -710,6 +710,57 @@ mod tests {
     use super::*;
     use crate::TickInput;
     use crate::kernel::waiting::tests::multi_gate_world;
+
+    #[test]
+    fn transition_private_growth_replays_before_shared_output_and_ignores_stale_tail() {
+        use crate::kernel::execution::{RESOURCE_TEST_LOCK, WorldExecution};
+        let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
+        let mut reference = multi_gate_world(17);
+        let mut world = multi_gate_world(17);
+        world.execution = WorldExecution::start_private(
+            crate::ExecutionConfig::new(std::num::NonZeroU32::new(4).unwrap()),
+            &world.state,
+        );
+        {
+            let mut parts = world.execution.resources().transition_parts().unwrap();
+            parts.resize_with(TRANSITION_MAX_PARTS, TransitionPart::default);
+            for part in parts.iter_mut() {
+                part.deny_growth = true;
+            }
+        }
+        let mut denied = false;
+        let mut checked_tail = false;
+        for _ in 0..64 {
+            let expected = reference.step(TickInput::new(100)).unwrap();
+            TRANSITION_VISITS.set(0);
+            assert_eq!(world.step(TickInput::new(100)).unwrap(), expected);
+            assert_eq!(
+                world.latest_transition_events(),
+                reference.latest_transition_events()
+            );
+            assert_eq!(
+                world.capture_snapshot().unwrap(),
+                reference.capture_snapshot().unwrap()
+            );
+            let mut parts = world.execution.resources().transition_parts().unwrap();
+            if !denied && parts.iter().any(|part| !part.deny_growth) {
+                assert_eq!(TRANSITION_VISITS.get(), 2);
+                denied = true;
+                for part in parts.iter_mut() {
+                    part.deny_growth = false;
+                }
+                parts
+                    .last_mut()
+                    .unwrap()
+                    .events
+                    .push(world.latest_transition_events()[0]);
+            } else if denied {
+                assert_eq!(parts.last().unwrap().events.len(), 1);
+                checked_tail |= TRANSITION_VISITS.get() == 1 && parts[0].events.capacity() > 0;
+            }
+        }
+        assert!(denied && checked_tail);
+    }
 
     #[test]
     fn transition_batch_is_generated_in_one_visit() {
