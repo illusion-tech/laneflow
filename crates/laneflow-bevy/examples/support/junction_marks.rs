@@ -4,7 +4,7 @@ use laneflow_static_contract::{LaneEdgeOrdinal, WaitingZoneOrdinal};
 use laneflow_static_network::SharedNetworkRevision;
 
 use super::{
-    junction_diagnosis::{Claim, Diagnosis},
+    junction_diagnosis::{Claim, Diagnosis, Stretch},
     street::{line, surface::Surface},
 };
 
@@ -81,7 +81,14 @@ impl Marks {
 
         // 没有放行时，门后的路径画成虚线。
         let mut is_cleared = true;
-        for &(edge, from, to) in &diagnosis.path {
+        for &Stretch {
+            edge,
+            from_mm,
+            to_mm,
+            ..
+        } in &diagnosis.path
+        {
+            let [from, to] = [from_mm, to_mm].map(|mm| mm as f32 / 1_000.0);
             let part = line::slice(&lane(edge)?, from, to);
             let parts = if is_cleared {
                 vec![part]

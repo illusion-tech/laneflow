@@ -51,7 +51,10 @@ pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset) -> Re
         street.high,
     );
     if preset == CameraPreset::Car {
-        orbit.follow(junction.centre, Vec3::NEG_Z);
+        // 一开始就对准车。出图停在第 0 拍时时间不走，镜头飞不过去。
+        let car = selected(app.world()).ok_or("路上没有可以跟的车")?;
+        orbit.follow(car.translation, *car.forward());
+        orbit.arrive();
     }
     stage::install(app, street, orbit, HINTS);
     app.insert_resource(shots)
@@ -70,6 +73,13 @@ pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset) -> Re
             ),
         );
     Ok(())
+}
+
+/// 正在诊断的车的位姿。
+fn selected(world: &World) -> Option<&Transform> {
+    let vehicle = world.resource::<Overlay>().selection.vehicle()?;
+    let session = world.resource::<LaneFlowSession>();
+    world.get(session.vehicle_entity(vehicle)?)
 }
 
 pub(super) fn install_capture(app: &mut App, request: CaptureRequest) {
@@ -311,5 +321,49 @@ mod tests {
         stage::assert_placed(install, show_cars);
         stage::assert_placed(install, show_marks);
         stage::assert_placed(install, show_pins);
+    }
+
+    /// 第 0 拍出图时时间一直不走，镜头也要对着正在诊断的车。用真正的镜头系统，只是不开窗口。
+    #[test]
+    fn the_camera_starts_behind_the_car_without_any_time_passing() {
+        use bevy::{
+            log::LogPlugin,
+            render::{RenderPlugin, settings::WgpuSettings},
+            time::TimeUpdateStrategy,
+            winit::WinitPlugin,
+        };
+        let scene = scene::build().unwrap();
+        let revision = scene.session.world().revision();
+        let street = Street::read(&revision, LANE_WIDTH).unwrap();
+        let settings = WgpuSettings {
+            backends: None,
+            ..default()
+        };
+        let plugins = DefaultPlugins.set(RenderPlugin {
+            render_creation: settings.into(),
+            ..default()
+        });
+        let mut app = App::new();
+        app.add_plugins(plugins.disable::<WinitPlugin>().disable::<LogPlugin>())
+            .insert_resource(TimeUpdateStrategy::ManualDuration(default()));
+        junction_host::install(&mut app, scene, true).unwrap();
+        super::install(&mut app, street, CameraPreset::Car).unwrap();
+        app.finish();
+        app.cleanup();
+        for _ in 0..3 {
+            app.update();
+            let session = app.world().resource::<LaneFlowSession>();
+            assert_eq!(session.world().tick_index(), 0);
+            let car = *selected(app.world()).unwrap();
+            let mut cameras = app
+                .world_mut()
+                .query_filtered::<&Transform, With<Camera3d>>();
+            let camera = cameras.single(app.world()).unwrap();
+            // 视线穿过车头，大致顺着车的方向。
+            let sight = (car.translation - camera.translation).normalize();
+            assert!(sight.dot(*camera.forward()) > 0.999_9);
+            let planar = |way: Dir3| way.xz().normalize();
+            assert!(planar(camera.forward()).dot(planar(car.forward())) > 0.9);
+        }
     }
 }

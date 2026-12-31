@@ -38,7 +38,7 @@ use junction_host::{Fleet, OnRoad, Overlay, observe};
 use junction_marks::Marks;
 use laneflow_bevy::{LaneFlowFixed, LaneFlowFixedSet, LaneFlowPlugin, LaneFlowSession};
 use laneflow_runtime::{
-    ConflictDecisionOutcome, VehicleHandle, VehicleStatus, WorldPolicySelection,
+    ConflictDecisionOutcome, VehicleHandle, VehicleSpawnInput, VehicleStatus, WorldPolicySelection,
     deterministic_state_digest,
 };
 
@@ -125,6 +125,14 @@ fn record(session: Res<LaneFlowSession>, overlay: Res<Overlay>, mut record: ResM
         let mut held = own.iter();
         assert!(held.any(|one| one.outcome() == ConflictDecisionOutcome::NotEvaluated));
     }
+    // 没有放行的门总在画出来的范围内，屏幕上的理由才指得到路面上的位置。
+    let mut refused = own
+        .iter()
+        .filter(|one| one.outcome() != ConflictDecisionOutcome::Granted);
+    assert!(refused.all(|one| {
+        let mut gates = diagnosis.gates.iter();
+        gates.any(|gate| gate.hop == one.anchor().hop())
+    }));
     // 「持有」只来自当前预约，不来自本拍的 `Granted`。
     let is_reserved = world.conflict_reservation(diagnosis.vehicle).is_some();
     let mut claims = diagnosis.zones.iter().map(|(_, claim)| *claim);
@@ -312,6 +320,59 @@ fn the_diagnosis_does_not_wait_for_a_tick() {
         });
 }
 
+/// 机动门在车道末端。范围只到车道中段时，末端的门、它准入的冲突区和待转区都还不在范围内。
+#[test]
+fn a_gate_is_marked_once_its_stop_line_is_within_ninety_metres() {
+    // 沿路线退到离门 `distance_mm` 的地方放一辆车，看它前方有什么。
+    let look = |route_id: &str, gate: u32, distance_mm: u32| {
+        let junction_debug_scene::JunctionDebugScene {
+            mut session,
+            spawned,
+            ..
+        } = junction_debug_scene::build().expect("junction scene");
+        let spawned = spawned.iter().find(|one| one.route_id == route_id).unwrap();
+        let world = session.world();
+        let lengths = world.traffic().lane_lengths_millimetres();
+        let edges = world.route_edges(spawned.route).unwrap();
+        let length_mm = |hop: u32| lengths[edges[hop as usize].index()];
+        let (mut hop, mut left_mm) = (gate, distance_mm);
+        while left_mm > length_mm(hop) {
+            left_mm -= length_mm(hop);
+            hop -= 1;
+        }
+        let profile = world.vehicle(spawned.vehicle).unwrap().profile();
+        let at_mm = length_mm(hop) - left_mm;
+        let input = VehicleSpawnInput::new(profile, spawned.route, hop, at_mm, 0);
+        let vehicle = session.world_mut().spawn_vehicle(input);
+        let vehicle = vehicle.expect("the approach is empty");
+        let diagnosis = junction_diagnosis::diagnose(&session, vehicle).unwrap();
+        let path = diagnosis.path.iter().map(|one| one.to_mm - one.from_mm);
+        assert_eq!(path.sum::<u32>(), junction_diagnosis::AHEAD_MM);
+        let has_gate = diagnosis.gates.iter().any(|one| one.hop == gate);
+        (has_gate, diagnosis.zones.len(), diagnosis.waiting.len())
+    };
+    let (mut has_zones, mut has_waiting) = (false, false);
+    for (route_id, slot) in [("route-e-through", 0), ("route-w-left-waiting", 1)] {
+        let scene = junction_debug_scene::build().expect("junction scene");
+        let route = scene.spawned[slot].route;
+        let world = scene.session.world();
+        let hops = 0..world.route_edges(route).unwrap().len() as u32;
+        let gates: Vec<_> = hops
+            .filter(|&hop| world.route_gate(route, hop).is_some())
+            .collect();
+        assert!(!gates.is_empty());
+        for gate in gates {
+            let [beyond, at, within] =
+                [90_001, 90_000, 89_999].map(|distance| look(route_id, gate, distance));
+            assert!(!beyond.0 && at.0 && within.0, "{route_id} gate@{gate}");
+            assert_eq!(at, within, "{route_id} gate@{gate}");
+            has_zones |= at.1 > beyond.1;
+            has_waiting |= at.2 > beyond.2;
+        }
+    }
+    assert!(has_zones && has_waiting, "关联的预告必须随门一起出现");
+}
+
 #[test]
 fn a_chosen_car_stays_chosen_until_it_leaves_the_road() {
     let mut app = app(true, FRAME_DELTA_MS);
@@ -376,14 +437,18 @@ fn the_plan_starts_over_with_the_same_entities_after_every_car_has_left() {
         last > junction_cli::LAST_CAPTURE_TICK,
         "出图范围内不能重来：{last}"
     );
-    let on_road = |app: &App| {
-        let entities = app.world().resource::<Fleet>().entities.iter();
-        let states = entities.map(|&entity| app.world().get::<OnRoad>(entity).unwrap().0);
-        states.filter(|on_road| *on_road).count()
-    };
-    assert_eq!(on_road(&app), 1);
-    app.update();
-    assert_eq!(on_road(&app), 4);
+    // 换世界的那一帧，车和诊断都已经属于新的一轮，与刚启动时相同。
+    let first = self::app(true, 0);
+    assert_eq!(tick(&app), 0);
+    for &entity in &entities {
+        let place = |app: &App| *app.world().get::<Transform>(entity).unwrap();
+        assert_eq!(app.world().get::<OnRoad>(entity), Some(&OnRoad(true)));
+        assert_ne!(place(&app), Transform::IDENTITY);
+        assert_eq!(place(&app), place(&first));
+    }
+    let diagnosis = |app: &App| app.world().resource::<Overlay>().diagnosis.clone();
+    assert!(diagnosis(&app).is_some());
+    assert_eq!(diagnosis(&app), diagnosis(&first));
     let fleet = app.world().resource::<Fleet>();
     assert_eq!(fleet.entities, entities);
     assert_eq!(fleet.vehicle_length, 4.5);
