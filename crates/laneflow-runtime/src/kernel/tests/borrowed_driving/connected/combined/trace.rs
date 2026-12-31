@@ -1,6 +1,10 @@
-//! 依据实际边序列与读回的里程确定每次过门。跨车道期间用整条横移区间包围车身。
+//! 依据实际边序列与读回里程确定每次过门。按起止两拍间的连续轨迹包围车身。
 use super::*;
 use sweep::{BUS, Body, SMALL, Swept, Track};
+
+#[path = "dynamic.rs"]
+mod dynamic;
+pub(super) use dynamic::Crossings;
 
 struct Leg {
     first: usize,
@@ -13,17 +17,12 @@ struct Trace {
     body: Body,
     length: i64,
     vehicle: VehicleHandle,
+    start_mm: i64,
 }
 
 impl Trace {
-    fn read(
-        w: &TrafficWorld,
-        t: &Trial,
-        vehicle: VehicleHandle,
-        paths: &[usize],
-        body: Body,
-    ) -> Self {
-        let state = w.vehicle(vehicle).unwrap();
+    fn read(w: &TrafficWorld, t: &Trial, state: VehicleState, paths: &[usize], body: Body) -> Self {
+        assert_eq!((state.route_edge_index(), state.carry_um()), (0, 0));
         let edges = w.route_edges(state.route()).unwrap();
         let root = w.revision();
         let mut first = 0;
@@ -55,11 +54,19 @@ impl Trace {
             legs,
             body,
             length: i64::from(state.length_mm),
-            vehicle,
+            vehicle: state.handle(),
+            start_mm: t.paths()[paths[0]].stations_mm[0] + i64::from(state.progress_mm())
+                - (body.front * 1_000.).round() as i64,
         }
     }
 
-    fn sweep(&self, t: &Trial, w: &TrafficWorld, old: VehicleState, lateral: bool) -> Vec<Swept> {
+    fn sweep(
+        &self,
+        t: &Trial,
+        w: &TrafficWorld,
+        old: VehicleState,
+        lateral: Option<Swept>,
+    ) -> Vec<Swept> {
         let next = w.vehicle(self.vehicle).unwrap();
         let before = old.route_edge_index() as usize;
         let after = next.route_edge_index() as usize;
@@ -84,17 +91,12 @@ impl Trace {
         if let Some((_, leg)) = expected {
             assert_eq!(held.unwrap().admission_gate_hop() as usize, leg.first);
         }
-        if lateral {
-            // 后轴位于两条直线之间，站位在 25..75 m 内，出口 x=-55 m。
-            // 从后轴到车身任一点和四轮均不足 4 m。向四边各扩 5 m，包含首末拍余程。
+        if let Some(span) = lateral {
             for v in [old, next] {
                 assert!((25_000..=75_000).contains(&v.progress_mm()));
                 assert!(v.speed_mm_s() <= 5_000);
             }
-            for radius in [self.body.front, self.body.rear, self.body.wheelbase] {
-                assert!(libm::hypot(radius, self.body.width.max(self.body.track) * 0.5) < 4.);
-            }
-            return vec![Swept::bounds([-135., -5.], [-75., 8.5])];
+            return vec![span];
         }
         let leg = self
             .legs
@@ -107,28 +109,39 @@ impl Trace {
     }
 }
 
-pub(super) struct Check([Trace; 3]);
+pub(super) struct Check([Trace; 3], dynamic::Crossings);
 
 impl Check {
     pub(super) fn read(w: &TrafficWorld, t: &Trial, [h, s, b]: [VehicleHandle; 3]) -> Self {
-        Self([
-            Trace::read(w, t, h, &[8, 2, 4, 6, 8, 9], SMALL),
-            Trace::read(w, t, s, &[1], SMALL),
-            Trace::read(w, t, b, &[0, 9], BUS),
-        ])
+        Self(
+            [
+                Trace::read(w, t, w.vehicle(h).unwrap(), CIRCUIT, SMALL),
+                Trace::read(w, t, w.vehicle(s).unwrap(), &[1], SMALL),
+                Trace::read(w, t, w.vehicle(b).unwrap(), &[0, 9], BUS),
+            ],
+            dynamic::Crossings::default(),
+        )
+    }
+    pub(super) fn finish(&self, j: &Junction, t: &Trial, w: &TrafficWorld) {
+        self.1.verify(j, t, w, &self.0);
     }
     pub(super) fn step(
-        &self,
+        &mut self,
         t: &Trial,
         w: &TrafficWorld,
+        cold: &TrafficWorld,
         prior: [VehicleState; 3],
-        lateral: bool,
     ) {
+        let mut spans = [
+            self.1.step(w, cold, self.0[0].vehicle, prior[0]),
+            None,
+            None,
+        ];
         let intervals = std::array::from_fn::<_, 3, _>(|i| {
             if prior[i].status() != VehicleStatus::Active {
                 return Vec::new();
             }
-            self.0[i].sweep(t, w, prior[i], i == 0 && lateral)
+            self.0[i].sweep(t, w, prior[i], spans[i].take())
         });
         for (a, b) in [(0, 1), (0, 2), (1, 2)] {
             assert!(

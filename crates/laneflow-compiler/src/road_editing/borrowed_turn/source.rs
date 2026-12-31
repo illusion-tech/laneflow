@@ -206,7 +206,7 @@ impl Layout {
         let v = j.design.default_vehicle;
         let radius = i64::from(v.front_mm.max(v.rear_mm)) + i64::from(v.width_mm.div_ceil(2));
         let mut shortage = None;
-        for a in &j.accesses {
+        for (index, a) in j.accesses.iter().enumerate() {
             for &(r, start, end) in &a.sides {
                 let need = (radius - i64::from(start))
                     .max(i64::from(end) + radius - i64::from(j.roads[r].outside_mm));
@@ -216,6 +216,29 @@ impl Layout {
             }
             if a.parking {
                 continue;
+            }
+            if j.crossing == Some(index) || j.corridor_crossing == Some(index) {
+                // 两条直行包络间的空隙可能正好被斜行的车角扫到。与第三车道检查共用
+                // 后轴轨迹和设计车外扩量，先转到 i64，闭合禁入区相切也不放行。
+                budget.charge(index, 1 + j.obstacles.len() as u64)?;
+                let lo = a.trace.min.map(|x| i64::from(x) - radius);
+                let hi = a.trace.max.map(|x| i64::from(x) + radius);
+                if (0..2).any(|d| {
+                    lo[d] <= i64::from(j.pavement.min[d]) || hi[d] >= i64::from(j.pavement.max[d])
+                }) {
+                    return Err(Failure::CrossingClearance {
+                        access: index,
+                        obstacle: None,
+                    });
+                }
+                if let Some(hole) = j.obstacles.iter().position(|h| {
+                    (0..2).all(|d| lo[d] <= i64::from(h.max[d]) && hi[d] >= i64::from(h.min[d]))
+                }) {
+                    return Err(Failure::CrossingClearance {
+                        access: index,
+                        obstacle: Some(hole),
+                    });
+                }
             }
             let [(from, ..), (to, ..)] = a.sides[..] else {
                 return Err(Failure::Missing("横移两侧窗口"));

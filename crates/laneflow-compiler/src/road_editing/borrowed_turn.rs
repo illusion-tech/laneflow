@@ -362,6 +362,13 @@ pub enum Failure {
     Adjust(Vec<Shortfall>),
     /// 无法证明车身外包满足路面、障碍或出入净空。含路径、区间和保守外扩量（毫米）。
     Intrusion(usize, [i64; 2], u64),
+    /// 已指定编制的横移包络与路面外界或禁入区无法证明分离。两项下标均指作者输入。
+    CrossingClearance {
+        /// 相邻跨越窗口。
+        access: usize,
+        /// 接触的禁入矩形。空值表示路面外界。
+        obstacle: Option<usize>,
+    },
     /// 同路径跟入或分流、汇入无法证明分离。
     Following([usize; 2]),
     /// 连接道路的指定端缺少覆盖默认车型的机动。
@@ -437,6 +444,10 @@ impl std::fmt::Display for Failure {
                     "机动 {i} 在站位 {range:?} 毫米处的车身外包未证净空，外包分离还需 {mm} 毫米"
                 )
             }
+            Self::CrossingClearance { access, obstacle } => match obstacle {
+                Some(i) => write!(f, "横移窗口 {access} 的车身外包与禁入区 {i} 未证分离"),
+                None => write!(f, "横移窗口 {access} 的车身外包未证位于路面内"),
+            },
             Self::Following(pair) => write!(f, "机动对 {pair:?} 缺少跟车分离证明"),
             Self::ConnectionCoverage(road) => write!(f, "连接道路 {road} 缺少覆盖默认车型的机动"),
             Self::CrossJunction(pair, ranges) => {
@@ -860,6 +871,7 @@ pub fn verify(rounds: &[Junction], limits: &CompileProfile, work: u64) -> Result
                 | Failure::ShortSection { .. }
                 | Failure::Speed(..)
                 | Failure::Intrusion(..)
+                | Failure::CrossingClearance { .. }
                 | Failure::Following(_)
                 | Failure::Geometry(_),
             ) => {}

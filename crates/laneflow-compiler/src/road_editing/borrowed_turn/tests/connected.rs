@@ -51,6 +51,7 @@ fn connected_crossing_has_its_own_complete_source_and_a_single_network_proof() {
     }
     j.accesses[0].trace.min[0] = -95_000;
     let old = solve(&j).unwrap();
+    check_crossing_clearance(&j, &old);
     j.roads[6].speed_mm_s -= 100;
     let new = solve(&j).unwrap();
     let a = old.objects();
@@ -68,6 +69,42 @@ fn connected_crossing_has_its_own_complete_source_and_a_single_network_proof() {
     }
     j.crossing = j.corridor_crossing;
     assert!(matches!(solve(&j), Err(Failure::Missing(_))));
+}
+
+fn check_crossing_clearance(base: &Junction, old: &Trial) {
+    let mut j = base.clone();
+    let v = j.design.default_vehicle;
+    let top =
+        j.accesses[0].trace.max[1] + (v.front_mm.max(v.rear_mm) + v.width_mm.div_ceil(2)) as i32;
+    j.obstacles.push(Rectangle {
+        min: [-65_000, top + 1],
+        max: [-64_000, top + 2],
+    });
+    let corrected = solve(&j).unwrap();
+    let safe = j.clone();
+    j.obstacles[0].min[1] -= 1;
+    assert!(matches!(
+        solve(&j),
+        Err(Failure::CrossingClearance {
+            access: 0,
+            obstacle: Some(0)
+        })
+    ));
+    assert!(replay(&j, old.objects(), &profile(), u64::MAX).is_err());
+    let revised = verify(&[j.clone(), safe], &profile(), u64::MAX).unwrap();
+    assert!(revised.counts().work > corrected.counts().work);
+    assert_eq!(revised.objects().artifacts, corrected.objects().artifacts);
+    j.obstacles.clear();
+    j.pavement.max[1] = top;
+    assert!(matches!(
+        solve(&j),
+        Err(Failure::CrossingClearance {
+            access: 0,
+            obstacle: None
+        })
+    ));
+    j.pavement.max[1] += 1;
+    solve(&j).unwrap();
 }
 
 #[test]

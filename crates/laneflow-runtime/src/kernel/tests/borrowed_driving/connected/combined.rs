@@ -6,6 +6,8 @@ use turn::Access;
 #[path = "combined/trace.rs"]
 mod trace;
 
+const CIRCUIT: &[usize] = &[8, 2, 4, 6, 8, 9];
+
 pub(in super::super) fn network() -> Junction {
     let mut j = loop_roads(bus_junction(), 210_000, 100_000);
     j.pavement.min = [-380_000; 2];
@@ -151,7 +153,7 @@ impl Circuit {
         t: &Trial,
         small: u32,
     ) -> (Self, [RouteHandle; 2]) {
-        let (route, visits, end) = register_path(w, t, &[8, 2, 4, 6, 8, 9]);
+        let (route, visits, end) = register_path(w, t, CIRCUIT);
         let (turn, _, _) = register_path(w, t, &[0, 9]);
         let (straight, _, _) = register_path(w, t, &[1]);
         spawn(w, route, small, 100_000, 0);
@@ -234,7 +236,8 @@ impl Circuit {
 
 #[test]
 fn both_crossings_and_parking_in_the_same_world() {
-    let t = compile(&network());
+    let source = network();
+    let t = compile(&source);
     let mut w = TrafficWorld::install(setup(&t, 1)).unwrap();
     let bus = fleet()
         .profiles()
@@ -245,7 +248,7 @@ fn both_crossings_and_parking_in_the_same_world() {
     let h = w.state.committed.live_order[0];
     let s = spawn(&mut w, straight, 1 - bus, 36_000, 0);
     let b = spawn(&mut w, turn, bus, 60_000, 0);
-    let check = trace::Check::read(&w, &t, [h, s, b]);
+    let mut check = trace::Check::read(&w, &t, [h, s, b]);
     let initial = w.capture_snapshot().unwrap();
     let mut control = matrix::resume_input(&initial, setup(&t, 3));
     let [loop_car, other, _] = control.state.committed.live_order[..] else {
@@ -270,12 +273,7 @@ fn both_crossings_and_parking_in_the_same_world() {
         replay.advance(&mut cold);
         assert_eq!(cycle, replay);
         let saved = matrix::equal(&w, &cold);
-        check.step(
-            &t,
-            &w,
-            old,
-            active || w.vehicle_route_handoffs(h).next().is_some(),
-        );
+        check.step(&t, &w, &cold, old);
         if step == 1 {
             use crate::ConflictDecisionOutcome::{Granted, NoGrant};
             let decision = |v| {
@@ -364,6 +362,7 @@ fn both_crossings_and_parking_in_the_same_world() {
             assert_eq!(released, 6);
             assert_eq!(front, [true, true]);
             assert_eq!((starts.len(), finish.len()), (2, 2));
+            check.finish(&source, &t, &w);
             assert!(w.state.conflict_read().committed_reservations().is_empty());
             assert!(w.state.conflict_read().duties().is_empty());
             eprintln!(
@@ -419,11 +418,12 @@ fn both_access_envelopes_must_fit_the_bus() {
 // 两次经过的物理边完全相同，只有路线下标和车头交接范围能区分它们。
 #[test]
 fn cutover_checks_both_occurrences_before_and_after_the_first_crossing() {
-    let versions = [38_000, 39_000, 40_000].map(|front| {
+    let sources = [38_000, 39_000, 40_000].map(|front| {
         let mut j = network();
         j.parking.as_mut().unwrap().entries[0].front_mm = front;
-        compile(&j)
+        j
     });
+    let versions = sources.each_ref().map(compile);
     let mut w = TrafficWorld::install(setup(&versions[0], 1)).unwrap();
     let bus = fleet()
         .profiles()
@@ -432,7 +432,9 @@ fn cutover_checks_both_occurrences_before_and_after_the_first_crossing() {
         .unwrap() as u32;
     let (mut cycle, _) = Circuit::start(&mut w, &versions[0], 1 - bus);
     let h = w.state.committed.live_order[0];
-    let route = w.vehicle(h).unwrap().route();
+    let origin = w.vehicle(h).unwrap();
+    let route = origin.route();
+    let mut crossings = trace::Crossings::default();
     let saved = w.capture_snapshot().unwrap();
     let [first, second] = saved.routes[0].windows.as_slice() else {
         panic!()
@@ -448,12 +450,18 @@ fn cutover_checks_both_occurrences_before_and_after_the_first_crossing() {
     let mut commits = Vec::new();
     let mut cold = matrix::resume_input(&saved, setup(&versions[0], 3));
     for step in 1..=4_000 {
+        let prior = w.vehicle(h).unwrap();
         let mut replay = cycle;
         cycle.advance(&mut w);
         replay.advance(&mut cold);
         assert_eq!(cycle, replay);
         matrix::equal(&w, &cold);
         let n = commits.len();
+        if crossings.step(&w, &cold, h, prior).is_some()
+            && w.vehicle_route_handoffs(h).next().is_none()
+        {
+            crossings.verify_revision(&sources[n], &versions[n], &w, origin, n);
+        }
         if n < 2 && cycle.granted == n && w.vehicle_route_handoffs(h).next().is_none() {
             let (a, b) = (&versions[n], &versions[n + 1]);
             assert_eq!(a.objects().corridor, b.objects().corridor);

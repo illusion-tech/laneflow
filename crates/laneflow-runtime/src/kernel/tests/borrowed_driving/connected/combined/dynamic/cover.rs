@@ -1,0 +1,615 @@
+//! 在同一份预算里串起实际出现、共边和两段完整横移。
+//! 普通段只使用本算例经作者确认的统一水平支承面，横移还须落在发布的两条路幅内。
+use super::*;
+
+const SLICES: u32 = 96;
+
+fn sections() -> impl Iterator<Item = [f64; 2]> {
+    let at = |i| f64::from(i) * LENGTH / f64::from(SLICES);
+    (0..SLICES).map(move |n| [at(n), at(n + 1)])
+}
+
+#[derive(Debug, PartialEq)]
+enum Gap {
+    Tracks,
+    Sweep,
+    Join,
+    Occurrence,
+    Window,
+    Support,
+    Envelope,
+}
+
+type Result<T> = std::result::Result<T, Gap>;
+
+struct Budget(Limits);
+impl Budget {
+    fn take(&mut self, tracks: u32, sweep: u32) -> Result<()> {
+        self.0.tracks = self.0.tracks.checked_sub(tracks).ok_or(Gap::Tracks)?;
+        self.0.sweep = self.0.sweep.checked_sub(sweep).ok_or(Gap::Sweep)?;
+        Ok(())
+    }
+}
+
+fn joins(end: Point, start: Point) -> Result<()> {
+    if end
+        .into_iter()
+        .zip(start)
+        .all(|(a, b)| (a - b).abs() <= 1e-9)
+    {
+        Ok(())
+    } else {
+        Err(Gap::Join)
+    }
+}
+
+impl Visit {
+    // 从实际制品读回左车道中心线、路面端点及误差和两侧路幅。仅对这组精确的
+    // 直线常宽截面使用独立解析式。单侧缺失、未知误差或不连续均不得进入这条证明。
+    fn check_surface(self, w: &TrafficWorld, budget: &mut Budget) -> Result<()> {
+        let root = w.revision();
+        let b = self.binding;
+        let map = root.station_mapping();
+        budget.take(2, 2)?;
+        if b.revision() != root.network_revision()
+            || !b.increasing()
+            || map.corridor_domain(b.corridor()).unwrap().length_mm() != 100_000
+        {
+            return Err(Gap::Occurrence);
+        }
+        for (e, ends) in b
+            .window()
+            .edges
+            .into_iter()
+            .zip([[1750, -1750], [-1750, -5250]])
+        {
+            budget.take(2, 1)?;
+            let lane = root
+                .traffic()
+                .relations()
+                .lane_edge_authoring_lane(e)
+                .ok_or(Gap::Support)?;
+            let band = map.lane_footprint(lane).ok_or(Gap::Support)?;
+            if !(band.supports_wheel && band.ends_mm == [ends; 2] && band.error_mm == 0) {
+                return Err(Gap::Support);
+            }
+        }
+        let mut start = 0;
+        for row in map.surface_spans(b.corridor()) {
+            budget.take(1, 1)?;
+            let [(x, _), (y, _)] = row.stations_mm;
+            if x != start
+                || y <= x
+                || row.frame != b.frame()
+                || row.corridor != b.corridor()
+                || !row
+                    .derivative_errors
+                    .iter()
+                    .all(|e| (0.0..1e-9).contains(e))
+            {
+                return Err(Gap::Join);
+            }
+            for ((station, error), jet) in row.stations_mm.into_iter().zip(row.jets) {
+                if error > 1
+                    || jet.map(f64::from)
+                        != [
+                            ORIGIN - station as f64 / 1_000.,
+                            0.,
+                            3.5,
+                            -1.,
+                            0.,
+                            0.,
+                            0.,
+                            0.,
+                            0.,
+                        ]
+                {
+                    return Err(Gap::Support);
+                }
+            }
+            start = y;
+        }
+        if start != 100_000 {
+            return Err(Gap::Join);
+        }
+        Ok(())
+    }
+
+    fn continuous(self, access: &Access, budget: &mut Budget) -> Result<()> {
+        let shift = self.path();
+        let [s, e] = self.rear;
+        if s < 25_000 || e > 75_000 || e.checked_sub(s) != Some(30_000) {
+            return Err(Gap::Window);
+        }
+        let lo = access.trace.min.map(|v| f64::from(v) / 1_000.);
+        let hi = access.trace.max.map(|v| f64::from(v) / 1_000.);
+        // 后轴沿 s、z 都单调，初末两点给出整个轨迹的外包。
+        for d in [0., LENGTH] {
+            let [s, z] = shift.at(d).rear;
+            if !(lo[0]..=hi[0]).contains(&(ORIGIN - s)) || !(lo[1]..=hi[1]).contains(&z) {
+                return Err(Gap::Window);
+            }
+        }
+        // 半程极值由 span 显式纳入，不依赖分段点命中。
+        let mut envelope = true;
+        for [lo, hi] in sections() {
+            budget.take(5, 2)?;
+            let span = shift.span(lo, hi);
+            if !span.wheels().into_iter().all(shift::inside) {
+                return Err(Gap::Support);
+            }
+            envelope &= shift::inside(span.body());
+        }
+        if !envelope {
+            return Err(Gap::Envelope);
+        }
+        Ok(())
+    }
+
+    fn preview(
+        self,
+        w: &TrafficWorld,
+        route: &crate::BoundRouteHandoff,
+        profile: VehicleProfileOrdinal,
+        source: u32,
+        budget: &mut Budget,
+    ) -> Result<[u64; 2]> {
+        budget.take(1, 1)?;
+        let trial = crate::RouteHandoffTrial {
+            profile: w.profiles().profile_set().get(profile).unwrap().id(),
+            station_window_mm: [25_000, 75_000],
+            rear_stations_mm: self.rear,
+            speed_m_s: 5.,
+            limits: budget.0,
+        };
+        let p = w
+            .preview_route_handoff_at(route, source, &trial)
+            .map_err(|_| Gap::Occurrence)?;
+        let geometry = p.report.geometry.ok_or(Gap::Window)?;
+        budget.take(
+            geometry.tracks.work,
+            geometry.sweep.work + p.report.work + p.side_access_work + p.stop_line_work,
+        )?;
+        if geometry.tracks.unchecked_mm.is_some() {
+            return Err(Gap::Tracks);
+        }
+        if geometry.sweep.unchecked_mm.is_some() {
+            return Err(Gap::Sweep);
+        }
+        if !geometry.feasible()
+            || geometry.tracks.covered_prefix_mm != 30_000
+            || geometry.sweep.covered_prefix_mm != 30_000
+        {
+            return Err(Gap::Envelope);
+        }
+        match p.report.outcome {
+            HandoffOutcome::Located {
+                stations_mm,
+                addresses,
+                ..
+            } if source == self.source
+                && addresses.map(|a| a.edge) == self.binding.window().edges =>
+            {
+                Ok(stations_mm)
+            }
+            HandoffOutcome::OutsideWindow { .. } => Err(Gap::Window),
+            _ => Err(Gap::Occurrence),
+        }
+    }
+}
+
+// 只对经重放的同一块无孔水平支承面使用凸包判据。直行、圆弧和回旋线原线、LFCA
+// 弦以及折点朝向都在圆盘内。半径分别取到最远车轮、最远车角的距离，覆盖任意朝向。
+struct Course<'a> {
+    pavement: Rectangle,
+    trace: &'a Trace,
+    world: &'a TrafficWorld,
+    trial: &'a Trial,
+    profile: VehicleProfileOrdinal,
+    coupling: Option<crate::BoundRouteHandoff>,
+    access: &'a Access,
+}
+
+#[derive(Debug, PartialEq)]
+struct Proof {
+    used: Limits,
+    intervals: usize,
+    crossings: Vec<[u64; 2]>,
+}
+
+impl<'a> Course<'a> {
+    fn read(j: &'a Junction, trial: &'a Trial, world: &'a TrafficWorld, trace: &'a Trace) -> Self {
+        assert!(j.grade_rate == 0. && j.plateau.is_none() && j.obstacles.is_empty());
+        let state = world.vehicle(trace.vehicle).unwrap();
+        let car = world.profiles().get(state.profile).unwrap().geometry();
+        let body = trace.body;
+        assert_eq!(car.reference_height_mm, 350);
+        assert_eq!(
+            [
+                car.wheelbase_mm,
+                car.track_width_mm,
+                car.rear_overhang_mm,
+                car.width_mm
+            ]
+            .map(|v| f64::from(v) / 1_000.),
+            [body.wheelbase, body.track, body.rear, body.width]
+        );
+        let windows = world.route_handoff_windows(state.route()).unwrap();
+        let coupling = if windows.is_empty() {
+            None
+        } else {
+            let route = RouteRegisterInput::new(world.route_edges(state.route()).unwrap().to_vec());
+            let occurrences = windows
+                .iter()
+                .map(|&(source_index, b)| {
+                    let win = b.window();
+                    crate::RouteHandoffOccurrence {
+                        revision: b.revision(),
+                        source_index,
+                        owner: win.owner,
+                        left_index: win.left_index,
+                        stations_mm: win.stations_mm,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let bound = world.bind_route_handoffs(&route, &occurrences).unwrap();
+            assert_eq!(bound.windows(), windows);
+            Some(bound)
+        };
+        Self {
+            pavement: j.pavement,
+            trace,
+            world,
+            trial,
+            profile: state.profile,
+            coupling,
+            access: &j.accesses[j.corridor_crossing.unwrap()],
+        }
+    }
+
+    fn ordinary(
+        &self,
+        leg: &Leg,
+        range: [i64; 2],
+        cursor: &mut Option<Point>,
+        budget: &mut Budget,
+    ) -> Result<usize> {
+        let body = self.trace.body;
+        let wheels = libm::hypot(body.wheelbase, body.track / 2.);
+        let corners = libm::hypot(body.front.max(body.rear), body.width / 2.);
+        let [lo, hi] = range.map(|s| s as f64);
+        let mut end = lo;
+        let mut count = 0;
+        for c in leg.track.chords() {
+            budget.take(1, 1)?;
+            let a = lo.max(c.from);
+            let b = hi.min(c.to);
+            if b <= a {
+                continue;
+            }
+            budget.take(1, 1)?;
+            if end != a {
+                return Err(Gap::Join);
+            }
+            let first = if a == c.from { c.start } else { c.point(a) };
+            let last = if b == c.to { c.end } else { c.point(b) };
+            if let Some(p) = *cursor {
+                joins(p, first)?;
+            }
+            let covered = |r: f64| {
+                let reach = r + c.error + 0.000_301;
+                (0..2).all(|i| {
+                    first[i].min(last[i]) - reach > f64::from(self.pavement.min[i]) / 1_000.
+                        && first[i].max(last[i]) + reach < f64::from(self.pavement.max[i]) / 1_000.
+                })
+            };
+            if !covered(wheels) {
+                return Err(Gap::Support);
+            }
+            if !covered(corners) {
+                return Err(Gap::Envelope);
+            }
+            *cursor = Some(last);
+            end = b;
+            count += 1;
+        }
+        if count == 0 || end != hi {
+            return Err(Gap::Join);
+        }
+        Ok(count)
+    }
+
+    fn prove(&self, visits: &[Visit], limits: Limits) -> Result<Proof> {
+        assert!(limits.tracks <= Limits::STANDARD.tracks && limits.sweep <= Limits::STANDARD.sweep);
+        let mut budget = Budget(limits);
+        let mut crossings = Vec::new();
+        let mut intervals = 0;
+        let mut cursor = None;
+        let mut begin = self.trace.start_mm;
+        for (i, leg) in self.trace.legs.iter().enumerate() {
+            budget.take(1, 1)?;
+            let p = &self.trial.paths()[leg.path];
+            let end = *p.stations_mm.last().unwrap();
+            let Some(next) = self.trace.legs.get(i + 1) else {
+                let last = end - (self.trace.body.front * 1_000.).round() as i64;
+                intervals += self.ordinary(leg, [begin, last], &mut cursor, &mut budget)?;
+                break;
+            };
+            let upstream = leg.first + p.route_edges().len() - 1;
+            let q = &self.trial.paths()[next.path];
+            if next.first == upstream {
+                // 上游出口也是下游进口。相同的整条物理边只覆盖一次。
+                if p.route_edges().last() != q.route_edges().first()
+                    || end - p.exit_mm != -q.stations_mm[0]
+                    || q.stations_mm[1] != 0
+                {
+                    return Err(Gap::Join);
+                }
+                intervals += self.ordinary(leg, [begin, end], &mut cursor, &mut budget)?;
+                begin = 0;
+                continue;
+            }
+            let &visit = visits.get(crossings.len()).ok_or(Gap::Occurrence)?;
+            let route = self.coupling.as_ref().ok_or(Gap::Occurrence)?;
+            if next.first != upstream + 1
+                || visit.source as usize != upstream
+                || route.boundary_at(visit.source) != Some(&visit.binding)
+            {
+                return Err(Gap::Occurrence);
+            }
+            if end - p.exit_mm != 100_000 || q.stations_mm[..2] != [-100_000, 0] {
+                return Err(Gap::Join);
+            }
+            visit.check_surface(self.world, &mut budget)?;
+            let [s, e] = visit.rear.map(|v| v as i64);
+            intervals += self.ordinary(leg, [begin, p.exit_mm + s], &mut cursor, &mut budget)?;
+            let point = |s: i64, z| [ORIGIN - s as f64 / 1_000., z];
+            joins(cursor.unwrap(), point(s, 3.5))?;
+            // 外接段向西，五次轨迹两端斜率与曲率均为零。
+            for c in [leg.track.chords().last().unwrap(), &next.track.chords()[0]] {
+                joins(c.direction, [-1., 0.])?;
+            }
+            visit.continuous(self.access, &mut budget)?;
+            crossings.push(visit.preview(
+                self.world,
+                route,
+                self.profile,
+                visit.source,
+                &mut budget,
+            )?);
+            cursor = Some(point(e, 0.));
+            begin = q.stations_mm[0] + e;
+        }
+        if crossings.len() != visits.len()
+            || crossings.len() != self.coupling.as_ref().map_or(0, |r| r.windows().len())
+        {
+            return Err(Gap::Occurrence);
+        }
+        let used = Limits {
+            tracks: limits.tracks - budget.0.tracks,
+            sweep: limits.sweep - budget.0.sweep,
+        };
+        Ok(Proof {
+            used,
+            intervals,
+            crossings,
+        })
+    }
+}
+
+impl Crossings {
+    // 仅在前次横移已清尾且正式切换已重绑全部登记窗口的对照中调用。
+    // 每一版都从当前根读回全路线，旧版的稠密序号不得用于新版。
+    pub fn verify_revision(
+        &self,
+        j: &Junction,
+        t: &Trial,
+        w: &TrafficWorld,
+        origin: VehicleState,
+        n: usize,
+    ) {
+        assert_eq!(self.visits.len(), n);
+        let trace = Trace::read(w, t, origin, CIRCUIT, SMALL);
+        let course = Course::read(j, t, w, &trace);
+        let bound = course.coupling.as_ref().unwrap();
+        let current = *self.visits.last().unwrap();
+        let mut budget = Budget(Limits::STANDARD);
+        current.check_surface(w, &mut budget).unwrap();
+        current.continuous(course.access, &mut budget).unwrap();
+        let area = current
+            .preview(w, bound, course.profile, current.source, &mut budget)
+            .unwrap();
+        if let &[mut first, second] = self.visits.as_slice() {
+            assert_ne!(first.binding.revision(), second.binding.revision());
+            assert_eq!(
+                course.prove(&self.visits, Limits::STANDARD),
+                Err(Gap::Occurrence)
+            );
+            let rebound = *bound.boundary_at(first.source).unwrap();
+            assert_eq!(
+                first.binding.window().stations_mm,
+                rebound.window().stations_mm
+            );
+            first.binding = rebound;
+            let proof = course.prove(&[first, second], Limits::STANDARD).unwrap();
+            assert_eq!(proof.crossings[1], area);
+            eprintln!("重绑后全程 {proof:?}");
+        }
+        eprintln!("第 {n} 次换版后核对出现 {} 过线 {area:?}", current.source);
+    }
+
+    pub(in super::super) fn verify(
+        &self,
+        j: &Junction,
+        t: &Trial,
+        w: &TrafficWorld,
+        traces: &[Trace; 3],
+    ) {
+        let &[first, second] = self.visits.as_slice() else {
+            panic!("未完成两次横移")
+        };
+        assert!(self.previous.is_none());
+        assert_eq!(first.binding.window().edges, second.binding.window().edges);
+        assert!(first.source < second.source);
+        for (i, trace) in traces.iter().enumerate() {
+            let course = Course::read(j, t, w, trace);
+            let visits = if i == 0 { self.visits.as_slice() } else { &[] };
+            let prove = |limits| course.prove(visits, limits);
+            let proof = prove(Limits::STANDARD).unwrap();
+            let Limits { tracks, sweep } = proof.used;
+            assert_eq!(prove(proof.used).unwrap(), proof);
+            assert_eq!(
+                prove(Limits {
+                    tracks: tracks - 1,
+                    sweep
+                }),
+                Err(Gap::Tracks)
+            );
+            assert_eq!(
+                prove(Limits {
+                    tracks,
+                    sweep: sweep - 1
+                }),
+                Err(Gap::Sweep)
+            );
+            eprintln!("路线 {i} 机动数={} {proof:?}", trace.legs.len());
+            if i != 0 {
+                continue;
+            }
+            self.check_holes(j, t, first.path(), proof.used);
+            // 第二次过 A，前轮仍有支承但前角超出站位窗口。再后移一米连前轮也越界。
+            for (start, reason) in [(42_000, Gap::Envelope), (43_000, Gap::Support)] {
+                let late = Visit {
+                    rear: [start, start + 30_000],
+                    ..second
+                };
+                assert_eq!(course.prove(&[first, late], Limits::STANDARD), Err(reason));
+            }
+            // 下游首弦即使只错接 1 毫米，也不能由另一圈的完整记录补足。
+            let last = trace.legs.last().unwrap();
+            let end = second.rear[1] as i64;
+            let mut cursor = Some([ORIGIN - end as f64 / 1000., 0.]);
+            assert_eq!(
+                course.ordinary(
+                    last,
+                    [end - 100_000 + 1, 0],
+                    &mut cursor,
+                    &mut Budget(Limits::STANDARD)
+                ),
+                Err(Gap::Join)
+            );
+            assert_eq!(
+                course.prove(&[second, first], Limits::STANDARD),
+                Err(Gap::Occurrence)
+            );
+            assert_eq!(
+                course.prove(&[first], Limits::STANDARD),
+                Err(Gap::Occurrence)
+            );
+            for (one, other) in [(first, second), (second, first)] {
+                let wrong = one.preview(
+                    w,
+                    course.coupling.as_ref().unwrap(),
+                    course.profile,
+                    other.source,
+                    &mut Budget(Limits::STANDARD),
+                );
+                assert_eq!(wrong, Err(Gap::Window));
+            }
+            // 精确读回前杠跨越站位的独立对照。
+            for (visit, [a, b]) in visits.iter().zip(proof.crossings) {
+                let path = visit.path();
+                let (mut lo, mut hi) = (0_f64, LENGTH);
+                for _ in 0..36 {
+                    let s = lo.midpoint(hi);
+                    if path.at(s).point(SMALL.front, 0.)[1] > SEAM {
+                        lo = s;
+                    } else {
+                        hi = s;
+                    }
+                }
+                let station = path.at(lo).point(SMALL.front, 0.)[0] * 1_000.;
+                assert!((a as f64..=b as f64).contains(&station));
+                eprintln!(
+                    "出现 {} 后轴 {:?} 前杠过线 {station:.3} mm",
+                    visit.source, visit.rear
+                );
+            }
+        }
+    }
+
+    fn check_holes(&self, j: &Junction, t: &Trial, path: Shift, used: Limits) {
+        // 两条直行车身之间的缝隙。正向重算说明障碍完整落在车身里。
+        let between = hole(path, 8.4, 3.7, -0.93, 5);
+        for [a, b] in local_corners(path.at(8.4), between) {
+            assert!((0.0..SMALL.front).contains(&a) && b.abs() < SMALL.width / 2.);
+        }
+        assert!(between.min[1] > 1_275 && between.max[1] < 2_225);
+        let profile = CompileProfile::single_network_1m_stable_entities();
+        let mut budget = Budget(Limits::STANDARD);
+        budget.take(used.tracks, used.sweep).unwrap();
+        for rect in [between, self.needle.unwrap()] {
+            let mut contact = false;
+            for range in sections() {
+                contact |= check_span(path, range, rect, &mut budget, 8).unwrap();
+            }
+            assert!(contact);
+            let mut blocked = j.clone();
+            blocked.obstacles.push(rect);
+            let rejected = |r| {
+                matches!(
+                    r,
+                    Err(turn::Failure::CrossingClearance {
+                        access: 0,
+                        obstacle: Some(0)
+                    })
+                )
+            };
+            assert!(rejected(turn::verify(
+                std::slice::from_ref(&blocked),
+                &profile,
+                u64::MAX
+            )));
+            assert!(rejected(turn::replay(
+                &blocked,
+                t.objects(),
+                &profile,
+                u64::MAX
+            )));
+            eprintln!("横移禁入区 {rect:?} 四轮分离，整车拒绝");
+        }
+        eprintln!(
+            "含两处禁入区复核 轮迹={} 扫掠={}",
+            Limits::STANDARD.tracks - budget.0.tracks,
+            Limits::STANDARD.sweep - budget.0.sweep
+        );
+        // 障碍恰在右后轮上。经细分仍不能证明分离，不得只凭车身结论放行。
+        let wheel = hole(path, 12., 0., -SMALL.track / 2., 5);
+        assert_eq!(
+            check_span(path, [11.875, 12.1875], wheel, &mut budget, 8),
+            Err(Gap::Support)
+        );
+    }
+}
+
+// 外包相交时只收紧这段轮迹。每次尝试均先计费，两个闭区间不能遗漏中点。
+fn check_span(
+    path: Shift,
+    [lo, hi]: Point,
+    rect: Rectangle,
+    budget: &mut Budget,
+    depth: u8,
+) -> Result<bool> {
+    budget.take(5, 2)?;
+    let span = path.span(lo, hi);
+    if span.wheels().into_iter().all(|w| !overlap(w, rect)) {
+        return Ok(overlap(span.body(), rect));
+    }
+    if depth == 0 {
+        return Err(Gap::Support);
+    }
+    let mid = lo.midpoint(hi);
+    let a = check_span(path, [lo, mid], rect, budget, depth - 1)?;
+    let b = check_span(path, [mid, hi], rect, budget, depth - 1)?;
+    Ok(a || b)
+}
