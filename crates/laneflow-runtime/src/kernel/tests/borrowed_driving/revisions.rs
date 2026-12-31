@@ -436,6 +436,60 @@ fn two_real_signal_revisions_survive_cutover_and_recovery() {
 }
 
 #[test]
+fn a_loaded_asset_can_reuse_its_proof_across_worlds_but_a_snapshot_cannot_issue_one() {
+    let trial = timed(14_000);
+    let setup = input(&trial, vehicles(), 1);
+    let source = setup.source.clone();
+    let revision = setup.revision.clone();
+    let fleet = setup.profiles.clone();
+    let mut uninterrupted = TrafficWorld::install(setup).unwrap();
+    let route = register(&mut uninterrupted, &trial)[0];
+    let car = spawn(&mut uninterrupted, route, 0, 35_990, 4_000);
+    drop(trial);
+    uninterrupted.step(TickInput::new(STEP)).unwrap();
+    assert!(uninterrupted.conflict_reservation(car).is_some());
+    let saved = uninterrupted.capture_snapshot().unwrap();
+    let encoded = crate::encode_lfrs(&saved);
+    let restore = |provided| {
+        crate::restore_lfrs(
+            &encoded,
+            revision.clone(),
+            fleet.clone(),
+            provided,
+            config(STEP),
+            execution(3),
+            crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
+        )
+    };
+    // 只在宿主仍持有同版已核对依据时复用。快照自身不能补发证明。
+    assert!(matches!(
+        restore(saved.source().clone()),
+        Err(crate::SnapshotRestoreError::Install(
+            crate::InstallError::Clearance(crate::ClearanceError::Source)
+        ))
+    ));
+    let mut resumed = restore(source).unwrap().into_world();
+    matrix::equal_state(&uninterrupted, &resumed);
+    for _ in 0..400 {
+        uninterrupted.step(TickInput::new(STEP)).unwrap();
+        resumed.step(TickInput::new(STEP)).unwrap();
+        matrix::equal(&uninterrupted, &resumed);
+        if uninterrupted.vehicle(car).unwrap().status() == VehicleStatus::Completed {
+            assert!(
+                resumed
+                    .state
+                    .conflict_read()
+                    .committed_reservations()
+                    .is_empty()
+            );
+            assert!(resumed.state.conflict_read().duties().is_empty());
+            return;
+        }
+    }
+    panic!("复用同一份已加载依据后未完成");
+}
+
+#[test]
 fn each_world_entry_requires_the_replayed_proof_for_its_own_revision() {
     use crate::{ClearanceError, CutoverError, InstallError, SnapshotRestoreError};
     // 几何、门、资产名和策略相同，只有相位时长不同。每次只拿走依据或错交邻版依据，
