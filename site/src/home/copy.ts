@@ -234,7 +234,7 @@ const zh: HomeCopy = {
     still: '当前是静态画面。实时模拟需要 JavaScript、WebAssembly 与 WebGL 2。',
     hint: '向下滚动，进入路口',
     scenery:
-      '车辆的运动与信号灯由 LaneFlow 在你的浏览器中实时计算。楼房、树木、光照与车辆模型由本页面绘制，不属于 LaneFlow。模拟给出每辆车前保险杠的位置，转弯时车身的朝向由本页面推算。',
+      '车辆的运动与信号灯由 LaneFlow 在你的浏览器中实时计算。楼房、树木、光照与车辆模型由本页面绘制，不属于 LaneFlow。模拟给出每辆车前保险杠的位置，转向时车身的朝向由本页面推算。',
     controls: {
       label: '模拟控制',
       views: '视角',

@@ -348,7 +348,7 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           {
             title: '空间位姿',
             text: '对于行驶中和停放在车位上的车辆，LaneFlow 提供前保险杠的三维坐标、行驶方向和上方向。',
-            limit: '走完路线或停入车库的车辆没有位姿，但并未被移除。车身在弯道中的朝向由应用推算。单个坐标系在各轴上覆盖原点两侧各约 16 千米，更大的路网需要使用多个坐标系。',
+            limit: '走完路线或停入车库的车辆没有位姿，但并未被移除。车辆转向时的车身朝向由应用推算。单个坐标系在各轴上覆盖原点两侧各约 16 千米，更大的路网需要使用多个坐标系。',
             reference: 'spatial',
             example: 'culling',
           },

@@ -140,7 +140,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         { title: 'Move', text: 'Compute the new speed and position of each vehicle under those decisions.' },
         { title: 'Commit', text: 'All new states take effect together. If anything fails, the step is discarded.' },
       ],
-      parallel: 'Can run on several threads',
+      parallel: 'Parallel, thread count is configurable',
       serial: 'Computed on one thread',
     },
     rules: {
@@ -267,7 +267,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         { title: '运动', text: '根据裁决结果计算每辆车的新速度和新位置。' },
         { title: '提交', text: '所有新状态同时生效，计算失败时保持上一步的状态不变。' },
       ],
-      parallel: '可并行计算',
+      parallel: '并行计算，线程数可配置',
       serial: '单线程计算',
     },
     rules: {
