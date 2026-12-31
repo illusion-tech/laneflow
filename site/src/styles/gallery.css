@@ -44,6 +44,11 @@
   margin-top: 20px;
 }
 
+/* 点步骤时画面会滚回屏幕，下方留一点空。 */
+.stage {
+  scroll-margin-bottom: 24px;
+}
+
 /* 画面在左，三步在右，同时看得到。 */
 .player {
   display: grid;
