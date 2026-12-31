@@ -16,6 +16,19 @@ const GATE: f32 = 0.08;
 /// 斜线的宽与间距（米）。
 const STRIPE: f32 = 0.45;
 const STRIPE_PITCH: f32 = 1.3;
+/// 描边的线宽（米）：已被占用的冲突区最粗，拦住这辆车的次之，其余用细线。
+const RESERVED: f32 = 0.5;
+const REFUSED: f32 = 0.3;
+const THIN: f32 = 0.14;
+/// 路径的线宽，以及画成虚线时每段的长度与间隔（米）。
+const PATH_WIDTH: f32 = 0.4;
+const DASH: f32 = 1.2;
+/// 机动门的线宽（米），拦住这辆车的画粗。
+const GATE_WIDTH: f32 = 0.24;
+const HOLDING_GATE_WIDTH: f32 = 0.7;
+/// 待转区的框和机动门的两端，各离车道边线这么远（米）。
+const WAITING_INSET: f32 = 0.5;
+const GATE_INSET: f32 = 0.2;
 
 /// 墨色的是事实，强调色的是这辆车停下的地方与原因。
 #[derive(Debug, Default)]
@@ -51,19 +64,19 @@ impl Marks {
             match claim {
                 Claim::Refused => {
                     hatch(&mut marks.accent, &ring);
-                    outline(&mut marks.accent, &ring, 0.3);
+                    outline(&mut marks.accent, &ring, REFUSED);
                 }
-                Claim::Reserved => outline(&mut marks.ink, &ring, 0.5),
-                Claim::Ahead => outline(&mut marks.ink, &ring, 0.14),
+                Claim::Reserved => outline(&mut marks.ink, &ring, RESERVED),
+                Claim::Ahead => outline(&mut marks.ink, &ring, THIN),
             }
         }
 
         for &zone in &diagnosis.waiting {
             let line = waiting_line(revision, zone, &lane)?;
-            let half = lane_width * 0.5 - 0.5;
+            let half = lane_width * 0.5 - WAITING_INSET;
             let mut ring = line::offset(&line, -half);
             ring.extend(line::offset(&line, half).into_iter().rev());
-            outline(&mut marks.ink, &ring, 0.14);
+            outline(&mut marks.ink, &ring, THIN);
         }
 
         // 没有放行时，门后的路径画成虚线。
@@ -73,12 +86,11 @@ impl Marks {
             let parts = if is_cleared {
                 vec![part]
             } else {
-                line::dashes(&part, 1.2, 1.2)
+                line::dashes(&part, DASH, DASH)
             };
             for part in parts.iter().filter(|part| part.len() > 1) {
-                marks
-                    .ink
-                    .ribbon(&line::offset(part, -0.2), &line::offset(part, 0.2), PATH);
+                let [left, right] = [-0.5, 0.5].map(|side| line::offset(part, side * PATH_WIDTH));
+                marks.ink.ribbon(&left, &right, PATH);
             }
             let mut gates = diagnosis.gates.iter();
             is_cleared &= !(is_holding && gates.any(|gate| gate.edge == edge && gate.is_holding));
@@ -88,13 +100,13 @@ impl Marks {
             let line = lane(gate.edge)?;
             let end = line.len() - 1;
             let ahead = line::heading(&line, end);
-            let across = line::right_of(ahead) * (lane_width * 0.5 - 0.2);
-            let layer = if gate.is_holding {
-                &mut marks.accent
+            let across = line::right_of(ahead) * (lane_width * 0.5 - GATE_INSET);
+            let (layer, width) = if gate.is_holding {
+                (&mut marks.accent, HOLDING_GATE_WIDTH)
             } else {
-                &mut marks.ink
+                (&mut marks.ink, GATE_WIDTH)
             };
-            let deep = ahead * if gate.is_holding { 0.35 } else { 0.12 };
+            let deep = ahead * (width * 0.5);
             let middle = line[end] + Vec3::Y * GATE;
             let corners = [
                 middle - across - deep,
