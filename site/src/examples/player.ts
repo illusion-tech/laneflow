@@ -180,7 +180,8 @@ function connect(player: HTMLElement): void {
 
   const turn = (): void => {
     const clip = active();
-    if (clip?.ended) playFrom(0);
+    // 按钮写着重播就从头放，不看 `ended`：放完后换外观，接替的一段可能还差一张画面才到结尾。
+    if (player.dataset['state'] === 'ended') playFrom(0);
     else if (clip?.paused) start();
     else clip?.pause();
   };
