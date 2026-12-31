@@ -45,6 +45,19 @@ pub struct Overlay {
     pub diagnosis: Option<Diagnosis>,
 }
 
+impl Overlay {
+    /// 按最近一拍的决定重新诊断。打开、换车或从头再来时立即调用，不必等下一拍；还没有走过
+    /// 一拍时只有状态与路径，没有决定。
+    pub fn refresh(&mut self, session: &LaneFlowSession) {
+        self.diagnosis = None;
+        if self.is_on {
+            self.selection.follow(session);
+            let vehicle = self.selection.vehicle();
+            self.diagnosis = vehicle.and_then(|vehicle| diagnose(session, vehicle));
+        }
+    }
+}
+
 /// 位姿已写入车辆实体。
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Present;
@@ -63,13 +76,15 @@ pub fn install(app: &mut App, scene: JunctionDebugScene, has_overlay: bool) -> R
         vehicle_length: scene.vehicle_length,
     };
     let session = fleet.board(scene)?;
+    let mut overlay = Overlay {
+        is_on: has_overlay,
+        ..Default::default()
+    };
+    overlay.refresh(&session);
     app.add_plugins(LaneFlowPlugin)
         .insert_resource(session)
         .insert_resource(fleet)
-        .insert_resource(Overlay {
-            is_on: has_overlay,
-            ..Default::default()
-        })
+        .insert_resource(overlay)
         .add_systems(LaneFlowFixed, observe.in_set(LaneFlowFixedSet::Observe))
         .add_systems(
             PostUpdate,
@@ -99,11 +114,7 @@ impl Fleet {
 
 /// 决定只在本拍有效，补拍时逐拍读取，不只看最后一拍。
 pub fn observe(session: Res<LaneFlowSession>, mut overlay: ResMut<Overlay>) {
-    let vehicle = overlay.is_on.then(|| {
-        overlay.selection.follow(&session);
-        overlay.selection.vehicle()
-    });
-    overlay.diagnosis = vehicle.flatten().and_then(|one| diagnose(&session, one));
+    overlay.refresh(&session);
 }
 
 fn present(
@@ -155,6 +166,6 @@ fn start_over(
     let scene = scene::build().map_err(|error| error.to_string())?;
     *session = fleet.board(scene)?;
     overlay.selection = Selection::default();
-    overlay.diagnosis = None;
+    overlay.refresh(&session);
     Ok(())
 }

@@ -61,16 +61,13 @@ pub(super) fn install(app: &mut App, street: Street, preset: CameraPreset) -> Re
             LaneFlowFixed,
             log.in_set(LaneFlowFixedSet::Observe).after(host::observe),
         )
-        .configure_sets(PostUpdate, stage::Steered.after(Present))
+        .configure_sets(PostUpdate, stage::Placed.after(Present))
         .add_systems(
             PostUpdate,
             (
-                show_cars,
-                show_marks,
-                show_pins,
-                write_caption.in_set(stage::Captioned),
-            )
-                .after(Present),
+                (show_cars, show_marks, show_pins).in_set(stage::Placed),
+                write_caption.after(Present).in_set(stage::Captioned),
+            ),
         );
     Ok(())
 }
@@ -139,14 +136,12 @@ fn choose(
     if keys.just_pressed(KeyCode::F2) {
         overlay.is_on = !overlay.is_on;
         overlay.selection = default();
-        overlay.selection.follow(&session);
+        overlay.refresh(&session);
     }
     if keys.just_pressed(KeyCode::Tab) {
         overlay.is_on = true;
         overlay.selection.next(&session);
-    }
-    if !overlay.is_on {
-        overlay.diagnosis = None;
+        overlay.refresh(&session);
     }
 }
 
@@ -297,4 +292,24 @@ fn log(
         diagnosis.detail,
         diagnosis.headline
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{junction_debug_scene as scene, junction_host};
+    use super::*;
+
+    #[test]
+    fn cars_marks_and_pins_are_in_place_before_the_frame_is_drawn() {
+        let install = |app: &mut App| {
+            let scene = scene::build().unwrap();
+            let revision = scene.session.world().revision();
+            let street = Street::read(&revision, LANE_WIDTH).unwrap();
+            junction_host::install(app, scene, true).unwrap();
+            super::install(app, street, CameraPreset::Car).unwrap();
+        };
+        stage::assert_placed(install, show_cars);
+        stage::assert_placed(install, show_marks);
+        stage::assert_placed(install, show_pins);
+    }
 }

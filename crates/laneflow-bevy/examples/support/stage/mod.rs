@@ -14,7 +14,10 @@ pub(super) mod look;
 pub(super) mod pin;
 pub(super) mod scenery;
 
-use bevy::{prelude::*, transform::TransformSystems, ui::UiSystems, window::WindowResolution};
+use bevy::{
+    asset::AssetEventSystems, prelude::*, transform::TransformSystems, ui::UiSystems,
+    window::WindowResolution,
+};
 
 use super::{options::Options, orbit::Orbit, street::Street};
 use look::Look;
@@ -31,9 +34,10 @@ pub(super) struct Built;
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Framed;
 
-/// 车身跟着车辆位姿转向。示例要让自己写位姿的系统排在它之前。
+/// 摆好这一帧的车、标记和路面标线，赶在 Bevy 传递位置与可见性、上传网格之前，否则画面会比
+/// 屏幕文字晚一帧。示例把改它们的系统放进来，并让这一组排在写位姿的系统之后。
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
-pub(super) struct Steered;
+pub(super) struct Placed;
 
 /// 左上角的文字已经填好。示例把填写它的系统放进来。
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
@@ -98,10 +102,43 @@ pub(super) fn install(app: &mut App, street: Street, orbit: Orbit, hints: &str) 
             .after(Framed)
             .run_if(resource_exists::<cars::Garage>),
     )
-    .add_systems(
+    .configure_sets(
         PostUpdate,
-        cars::steer
-            .in_set(Steered)
-            .before(TransformSystems::Propagate),
-    );
+        // 可见性的传递排在位置之后，不必另写。
+        Placed
+            .before(TransformSystems::Propagate)
+            .before(AssetEventSystems),
+    )
+    .add_systems(PostUpdate, cars::steer.in_set(Placed));
+}
+
+/// 核对 `system` 确实排在位置传递与网格上传之前：加上相反的约束，调度图必须成环。
+#[cfg(test)]
+pub(super) fn assert_placed<M>(
+    install: impl Fn(&mut App),
+    system: impl IntoSystemSet<M, Set: Clone>,
+) {
+    use bevy::{
+        camera::visibility::VisibilityPlugin,
+        ecs::schedule::{InternedSystemSet, Schedules},
+    };
+
+    let system = system.into_system_set();
+    let is_consistent = |reverse: fn(&mut App, InternedSystemSet)| {
+        let mut app = App::new();
+        app.add_plugins((TransformPlugin, AssetPlugin::default(), VisibilityPlugin))
+            .init_asset::<Mesh>();
+        install(&mut app);
+        reverse(&mut app, system.clone().intern());
+        let mut schedules = app.world_mut().resource_mut::<Schedules>();
+        let mut schedule = schedules.remove(PostUpdate).unwrap();
+        schedule.initialize(app.world_mut()).is_ok()
+    };
+    assert!(is_consistent(|_, _| ()));
+    assert!(!is_consistent(|app, system| {
+        app.configure_sets(PostUpdate, TransformSystems::Propagate.before(system));
+    }));
+    assert!(!is_consistent(|app, system| {
+        app.configure_sets(PostUpdate, AssetEventSystems.before(system));
+    }));
 }
