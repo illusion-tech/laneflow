@@ -206,3 +206,115 @@ fn discontinuity_on_either_side_of_the_arc_is_rejected_by_the_source_compiler() 
         ));
     }
 }
+
+fn offset_grade() -> Junction {
+    let mut j = junction();
+    j.design.minimums.rear_mm = 400;
+    j.design.default_vehicle = laneflow_static_contract::DesignVehicle {
+        front_mm: 9_500,
+        rear_mm: 1_500,
+        width_mm: 2_550,
+        length_mm: 10_000,
+    };
+    j.grade_rate = 0.0005;
+    j.pavement = Rectangle {
+        min: [-150_000; 2],
+        max: [150_000; 2],
+    };
+    for (road, [x, z]) in j.roads.iter_mut().zip([
+        [0, -55_000],
+        [-55_000, 0],
+        [-22_000, -55_000],
+        [-22_000, 55_000],
+    ]) {
+        road.boundary_mm = [x - 42_600, z];
+        road.outside_mm = 36_000;
+    }
+    j.paths[0].vehicle = j.design.default_vehicle;
+    j.paths[0].shape = Shape::Right {
+        radius_mm: 24_000,
+        transition_mm: 10_000,
+        straightening_mm: 0,
+        verified_mm_s: 8_000,
+    };
+    j.speed_margin_mm_s = 600;
+    j
+}
+
+#[test]
+fn a_passenger_only_radius_cannot_replace_the_family_at_the_same_join() {
+    let j = offset_grade();
+    let good = solve(&j).unwrap();
+    let mut work = budget();
+    let mut layout =
+        source::Layout::build(&j, curve::Surface::new(&j).unwrap(), &mut work).unwrap();
+    let family = layout.connectors[0].turn().unwrap();
+    assert_eq!(good.paths()[0].steering, Some(family));
+    // 同路网运行时四点求高对照在第一处回旋线接圆弧时得到 23995 和 23994 mm。
+    // 只动半径，重编 LFCA、LFSM、LFSD，提供完整且自洽的错误制品。
+    assert!(family.minimum_rear_radius_m < 23.995);
+    layout.connectors[0]
+        .bend
+        .as_mut()
+        .unwrap()
+        .minimum_rear_radius_m = 23.995;
+    let limits = layout.profile(profile());
+    assert!(matches!(
+        readback::compile(&layout, &limits, &good.source, &mut work),
+        Err(Failure::Compile(_))
+    ));
+    let source = layout.write(&j, Some(&good.proof), &limits).unwrap();
+    let (changed, native) = readback::compile(&layout, &limits, &source, &mut work).unwrap();
+    let objects = TrialObjects {
+        artifacts: [
+            changed.canonical_artifact().bytes(),
+            changed.source_map().bytes(),
+            changed.semantic_diff().bytes(),
+        ],
+        main: source.main.as_bytes(),
+        corridor: None,
+    };
+    assert_ne!(objects.artifacts[0], good.objects().artifacts[0]);
+    readback::read(
+        &j,
+        &layout,
+        objects.artifacts[0],
+        &native,
+        Some(&good.proof),
+        &mut work,
+    )
+    .unwrap();
+    layout.connectors[0].bend = Some(family);
+    assert!(matches!(
+        readback::read(
+            &j,
+            &layout,
+            objects.artifacts[0],
+            &native,
+            Some(&good.proof),
+            &mut work
+        ),
+        Err(Failure::Stale)
+    ));
+    assert!(matches!(
+        replay(&j, objects, &profile(), u64::MAX),
+        Err(Failure::Stale)
+    ));
+    replay(&j, good.objects(), &profile(), u64::MAX).unwrap();
+}
+
+#[test]
+fn front_root_needs_a_positive_derivative_bound_for_the_whole_design() {
+    let mut j = offset_grade();
+    // 只按小车外包估计坡度时 p < 1。车族的同一充分条件 1-p² 已不能证正。
+    // 检查发生在开始构造曲线之前，不据此判定长车没有实际前向根。
+    j.grade_rate = 1. / 160.;
+    let mut small = j.clone();
+    small.design.default_vehicle = NetworkVehicleDesign::PASSENGER.default_vehicle;
+    small.paths[0].vehicle = small.design.default_vehicle;
+    assert!(curve::Surface::new(&small).unwrap().slope < 1.);
+    assert!(matches!(
+        solve(&j),
+        Err(Failure::Missing("支承面投影或前向根"))
+    ));
+}

@@ -1,6 +1,10 @@
-//! 以四点求高和前向根独立检查二次坡面。数值对照只用来检出反例，连续界仍由编制器证明。
+//! 只从四个取样高度求姿态。用隐函数求导，沿实际后轴行程求曲率变化率。
+//! 点值对照用于找错，不代替编制器对全域的连续证明。
 use super::*;
 use sweep::{BUS, Body, SMALL};
+
+#[path = "support/seams.rs"]
+mod seams;
 
 type Vector = [f64; 3];
 fn dot(a: Vector, b: Vector) -> f64 {
@@ -15,15 +19,37 @@ fn unit(d: Vector) -> Vector {
     d.map(|x| x / len)
 }
 
+fn add(a: Vector, b: Vector) -> Vector {
+    std::array::from_fn(|i| a[i] + b[i])
+}
+
 struct Pose {
     forward: Vector,
     normal: Vector,
     rear_y: f64,
     curvature: f64,
+    wheels: [Vector; 4],
 }
 
-fn pose(body: Body, x: f64, theta: f64, k: f64, height: impl Fn(f64) -> f64) -> Pose {
-    let (u, v) = (-libm::sin(theta), libm::cos(theta));
+#[derive(Clone, Copy)]
+struct Station {
+    x: f64,
+    z: f64,
+    // 从北向西为正，实际带符号的支承面曲率由上向与叉积决定。
+    theta: f64,
+    k: f64,
+    dk: f64,
+}
+
+impl Station {
+    fn tangent(self) -> [f64; 2] {
+        [-libm::sin(self.theta), libm::cos(self.theta)]
+    }
+}
+
+fn pose(body: Body, at: Station, height: impl Fn(f64) -> f64) -> Pose {
+    let [u, v] = at.tangent();
+    let x = at.x;
     let b = body.track * 0.5;
     let axle = |d: f64| {
         let center = x + d * u;
@@ -52,153 +78,182 @@ fn pose(body: Body, x: f64, theta: f64, k: f64, height: impl Fn(f64) -> f64) -> 
     assert!(normal[1] > 0.);
     let lift = |a: f64, c: f64| [a, -(a * normal[0] + c * normal[2]) / normal[1], c];
     let tangent = lift(u, v);
-    let bend = lift(-v * k, u * k);
+
+    let bend = lift(-v * at.k, u * at.k);
     let norm = libm::sqrt(dot(tangent, tangent));
-    let curvature = dot(normal, cross(tangent, bend)).abs() / (norm * norm * norm);
-    for (distance, front) in [(0., false), (body.wheelbase, true)] {
-        for lateral in [-b, b] {
-            let wheel: Vector = std::array::from_fn(|n| distance * forward[n] + lateral * left[n]);
-            let y = height(x + wheel[0]);
-            assert!(y.is_finite());
-            assert!(dot(wheel, forward) <= body.front + 1e-12 && dot(wheel, forward) >= -body.rear);
-            assert!(dot(wheel, left).abs() <= body.width / 2. + 1e-12);
-            let along = 1. - lateral * curvature;
-            assert!(along > 0.);
-            if front {
-                assert!(libm::atan2(distance * curvature, along) <= 0.6);
-            }
-        }
-    }
+    let curvature = dot(normal, cross(tangent, bend)) / (norm * norm * norm);
+    let wheels = std::array::from_fn(|i| {
+        let l = if i < 2 { 0. } else { body.wheelbase };
+        let j = if i % 2 == 0 { b } else { -b };
+        let w: Vector = std::array::from_fn(|n| l * forward[n] + j * left[n]);
+        assert!((dot(w, forward) - l).abs() < 1e-12 && (dot(w, left) - j).abs() < 1e-12);
+        assert!(l <= body.front && j.abs() <= body.width * 0.5);
+        [x + w[0], height(x + w[0]), at.z + w[2]]
+    });
     Pose {
         forward,
         normal,
         rear_y,
         curvature,
+        wheels,
     }
 }
 
-#[test]
-fn a_short_wheelbase_cannot_certify_the_joint_for_a_long_one() {
-    // 两段路面的后轴高程和切向在接缝处相同。只有长轴距的前轮伸到抬升区。
-    // 此分段路面超出单一二次面的编制域，独立核对不能用样车代表整族。
-    let flat = |_: f64| 0.;
-    let raised = |x: f64| {
-        let d = (-x - 4.).max(0.);
-        0.02 * d * d
-    };
-    for (body, continuous) in [(SMALL, true), (BUS, false)] {
-        let on =
-            |height: fn(f64) -> f64| pose(body, 0., std::f64::consts::FRAC_PI_2, 1. / 24., height);
-        let a = on(flat);
-        let b = on(raised);
-        assert_eq!(a.rear_y, b.rear_y);
-        assert_eq!((a.curvature - b.curvature).abs() < 1e-12, continuous);
-        assert_eq!(dot(a.normal, b.normal) > 1. - 1e-12, continuous);
-    }
-    let mut j = bus_junction();
-    j.grade_rate = 0.01;
-    let limits = CompileProfile::single_network_1m_stable_entities();
-    assert!(matches!(
-        turn::verify(&[j], &limits, u64::MAX),
-        Err(turn::Failure::Missing("支承面投影或前向根"))
-    ));
+struct Motion {
+    pose: Pose,
+    travel: f64,
+    rate: f64,
 }
 
-#[test]
-fn two_wheelbases_and_a_track_change_on_the_same_plane_and_curved_grade() {
-    let narrow = Body { track: 1.6, ..BUS };
-    for body in [SMALL, BUS, narrow] {
-        for theta in [0., 0.61, std::f64::consts::FRAC_PI_2] {
-            let p = pose(body, 12., theta, 1. / 24., |x| 0.05 * x);
-            let normal = unit([-0.05, 1., 0.]);
-            assert!((dot(p.normal, normal) - 1.).abs() < 1e-12);
-            assert!(dot(p.forward, normal).abs() < 1e-12);
-        }
+#[derive(Clone, Copy)]
+struct Grade {
+    slope: f64,
+    change: f64,
+}
+
+impl Grade {
+    fn height(self, x: f64) -> f64 {
+        x * (self.slope + 0.5 * self.change * x)
     }
-    for h in [0.0005, -0.0005] {
-        let mut j = bus_junction();
-        j.grade_rate = h;
-        let trial = compile(&j);
-        let path = &trial.paths()[0];
-        let turn = path.steering.unwrap();
-        let height = |x: f64| 0.5 * h * x * x;
-        let mut saw_millimetre = false;
-        let mut previous: Option<[Pose; 3]> = None;
-        let mut distance = [0.; 3];
-        // 从北向西的两段回旋线夹圆弧。使用水平米积分，不使用工具的转向界生成姿态。
-        let radius = 24.;
-        let ramp = 10.;
-        let length = radius * std::f64::consts::FRAC_PI_2 + ramp;
-        let theta = |s: f64| {
-            if s < ramp {
-                s * s / (2. * radius * ramp)
-            } else if s > length - ramp {
-                std::f64::consts::FRAC_PI_2 - (length - s) * (length - s) / (2. * radius * ramp)
-            } else {
-                (s - ramp * 0.5) / radius
-            }
+
+    fn motion(self, body: Body, at: Station) -> Motion {
+        let pose = pose(body, at, |x| self.height(x));
+        let [u, v] = at.tangent();
+        let (du, dv) = (-at.k * v, at.k * u);
+        let t = pose.forward;
+        let n = pose.normal;
+        let ell = body.wheelbase;
+        let d = ell * (t[0] * u + t[2] * v);
+        let rise = ell * t[1];
+        // 每轮分别求高、沿水平弧长的偏导和沿轴间水平距离的偏导。
+        let sample = |offset: f64, side: f64| {
+            let x = at.x + offset * u + side * v;
+            let slope = self.slope + self.change * x;
+            (
+                self.height(x),
+                slope * (u + offset * du + side * dv),
+                slope * u,
+            )
         };
-        let step = length / 4096.;
-        let mut x = 0.;
-        for i in 0..=4096 {
-            let s = f64::from(i) * step;
-            if i > 0 {
-                x -= step * libm::sin(theta(s - 0.5 * step));
+        let pair = |offset| {
+            let a = sample(offset, body.track / 2.);
+            let b = sample(offset, -body.track / 2.);
+            (
+                (a.1 + b.1) / 2.,
+                (a.2 + b.2) / 2.,
+                a.0 - b.0,
+                a.1 - b.1,
+                a.2 - b.2,
+            )
+        };
+        let (rear, _, roll, droll, _) = pair(0.);
+        let (front, partial, other, dother, offset_derivative) = pair(d);
+        let denominator = d + rise * partial;
+        assert!(denominator > 0.);
+        let dd = -rise * (front - rear) / denominator;
+        let dt = [
+            dd * u + d * du,
+            front + partial * dd - rear,
+            dd * v + d * dv,
+        ]
+        .map(|x| x / ell);
+        let lateral = [body.track * v, (roll + other) / 2., -body.track * u];
+        let dl = [
+            body.track * dv,
+            (droll + dother + offset_derivative * dd) / 2.,
+            -body.track * du,
+        ];
+        let axis = cross(t, lateral);
+        let dn_raw = add(cross(dt, lateral), cross(t, dl));
+        let dn: Vector = std::array::from_fn(|i| {
+            (dn_raw[i] - n[i] * dot(n, dn_raw)) / libm::sqrt(dot(axis, axis))
+        });
+        // 在当前支承平面提升导数，再对每个提升结果求全导数。
+        let lift = |x: f64, z: f64| [x, -(n[0] * x + n[2] * z) / n[1], z];
+        let velocity = lift(u, v);
+        let acceleration = lift(du, dv);
+        let jerk = lift(-at.dk * v - at.k * dv, at.dk * u + at.k * du);
+        let derivative = |a: Vector, mut b: Vector| {
+            b[1] -= dot(dn, a) / n[1];
+            b
+        };
+        let dv = derivative(velocity, acceleration);
+        let da = derivative(acceleration, jerk);
+        let num = dot(dn, cross(velocity, acceleration))
+            + dot(n, add(cross(dv, acceleration), cross(velocity, da)));
+        let v2 = dot(velocity, velocity);
+        let travel = libm::hypot(1., rear);
+        let rate = (num / libm::sqrt(v2) - 3. * pose.curvature * dot(velocity, dv)) / (v2 * travel);
+        Motion { pose, travel, rate }
+    }
+}
+
+const NARROW: Body = Body { track: 1.6, ..BUS };
+const MODELS: [Body; 3] = [SMALL, BUS, NARROW];
+
+#[test]
+fn an_inclined_plane_and_a_changing_grade_use_actual_rear_travel() {
+    for body in MODELS {
+        for theta in [0., 0.61, std::f64::consts::FRAC_PI_2] {
+            let a = Station {
+                x: 12.,
+                z: 0.,
+                theta,
+                k: 1. / 24.,
+                dk: -1. / 240.,
+            };
+            let [u, v] = a.tangent();
+            let slope = 0.05;
+            let m = Grade { slope, change: 0. }.motion(body, a);
+            let normal = unit([-slope, 1., 0.]);
+            assert!((dot(m.pose.normal, normal) - 1.).abs() < 1e-12);
+            assert!(dot(m.pose.forward, normal).abs() < 1e-12);
+            let scale = libm::hypot(1., slope);
+            let travel = libm::hypot(1., slope * u);
+            let squared = travel * travel;
+            let lifted = -a.k * scale / (travel * squared);
+            let rate = -(a.dk + 3. * a.k * a.k * slope * slope * u * v / squared) * scale
+                / (squared * squared);
+            assert!((m.travel - travel).abs() < 1e-12);
+            assert!((m.pose.curvature - lifted).abs() < 1e-12);
+            assert!((m.rate - rate).abs() < 1e-12);
+            for (i, [x, y, z]) in m.pose.wheels.into_iter().enumerate() {
+                assert!((y - slope * x).abs() < 1e-12);
+                let radial = libm::hypot(libm::hypot(x - a.x, z), y - m.pose.rear_y);
+                let expected =
+                    libm::hypot(if i < 2 { 0. } else { body.wheelbase }, body.track / 2.);
+                assert!((radial - expected).abs() < 1e-12);
             }
-            let k = s.min(length - s).min(ramp) / (ramp * radius);
-            let poses = [SMALL, BUS, narrow].map(|body| pose(body, x, theta(s), k, height));
-            for (n, p) in poses.iter().enumerate() {
-                assert!(p.curvature * turn.minimum_rear_radius_m <= 1.);
-                if let Some(ref old) = previous {
-                    let ds = libm::hypot(step, p.rear_y - old[n].rear_y);
-                    distance[n] += ds;
-                    let rate = (p.curvature - old[n].curvature).abs() / ds;
-                    assert!(rate <= turn.maximum_curvature_rate_per_m2);
+        }
+        // 以 x 为纵向。顺行、斜行和反向均为水平直线，俯仰本身不要求转向。
+        for change in [-0.001, 0.001] {
+            let grade = Grade { slope: 0., change };
+            for sign in [-1., 1.] {
+                for angle in [0., libm::asin(0.2)] {
+                    for i in -40..=40 {
+                        let x = f64::from(i) / 10.;
+                        let a = Station {
+                            x,
+                            z: x * libm::tan(angle),
+                            theta: angle - sign * std::f64::consts::FRAC_PI_2,
+                            k: 0.,
+                            dk: 0.,
+                        };
+                        let [u, _] = a.tangent();
+                        let m = grade.motion(body, a);
+                        assert_eq!((m.pose.curvature, m.rate), (0., 0.));
+                        assert!((m.travel - libm::hypot(1., change * x * u)).abs() < 1e-12);
+                        let [rear_l, rear_r, front_l, front_r] = m.pose.wheels;
+                        for p in m.pose.wheels {
+                            assert!(p[2].abs() < 4. && p[1] == grade.height(p[0]));
+                        }
+                        let twist = (front_l[1] - front_r[1]) - (rear_l[1] - rear_r[1]);
+                        if angle != 0. {
+                            assert!(twist.abs() > 0.0008);
+                        }
+                    }
                 }
             }
-            if k > 0. {
-                let mm = |n: usize| (1_000. / poses[n].curvature).floor();
-                saw_millimetre |= (mm(0) - mm(1)).abs() == 1.;
-            }
-            // 二次路面轮距项在轴间抵消，在轴高和轮迹中仍存在。
-            assert!((poses[1].curvature - poses[2].curvature).abs() < 1e-12);
-            if i == 0 {
-                assert!((poses[1].rear_y - poses[2].rear_y).abs() > 1e-6);
-            }
-            previous = Some(poses);
         }
-        assert!(saw_millimetre);
-        let ratio = f64::from(*path.ratio_ppm.iter().max().unwrap()) / 1e6;
-        assert!(distance.iter().all(|&d| d >= length && d <= length * ratio));
-        // 先仅绑定短轴距，仍用同一份几何和统一界恢复含长轴距的配置集。
-        let initial = TrafficWorld::install(input(&trial, profiles(), 1)).unwrap();
-        let snapshot = initial.capture_snapshot().unwrap();
-        let next = input(&trial, fleet(), 3);
-        let mut w = crate::restore_lfrs(
-            &crate::encode_lfrs(&snapshot),
-            next.revision,
-            next.profiles,
-            next.source,
-            next.config,
-            next.execution,
-            crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
-        )
-        .unwrap()
-        .into_world();
-        let route = register(&mut w, &trial)[0];
-        let cars = [0, 1].map(|i| spawn(&mut w, route, i, 34_000 - 18_000 * i, 3_000));
-        for _ in 0..1200 {
-            w.step(TickInput::new(STEP)).unwrap();
-            if cars
-                .iter()
-                .all(|&h| w.vehicle(h).unwrap().status() == VehicleStatus::Completed)
-            {
-                break;
-            }
-        }
-        assert!(
-            cars.iter()
-                .all(|&h| w.vehicle(h).unwrap().status() == VehicleStatus::Completed)
-        );
     }
 }
