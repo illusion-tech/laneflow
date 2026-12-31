@@ -82,11 +82,20 @@ fn scene_arrays_are_consistent() {
     assert!(scene.model_lengths_m.iter().all(|length| *length > 0.0));
 }
 
-/// 车流里五款车都有，且前后车之间留有间隔：同一车道上后车的前杠不越过前车的车尾。
+/// 车流里五款车都有，且同一车道上后车的前杠不越过前车的车尾；每 100 步核对一次。
 #[test]
 fn vehicles_of_every_model_keep_their_real_length_apart() {
     let mut demo = demo(200, 0);
-    demo.advance(3_000).unwrap();
+    let mut pairs = 0;
+    for _ in 0..60 {
+        demo.advance(100).unwrap();
+        pairs += check_gaps(&demo);
+    }
+    assert!(pairs > 3_000, "只核对了 {pairs} 对前后车");
+}
+
+/// 核对一帧中每一对前后车，返回对数。
+fn check_gaps(demo: &CorridorDemo) -> usize {
     let (scene, frame) = (demo.scene(), demo.frame());
     let present: HashSet<_> = frame.vehicle_models.iter().copied().collect();
     assert_eq!(present.len(), scene.model_names.len());
@@ -110,7 +119,7 @@ fn vehicles_of_every_model_keep_their_real_length_apart() {
             }
         }
     }
-    assert!(pairs > 50, "只找到 {pairs} 对前后车");
+    pairs
 }
 
 /// 推进一段足以让车辆驶出并补充的时间，核对编号从不复用，也不会出现在相距很远的两处。
