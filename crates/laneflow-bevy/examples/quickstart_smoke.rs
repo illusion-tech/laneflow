@@ -19,7 +19,6 @@ mod transform {
     pub use bevy_transform::TransformSystems;
 }
 
-#[path = "../quickstart.rs"]
 mod quickstart;
 
 use std::{num::NonZeroU32, time::Duration};

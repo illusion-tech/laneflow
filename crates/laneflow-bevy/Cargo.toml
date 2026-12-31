@@ -7,6 +7,8 @@ repository.workspace = true
 license.workspace = true
 description = "LaneFlow 的 Bevy 0.20 Reference Adapter crate。"
 publish = false
+# examples/ 里还有 quickstart_smoke.rs 这个测试，所以示例都在下面逐个声明。
+autoexamples = false
 
 [lib]
 name = "laneflow_bevy"
@@ -93,7 +95,7 @@ path = "examples/support/road_cross_section.rs"
 
 [[test]]
 name = "quickstart_smoke"
-path = "examples/support/quickstart_smoke.rs"
+path = "examples/quickstart_smoke.rs"
 
 [[test]]
 name = "corridor_traffic_smoke"
