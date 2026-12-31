@@ -290,6 +290,12 @@ pub(super) const FINALIZE_PARALLEL_ROWS: usize = 1;
 /// 并行收尾的段数上限。
 pub(super) const FINALIZE_MAX_PARTS: usize = 128;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FinalizeSummary {
+    pub(super) reservation_passages: usize,
+    pub(super) may_emit_non_entry: bool,
+}
+
 /// 一段连续资源行的收尾规划与其按行序排列的暂存决定、通行区间转移。
 /// 由执行池持有（只在多线程分发时存在），跨拍保留容量。
 #[derive(Debug, Default)]
@@ -297,8 +303,8 @@ pub(crate) struct FinalizePart {
     pub(super) rows: Vec<FinalizeRowPlan>,
     pub(super) decisions: Vec<ConflictDecision>,
     pub(super) transitions: Vec<ConflictPassageTransition>,
-    /// 本段资源行上已提交 reservation 的通行段数之和，用于落账前预留。
-    pub(super) reservation_passages: Option<usize>,
+    /// 仅在本段完成时交付。私有空间不足则丢弃整批摘要。
+    pub(super) summary: Option<FinalizeSummary>,
     #[cfg(test)]
     pub(super) deny_growth: bool,
 }
@@ -403,9 +409,8 @@ pub(super) struct FinalizeView<'a> {
 pub(super) fn plan_resource_row(
     view: &FinalizeView<'_>,
     index: usize,
-    decisions: &mut Vec<ConflictDecision>,
-    transitions: &mut Vec<ConflictPassageTransition>,
-    #[cfg(test)] deny_growth: bool,
+    part: &mut FinalizePart,
+    summary: &mut FinalizeSummary,
 ) -> Option<FinalizeRowPlan> {
     let vehicles = &view.read.committed.vehicles;
     let row = view.updates.row(index, vehicles);
@@ -443,12 +448,12 @@ pub(super) fn plan_resource_row(
         control_changed: None,
     };
     let result = (|| -> Result<(), PlanFailure> {
-        free_gate_decisions(view.read, fields, 0, |decision| {
+        summary.may_emit_non_entry |= free_gate_decisions(view.read, fields, 0, |decision| {
             push_private(
-                decisions,
+                &mut part.decisions,
                 decision,
                 #[cfg(test)]
-                deny_growth,
+                part.deny_growth,
             )
         })?;
         let slot = handle.index() as usize;
@@ -472,10 +477,10 @@ pub(super) fn plan_resource_row(
                 let next = view.updates.row(index, vehicles).state();
                 passage_transitions(view.read, view.conflict, next, range, |transition| {
                     push_private(
-                        transitions,
+                        &mut part.transitions,
                         transition,
                         #[cfg(test)]
-                        deny_growth,
+                        part.deny_growth,
                     )
                 })?
             }
@@ -527,8 +532,8 @@ pub(super) fn plan_resource_row(
         Err(PlanFailure::Invalid(error)) => Some(error),
         Err(PlanFailure::Unmaterialized) => return None,
     };
-    plan.decisions_end = decisions.len();
-    plan.transitions_end = transitions.len();
+    plan.decisions_end = part.decisions.len();
+    plan.transitions_end = part.transitions.len();
     Some(plan)
 }
 
@@ -594,13 +599,14 @@ pub(super) fn passage_transitions<E: From<ConflictInvariant>>(
     Ok(all_clear)
 }
 
-/// 车辆本拍越过的、无需资源的普通 Gate 的定稿决定；只读，决定按 hop 顺序交给 `push`。
+/// 按 hop 发射无资源门决定，同时报告正式运动范围内是否触及非入口门。
+/// 资源门同样能生成非入口决定。零进度回看的前一门只参与冲突决定。
 pub(super) fn free_gate_decisions<E: From<ConflictInvariant>>(
     read: crate::kernel::phase::StepReadView<'_>,
     fields: GateMotion,
     update_sequence: u32,
     mut push: impl FnMut(ConflictDecision) -> Result<(), E>,
-) -> Result<(), E> {
+) -> Result<bool, E> {
     let previous = fields.previous;
     let next = fields.next;
     let first_hop = if previous.progress_mm == 0 && previous.carry_um == 0 {
@@ -618,7 +624,7 @@ pub(super) fn free_gate_decisions<E: From<ConflictInvariant>>(
                 < read.binding.revision.traffic().lane_lengths_millimetres()[edge.index()]
         })
     {
-        return Ok(());
+        return Ok(false);
     }
     let first = compiled.gate_hops.partition_point({
         #[cfg(test)]
@@ -630,6 +636,7 @@ pub(super) fn free_gate_decisions<E: From<ConflictInvariant>>(
         crate::kernel::route_query_research::note_search("conflict_tick:2062");
         |hop| *hop <= next.route_edge_index
     });
+    let mut may_emit_non_entry = false;
     for index in first..last {
         let hop = compiled.gate_hops[index];
         let edge = compiled.edges[hop as usize];
@@ -644,12 +651,15 @@ pub(super) fn free_gate_decisions<E: From<ConflictInvariant>>(
             crate::kernel::route_query_research::note_search("conflict_tick:2074");
             |entry| entry.entry_hop < hop
         });
-        if compiled.conflict_gate_ranges[hop as usize].len != 0
-            || compiled
-                .waiting
-                .get(waiting)
-                .is_some_and(|entry| entry.entry_hop == hop)
+        if compiled
+            .waiting
+            .get(waiting)
+            .is_some_and(|entry| entry.entry_hop == hop)
         {
+            continue;
+        }
+        may_emit_non_entry |= hop >= previous.route_edge_index;
+        if compiled.conflict_gate_ranges[hop as usize].len != 0 {
             continue;
         }
         let maneuver = compiled.maneuvers.partition_point({
@@ -709,5 +719,5 @@ pub(super) fn free_gate_decisions<E: From<ConflictInvariant>>(
             outcome,
         })?;
     }
-    Ok(())
+    Ok(may_emit_non_entry)
 }

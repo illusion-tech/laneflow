@@ -5,9 +5,9 @@ use super::decision::{
 use super::gate_batch::GateBatch;
 use super::platoon;
 use super::schedule::{
-    ConflictMotionPlan, FINALIZE_MAX_PARTS, FINALIZE_PARALLEL_ROWS, FinalizePart, FinalizeView,
-    PreparedConflictGrant, free_gate_decisions, passage_transitions, plan_resource_row,
-    reservation_passage_total,
+    ConflictMotionPlan, FINALIZE_MAX_PARTS, FINALIZE_PARALLEL_ROWS, FinalizePart, FinalizeSummary,
+    FinalizeView, PreparedConflictGrant, free_gate_decisions, passage_transitions,
+    plan_resource_row, reservation_passage_total,
 };
 use super::{StackMember, map_acquire_error, reserve, stacking};
 use crate::kernel::conflict::{GrantResourceBundle, WaitingAdmissionEntitlement};
@@ -20,11 +20,14 @@ use laneflow_static_network::BoundedDistance;
 
 /// 借用绑定本次收尾。未完成、失败或已重新写入的更新不能交给输出阶段。
 #[derive(Clone, Copy)]
-pub(crate) struct FinalizedRows<'a>(&'a MotionUpdates);
+pub(crate) struct FinalizedRows<'a> {
+    updates: &'a MotionUpdates,
+    pub(crate) may_emit_non_entry: bool,
+}
 
 impl<'a> FinalizedRows<'a> {
     pub(crate) fn updates(self) -> &'a MotionUpdates {
-        self.0
+        self.updates
     }
 
     /// 绕过 P5 的测试独立按正式顺序构造序号。
@@ -45,7 +48,10 @@ impl<'a> FinalizedRows<'a> {
                 .expect("live fixture");
             updates.set_resource_sequence(pos, u32::try_from(rank).unwrap());
         }
-        Self(updates)
+        Self {
+            updates,
+            may_emit_non_entry: true,
+        }
     }
 }
 
@@ -615,7 +621,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         &mut self,
         next: &VehicleState,
         update_sequence: u32,
-    ) -> Result<(), StepError> {
+    ) -> Result<bool, StepError> {
         let previous = self
             .vehicle_state(next.handle)
             .ok_or(StepError::ConflictInvariantViolation)?;
@@ -647,7 +653,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         fields: GateMotion,
         update_sequence: u32,
         batch: &mut GateBatch,
-    ) -> Result<(), StepError> {
+    ) -> Result<bool, StepError> {
         let read = crate::kernel::phase::StepReadView {
             handoff_grants: None,
             binding: self.binding,
@@ -693,12 +699,15 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 && updates.resource_rows().len() >= FINALIZE_PARALLEL_ROWS
         });
         // 私有规划只读，不能完成时在任何共享预留之前切换到串行收尾。
-        let applied = if let Some(resources) = parallel {
+        let planned = if let Some(resources) = parallel {
             self.finalize_resource_rows_parallel(updates, resources, grant_passages)?
         } else {
-            false
+            None
         };
-        if !applied {
+        let may_emit_non_entry = if let Some(may_emit) = planned {
+            may_emit
+        } else {
+            let mut may_emit = false;
             let reservation_passages =
                 reservation_passage_total(self.read_view(), updates, updates.resource_rows());
             let limit = grant_passages
@@ -735,7 +744,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 }
                 let sequence = resource_sequence(live, &mut update_sequence, handle, prepared)?;
                 updates.set_resource_sequence(resource_index, sequence);
-                self.stage_resource_free_gate_fields(fields, sequence, &mut batch)?;
+                may_emit |= self.stage_resource_free_gate_fields(fields, sequence, &mut batch)?;
                 #[cfg(test)]
                 crate::kernel::conflict::count_conflict_work(|counts| {
                     counts.vehicle_grant_lookups += 1
@@ -816,7 +825,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 new_vehicle: None,
             };
             batch.finish(read, updates, &mut self.workspace.conflict_staged_decisions)?;
-        }
+            may_emit
+        };
 
         let now = self.committed.time_ms;
         if !self.binding.turns.gates.is_empty() {
@@ -961,7 +971,10 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         #[cfg(test)]
         drop(sparse_sort);
 
-        Ok(FinalizedRows(updates))
+        Ok(FinalizedRows {
+            updates,
+            may_emit_non_entry,
+        })
     }
 
     /// 预留本拍通行区间转移（及日志开启时的变更 owner）所需容量。
@@ -988,13 +1001,13 @@ impl crate::kernel::phase::StepWorkspace<'_> {
     /// 机动穿越状态与资格是否失效），协调器再按资源行顺序落账：推进 live 序号、
     /// 补写决定的更新序号、追加转移、清除失效资格并写控制记录。规划只读拍初
     /// 已提交状态与本拍暂存，彼此不依赖；落账顺序与串行循环一致，首错取最早的行。
-    /// 仅在开始共享预留前可以返回 Ok(false)，调用方此时执行一次串行收尾。
+    /// 仅在开始共享预留前可返回 None。成功时交付本批是否可能生成非入口决定。
     pub(super) fn finalize_resource_rows_parallel(
         &mut self,
         updates: &mut crate::kernel::motion_updates::MotionUpdates,
         resources: &crate::kernel::execution::ExecutionResources,
         grant_passages: usize,
-    ) -> Result<bool, StepError> {
+    ) -> Result<Option<bool>, StepError> {
         let rows = updates.resource_rows().len();
         let mut guard = resources
             .finalize_parts()
@@ -1008,7 +1021,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let present = guard.len();
         if present < wanted {
             if guard.try_reserve(wanted - present).is_err() {
-                return Ok(false);
+                return Ok(None);
             }
             guard.resize_with(wanted, FinalizePart::default);
         }
@@ -1021,7 +1034,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 .try_reserve((rows - part * span).min(span))
                 .is_err()
             {
-                return Ok(false);
+                return Ok(None);
             }
         }
         {
@@ -1057,21 +1070,19 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     view.updates,
                     &view.updates.resource_rows()[start..end],
                 );
+                let mut summary = FinalizeSummary {
+                    reservation_passages: passages,
+                    may_emit_non_entry: false,
+                };
                 for resource_index in start..end {
                     let index = view.updates.resource_rows()[resource_index].index();
-                    let Some(plan) = plan_resource_row(
-                        view,
-                        index,
-                        &mut part_output.decisions,
-                        &mut part_output.transitions,
-                        #[cfg(test)]
-                        part_output.deny_growth,
-                    ) else {
+                    let Some(plan) = plan_resource_row(view, index, part_output, &mut summary)
+                    else {
                         #[cfg(test)]
                         {
                             part_output.deny_growth = false;
                         }
-                        part_output.reservation_passages = None;
+                        part_output.summary = None;
                         return;
                     };
                     let failed = plan.error.is_some();
@@ -1080,19 +1091,21 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                         break;
                     }
                 }
-                part_output.reservation_passages = Some(passages);
+                part_output.summary = Some(summary);
             });
         }
         // 私有失败时尚未触碰共享输出。只在段汇总中合计决定，无须按行预扫。
         let mut limit = grant_passages;
         let mut additional = Some(0usize);
         let mut valid = true;
+        let mut may_emit_non_entry = false;
         for part in &guard[..wanted] {
-            let Some(count) = part.reservation_passages else {
-                return Ok(false);
+            let Some(summary) = part.summary else {
+                return Ok(None);
             };
+            may_emit_non_entry |= summary.may_emit_non_entry;
             limit = limit
-                .checked_add(count)
+                .checked_add(summary.reservation_passages)
                 .ok_or(StepError::ConflictScratchAllocFailed)?;
             additional = additional.and_then(|n| n.checked_add(part.decisions.len()));
             valid &= part.rows.last().is_none_or(|row| row.error.is_none());
@@ -1175,7 +1188,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         if !prepared {
             return Err(StepError::ConflictScratchAllocFailed);
         }
-        Ok(true)
+        Ok(Some(may_emit_non_entry))
     }
 
     fn stage_passage_transitions(

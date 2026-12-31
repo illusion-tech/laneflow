@@ -70,6 +70,11 @@ fn empty_ranges_match_linear_projection_at_every_edge_boundary() {
                                     && !compiled.waiting.iter().any(|entry| entry.entry_hop == *hop)
                             })
                             .collect();
+                        let reached_non_entry = compiled.gate_hops.iter().copied().any(|hop| {
+                            hop >= old_hop
+                                && (hop < next_hop || (hop == next_hop && next_progress == length))
+                                && !compiled.waiting.iter().any(|entry| entry.entry_hop == hop)
+                        });
                         let mut actual = Vec::new();
                         let mut updates = crate::kernel::motion_updates::MotionUpdates::from_states(
                             &[(slot, next)],
@@ -118,11 +123,12 @@ fn empty_ranges_match_linear_projection_at_every_edge_boundary() {
                             expected_completed
                         );
                         world.state.workspace.conflict_staged_decisions.clear();
-                        world
+                        let may_emit = world
                             .state
                             .step_workspace()
                             .stage_resource_free_gate_decisions(&next, 0)
                             .unwrap();
+                        assert_eq!(may_emit, reached_non_entry);
                         let decisions = &world.state.workspace.conflict_staged_decisions;
                         assert_eq!(
                             decisions

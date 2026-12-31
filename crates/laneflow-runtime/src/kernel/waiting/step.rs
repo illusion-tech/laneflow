@@ -493,20 +493,23 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                     outcome: self.final_waiting_decision(plan),
                 });
         }
-        let parallel = execution.filter(|resources| {
-            resources.coordinator_parallel()
-                && updates.resource_rows().len() >= NON_ENTRY_PARALLEL_ROWS
-        });
-        let staged = match parallel
-            .and_then(|resources| resources.non_entry_parts().map(|parts| (resources, parts)))
-        {
-            Some((resources, mut parts)) => {
-                self.stage_non_entry_parallel(updates, resources, &mut parts)?
+        // 收尾已完整检查本拍的门范围。仅省去非入口遍历，入口前缀与事件仍按原序处理。
+        if finalized.may_emit_non_entry {
+            let parallel = execution.filter(|resources| {
+                resources.coordinator_parallel()
+                    && updates.resource_rows().len() >= NON_ENTRY_PARALLEL_ROWS
+            });
+            let staged = match parallel
+                .and_then(|resources| resources.non_entry_parts().map(|parts| (resources, parts)))
+            {
+                Some((resources, mut parts)) => {
+                    self.stage_non_entry_parallel(updates, resources, &mut parts)?
+                }
+                None => false,
+            };
+            if !staged {
+                self.stage_non_entry_serial(updates)?;
             }
-            None => false,
-        };
-        if !staged {
-            self.stage_non_entry_serial(updates)?;
         }
         self.workspace
             .waiting_staged_decisions
