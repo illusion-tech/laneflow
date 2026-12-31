@@ -216,7 +216,8 @@ impl Orbit {
             aim.focus.z + step.x * sin - step.y * cos,
         );
         let to = to.clamp(self.low, self.high);
-        aim.focus = Vec3::new(to.x, 0.0, to.y);
+        // 高度不变：路不一定在零高程上。
+        aim.focus = Vec3::new(to.x, aim.focus.y, to.y);
     }
 
     pub fn glide(&mut self, seconds: f32) {

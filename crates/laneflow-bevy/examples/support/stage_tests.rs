@@ -1,5 +1,5 @@
 //! 车辆模型、车身朝向与镜头：舞台里不需要窗口就能检查的部分。
-use bevy_math::{Vec2, Vec3};
+use bevy_math::{Vec2, Vec3, Vec3Swizzles};
 
 use super::{
     orbit::{Orbit, Shot},
@@ -100,6 +100,39 @@ fn the_camera_stays_in_range_and_settles_on_its_target() {
     orbit.drag(Vec2::NAN, Vec2::ZERO, 1.0);
     orbit.glide(1.0);
     assert!(orbit.shown.transform().is_finite());
+}
+
+/// 路可以高于或低于零高程。飞往另一处的途中拖动，镜头仍然落在目标的高度上。
+#[test]
+fn panning_keeps_the_height_the_camera_is_heading_for() {
+    let (low, high) = (Vec2::ZERO, Vec2::new(200.0, 100.0));
+    for level in [120.0, -120.0] {
+        let whole = Shot {
+            focus: Vec3::new(100.0, level, 50.0),
+            ..Shot::whole(low, high, 0.5)
+        };
+        // 近景对准坡上的一处，比全景的焦点高。
+        let close = Shot {
+            focus: Vec3::new(60.0, level + 8.0, 40.0),
+            distance: 60.0,
+            ..whole
+        };
+        for (from, to) in [(whole, close), (close, whole)] {
+            let mut orbit = Orbit::new(from, low, high);
+            orbit.fly_to(to);
+            for _ in 0..5 {
+                orbit.glide(1.0 / 60.0);
+            }
+            assert!((orbit.shown.focus.y - to.focus.y).abs() > 1.0);
+            orbit.drag(Vec2::new(0.01, 0.0), Vec2::ZERO, 0.0);
+            for _ in 0..240 {
+                orbit.glide(1.0 / 60.0);
+            }
+            let moved = orbit.shown.focus - to.focus;
+            assert!(moved.y.abs() < 0.01, "{moved}");
+            assert!((0.1..5.0).contains(&moved.xz().length()), "{moved}");
+        }
+    }
 }
 
 #[test]
