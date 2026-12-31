@@ -1,8 +1,11 @@
 //! 无窗口运行 `quickstart.rs` 里的同一份代码。
 //!
-//! 示例照用户的写法用 `bevy::prelude`；这里不编译整个 Bevy，由下面两个模块给出同名的部分。
+//! 示例照用户的写法用 `bevy::prelude`；默认不编译整个 Bevy，由下面两个模块给出同名的部分。
+//! 开了 `native-example` 就用真正的 Bevy，连同窗口部分的测试一起运行。
+#[cfg(not(feature = "native-example"))]
 extern crate self as bevy;
 
+#[cfg(not(feature = "native-example"))]
 mod prelude {
     pub use bevy_app::{App, PostUpdate};
     pub use bevy_ecs::{
@@ -15,6 +18,7 @@ mod prelude {
     pub use bevy_transform::components::Transform;
 }
 
+#[cfg(not(feature = "native-example"))]
 mod transform {
     pub use bevy_transform::TransformSystems;
 }
@@ -23,12 +27,12 @@ mod quickstart;
 
 use std::{num::NonZeroU32, time::Duration};
 
+use bevy::prelude::{App, Entity, Transform, Vec3};
 use bevy_time::{TimePlugin, TimeUpdateStrategy};
 use bevy_transform::TransformPlugin;
 use laneflow_bevy::{LaneFlowCommittedPoseBatch, LaneFlowSession, LaneFlowSessionConfig};
 use laneflow_runtime::VehicleHandle;
 use laneflow_spatial::FramePlacementToken;
-use prelude::{App, Entity, Transform, Vec3};
 use quickstart::Poses;
 
 fn app(session: LaneFlowSession) -> App {

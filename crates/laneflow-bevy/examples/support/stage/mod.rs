@@ -15,8 +15,8 @@ pub(super) mod pin;
 pub(super) mod scenery;
 
 use bevy::{
-    asset::AssetEventSystems, prelude::*, transform::TransformSystems, ui::UiSystems,
-    window::WindowResolution,
+    asset::AssetEventSystems, camera::visibility::VisibilitySystems, prelude::*,
+    transform::TransformSystems, ui::UiSystems, window::WindowResolution,
 };
 
 use super::{options::Options, orbit::Orbit, street::Street};
@@ -39,7 +39,7 @@ pub(super) struct Framed;
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Placed;
 
-/// 左上角的文字已经填好。示例把填写它的系统放进来。
+/// 填好左上角的文字。示例把填写它的系统放进来；没有文字时，随后在同一帧收起。
 #[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct Captioned;
 
@@ -94,7 +94,13 @@ pub(super) fn prepare(app: &mut App, orbit: Orbit, hints: &str) {
     let hints = hints.to_owned();
     app.init_resource::<Look>()
         .init_resource::<look::Palette>()
-        .configure_sets(PostUpdate, Captioned.before(UiSystems::Prepare))
+        .add_systems(
+            PostUpdate,
+            caption::hide_when_empty
+                .after(Captioned)
+                .before(UiSystems::Prepare)
+                .before(VisibilitySystems::VisibilityPropagate),
+        )
         .add_systems(
             Startup,
             (scenery::shine, move |mut commands: Commands| {
@@ -109,43 +115,11 @@ pub(super) fn prepare(app: &mut App, orbit: Orbit, hints: &str) {
         )
         .add_systems(
             Update,
-            (
-                look::switch,
-                (look::repaint, look::relight, look::reink),
-                caption::hide_when_empty,
-            )
+            (look::switch, (look::repaint, look::relight, look::reink))
                 .chain()
                 .after(Framed),
         );
 }
 
-/// 核对 `system` 确实排在位置传递与网格上传之前：加上相反的约束，调度图必须成环。
 #[cfg(test)]
-pub(super) fn assert_placed<M>(
-    install: impl Fn(&mut App),
-    system: impl IntoSystemSet<M, Set: Clone>,
-) {
-    use bevy::{
-        camera::visibility::VisibilityPlugin,
-        ecs::schedule::{InternedSystemSet, Schedules},
-    };
-
-    let system = system.into_system_set();
-    let is_consistent = |reverse: fn(&mut App, InternedSystemSet)| {
-        let mut app = App::new();
-        app.add_plugins((TransformPlugin, AssetPlugin::default(), VisibilityPlugin))
-            .init_asset::<Mesh>();
-        install(&mut app);
-        reverse(&mut app, system.clone().intern());
-        let mut schedules = app.world_mut().resource_mut::<Schedules>();
-        let mut schedule = schedules.remove(PostUpdate).unwrap();
-        schedule.initialize(app.world_mut()).is_ok()
-    };
-    assert!(is_consistent(|_, _| ()));
-    assert!(!is_consistent(|app, system| {
-        app.configure_sets(PostUpdate, TransformSystems::Propagate.before(system));
-    }));
-    assert!(!is_consistent(|app, system| {
-        app.configure_sets(PostUpdate, AssetEventSystems.before(system));
-    }));
-}
+pub(super) mod testing;

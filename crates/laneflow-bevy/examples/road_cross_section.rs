@@ -124,6 +124,17 @@ Mouse: wheel zoom; left drag pan; right drag orbit
     let road = find(root, corridor, frame)?;
     let surface = road.surface()?;
     describe(&road, &surface)?;
+    let mut app = stage::window(NAME, &options);
+    install(&mut app, road)?;
+    if let Some(request) = options.capture {
+        install_capture(&mut app, request.path);
+    }
+    Ok(app.run())
+}
+
+/// 按取回的横断面布景，摆好镜头和剖线。
+fn install(app: &mut App, road: Road) -> Result<(), Box<dyn Error>> {
+    let surface = road.surface()?;
     let drawing = geometry::build(&surface).ok_or("路面截面数据不完整")?;
     let ends = surface.spans().last().ok_or("走廊没有路面")?.stations_mm;
     let length = ends[1].0 as f64 / 1000.0;
@@ -138,8 +149,7 @@ Mouse: wheel zoom; left drag pan; right drag orbit
     let mut whole = Shot::whole(low + MARGIN * 0.5, high - MARGIN * 0.5, 1.25);
     whole.focus.y = level;
 
-    let mut app = stage::window(NAME, &options);
-    stage::prepare(&mut app, Orbit::new(whole, low, high), HINTS);
+    stage::prepare(app, Orbit::new(whole, low, high), HINTS);
     app.insert_resource(Cut {
         at: length * 0.5,
         length,
@@ -154,16 +164,24 @@ Mouse: wheel zoom; left drag pan; right drag orbit
     .insert_resource(road)
     .add_systems(Startup, build.after(stage::Built))
     .add_systems(Update, (slide, fly, mark).chain().before(stage::Framed));
-    if let Some(request) = options.capture {
-        let mut frames = 0;
-        app.add_systems(PostUpdate, move |world: &mut World| {
-            frames += 1;
-            if frames == WARMUP_FRAMES {
-                capture::shoot(world, request.path.clone(), || Ok(()));
-            }
-        });
-    }
-    Ok(app.run())
+    Ok(())
+}
+
+/// 等渲染管线就绪，核对屏幕文字后存图。这里没有交通，不必等到哪一拍。
+fn install_capture(app: &mut App, path: PathBuf) {
+    let mut frames = 0;
+    let shoot = move |world: &mut World| {
+        frames += 1;
+        if frames != WARMUP_FRAMES {
+            return;
+        }
+        let text = widths(world.resource(), world.resource());
+        let taken = text.and_then(|text| capture::shoot(world, path.clone(), &text, || Ok(())));
+        if let Err(error) = taken {
+            capture::give_up(world, &error);
+        }
+    };
+    app.add_systems(PostUpdate, shoot.after(stage::Captioned));
 }
 
 /// 没有指定时，取第一条带完整横断面的走廊，和它自己的坐标框架。
@@ -274,6 +292,24 @@ fn station(cut: &Cut) -> u64 {
     (cut.at * 1000.0) as u64
 }
 
+/// 屏幕上的一行：剖线的位置，和这一处车道与设施带各自的总宽。
+fn widths(road: &Road, cut: &Cut) -> Result<String, String> {
+    let surface = road.surface().map_err(|error| error.to_string())?;
+    let (mut lanes, mut others) = (0.0, 0.0);
+    for strip in surface.strips() {
+        let sides = surface.offsets_m(strip, station(cut));
+        let [left, right] = sides.ok_or("剖线不在路上")?;
+        match strip {
+            RoadStrip::Lane(_) => lanes += left - right,
+            RoadStrip::Facility(_) => others += left - right,
+        }
+    }
+    Ok(format!(
+        "at {:.0} m    lanes {lanes:.1} m    facilities {others:.1} m",
+        cut.at
+    ))
+}
+
 /// 剖线移动后重画，并写出这一处的宽度。
 fn mark(
     cut: Res<Cut>,
@@ -287,27 +323,56 @@ fn mark(
         return Ok(());
     }
     let surface = road.surface().map_err(|error| error.to_string())?;
-    let station = station(&cut);
-    let line = geometry::cut(&surface, station).ok_or("剖线不在路上")?;
+    let line = geometry::cut(&surface, station(&cut)).ok_or("剖线不在路上")?;
     for old in &old {
         commands.entity(old).despawn();
     }
     if let Some(mut line) = props.put(Tint::Accent, &line) {
         line.insert(CutLine);
     }
-    let (mut lanes, mut others) = (0.0, 0.0);
-    for strip in surface.strips() {
-        let [left, right] = surface.offsets_m(strip, station).ok_or("剖线不在路上")?;
-        match strip {
-            RoadStrip::Lane(_) => lanes += left - right,
-            RoadStrip::Facility(_) => others += left - right,
-        }
-    }
-    for mut text in &mut captions {
-        text.0 = format!(
-            "at {:.0} m    lanes {lanes:.1} m    facilities {others:.1} m",
-            cut.at
-        );
+    let text = widths(&road, &cut)?;
+    for mut caption in &mut captions {
+        caption.0.clone_from(&text);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::render::view::screenshot::Screenshot;
+
+    fn install(app: &mut App) {
+        let road = find(road::revision().unwrap(), None, None).unwrap();
+        super::install(app, road).unwrap();
+    }
+
+    #[test]
+    fn the_first_frame_shows_the_widths_at_the_cut() {
+        stage::testing::assert_captioned(install, |world| {
+            widths(world.resource(), world.resource()).unwrap()
+        });
+    }
+
+    /// 剖线动了，文字没有跟上：不出图。
+    #[test]
+    fn a_picture_needs_the_widths_of_the_current_cut() {
+        for is_stale in [false, true] {
+            let mut app = stage::testing::app(|app| {
+                install(app);
+                install_capture(app, "a.png".into());
+                let slip = |mut cut: ResMut<Cut>| cut.bypass_change_detection().at = 3.0;
+                if is_stale {
+                    app.add_systems(PostUpdate, slip.before(stage::Captioned));
+                }
+            });
+            for _ in 0..WARMUP_FRAMES {
+                app.update();
+            }
+            let mut shots = app.world_mut().query::<&Screenshot>();
+            assert_eq!(shots.iter(app.world()).count(), usize::from(!is_stale));
+            let exit = app.should_exit();
+            assert_eq!(exit, is_stale.then(AppExit::error));
+        }
+    }
 }

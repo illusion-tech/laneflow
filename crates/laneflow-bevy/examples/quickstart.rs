@@ -9,7 +9,7 @@ mod bends;
 mod network;
 #[path = "support/scene_loader.rs"]
 mod scene_loader;
-#[cfg(not(test))]
+#[cfg(feature = "native-example")]
 #[path = "support/quickstart_window.rs"]
 mod window;
 
@@ -34,13 +34,13 @@ const STARTS: [(u32, u32); 5] = [(1, 75), (1, 20), (0, 40), (3, 90), (3, 20)];
 const PLACEMENT: FramePlacementToken = FramePlacementToken::new(1);
 
 #[cfg(not(test))]
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<AppExit, Box<dyn Error>> {
     let session = session()?;
-    if let Some(mut app) = window::open(&session)? {
-        install(&mut app, session)?;
-        app.run();
-    }
-    Ok(())
+    let Some(mut app) = window::open(&session)? else {
+        return Ok(AppExit::Success);
+    };
+    install(&mut app, session)?;
+    Ok(app.run())
 }
 
 /// 一、装好路网和车型，登记路线，放上车。

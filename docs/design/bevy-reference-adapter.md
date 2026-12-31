@@ -216,12 +216,14 @@ LFPS、安装世界和绑定 Spatial 的固定写法在各示例共用的 `suppo
 同步在 `PostUpdate`、Transform 传播前运行。提取失败、绑定缺失、Transform 不可用或位姿不是有限值时，
 记录原因，并保留整批旧变换。`quickstart_smoke` 直接编译同一个主文件，在无窗口的 `App` 中验证：
 全部车辆在 1 秒内移动且与批次一致；有车在红灯前停下、绿灯后开走，两个方向的车不同时在路口里；
-失败时不产生半批更新。本例不扩展 Runtime 或 Adapter API，也不作性能认证。
+失败时不产生半批更新。窗口部分另有测试，第一帧就要写出这一帧的数字，并且看得见。本例不扩展
+Runtime 或 Adapter API，也不作性能认证。
 
 ```powershell
 cargo run --locked -p laneflow-bevy --example quickstart --features native-example
 cargo check --locked -p laneflow-bevy --example quickstart --features native-example
 cargo test --locked -p laneflow-bevy --test quickstart_smoke
+cargo test --locked -p laneflow-bevy --example quickstart --features native-example
 ```
 
 `native-example` 仍是非默认 opt-in，完整 `DefaultPlugins` / window / renderer 留在示例边界。v0.7 `native_reference`、campus JSON 与 `laneflow_data::from_scenario_json_slice` 已删除。现行走廊 native example 使用检入 catalog 0.5 与 LFCA，prepare 绑到已安装共享路网修订并 `register_route`；50–200 回流见 [#475][issue-475]。
@@ -911,8 +913,8 @@ cargo test --locked -p laneflow-bevy --features native-example --example parking
 ### 19.5 停表政策
 
 本例不暂停 `Time`，也不清 accumulator。维护耗时按普通帧时间进入下一帧的 accumulator；超过
-catch-up 上限时按 Session 规则保留 backlog，并在 HUD 显示。切换本身不推进 Tick。这是示例声明的
-宿主政策，不代表所有宿主都应如此。
+catch-up 上限时按 Session 规则保留 backlog，记在同帧摘要里，不写到屏幕上。切换本身不推进 Tick。
+这是示例声明的宿主政策，不代表所有宿主都应如此。
 
 ### 19.6 表现规则
 
@@ -1010,7 +1012,8 @@ cargo test --locked -p laneflow-bevy --features native-example --example revisio
 - 屏幕上最多三个数字或一句话，加一行按键提示；诊断写到日志里。
 - 各示例的外观与定时出图参数一致：`--look light|dark`、`--screenshot PATH`、`--at-tick T`。
   `road_cross_section` 没有交通，不接受 `--at-tick`。
-  定时出图先核对屏幕文字，再存图；缺参数、重复或未知参数在创建窗口之前失败。
+  七个示例出图都经过同一步：左上角的文字与这一帧的数据一致才存图；核对不过或图片没有存成，进程都
+  以非零状态退出。缺参数、重复或未知参数在创建窗口之前失败。
 
 `street_drawing` 用各示例的路网检验同一套画法：连通城区、复杂路口、信号走廊、`quickstart` 的
 小路口、停车的街道，以及切换前后的两个修订。

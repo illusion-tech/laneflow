@@ -5,7 +5,7 @@ use super::{
     corridor_host::{self as host, Summary},
     corridor_replay::{self as replay, ReplayClock},
     options::CaptureRequest,
-    stage::{self, caption::Caption, capture},
+    stage::{self, capture},
 };
 
 #[derive(Resource)]
@@ -33,19 +33,18 @@ fn shoot(world: &mut World) {
     if !world.resource::<ReplayClock>().ready(&summary) {
         return;
     }
-    let mut text = world.query_filtered::<&Text, With<Caption>>();
-    if text.single(world).map(|text| &text.0).ok() != Some(&summary.hud()) {
-        host::fail(world, host::Stage::Presentation, "截图 HUD 与同帧摘要不符");
-        host::exit_on_failure(world);
-        return;
-    }
     let mut capture = world.resource_mut::<Capture>();
     capture.is_done = true;
     let path = capture.request.path.clone();
-    println!("capture frame={} {}", summary.frame, summary.log());
     let evidence = replay::evidence(&summary);
     let evidence_path = path.with_extension("toml");
-    capture::shoot(world, path, move || {
+    let taken = capture::shoot(world, path, &summary.hud(), move || {
         Ok(std::fs::write(&evidence_path, &evidence)?)
     });
+    if let Err(error) = taken {
+        host::fail(world, host::Stage::Presentation, error);
+        host::exit_on_failure(world);
+        return;
+    }
+    println!("capture frame={} {}", summary.frame, summary.log());
 }
