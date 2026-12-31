@@ -27,6 +27,14 @@ const GALLERY: [(&str, &str); 2] = [
     ("/zh/examples/", "/examples/"),
 ];
 const GALLERY_FILE: &str = "examples/index.html";
+/// 架构页、能力与限制页与它们的译文。加入它们之前发布的网站没有这几页，回退时不核对。
+const REFERENCES: [(&str, &str); 4] = [
+    ("/architecture/", "/zh/architecture/"),
+    ("/zh/architecture/", "/architecture/"),
+    ("/capabilities/", "/zh/capabilities/"),
+    ("/zh/capabilities/", "/capabilities/"),
+];
+const REFERENCES_FILE: &str = "architecture/index.html";
 /// 一段录屏，以及点了才下载它的链接。
 const PLAYER: &str = "[data-part=\"player\"]";
 const CLIP: &str = "[data-part=\"clip\"]";
@@ -141,6 +149,10 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
         session: format!("/session/{id}"),
         is_old: OLD_HOMES.contains(&commit),
     };
+    let mut pages = TRANSLATIONS.to_vec();
+    if dist.join(REFERENCES_FILE).is_file() {
+        pages.extend(REFERENCES);
+    }
     let result = PAGES
         .iter()
         .try_for_each(|page| check_page(&browser, gate, port, page))
@@ -157,7 +169,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 Ok(())
             }
         })
-        .and_then(|()| check_navigation(&browser, gate, port))
+        .and_then(|()| check_navigation(&browser, gate, port, &pages))
         .and_then(|()| {
             if browser.is_old {
                 println!("这是已经发布的旧首页，不核对换主题、就地换语言、脚本缺失与控件的位置");
@@ -529,10 +541,15 @@ fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
 }
 
 /// 每页都可以打开另一种语言的页面；不存在的地址显示 404 页面。首页的演示还没有取到，不占用处理器。
-fn check_navigation(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<(), String> {
+fn check_navigation(
+    browser: &Browser<'_>,
+    gate: &Mutex<()>,
+    port: u16,
+    pages: &[(&str, &str)],
+) -> Result<(), String> {
     let origin = format!("http://127.0.0.1:{port}");
     let held = gate.lock().map_err(|error| error.to_string())?;
-    for (page, translated) in TRANSLATIONS {
+    for (page, translated) in pages {
         browser.open(&format!("{origin}{page}"))?;
         browser.click(&browser.find(LANGUAGE)?)?;
         let expected = format!("{origin}{translated}");

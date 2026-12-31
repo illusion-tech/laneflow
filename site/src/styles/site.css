@@ -348,6 +348,28 @@ button {
   outline: none;
 }
 
+/* 示例、架构与能力三页的开头：大标题在左，说明在右。 */
+.opening {
+  display: grid;
+  grid-template-columns: 7fr 5fr;
+  gap: 28px clamp(32px, 6vw, 88px);
+  align-items: end;
+}
+
+.opening h1 {
+  font-size: clamp(48px, 8.4vw, 116px);
+  line-height: 1;
+  letter-spacing: -0.045em;
+}
+
+.opening .note {
+  margin-top: 18px;
+}
+
+.opening .note + .note {
+  margin-top: 6px;
+}
+
 .lead {
   color: var(--soft);
   font-size: clamp(16px, 1.35vw, 19px);
@@ -460,6 +482,12 @@ footer a:hover {
   display: grid;
   gap: 18px;
   margin-top: 48px;
+}
+
+@media (max-width: 1000px) {
+  .opening {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 760px) {

@@ -1,0 +1,431 @@
+/* 架构页与能力页。 */
+.reference {
+  padding: clamp(48px, 8vw, 104px) var(--side) clamp(80px, 13vh, 150px);
+}
+
+.reference > section,
+.groups {
+  margin-top: clamp(88px, 15vh, 160px);
+}
+
+.reference a {
+  color: var(--link);
+}
+
+.head {
+  display: grid;
+  grid-template-columns: 7fr 5fr;
+  gap: 18px clamp(32px, 6vw, 88px);
+  align-items: end;
+}
+
+.reference h3 code {
+  font: inherit;
+}
+
+/* 只给读屏软件。 */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* 职责划分：应用与 LaneFlow 各占一条车道，中间是分道虚线。 */
+.duties {
+  width: 100%;
+  margin-top: clamp(36px, 5vw, 60px);
+  border-collapse: collapse;
+  background: repeating-linear-gradient(var(--soft) 0 16px, transparent 16px 40px) 58.5% 0 / 2px 100% no-repeat;
+  text-align: start;
+}
+
+.duties :is(th, td) {
+  padding: 18px 0;
+  vertical-align: top;
+  text-align: start;
+}
+
+.duties tr > :first-child {
+  width: 17%;
+  padding-right: 24px;
+  font-weight: 700;
+}
+
+.duties tr > :nth-child(2) {
+  width: 41.5%;
+  padding-right: clamp(24px, 4vw, 56px);
+}
+
+.duties tr > :nth-child(3) {
+  padding-left: clamp(24px, 4vw, 56px);
+}
+
+.duties thead th {
+  padding-top: 0;
+  font-size: 19px;
+}
+
+.duties tbody tr {
+  border-top: 1px solid var(--line);
+}
+
+/* 数据流：从左到右五列，窄屏时从上到下。 */
+.pipeline {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-rows: auto 1fr 1fr;
+  gap: 14px 34px;
+  margin: clamp(36px, 5vw, 60px) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pipeline li {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+}
+
+.stage {
+  color: var(--soft);
+  font-size: 14px;
+}
+
+.node {
+  position: relative;
+  align-content: center;
+  padding: 20px 22px;
+  border-radius: 22px;
+  background: var(--panel);
+}
+
+.node:only-of-type {
+  grid-row: span 2;
+}
+
+.node h3 {
+  font-size: 17px;
+}
+
+.node p {
+  margin-top: 6px;
+  color: var(--soft);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.node.optional {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--line);
+}
+
+.pipeline li + li .node::before,
+.pipeline li + li .node:only-of-type::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: -23px;
+  width: 9px;
+  height: 9px;
+  border: solid var(--soft);
+  border-width: 2px 2px 0 0;
+  transform: translateY(-50%) rotate(45deg);
+}
+
+/* 路网与车型都进入 TrafficWorld。 */
+.pipeline li + li .node:only-of-type::before {
+  top: 25%;
+}
+
+.pipeline li + li .node:only-of-type::after {
+  top: 75%;
+}
+
+/* 一次步进：四条线是四个线程，填满的是正在计算的线程。 */
+.phases {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 34px;
+  margin: clamp(36px, 5vw, 60px) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.threads {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 26px;
+}
+
+.threads i {
+  height: 8px;
+  border-radius: 4px;
+  background: linear-gradient(var(--ink) 0 0) 0 / var(--busy, 0) 100% no-repeat var(--panel);
+}
+
+.threads.many {
+  & i:nth-child(1) {
+    --busy: 94%;
+  }
+
+  & i:nth-child(2) {
+    --busy: 100%;
+  }
+
+  & i:nth-child(3) {
+    --busy: 86%;
+  }
+
+  & i:nth-child(4) {
+    --busy: 97%;
+  }
+}
+
+.threads.one i:first-child {
+  --busy: 100%;
+}
+
+.phases p,
+.rules p {
+  margin-top: 8px;
+  color: var(--soft);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin-top: 32px;
+}
+
+.legend i {
+  display: inline-block;
+  width: 26px;
+  height: 14px;
+  margin-right: 10px;
+  vertical-align: -2px;
+}
+
+.legend .many {
+  background: repeating-linear-gradient(var(--ink) 0 2px, transparent 2px 4px);
+}
+
+.legend .one {
+  background: linear-gradient(var(--ink) 0 0) center / 100% 2px no-repeat;
+}
+
+.rules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 44px clamp(32px, 6vw, 88px);
+  margin-top: clamp(36px, 5vw, 60px);
+}
+
+.crates {
+  margin: clamp(36px, 5vw, 60px) 0 0;
+}
+
+.crates > div {
+  display: grid;
+  grid-template-columns: 4fr 6fr 2fr;
+  gap: 6px clamp(24px, 4vw, 56px);
+  padding-block: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.crates dt {
+  display: grid;
+  justify-items: start;
+}
+
+.crates code {
+  font: 15px/1.75 var(--code);
+}
+
+.crates dd {
+  margin: 0;
+}
+
+.crates .when {
+  color: var(--soft);
+}
+
+/* 能力：组名停在左侧，右侧逐项列出。 */
+.groups {
+  display: grid;
+  gap: clamp(72px, 11vh, 120px);
+}
+
+.group {
+  display: grid;
+  grid-template-columns: 3fr 9fr;
+  gap: 24px clamp(24px, 4vw, 56px);
+}
+
+.group > h2 {
+  position: sticky;
+  top: 32px;
+  align-self: start;
+  font-size: clamp(26px, 2.6vw, 36px);
+}
+
+.group article {
+  display: grid;
+  grid-template-columns: 3fr 6fr auto;
+  gap: 8px clamp(20px, 3vw, 40px);
+  padding-block: 26px;
+  border-top: 1px solid var(--line);
+}
+
+.limit {
+  display: flex;
+  gap: 12px;
+  margin-top: 10px;
+  color: var(--soft);
+  font-size: 15px;
+}
+
+.limit strong {
+  flex: none;
+  font-weight: 600;
+}
+
+.see {
+  display: grid;
+  align-content: start;
+  justify-items: end;
+  gap: 4px;
+  min-width: 4.5em;
+  font-size: 14px;
+  line-height: 1.9;
+}
+
+.missing-list,
+.next ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.missing-list li,
+.next li {
+  padding-block: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.missing-list + .note {
+  margin-top: 10px;
+}
+
+.next ul {
+  margin-top: 28px;
+}
+
+@media (max-width: 1000px) {
+  .head,
+  .group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .group > h2 {
+    position: static;
+  }
+
+  .pipeline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: none;
+  }
+
+  .pipeline li {
+    grid-column: 1 / -1;
+    grid-row: auto;
+    grid-template-columns: subgrid;
+    grid-template-rows: auto;
+  }
+
+  .stage,
+  .node:only-of-type {
+    grid-column: 1 / -1;
+    grid-row: auto;
+  }
+
+  .pipeline li + li .node::before,
+  .pipeline li + li .node:only-of-type::before,
+  .pipeline li + li .node:only-of-type::after {
+    display: none;
+  }
+
+  .phases {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .phases li {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 0 24px;
+    padding-block: 20px;
+    border-top: 1px solid var(--line);
+  }
+
+  .threads {
+    grid-row: span 2;
+    align-content: center;
+    gap: 6px;
+    margin: 0;
+  }
+
+  .threads i {
+    height: 6px;
+  }
+}
+
+@media (max-width: 760px) {
+  .rules {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+
+  /* 每一行先写事项，再依次写两边各做什么。 */
+  .duties,
+  .duties :is(tbody, tr, th, td) {
+    display: block;
+    background: none;
+  }
+
+  .duties thead {
+    display: none;
+  }
+
+  .duties tbody tr {
+    padding-block: 20px;
+  }
+
+  .duties tr > :is(:first-child, :nth-child(2), :nth-child(3)) {
+    width: auto;
+    padding: 0;
+  }
+
+  .duties td {
+    margin-top: 10px;
+  }
+
+  .duties td::before {
+    content: attr(data-side);
+    display: block;
+    color: var(--soft);
+    font-size: 14px;
+  }
+
+  .crates > div,
+  .group article {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .see {
+    display: flex;
+    gap: 20px;
+  }
+}
