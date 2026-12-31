@@ -131,10 +131,9 @@ pub(super) fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
         for i in 0..2 {
             let proof = &t.paths()[paths[i]];
             let head = now[i].div_euclid(1_000);
-            let tail = head - 4_500;
             assert_eq!(
                 holds[i],
-                head > 0 && tail < proof.clear_mm,
+                expects_reservation(proof, world.vehicle(cars[i]).unwrap(), 0, 4_500),
                 "tick {tick}, path {i}, head {head}"
             );
             if holds[i] && !last[i] {
@@ -156,7 +155,7 @@ pub(super) fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
                 checkpoint = true;
             }
             if !holds[i] && last[i] {
-                assert!(tail >= proof.clear_mm);
+                assert!(head - 4_500 >= proof.clear_mm);
                 let mut at_release = resume(&t, &previous);
                 at_release.step(TickInput::new(STEP)).unwrap();
                 equal(&world, &at_release);
@@ -178,6 +177,14 @@ pub(super) fn drive(j: Junction, paths: [usize; 2], starts: [u32; 2]) {
                 ([true; 2], [true; 2], [true; 2])
             );
             assert_eq!(holds, [false; 2]);
+            assert!(
+                world
+                    .state
+                    .conflict_read()
+                    .committed_reservations()
+                    .is_empty()
+            );
+            assert!(world.state.conflict_read().duties().is_empty());
             return;
         }
     }
@@ -417,8 +424,7 @@ fn a_direct_ordinary_turn_is_still_gated_through_its_exit() {
     drive(j, [0, 1], [32_000; 2]);
 }
 
-#[test]
-fn both_outer_swings_protect_distinct_traffic_streams() {
+pub(super) fn outer_swings() -> Junction {
     let mut j = junction();
     j.roads[2] = road(3, [2_010, -30_000], Heading::North);
     j.roads[3] = road(4, [2_010, 30_000], Heading::North);
@@ -429,6 +435,12 @@ fn both_outer_swings_protect_distinct_traffic_streams() {
         exit: 5,
         ..j.paths[1]
     });
+    j
+}
+
+#[test]
+fn both_outer_swings_protect_distinct_traffic_streams() {
+    let j = outer_swings();
     let t = compile(&j);
     eprintln!("outer zones={:?}", t.zones());
     let early = t.zones().iter().find(|z| z.pair == [0, 1]).unwrap();

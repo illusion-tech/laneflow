@@ -16,6 +16,8 @@ mod commands;
 mod connected;
 #[path = "borrowed_driving/demand.rs"]
 mod demand;
+#[path = "borrowed_driving/envelope.rs"]
+mod envelope;
 #[path = "borrowed_driving/matrix.rs"]
 mod matrix;
 #[path = "borrowed_driving/parking.rs"]
@@ -26,6 +28,8 @@ mod revisions;
 mod shared_entry;
 #[path = "borrowed_driving/shared_exit.rs"]
 mod shared_exit;
+#[path = "borrowed_driving/steering.rs"]
+mod steering;
 #[path = "borrowed_driving/support.rs"]
 mod support;
 #[path = "borrowed_driving/sweep.rs"]
@@ -337,7 +341,7 @@ fn slow_long_turn_clears_before_a_fast_straight_vehicle_can_enter() {
             assert_eq!(held[0], now[0] < (t.paths()[0].clear_mm + 9900) * 1000);
             assert_eq!(
                 held[1],
-                now[1] >= 1000 && now[1] < (t.paths()[1].clear_mm + 4500) * 1000
+                expects_reservation(&t.paths()[1], w.vehicle(cars[1]).unwrap(), 0, 4_500)
             );
             if held[0] {
                 assert!(now[1] <= 0 && !held[1]);
@@ -590,6 +594,20 @@ fn front(trial: &Trial, path: usize, state: VehicleState) -> i64 {
         + i64::from(state.progress_mm())
 }
 
+// 从门前驶入、路线未裁剪的单门机动。入口边末和已驶入下一边 0 mm
+// 的几何位置相同，须先按边的出现下标判断是否过门。清尾取等释放。
+fn expects_reservation(
+    path: &turn::PathProof,
+    state: VehicleState,
+    first: usize,
+    length: i64,
+) -> bool {
+    let edge = state.route_edge_index() as usize - first;
+    let start = path.stations_mm[edge];
+    assert_eq!(length, i64::from(state.length_mm));
+    start >= 0 && start + i64::from(state.progress_mm()) - length < path.clear_mm
+}
+
 #[test]
 fn final_artifact_drives_both_streams_to_release() {
     let trial = compile(&junction());
@@ -606,7 +624,7 @@ fn final_artifact_drives_both_streams_to_release() {
             let held = world.conflict_reservation(h).is_some();
             assert_eq!(
                 held,
-                pos > 0 && pos - 4_500 < trial.paths()[n].clear_mm,
+                expects_reservation(&trial.paths()[n], state, 0, 4_500),
                 "tick {tick}, path {n}, {pos}"
             );
             seen[n] |= held;

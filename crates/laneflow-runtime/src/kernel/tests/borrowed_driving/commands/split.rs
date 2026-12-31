@@ -152,10 +152,9 @@ pub(super) fn drive(t: &Trial, i: usize, room: i64, straight: bool) {
                 );
             }
         }
-        let peer_front = front(t, 1 - i, w.vehicle(second).unwrap());
         assert_eq!(
             w.conflict_reservation(second).is_some(),
-            peer_front > 0 && peer_front - LENGTH < t.paths()[1 - i].clear_mm
+            expects_reservation(&t.paths()[1 - i], w.vehicle(second).unwrap(), 0, LENGTH)
         );
         let held = w.conflict_reservation(first).is_some();
         let rear = front(t, i, w.vehicle(first).unwrap()) - LENGTH;

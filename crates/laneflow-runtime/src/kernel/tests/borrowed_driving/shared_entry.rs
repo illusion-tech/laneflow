@@ -1,7 +1,7 @@
 //! A1 的三条走法必须来自同一份最终几何。门前净距按车辆次序核对，门后独立查冲突区。
 use super::*;
 
-fn opposing() -> Junction {
+pub(super) fn opposing() -> Junction {
     let mut j = junction();
     j.roads[2] = road(3, [-10_000, 30_000], Heading::South);
     j.roads[3] = road(1, [-10_000, -36_000], Heading::South);
@@ -191,8 +191,29 @@ fn tail_on_the_shared_stop_line_still_counts_and_a_micrometre_matters() {
 
 #[test]
 fn three_cars_use_the_same_final_approach_with_and_without_signals() {
+    three_streams(false);
+}
+
+#[test]
+fn both_outer_swings_stay_reserved_in_three_stream_traffic() {
+    three_streams(true);
+}
+
+fn three_streams(swing: bool) {
+    let (label, arrivals) = if swing {
+        (
+            "A3",
+            [[-1_000, -30_000, -30_000], [-10_000, -6_000, -4_000]],
+        )
+    } else {
+        ("A1", [[-4_000, -5_000, -16_000], [-16_000, -5_000, -4_000]])
+    };
     for signal in [false, true] {
-        let mut j = opposing();
+        let mut j = if swing {
+            matrix::outer_swings()
+        } else {
+            opposing()
+        };
         if signal {
             let mut s = matrix::signal();
             s.path_groups.push((0, 0));
@@ -200,14 +221,20 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
             j.signal = Some(s);
         }
         let t = compile(&j);
-        if signal {
+        if signal && !swing {
             // 同进口有分流，不能把直达终点的上界套给它。下方仅做行驶对照。
             assert!(matches!(
                 audited(input(&t, profiles(), 1)),
                 Err(crate::ClearanceError::Missing { .. })
             ));
         }
-        for starts in [[-4000, -5000, -16000], [-16000, -5000, -4000]] {
+        let early = swing.then(|| {
+            let zone = |pair| t.zones().iter().find(|z| z.pair == pair).unwrap();
+            assert!(zone([0, 1]).end[0] < zone([0, 2]).first[0]);
+            assert!(zone([0, 2]).last[1] > t.paths()[2].exit_mm);
+            zone([0, 1]).end[0]
+        });
+        for starts in arrivals {
             let mut w = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
             let r = register(&mut w, &t);
             let ids = [0, 1, 2];
@@ -226,6 +253,7 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
             };
             let mut crossed = [0; 3];
             let mut released = [0; 3];
+            let mut partial = None;
             for tick in 1..=1_500 {
                 let old = position(&w);
                 let active = cars.map(|h| w.vehicle(h).unwrap().status() == VehicleStatus::Active);
@@ -245,8 +273,10 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
                 }
                 assert!(!held[0] || (!held[1] && !held[2]));
                 for i in ids {
-                    let head = new[i].div_euclid(1000);
-                    assert_eq!(held[i], head > 0 && head - 4500 < t.paths()[i].clear_mm);
+                    assert_eq!(
+                        held[i],
+                        expects_reservation(&t.paths()[i], w.vehicle(cars[i]).unwrap(), 0, 4_500)
+                    );
                     if held[i] && crossed[i] == 0 {
                         crossed[i] = tick;
                     }
@@ -254,7 +284,13 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
                         released[i] = tick;
                     }
                 }
-                if crossed.contains(&tick) || released.contains(&tick) {
+                if held[0]
+                    && partial.is_none()
+                    && early.is_some_and(|c| new[0] >= (c + 4_500) * 1_000)
+                {
+                    partial = Some(tick);
+                }
+                if crossed.contains(&tick) || released.contains(&tick) || partial == Some(tick) {
                     cold = matrix::resume(&t, &saved);
                 }
                 if cars
@@ -264,7 +300,7 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
                     assert!(w.state.conflict_read().duties().is_empty());
                     assert!(w.state.conflict_read().committed_reservations().is_empty());
                     eprintln!(
-                        "A1 signal={signal} starts={starts:?} entered={crossed:?} cleared={released:?} drained={tick}"
+                        "{label} signal={signal} starts={starts:?} entered={crossed:?} cleared={released:?} drained={tick} partial={partial:?}"
                     );
                     break;
                 }
@@ -274,6 +310,15 @@ fn three_cars_use_the_same_final_approach_with_and_without_signals() {
                 ids.iter()
                     .all(|&i| crossed[i] > 0 && crossed[i] < released[i])
             );
+            if swing {
+                let first = partial.unwrap();
+                assert!(crossed[0] < first && first < released[0]);
+                if starts[0] == -1_000 {
+                    assert!(crossed[1] > released[0] && crossed[2] > released[0]);
+                } else {
+                    assert!(crossed[0] > released[1] && crossed[0] > released[2]);
+                }
+            }
         }
     }
 }

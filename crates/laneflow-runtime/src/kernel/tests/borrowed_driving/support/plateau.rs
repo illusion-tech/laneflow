@@ -330,11 +330,10 @@ fn drive(w: &mut TrafficWorld, t: &Trial, tracks: &[Track; 2], road: &Pavement) 
         }
         let held = cars.map(|h| w.conflict_reservation(h).is_some());
         for i in 0..2 {
-            let tail = now[i].div_euclid(1_000) - [9_900, 4_500][i];
             let p = &t.paths()[i];
             assert_eq!(
                 held[i],
-                now[i] >= 1_000 && tail < p.clear_mm,
+                expects_reservation(p, w.vehicle(cars[i]).unwrap(), 0, [9_900, 4_500][i]),
                 "{i} tick {tick}"
             );
             if active[i]

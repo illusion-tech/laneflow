@@ -2,6 +2,8 @@
 use super::*;
 use turn::Connection;
 
+#[path = "connected/choices.rs"]
+mod choices;
 #[path = "connected/combined.rs"]
 pub(super) mod combined;
 #[path = "connected/repeated.rs"]
@@ -68,13 +70,20 @@ struct Route {
 
 impl Route {
     fn trace(t: &Trial) -> Self {
+        let route = Self::through(t, VISITS);
+        let (again, _) = route.gates[4];
+        assert_eq!(&route.edges[again..], t.paths()[0].route_edges());
+        route
+    }
+
+    fn through(t: &Trial, visits: impl IntoIterator<Item = usize>) -> Self {
         let mut route = Self {
             edges: vec![],
             stations: vec![],
             gates: vec![],
         };
         let mut gate = 0;
-        for i in VISITS {
+        for i in visits {
             let p = &t.paths()[i];
             let edges = p.route_edges();
             let approach = p.stations_mm.iter().position(|&s| s == 0).unwrap();
@@ -97,17 +106,19 @@ impl Route {
             );
             gate += p.stations_mm[edges.len()];
         }
-        let (again, _) = route.gates[4];
-        assert_eq!(&route.edges[again..], t.paths()[0].route_edges());
         route
     }
 
     fn end_before_stop_line(&mut self, t: &Trial) {
+        self.trim_exit(t, 0);
+    }
+
+    fn trim_exit(&mut self, t: &Trial, path: usize) {
         self.edges.pop();
         self.stations.pop();
         assert_eq!(
-            &self.edges[self.gates[4].0..],
-            t.paths()[0].maneuver_edges()
+            &self.edges[self.gates.last().unwrap().0..],
+            t.paths()[path].maneuver_edges()
         );
     }
 
@@ -198,9 +209,14 @@ fn drive(phases: [u32; 3], stop: bool, independent: bool) {
         let snap = matrix::equal(&w, &cold);
         let v = w.vehicle(car).unwrap();
         let head = route.head(v);
-        let expected = route.gates.iter().enumerate().position(|(n, &(_, at))| {
-            head > at && head - 4_500 < at + t.paths()[VISITS[n]].clear_mm
-        });
+        let expected = route
+            .gates
+            .iter()
+            .enumerate()
+            .position(|(n, &(entry, at))| {
+                v.route_edge_index() as usize > entry
+                    && head - 4_500 < at + t.paths()[VISITS[n]].clear_mm
+            });
         let claim = w.conflict_reservation(car);
         assert_eq!(
             claim.map(|c| c.maneuver_occurrence_index() as usize),
