@@ -69,6 +69,7 @@ fn junction() -> Junction {
         authored_curves: Default::default(),
         grade_rate: 0.,
         plateau: None,
+        corridor_rise_mm: 0,
         accesses: vec![],
         parking: None,
         crossing: None,
