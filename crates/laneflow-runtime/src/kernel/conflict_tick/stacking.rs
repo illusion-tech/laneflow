@@ -16,11 +16,10 @@ use crate::kernel::phase::StepReadView;
 use crate::kernel::tables::CompiledRoute;
 use crate::kernel::world::ReservationDownstreamClaimPlan;
 use crate::{
-    ConflictPassageRange, DownstreamRoutePoint, ParkingBinding, StepError, VehicleHandle,
-    VehicleState,
+    ConflictPassageRange, DownstreamRoutePoint, ParkingBinding, VehicleHandle, VehicleState,
 };
 
-const INVARIANT: StepError = StepError::ConflictInvariantViolation;
+use super::ConflictInvariant;
 
 /// 限时驶离条件：不属于跟入链的成员按拍初速度须在这么久之内驶到所需位置。
 const LEAVE_WITHIN_S: i64 = 3;
@@ -163,30 +162,32 @@ impl<'a> StepReadView<'a> {
     ///
     /// `platoon` 为空时没有跟入链。候选和序列的每一辆依次交给 `visit`，由后向前；空间条件随后
     /// 仍可能不成立。
-    pub(in crate::kernel) fn stacked_storage(
+    pub(in crate::kernel) fn stacked_storage<E: From<ConflictInvariant>>(
         self,
         candidate: VehicleState,
         range: ConflictPassageRange,
         platoon: Option<Platoon<'_>>,
-        mut visit: impl FnMut(StackMember) -> Result<(), StepError>,
-    ) -> Result<Option<ReservationDownstreamClaimPlan>, StepError> {
+        mut visit: impl FnMut(StackMember) -> Result<(), E>,
+    ) -> Result<Option<ReservationDownstreamClaimPlan>, E> {
         let gate = range.admission_gate_hop();
         let Some(single) = self.single_storage(candidate, range)? else {
             return Ok(None);
         };
-        let route = self.compiled_route(range.route()).ok_or(INVARIANT)?;
-        let occurrences = covered(route, gate).ok_or(INVARIANT)?;
+        let route = self
+            .compiled_route(range.route())
+            .ok_or(ConflictInvariant)?;
+        let occurrences = covered(route, gate).ok_or(ConflictInvariant)?;
         let owners = match platoon.map(|platoon| platoon.owners(occurrences)) {
             None => 0,
             Some(Some(owners)) => owners,
             Some(None) => return Ok(None),
         };
-        let body = self.body_of(&candidate).ok_or(INVARIANT)?;
+        let body = self.body_of(&candidate).ok_or(ConflictInvariant)?;
         let start_mm = body.front_mm;
         let mut target = single.target();
         let mut target_mm = route
             .mileage_mm(target.route_edge_index(), target.progress_mm())
-            .ok_or(INVARIANT)?;
+            .ok_or(ConflictInvariant)?;
         let mut last = Foremost {
             state: candidate,
             body,
@@ -215,19 +216,19 @@ impl<'a> StepReadView<'a> {
                     })
             } else {
                 self.ahead_of(&last.state, last.body, last.required_mm, gap_mm)
-                    .ok_or(INVARIANT)?
+                    .ok_or(ConflictInvariant)?
             };
             let (vehicle, clear_mm) = match ahead {
                 Ahead::Clear => break,
                 Ahead::Blocked => return Ok(None),
                 Ahead::Occupied(vehicle, clear_mm) => (vehicle, clear_mm),
             };
-            let state = self.state_or_new(vehicle).ok_or(INVARIANT)?;
+            let state = self.state_or_new(vehicle).ok_or(ConflictInvariant)?;
             if state.handle == candidate.handle {
                 return Ok(None);
             }
-            let body = self.body_of(&state).ok_or(INVARIANT)?;
-            let length_mm = body.covered_mm().ok_or(INVARIANT)?;
+            let body = self.body_of(&state).ok_or(ConflictInvariant)?;
+            let length_mm = body.covered_mm().ok_or(ConflictInvariant)?;
             // 横移到当前车道、车尾还在路段起点之前的车辆，不能只算到起点。
             if length_mm < i64::from(state.length_mm)
                 && body.route.ordinary_leg_start(body.cursor) != 0
@@ -235,10 +236,12 @@ impl<'a> StepReadView<'a> {
                 return Ok(None);
             }
             let front_mm = last.front_mm + clear_mm + length_mm;
-            if met_before(route, candidate.route_edge_index, start_mm, front_mm).ok_or(INVARIANT)? {
+            if met_before(route, candidate.route_edge_index, start_mm, front_mm)
+                .ok_or(ConflictInvariant)?
+            {
                 return Ok(None);
             }
-            gap_mm = self.stack_gap_mm(&last.state).ok_or(INVARIANT)?;
+            gap_mm = self.stack_gap_mm(&last.state).ok_or(ConflictInvariant)?;
             let Some(added_mm) = gap_mm.checked_add(state.length_mm) else {
                 return Ok(None);
             };
@@ -261,7 +264,7 @@ impl<'a> StepReadView<'a> {
             ) {
                 Ok(target) => target,
                 Err(ConflictAcquireError::NoGrant(_)) => return Ok(None),
-                Err(_) => return Err(INVARIANT),
+                Err(_) => return Err(ConflictInvariant.into()),
             };
             let Ok(plan) = self.extend_downstream_claim_plan(single, gate, target) else {
                 return Ok(None);
@@ -283,7 +286,7 @@ impl<'a> StepReadView<'a> {
                     (body.route, rear_mm.1),
                     target_mm - rear_mm.0,
                 )
-                .ok_or(INVARIANT)?
+                .ok_or(ConflictInvariant)?
             {
                 return Ok(None);
             }
@@ -297,7 +300,7 @@ impl<'a> StepReadView<'a> {
                 };
                 if !self
                     .borrowed_leader_exited(range, state, held, None)
-                    .ok_or(INVARIANT)?
+                    .ok_or(ConflictInvariant)?
                 {
                     return Ok(None);
                 }
@@ -311,7 +314,7 @@ impl<'a> StepReadView<'a> {
             if remaining_mm > 0
                 && !self
                     .own_bounds_allow(&state, held, required)
-                    .ok_or(INVARIANT)?
+                    .ok_or(ConflictInvariant)?
             {
                 return Ok(None);
             }
@@ -323,7 +326,7 @@ impl<'a> StepReadView<'a> {
                 required_mm,
                 chained,
             };
-            gap_mm = self.stack_gap_mm(&state).ok_or(INVARIANT)?;
+            gap_mm = self.stack_gap_mm(&state).ok_or(ConflictInvariant)?;
             count += 1;
         }
         let member = last.member(gap_mm, count != 0);
@@ -387,11 +390,11 @@ impl<'a> StepReadView<'a> {
         self,
         candidate: VehicleState,
         range: ConflictPassageRange,
-    ) -> Result<Option<ReservationDownstreamClaimPlan>, StepError> {
+    ) -> Result<Option<ReservationDownstreamClaimPlan>, ConflictInvariant> {
         let plan = match self.reservation_downstream_claim_plan(range, candidate) {
             Ok(plan) => plan,
             Err(ConflictAcquireError::NoGrant(_)) => return Ok(None),
-            Err(_) => return Err(INVARIANT),
+            Err(_) => return Err(ConflictInvariant),
         };
         match self.committed_downstream_bounds_allow(
             candidate,
@@ -400,7 +403,7 @@ impl<'a> StepReadView<'a> {
         ) {
             Ok(()) => Ok(Some(plan)),
             Err(DownstreamEvalError::NoGrant) => Ok(None),
-            Err(DownstreamEvalError::Invariant) => Err(INVARIANT),
+            Err(DownstreamEvalError::Invariant) => Err(ConflictInvariant),
         }
     }
 
@@ -509,10 +512,10 @@ impl<'a> StepReadView<'a> {
         self,
         plan: ReservationDownstreamClaimPlan,
         member: StackMember,
-    ) -> Result<bool, StepError> {
+    ) -> Result<bool, ConflictInvariant> {
         let mut covered = true;
         self.compiled_route(member.state.route)
-            .ok_or(INVARIANT)?
+            .ok_or(ConflictInvariant)?
             .visit_gap_span(
                 self.binding.revision.traffic(),
                 member.required,
@@ -592,8 +595,8 @@ impl<'a> StepReadView<'a> {
         self,
         state: VehicleState,
         hop: u32,
-    ) -> Result<BoundedDistance, StepError> {
-        let route = self.compiled_route(state.route).ok_or(INVARIANT)?;
+    ) -> Result<BoundedDistance, ConflictInvariant> {
+        let route = self.compiled_route(state.route).ok_or(ConflictInvariant)?;
         crate::kernel::tables::distance_to_occurrence_start(
             &route.occurrence_segments,
             &route.occurrence_offsets,
@@ -602,17 +605,25 @@ impl<'a> StepReadView<'a> {
             state.progress_mm,
             hop as usize + 1,
         )
-        .ok_or(INVARIANT)
+        .ok_or(ConflictInvariant)
     }
 
     /// 车辆按拍初速度以紧急减速度还能停在 `hop` 处的 Gate 前。
     ///
     /// 整数几何 §5.1 的连续可停判据，与黄灯豁免相同；离散位移余数由运动提交处理。
-    pub(super) fn stops_at_gate(self, state: VehicleState, hop: u32) -> Result<bool, StepError> {
+    pub(super) fn stops_at_gate(
+        self,
+        state: VehicleState,
+        hop: u32,
+    ) -> Result<bool, ConflictInvariant> {
         let BoundedDistance::Finite(gate_mm) = self.distance_to_gate(state, hop)? else {
             return Ok(true);
         };
-        let profile = self.binding.profiles.get(state.profile).ok_or(INVARIANT)?;
+        let profile = self
+            .binding
+            .profiles
+            .get(state.profile)
+            .ok_or(ConflictInvariant)?;
         Ok(
             laneflow_motion_kernel::stop_distance_um(state.speed_mm_s, profile.emergency_decel())
                 <= u64::from(gate_mm) * 1_000,

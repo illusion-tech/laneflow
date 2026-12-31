@@ -1317,6 +1317,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             motion_bases: &self.workspace.motion_bases,
         }
         .conflict_stop_at(state, delta_s, compiled, profile, None)
+        .map_err(Into::into)
     }
 }
 

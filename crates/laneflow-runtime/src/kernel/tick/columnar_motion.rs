@@ -643,9 +643,7 @@ fn compute(
             };
             let conflict = view
                 .conflict_stop_at(state, delta_s, compiled, profile, cursor_row)
-                .map_err(|error| {
-                    // 只读屏障查询只会因路线距离或下游空间的不变量破坏而失败。
-                    debug_assert_eq!(error, StepError::ConflictInvariantViolation);
+                .map_err(|crate::kernel::conflict_tick::ConflictInvariant| {
                     MotionRowError::ConflictInvariantViolation
                 })?;
             report.checkpoint = MotionCheckpoint::Calculation;

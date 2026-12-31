@@ -921,6 +921,7 @@ impl MotionTaskView<'_> {
         profile: Option<VehicleProfileView>,
     ) -> Result<Option<ResourceBarrier>, StepError> {
         self.conflict_stop_at(state, delta_s, compiled, profile, None)
+            .map_err(Into::into)
     }
 
     /// conflict_stop_for 的冻结暂存视图版：P4 裁决 motion plan + 拍初
@@ -934,7 +935,7 @@ impl MotionTaskView<'_> {
         compiled: &CompiledRoute,
         profile: Option<VehicleProfileView>,
         cursor_row: Option<&MotionCursorRow>,
-    ) -> Result<Option<ResourceBarrier>, StepError> {
+    ) -> Result<Option<ResourceBarrier>, crate::kernel::conflict_tick::ConflictInvariant> {
         let grant_hop = self
             .conflict_motion_by_vehicle
             .get(state.handle().index() as usize)

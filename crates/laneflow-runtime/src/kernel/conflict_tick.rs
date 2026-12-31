@@ -15,6 +15,16 @@ mod schedule;
 mod stacking;
 mod task_view;
 
+/// 只读资源查询只可能违反冲突不变量。真正写入暂存时由访问者另行报告增长失败。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ConflictInvariant;
+
+impl From<ConflictInvariant> for crate::StepError {
+    fn from(ConflictInvariant: ConflictInvariant) -> Self {
+        Self::ConflictInvariantViolation
+    }
+}
+
 pub(crate) use self::decision::{CandidateOrderKey, ConflictCandidate, gate_hop_line_distance};
 pub use self::decision::{
     ConflictDecision, ConflictDecisionOutcome, ConflictNoGrantReason, ConflictRouteAnchor,

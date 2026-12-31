@@ -278,9 +278,9 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             .stacked_storage(*state, passage, None, |member| {
                 inside |= self
                     .handoff_inside_gap(member)
-                    .ok_or(crate::StepError::ConflictInvariantViolation)?;
+                    .ok_or(crate::kernel::conflict_tick::ConflictInvariant)?;
                 visit(member.state.handle);
-                Ok(())
+                Ok::<_, crate::kernel::conflict_tick::ConflictInvariant>(())
             })
             .map_err(|_| unprovable)?;
         let Some(plan) = plan.filter(|_| !inside) else {
