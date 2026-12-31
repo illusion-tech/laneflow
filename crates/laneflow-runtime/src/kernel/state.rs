@@ -7,7 +7,7 @@ use crate::kernel::occupancy::OccupancyIndex;
 use crate::kernel::parking::ParkingRuntimeState;
 use crate::kernel::tables::RouteSlot;
 use crate::kernel::waiting::{
-    WaitingAdmissionClaim, WaitingQueueEnds, WaitingQueueLink, WaitingVehiclePlan, WaitingZoneState,
+    WaitingAdmissionClaim, WaitingPlans, WaitingQueueEnds, WaitingQueueLink, WaitingZoneState,
 };
 use crate::{
     CommittedNetworkSource, ObservationStateSequence, VehicleHandle, VehicleState, WorldConfig,
@@ -1013,7 +1013,7 @@ pub(crate) struct TickWorkspace {
     pub(crate) next_signal_aspects: Box<[SignalAspect]>,
     /// tick scratch：每车至多一个新 Waiting admission claim。
     pub(crate) waiting_claims: Vec<WaitingAdmissionClaim>,
-    pub(crate) waiting_plans: Vec<WaitingVehiclePlan>,
+    pub(crate) waiting_plans: WaitingPlans,
     pub(crate) waiting_plan_by_vehicle: Box<[Option<std::num::NonZeroU32>]>,
     pub(crate) next_state_by_vehicle: Box<[u32]>,
     pub(crate) waiting_staged_decisions: Vec<crate::WaitingDecision>,
@@ -1260,7 +1260,7 @@ impl TickWorkspace {
             + committed_check.retained_bytes()
             + crate::kernel::state::vec_bytes(conflict_staged_decisions)
             + crate::kernel::state::vec_bytes(waiting_claims)
-            + crate::kernel::state::vec_bytes(waiting_plans)
+            + waiting_plans.retained_bytes()
             + crate::kernel::state::vec_bytes(waiting_staged_decisions)
             + crate::kernel::state::vec_bytes(waiting_non_entry_anchors)
             + crate::kernel::state::vec_bytes(staged_transition_events)

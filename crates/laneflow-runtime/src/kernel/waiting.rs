@@ -92,6 +92,8 @@ mod authority;
 mod commit;
 mod injection;
 mod model;
+mod plan_buffer;
+pub(crate) use plan_buffer::WaitingPlans;
 mod preview;
 mod step;
 
@@ -272,6 +274,27 @@ fn reserve_waiting_exact<T>(
         .map_err(|_| crate::StepError::WaitingScratchAllocFailed)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WaitingPlanError {
+    Waiting,
+    Conflict,
+}
+
+impl From<WaitingPlanError> for crate::StepError {
+    fn from(error: WaitingPlanError) -> Self {
+        match error {
+            WaitingPlanError::Waiting => Self::WaitingInvariantViolation,
+            WaitingPlanError::Conflict => Self::ConflictInvariantViolation,
+        }
+    }
+}
+
+impl From<crate::kernel::conflict_tick::ConflictInvariant> for WaitingPlanError {
+    fn from(_: crate::kernel::conflict_tick::ConflictInvariant) -> Self {
+        Self::Conflict
+    }
+}
+
 /// 一个预览对应的本车 Waiting 计划：只读已提交状态、路线与门策略。
 /// 不产生计划返回 `Ok(None)`，错误与计划内容与逐车串行求值相同。
 fn waiting_plan_for_preview(
@@ -279,15 +302,15 @@ fn waiting_plan_for_preview(
     update_sequence: usize,
     preview: super::vehicle_store::MotionValue,
     delta_s: f32,
-) -> Result<Option<WaitingVehiclePlan>, crate::StepError> {
+) -> Result<Option<WaitingVehiclePlan>, WaitingPlanError> {
     let vehicle = view.committed.live_order[update_sequence];
     let state = view
         .vehicle_state(vehicle)
-        .ok_or(crate::StepError::WaitingInvariantViolation)?;
+        .ok_or(WaitingPlanError::Waiting)?;
     let preview = preview.apply(state);
     let compiled = view
         .compiled_route(state.route)
-        .ok_or(crate::StepError::WaitingInvariantViolation)?;
+        .ok_or(WaitingPlanError::Waiting)?;
     // Waiting 区间按路线顺序且不重叠；既有 membership 的 entry 已在 cursor 后方。
     let first_pending = compiled.waiting.partition_point({
         #[cfg(test)]
@@ -315,7 +338,7 @@ fn waiting_plan_for_preview(
     let entry_index = usize::try_from(occurrence.entry_hop)
         .ok()
         .and_then(|value| value.checked_add(1))
-        .ok_or(crate::StepError::WaitingInvariantViolation)?;
+        .ok_or(WaitingPlanError::Waiting)?;
     let approach_distance_mm = match distance_to_occurrence_start(
         &compiled.occurrence_segments,
         &compiled.occurrence_offsets,
@@ -332,7 +355,7 @@ fn waiting_plan_for_preview(
         .get(occurrence.entry_hop as usize)
         .copied()
         .flatten()
-        .ok_or(crate::StepError::WaitingInvariantViolation)?;
+        .ok_or(WaitingPlanError::Waiting)?;
     let mut preview_crossed = preview.route_edge_index > occurrence.entry_hop;
     if !preview_crossed {
         // R6-1 复审修：申请预览按合同 §3.1.1 排除本次待申请 Waiting 自身
@@ -348,7 +371,7 @@ fn waiting_plan_for_preview(
             .binding
             .profiles
             .get(state.profile)
-            .ok_or(crate::StepError::WaitingInvariantViolation)?;
+            .ok_or(WaitingPlanError::Waiting)?;
         let tick_stop_hop = super::conflict_tick::application_stop_barrier(
             view,
             &state,
@@ -399,9 +422,8 @@ fn waiting_plan_for_preview(
     Ok(Some(WaitingVehiclePlan {
         vehicle,
         vehicle_update_sequence: u32::try_from(update_sequence)
-            .map_err(|_| crate::StepError::WaitingInvariantViolation)?,
-        occurrence_index: u32::try_from(occurrence_index)
-            .map_err(|_| crate::StepError::WaitingInvariantViolation)?,
+            .map_err(|_| WaitingPlanError::Waiting)?,
+        occurrence_index: u32::try_from(occurrence_index).map_err(|_| WaitingPlanError::Waiting)?,
         zone: occurrence.zone,
         maneuver_index: occurrence.maneuver_index,
         entry_hop: occurrence.entry_hop,
