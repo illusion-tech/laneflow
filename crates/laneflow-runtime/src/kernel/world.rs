@@ -649,14 +649,18 @@ impl crate::kernel::state::WorldState {
                     .conflict_read()
                     .authority_owners_valid(owner_valid, delta_ms)
         };
-        match execution.filter(|resources| resources.coordinator_parallel()) {
+        let read = self.conflict_read();
+        let (cells, owners, committed_cells) = read.authority_row_counts();
+        let rows = count
+            .saturating_add(owners)
+            .saturating_add(committed_cells)
+            .saturating_add(cells);
+        match execution.filter(|pool| pool.parallel_vehicle_rows(rows)) {
             Some(resources) => {
                 // 资源裁决权检查不等待全部车位段结束，也不再单独唤醒一次私有池。
                 // 第一块校验汇总计数与 staged 行，其余按种类切段：逐车、committed
                 // owner、committed cell 行、cell 表。cell 表段返回段内 reservation
                 // 数，合计须等于 committed cell 行数。
-                let read = self.conflict_read();
-                let (cells, owners, committed_cells) = read.authority_row_counts();
                 let wanted = resources
                     .dispatch_threads()
                     .saturating_mul(4)
@@ -721,7 +725,7 @@ impl crate::kernel::state::WorldState {
             let slot = *slot as usize;
             slot >= count || self.conflict_slot_valid(slot)
         };
-        match execution.filter(|resources| resources.coordinator_parallel()) {
+        match execution.filter(|pool| pool.parallel_vehicle_rows(slots.len())) {
             Some(resources) => {
                 let parts = resources
                     .dispatch_threads()

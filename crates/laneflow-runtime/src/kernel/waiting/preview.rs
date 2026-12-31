@@ -10,6 +10,15 @@ use crate::kernel::tick::PreviewError;
 /// 用 `force_preview_dispatch` 覆盖（cfg(test)）。
 const WAITING_PREVIEW_DISPATCH_MIN_ACTIVE: usize = 1_024;
 
+/// 每辆活动车至多产生一行输入。连上界都不够分发时，跳过输入表的预留与填充。
+pub(super) fn preview_dispatch_possible(active: usize) -> bool {
+    #[cfg(test)]
+    if preview_dispatch_forced() {
+        return true;
+    }
+    active >= WAITING_PREVIEW_DISPATCH_MIN_ACTIVE
+}
+
 /// 少于此行数时 P2 发现与消费保持串行；两遍分发的固定开销大于收益。
 /// 测试构建取 1，让多线程 fixture 都走并行路径并与串行参考比对。
 #[cfg(not(test))]
