@@ -1,8 +1,11 @@
-use std::fmt;
+use std::{fmt, num::NonZeroU64};
 
 use laneflow_static_network::{SharedNetworkRevision, vehicle::MeasurementBudget};
 
-use crate::{Cancellation, Key, Limits, MotionReport, Strategy, Trial, Verdict, motion};
+use crate::{
+    Cancellation, CoverageRow, FullNetwork, Key, Limits, MotionReport, SearchSummary, Strategy,
+    Trial, Verdict, Witness, control, coverage, motion,
+};
 
 /// 独立试算须按稳定键严格递增。关闭时不需要车型、轨迹或预算。
 #[derive(Clone, Copy, Debug, Default)]
@@ -10,6 +13,8 @@ pub enum Request<'a> {
     #[default]
     Disabled,
     Trials(&'a [Trial<'a>]),
+    /// 从当前候选展开基本覆盖，再逐工况核对完整运动。
+    Full(&'a FullNetwork<'a>),
 }
 
 /// 整份报告的处理条件。
@@ -37,6 +42,7 @@ pub enum Error {
     Binding(Key),
     Capability(Key),
     InvalidManifest,
+    InvalidExclusion,
     Budget,
     Allocation,
     Cancelled,
@@ -50,7 +56,8 @@ impl fmt::Display for Error {
             Self::InvalidInput(k) => write!(f, "工况输入无效 {k:?}"),
             Self::Binding(k) => write!(f, "工况与修订、走廊或框架不匹配 {k:?}"),
             Self::Capability(k) => write!(f, "主动调姿能力与工况不匹配 {k:?}"),
-            Self::InvalidManifest => f.write_str("试算清单为空、重复或未按稳定键排序"),
+            Self::InvalidManifest => f.write_str("行程、覆盖要求或试算清单无效"),
+            Self::InvalidExclusion => f.write_str("排除须按本报告的缺口顺序逐项确认并说明理由"),
             Self::Budget => f.write_str("工况、工作或报告额度超限"),
             Self::Allocation => f.write_str("无法分配完整报告"),
             Self::Cancelled => f.write_str("本次分析已取消"),
@@ -67,15 +74,14 @@ pub enum ReportLimit {
     Bytes,
 }
 
-/// 所选策略实际核对的运动范围。未找到一条合格的恒定升降运动不能排除变高度解。
+/// 所选策略实际核对的运动范围。试探未命中不能证明整个允许域不可达。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Search {
     FixedReference,
     ReferenceWitness,
-    Locked,
-    ConstantHeave,
-    NoCommonHeight,
-    NoOtherConstantHeight,
+    ControlledWitness,
+    Excluded,
+    Incomplete,
     WorkLimit,
     ReportLimit,
 }
@@ -85,12 +91,41 @@ pub enum Search {
 pub struct TrialReport {
     pub key: Key,
     pub search: Search,
+    pub control: SearchSummary,
     pub reference: Verdict,
     pub selected: Verdict,
+    /// 首次无法在真实路网上绑定的经过。其他工况已覆盖该边也不能为本工况补证。
+    pub unbound_visit: Option<usize>,
     pub report_limit: Option<ReportLimit>,
     pub work: u32,
     start: usize,
     count: usize,
+}
+
+/// 对当前报告中一项缺口的明确排除。范围由原行的车型载荷和覆盖要求确定。
+#[derive(Clone, Copy, Debug)]
+pub struct GapExclusion<'a> {
+    pub row: &'a CoverageRow,
+    pub rule_version: NonZeroU64,
+    pub reason: &'a str,
+}
+
+/// 只适用于剩余范围的提交条件判断。保留匹配行和理由，不更改原报告或任何运动裁决。
+#[derive(Debug)]
+pub struct ReducedScope<'a> {
+    decision: Decision,
+    exclusions: &'a [GapExclusion<'a>],
+}
+
+impl<'a> ReducedScope<'a> {
+    #[must_use]
+    pub fn decision(&self) -> Decision {
+        self.decision
+    }
+    #[must_use]
+    pub fn exclusions(&self) -> &'a [GapExclusion<'a>] {
+        self.exclusions
+    }
 }
 
 /// 通过不可变借用绑定当前修订、清单、能力及版本。没有接收外部裁决或拼接报告的入口。
@@ -99,6 +134,8 @@ pub struct Report<'a> {
     request: Request<'a>,
     entries: Vec<TrialReport>,
     evidence: Vec<MotionReport<'a>>,
+    coverage: Vec<CoverageRow>,
+    reserved: Reservation,
 }
 
 impl fmt::Debug for Report<'_> {
@@ -112,8 +149,14 @@ impl fmt::Debug for Report<'_> {
 }
 
 impl<'a> Report<'a> {
-    /// 本版只核对单走廊、恒定车速和三段全宽平底。每次修改搜索、求界或计数规则须重新定版。
-    pub const RULE_VERSION: u32 = 1;
+    /// 本版将路网覆盖和整程运动绑定到同一候选。
+    pub const RULE_VERSION: u32 = 2;
+
+    /// 只有全网请求产生覆盖行。行程已有对应项不表示所选策略已证通过。
+    #[must_use]
+    pub fn coverage(&self) -> &[CoverageRow] {
+        &self.coverage
+    }
 
     /// 借用原请求，保留各行程、车型与载荷的来源、适用域及未核对的条件。
     #[must_use]
@@ -127,14 +170,14 @@ impl<'a> Report<'a> {
         &self.entries
     }
 
-    /// 核对过的整程运动。首项为参考姿态，第二项（如有）为主动升降试探。
+    /// 核对过的整程运动。首项为参考姿态，第二项（如有）为选中或最后一次核对的调姿运动。
     #[must_use]
     pub fn motions(&self, index: usize) -> Option<&[MotionReport<'a>]> {
         let row = self.entries.get(index)?;
         self.evidence.get(row.start..row.start + row.count)
     }
 
-    /// 对原报告重作处理判断。试算暂不具备路网基本覆盖，严格模式不能据此提交。
+    /// 对原报告重作处理判断。独立试算始终缺少路网基本覆盖。
     ///
     /// # Errors
     /// 候选或清单换代以及关闭时请求阻止提交均拒绝。
@@ -144,33 +187,87 @@ impl<'a> Report<'a> {
         request: Request<'_>,
         condition: Condition,
     ) -> Result<Decision, Error> {
+        self.evaluate(current, request, condition, &[])
+    }
+
+    /// 逐条确认仅从范围中排除覆盖缺口。按报告行序传入，未确认的缺口继续生效。
+    ///
+    /// # Errors
+    /// 除原报告绑定检查外，拒绝空列表、重复、乱序、空理由、超限及来自另一份报告的行。
+    pub fn assess_excluding<'r>(
+        &'r self,
+        current: &SharedNetworkRevision,
+        request: Request<'_>,
+        condition: Condition,
+        exclusions: &'r [GapExclusion<'r>],
+    ) -> Result<ReducedScope<'r>, Error> {
+        if exclusions.is_empty() || !matches!(self.request, Request::Full(_)) {
+            return Err(Error::InvalidExclusion);
+        }
+        let decision = self.evaluate(current, request, condition, exclusions)?;
+        Ok(ReducedScope {
+            decision,
+            exclusions,
+        })
+    }
+
+    fn remaining_gaps(&self, exclusions: &[GapExclusion<'_>]) -> Result<bool, Error> {
+        let mut reservation = self.reserved;
+        reservation.public::<GapExclusion<'_>>(exclusions.len())?;
+        let mut pending = exclusions.iter().peekable();
+        let mut gap = self.coverage.is_empty();
+        for row in self.coverage.iter().filter(|r| r.is_gap()) {
+            if let Some(e) = pending.next_if(|e| std::ptr::eq(e.row, row)) {
+                reservation.add_bytes(e.reason.len())?;
+                if e.reason.trim().is_empty() {
+                    return Err(Error::InvalidExclusion);
+                }
+            } else {
+                gap = true;
+            }
+        }
+        if pending.next().is_some() {
+            return Err(Error::InvalidExclusion);
+        }
+        Ok(gap)
+    }
+
+    fn evaluate(
+        &self,
+        current: &SharedNetworkRevision,
+        request: Request<'_>,
+        condition: Condition,
+        exclusions: &[GapExclusion<'_>],
+    ) -> Result<Decision, Error> {
         if !std::ptr::eq(self.network, current) {
             return Err(Error::Stale);
         }
-        match (self.request, request) {
+        let (trials, gap) = match (self.request, request) {
             (Request::Disabled, Request::Disabled) => {
                 if condition != Condition::ReportOnly {
                     return Err(Error::DisabledCondition);
                 }
-                Ok(Decision::Continue)
+                return Ok(Decision::Continue);
             }
-            (Request::Trials(a), Request::Trials(b)) if std::ptr::eq(a, b) => {
-                let mut reasons = Reasons {
-                    gap: true,
-                    ..Reasons::default()
-                };
-                for (trial, row) in a.iter().zip(&self.entries) {
-                    reasons.failed |= row.selected == Verdict::Fail;
-                    reasons.uncertain |= row.selected == Verdict::Unproven;
-                    reasons.confirm |= row.report_limit.is_some()
-                        || (matches!(trial.strategy, Strategy::VariableBody(_))
-                            && row.selected == Verdict::Unproven
-                            && row.reference != Verdict::Pass);
-                }
-                Ok(reasons.decision(condition))
+            (Request::Trials(a), Request::Trials(b)) if std::ptr::eq(a, b) => (a, true),
+            (Request::Full(a), Request::Full(b)) if std::ptr::eq(a, b) => {
+                (a.trials, self.remaining_gaps(exclusions)?)
             }
-            _ => Err(Error::Stale),
+            _ => return Err(Error::Stale),
+        };
+        let mut reasons = Reasons {
+            gap,
+            ..Reasons::default()
+        };
+        for (trial, row) in trials.iter().zip(&self.entries) {
+            reasons.failed |= row.selected == Verdict::Fail;
+            reasons.uncertain |= row.selected == Verdict::Unproven;
+            reasons.confirm |= row.report_limit.is_some()
+                || (matches!(trial.strategy, Strategy::VariableBody(_))
+                    && row.selected == Verdict::Unproven
+                    && row.reference != Verdict::Pass);
         }
+        Ok(reasons.decision(condition))
     }
 }
 
@@ -202,8 +299,8 @@ const STATUS_BYTES: u32 = 512;
 const _: () = assert!(size_of::<MotionReport<'_>>() <= MOTION_BYTES as usize);
 const _: () = assert!(size_of::<TrialReport>() <= STATUS_BYTES as usize);
 
-#[derive(Default)]
-struct Reservation {
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Reservation {
     work: u64,
     rows: u64,
     bytes: u64,
@@ -211,6 +308,20 @@ struct Reservation {
 }
 
 impl Reservation {
+    pub(crate) fn public<T>(&mut self, count: usize) -> Result<(), Error> {
+        let bytes = count.checked_mul(size_of::<T>()).ok_or(Error::Budget)?;
+        self.rows = self.rows.checked_add(count as u64).ok_or(Error::Budget)?;
+        self.add_bytes(bytes)
+    }
+
+    fn add_bytes(&mut self, bytes: usize) -> Result<(), Error> {
+        self.bytes = self.bytes.checked_add(bytes as u64).ok_or(Error::Budget)?;
+        if self.rows > 4_194_304 || self.bytes > 512 << 20 {
+            return Err(Error::Budget);
+        }
+        Ok(())
+    }
+
     fn reserve(&mut self, limits: Limits, lanes: usize, attempts: usize) -> Result<(), Error> {
         if limits.work > Limits::MAX.work
             || !(1..=Limits::MAX.rows).contains(&limits.rows)
@@ -260,8 +371,10 @@ fn run<'a>(
     let mut row = TrialReport {
         key: trial.key,
         search: Search::ReportLimit,
+        control: SearchSummary::default(),
         reference: Verdict::Unproven,
         selected: Verdict::Unproven,
+        unbound_visit: None,
         report_limit: detail_limit(trial.limits, 1),
         work: 0,
         start,
@@ -270,55 +383,48 @@ fn run<'a>(
     if row.report_limit.is_some() {
         return row;
     }
-    let reference = motion::verify(network, trial, 0., None, &mut budget);
+    let reference = motion::verify(
+        network,
+        trial,
+        Witness::reference(trial.track.trace.length_mm()),
+        None,
+        &mut budget,
+    );
     row.reference = reference.verdict;
     row.selected = reference.verdict;
     row.search = Search::FixedReference;
-    evidence.push(reference);
     if let Strategy::VariableBody(active) = trial.strategy {
-        let low = active.entry_m[0].max(active.exit_m[0]);
-        let high = active.entry_m[1].min(active.exit_m[1]);
-        let zero = low <= 0. && 0. <= high;
-        let locked =
-            active.heights_m[0] == active.heights_m[1] || (active.rate_m_s == 0. && low == high);
-        row.selected = Verdict::Unproven;
-        row.search = if budget.charge().is_err() {
-            Search::WorkLimit
-        } else if zero && locked {
-            row.selected = row.reference;
-            Search::Locked
-        } else if zero && row.reference == Verdict::Pass {
-            row.selected = Verdict::Pass;
-            Search::ReferenceWitness
-        } else if low > high {
-            Search::NoCommonHeight
-        } else if low == 0. && high == 0. {
-            Search::NoOtherConstantHeight
-        } else if let Some(limit) = detail_limit(trial.limits, 2) {
-            evidence.truncate(start);
+        let limit = detail_limit(trial.limits, 2);
+        let outcome = control::search(
+            network,
+            trial,
+            *active,
+            &reference,
+            &mut budget,
+            limit.is_none(),
+        );
+        row.control = outcome.summary;
+        row.search = outcome.search;
+        row.selected = outcome.verdict;
+        if row.search == Search::ReportLimit {
             row.reference = Verdict::Unproven;
-            row.report_limit = Some(limit);
-            Search::ReportLimit
+            row.report_limit = limit;
+            row.control = SearchSummary::default();
         } else {
-            let lift = if high != 0. { high } else { low };
-            let attempt = motion::verify(network, trial, lift, active.protected, &mut budget);
-            if attempt.verdict == Verdict::Pass || locked {
-                row.selected = attempt.verdict;
+            evidence.push(reference);
+            if let Some(motion) = outcome.evidence {
+                evidence.push(motion);
             }
-            evidence.push(attempt);
-            if locked {
-                Search::Locked
-            } else {
-                Search::ConstantHeave
-            }
-        };
+        }
+    } else {
+        evidence.push(reference);
     }
     row.count = evidence.len() - start;
     row.work = budget.used();
     row
 }
 
-/// 串行核对独立试算清单。先为全部工况预留额度，再执行任何几何求值。
+/// 串行核对全网或独立试算清单。先为全部工况预留额度，再执行任何几何求值。
 /// 关闭分支只产生未执行的空报告，不枚举路网、车型或行程。
 ///
 /// # Errors
@@ -341,9 +447,13 @@ pub fn analyze<'a>(
         request,
         entries: Vec::new(),
         evidence: Vec::new(),
+        coverage: Vec::new(),
+        reserved: Reservation::default(),
     };
-    let Request::Trials(trials) = request else {
-        return Ok(report);
+    let trials = match request {
+        Request::Disabled => return Ok(report),
+        Request::Trials(trials) => trials,
+        Request::Full(plan) => plan.trials,
     };
     if trials.is_empty() {
         return Err(Error::InvalidManifest);
@@ -365,11 +475,30 @@ pub fn analyze<'a>(
             2
         };
         reservation.reserve(trial.limits, trial.track.traversable_lanes.len(), attempts)?;
+        if let Strategy::VariableBody(active) = trial.strategy {
+            reservation.public::<crate::ActiveBody<'_>>(1)?;
+            let crate::Modes::Alternatives(list) = active.modes else {
+                continue;
+            };
+            reservation.public::<crate::Schedule<'_>>(list.len())?;
+            for schedule in list {
+                check()?;
+                reservation.public::<crate::Phase>(schedule.phases.len())?;
+            }
+        }
     }
     for trial in trials {
         check()?;
         trial.validate(network, stop)?;
     }
+    let unbound = if let Request::Full(plan) = request {
+        let bindings = coverage::inventory(network, plan, stop, &mut reservation)?;
+        report.coverage = bindings.rows;
+        bindings.unbound
+    } else {
+        Vec::new()
+    };
+    report.reserved = reservation;
     report
         .entries
         .try_reserve_exact(trials.len())
@@ -378,9 +507,13 @@ pub fn analyze<'a>(
         .evidence
         .try_reserve_exact(reservation.motions)
         .map_err(|_| Error::Allocation)?;
-    for trial in trials {
+    for (index, trial) in trials.iter().enumerate() {
         check()?;
-        let row = run(network, trial, stop, &mut report.evidence);
+        let mut row = run(network, trial, stop, &mut report.evidence);
+        row.unbound_visit = unbound.get(index).copied().flatten();
+        if row.unbound_visit.is_some() && row.selected == Verdict::Pass {
+            row.selected = Verdict::Unproven;
+        }
         check()?;
         report.entries.push(row);
     }

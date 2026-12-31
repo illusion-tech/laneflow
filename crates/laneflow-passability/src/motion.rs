@@ -7,7 +7,7 @@ use laneflow_static_network::{
 };
 
 use crate::margin::{Leaf, add};
-use crate::{Location, Minimum, Trial, Verdict};
+use crate::{Location, Minimum, Trial, Verdict, Witness};
 
 /// 未能取得所需高差的第一段。相同部位后续的工作耗尽单独保留。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,12 +16,12 @@ pub struct Gap {
     pub reason: Failure,
 }
 
-/// 一条整程刚体运动的核对结果。所有余量使用同一个竖直升降量。
+/// 一条整程刚体运动的核对结果。各部位共用一条连续的姿态见证。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotionReport<'n> {
-    pub lift_m: f64,
+    pub witness: Witness,
     pub verdict: Verdict,
-    /// 非零升降时，扫过检查使用包含调整后全部点的扩大包络。
+    /// 主动调姿时，扫过检查使用包含调整后全部点的扩大包络。
     pub geometry: GeometryReport<'n>,
     /// 四轮各压缩、下伸，前后轴差，车头、轴间、车尾。缺面时仅对已查范围有效。
     pub minima: [Option<Minimum>; 13],
@@ -75,13 +75,13 @@ impl Location {
     }
 }
 
-fn envelope(body: BodyEnvelope, lift: f64) -> BodyEnvelope {
-    if lift == 0. {
+fn envelope(body: BodyEnvelope, displacement: f64) -> BodyEnvelope {
+    if displacement == 0. {
         return body;
     }
-    // 世界竖直平移在任一正交车身轴上的分量不超过平移长度。
+    // 车身任一点因升降和旋转产生的位移，在任一原正交轴上的分量都不超过位移长度。
     // 外包只用于证明分离。外包接触不代表调姿后的车身真的接触。
-    let r = lift.abs();
+    let r = displacement;
     BodyEnvelope {
         rear_overhang_m: add(body.rear_overhang_m, r)[1],
         front_from_rear_m: add(body.front_from_rear_m, r)[1],
@@ -101,8 +101,7 @@ fn contains(outer: BodyEnvelope, inner: BodyEnvelope) -> bool {
 struct Check<'a> {
     network: &'a SharedNetworkRevision,
     trial: &'a Trial<'a>,
-    lift: f64,
-    shape: BodyEnvelope,
+    witness: &'a Witness,
 }
 
 enum Visit {
@@ -129,18 +128,33 @@ impl Check<'_> {
             }
             Err(SectionError::Geometry(reason)) => return Err(reason),
         };
+        let section = if self.witness.is_reference() {
+            section
+        } else {
+            let span = match self.witness.span(at.travel_nm) {
+                Ok(span) => span,
+                Err(cut) if refine => {
+                    return at
+                        .split(0, Some(cut))
+                        .map(Visit::Split)
+                        .ok_or(Failure::Pose);
+                }
+                Err(_) => return Err(Failure::Pose),
+            };
+            section.controlled(span, self.trial.steering, budget)?
+        };
         let mut space_ok = true;
         if at.patch_m.is_none()
             && let Some(space) = self.trial.surroundings
         {
             budget.charge()?;
-            let bounds = section.body_bounds(self.shape)?;
+            let bounds = section.body_bounds(self.trial.body)?;
             space_ok = bounds
                 .into_iter()
                 .zip(space.interior_m)
                 .all(|([lo, hi], [a, b])| a <= lo && hi <= b);
         }
-        let leaf = Leaf::measure(&section, self.trial, self.lift, part, at, budget)?;
+        let leaf = Leaf::measure(&section, self.trial, part, at, budget)?;
         let mut uncertain = false;
         for m in leaf.values.iter().flatten() {
             budget.charge()?;
@@ -199,7 +213,14 @@ impl Check<'_> {
                 let split = match result {
                     Ok(Visit::Finish) => continue,
                     Ok(Visit::Split(pair)) => Ok(pair),
-                    Err(e @ (Failure::Pose | Failure::Projection)) if refine => {
+                    Err(
+                        e @ (Failure::Pose
+                        | Failure::Projection
+                        | Failure::Footprint(_)
+                        | Failure::Steering),
+                    ) if refine
+                        && (depth < 8 || matches!(e, Failure::Pose | Failure::Projection)) =>
+                    {
                         // 求界不足允许缩小行程或局部闭盒，绝不缩小同层求根域。
                         let mut weights = [0.; 3];
                         weights[0] = (at.travel_nm[1] - at.travel_nm[0]) as f64 / 1e9;
@@ -239,10 +260,11 @@ impl Check<'_> {
 impl MotionReport<'_> {
     fn classify(&self) -> Verdict {
         let geometry = self.geometry;
-        if matches!(
-            geometry.tracks.outcome,
-            TrackOutcome::Outside { .. } | TrackOutcome::Infeasible { .. }
-        ) || (self.lift_m == 0. && matches!(geometry.sweep.outcome, SweepOutcome::Denied { .. }))
+        if self.witness.is_reference()
+            && (matches!(
+                geometry.tracks.outcome,
+                TrackOutcome::Outside { .. } | TrackOutcome::Infeasible { .. }
+            ) || matches!(geometry.sweep.outcome, SweepOutcome::Denied { .. }))
         {
             return Verdict::Fail;
         }
@@ -270,29 +292,29 @@ impl MotionReport<'_> {
 pub(crate) fn verify<'n>(
     network: &'n SharedNetworkRevision,
     trial: &Trial<'_>,
-    lift: f64,
+    witness: Witness,
     protection: Option<BodyEnvelope>,
     budget: &mut MeasurementBudget<'_>,
 ) -> MotionReport<'n> {
     let before = budget.used();
-    let shape = envelope(trial.body, lift);
+    let shape = envelope(trial.body, witness.displacement(trial.body));
     let geometry = budget.geometry(network, &trial.track, trial.steering, shape);
     let mut result = MotionReport {
-        lift_m: lift,
+        witness,
         verdict: Verdict::Unproven,
         geometry,
         minima: [None; 13],
         gaps: [None; 4],
         stopped: None,
         surroundings_checked: trial.surroundings.is_some(),
-        protection_checked: lift == 0. || protection.is_some_and(|b| contains(b, shape)),
+        protection_checked: witness.is_reference()
+            || protection.is_some_and(|b| contains(b, shape)),
         work: 0,
     };
     Check {
         network,
         trial,
-        lift,
-        shape,
+        witness: &witness,
     }
     .cover(&mut result, budget);
     result.verdict = result.classify();

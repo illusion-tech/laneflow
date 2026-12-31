@@ -40,27 +40,52 @@ pub struct ClearVolume {
     pub interior_m: [[f64; 2]; 3],
 }
 
-/// 单模式主动竖直升降的能力声明。俯仰和侧倾增量锁在零，无模式切换，
-/// 全部允许高度均可在适用车速下保持。搜索只尝试整程恒定高度，不推断其他解不存在。
+/// 三个分量依次为相对参考姿态的竖直升降量（米）、纵向坡度增量、横向坡度增量。
+pub type State = [f64; 3];
+/// 一个模式内联合允许的闭盒。固定自由度用单点闭区间声明。
+pub type Domain = [[f64; 2]; 3];
+
+/// 同一模式的一个有向区间。相邻阶段在共同端点上同时生效。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ActiveHeave {
+pub struct Phase {
+    pub end_mm: u64,
+    pub domain: Domain,
+}
+
+/// 来源允许的一整条工作模式序列。不同序列不能在行程中途相互切换。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Schedule<'a> {
+    pub id: NonZeroU64,
+    pub phases: &'a [Phase],
+}
+
+/// 单模式全程有效，或明确列出全部允许的工作模式序列。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Modes<'a> {
+    Single,
+    Alternatives(&'a [Schedule<'a>]),
+}
+
+/// 有来源的主动联合控制域。所有阶段都受同一载荷、速度、速率和入口、出口约束。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ActiveBody<'a> {
     pub source: NonZeroU64,
     pub model: u64,
     pub load: u64,
     pub speed_m_s: [f64; 2],
-    pub heights_m: [f64; 2],
-    pub rate_m_s: f64,
-    pub entry_m: [f64; 2],
-    pub exit_m: [f64; 2],
-    /// 能力来源确认已有冲突保护覆盖的参考坐标系包络。未提供时只允许复用零调整。
+    pub domain: Domain,
+    pub rates: State,
+    pub entry: Domain,
+    pub exit: Domain,
+    pub modes: Modes<'a>,
+    /// 已有冲突保护覆盖的参考坐标系包络。未提供时只允许复用零调整。
     pub protected: Option<BodyEnvelope>,
 }
 
-/// 只接受具名、可由公共核对器重建运动的策略。
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Strategy {
+pub enum Strategy<'a> {
     FixedReference,
-    VariableBody(ActiveHeave),
+    VariableBody(&'a ActiveBody<'a>),
 }
 
 /// 整个工况的额度，参考运动和主动调姿试探共用。
@@ -97,7 +122,7 @@ pub struct Trial<'a> {
     pub underside_m: [[f64; 2]; 3],
     /// 缺资料时保留“侧方及上方障碍未核对”，仍可交付其他独立违规证据。
     pub surroundings: Option<ClearVolume>,
-    pub strategy: Strategy,
+    pub strategy: Strategy<'a>,
     pub limits: Limits,
 }
 
@@ -210,10 +235,11 @@ impl Trial<'_> {
                 || !ordered(active.speed_m_s)
                 || active.speed_m_s[0] < 0.
                 || !within([s.speed_m_s; 2], active.speed_m_s)
-                || !ordered(active.heights_m)
-                || !nonnegative(active.rate_m_s)
-                || !within(active.entry_m, active.heights_m)
-                || !within(active.exit_m, active.heights_m)
+                || !active.domain.into_iter().all(ordered)
+                || !active.rates.into_iter().all(nonnegative)
+                || !active.accepts(active.entry)
+                || !active.accepts(active.exit)
+                || !active.valid_modes(q.trace.length_mm(), stop)?
                 || active
                     .protected
                     .is_some_and(|b| !body_valid(b, a.wheelbase_m)))
@@ -241,5 +267,57 @@ impl Trial<'_> {
             }
         }
         Err(binding)
+    }
+}
+
+pub(crate) const MAX_PHASES: usize = 16;
+pub(crate) const MAX_SCHEDULES: usize = 16;
+
+impl ActiveBody<'_> {
+    fn accepts(&self, domain: Domain) -> bool {
+        domain
+            .into_iter()
+            .zip(self.domain)
+            .all(|(range, bounds)| within(range, bounds))
+    }
+
+    fn valid_modes(&self, length: u64, stop: &Cancellation) -> Result<bool, Error> {
+        let Modes::Alternatives(list) = self.modes else {
+            return Ok(true);
+        };
+        if list.is_empty() || list.len() > MAX_SCHEDULES {
+            return Ok(false);
+        }
+        let mut last = None;
+        for schedule in list {
+            if stop.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if last.is_some_and(|id| id >= schedule.id)
+                || schedule.phases.is_empty()
+                || schedule.phases.len() > MAX_PHASES
+            {
+                return Ok(false);
+            }
+            last = Some(schedule.id);
+            let mut begin = 0;
+            for phase in schedule.phases {
+                if !self.accepts(phase.domain) || (length > 0 && phase.end_mm <= begin) {
+                    return Ok(false);
+                }
+                begin = phase.end_mm;
+            }
+            if begin != length || (length == 0 && schedule.phases.len() != 1) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn schedules(&self) -> usize {
+        match self.modes {
+            Modes::Single => 1,
+            Modes::Alternatives(list) => list.len(),
+        }
     }
 }

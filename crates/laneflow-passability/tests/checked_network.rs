@@ -1,3 +1,5 @@
+mod active_motion;
+mod network_coverage;
 mod support;
 
 use laneflow_passability::*;
@@ -33,20 +35,21 @@ fn collective_lift_uses_one_complete_motion_and_rechecks_protection() {
     let mut no_protection = support::active();
     no_protection.protected = None;
     let mut disconnected = support::active();
-    disconnected.entry_m = [0.; 2];
-    disconnected.exit_m = [0.01; 2];
+    disconnected.entry[0] = [0.; 2];
+    disconnected.exit[0] = [0.01; 2];
     let mut locked = support::active();
-    locked.heights_m = [0.; 2];
-    locked.entry_m = [0.; 2];
-    locked.exit_m = [0.; 2];
+    locked.domain[0] = [0.; 2];
+    locked.entry[0] = [0.; 2];
+    locked.exit[0] = [0.; 2];
     for (config, expected, attempts) in [
         (support::active(), Verdict::Pass, 2),
         (no_protection, Verdict::Unproven, 2),
         (disconnected, Verdict::Unproven, 1),
         (locked, Verdict::Fail, 1),
     ] {
-        t.strategy = Strategy::VariableBody(config);
-        let cases = [t];
+        let mut controlled = t;
+        controlled.strategy = Strategy::VariableBody(&config);
+        let cases = [controlled];
         let request = Request::Trials(&cases);
         let report = analyze(&network, request, &Cancellation::default()).unwrap();
         let row = report.entries()[0];
@@ -55,9 +58,10 @@ fn collective_lift_uses_one_complete_motion_and_rechecks_protection() {
         let motions = report.motions(0).unwrap();
         assert_eq!(motions.len(), attempts);
         if attempts == 2 {
-            assert_eq!(motions[1].lift_m, 0.01);
+            assert_eq!(motions[1].witness.knots()[0].state[0], 0.01);
             assert!(motions[1].minima[11].unwrap().metres[0] > 0.);
-            assert_eq!(row.work, motions[0].work + motions[1].work + 1);
+            assert_eq!(row.work, motions[0].work + row.control.work);
+            assert!(row.control.work > motions[1].work);
             assert!(motions[1].geometry.tracks.work > 0 && motions[1].geometry.sweep.work > 0);
         }
         let action = match expected {
@@ -328,25 +332,26 @@ fn entire_manifest_and_model_binding_are_checked_even_without_work() {
     modified.wheels[0].zero_m = [0.6, 0.5];
     assert_eq!(reject(&[t, modified]), Error::InvalidInput(key));
     for bad in [
-        ActiveHeave {
-            rate_m_s: f64::NAN,
+        ActiveBody {
+            rates: [f64::NAN, 0., 0.],
             ..support::active()
         },
-        ActiveHeave {
+        ActiveBody {
             load: 2,
             ..support::active()
         },
-        ActiveHeave {
+        ActiveBody {
             speed_m_s: [0., 9.],
             ..support::active()
         },
-        ActiveHeave {
-            entry_m: [0.04; 2],
+        ActiveBody {
+            entry: [[0.04; 2], [0.; 2], [0.; 2]],
             ..support::active()
         },
     ] {
-        next.strategy = Strategy::VariableBody(bad);
-        assert_eq!(reject(&[t, next]), Error::Capability(key));
+        let mut modified = next;
+        modified.strategy = Strategy::VariableBody(&bad);
+        assert_eq!(reject(&[t, modified]), Error::Capability(key));
     }
     next.limits.bytes = 511;
     assert_eq!(reject(&[t, next]), Error::Budget);
@@ -356,7 +361,8 @@ fn entire_manifest_and_model_binding_are_checked_even_without_work() {
 fn zero_adjustment_reuses_the_witness_and_a_second_motion_cannot_borrow_space() {
     let net = road(-1., 0., SpatialBuildOption::Omit);
     let mut t = trial(&net);
-    t.strategy = Strategy::VariableBody(support::active());
+    let active = support::active();
+    t.strategy = Strategy::VariableBody(&active);
     t.limits.rows = 17;
     let mut second = t;
     second.key.journey += 1;

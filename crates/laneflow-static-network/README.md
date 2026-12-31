@@ -15,7 +15,9 @@
 
 只读试算可以用 `vehicle::MeasurementBudget` 统筹轮迹、扫过和分段求高。
 `ReferenceSection::surface_gap` 在原同层投影域内核对实际车身点，返回竖直高差的整段界与中点界。
-车型约束和报告由下游的[车辆通过性分析包][passability]处理。
+`ReferenceSection::controlled` 在同一轨迹参数上重建线性调姿后的刚体，核对轮迹、转向与速率。
+`adjustment_box` 只在一个位置包围整组调整，供核对必经点使用。车道边的有向起讫切点由
+`SharedStationMapping::edge_stations_mm` 读取。车型约束、整程衔接和报告由下游的[车辆通过性分析包][passability]处理。
 
 ## 最小使用入口
 

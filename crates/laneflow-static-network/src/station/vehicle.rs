@@ -39,7 +39,7 @@ pub use sweep::{
 
 pub use handoff::HandoffTravelMarksReport;
 pub use measurement::{
-    Cancellation, MeasurementBudget, ReferenceSection, SectionError, SurfaceGap,
+    AdjustmentSpan, Cancellation, MeasurementBudget, ReferenceSection, SectionError, SurfaceGap,
 };
 pub(crate) use sweep::{PermitScratch, push_crossing_permits};
 

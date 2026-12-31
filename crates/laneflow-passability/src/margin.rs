@@ -126,16 +126,16 @@ fn absolute([lo, hi]: Range) -> Range {
     [lo.max(-hi).max(0.), lo.abs().max(hi.abs())]
 }
 
-fn wheel_margins(trial: &Trial<'_>, gaps: [Range; 4], lift: f64) -> [Range; 10] {
+fn wheel_margins(trial: &Trial<'_>, gaps: [Range; 4]) -> [Range; 10] {
     let mut margins = [[0.; 2]; 10];
     let mut reference = [[0.; 2]; 4];
     for (i, w) in trial.wheels.iter().enumerate() {
         reference[i] = minus(w.zero_m, gaps[i]);
-        let d = minus(reference[i], [lift; 2]);
+        let d = reference[i];
         margins[2 * i] = minus([w.compression_m; 2], d);
         margins[2 * i + 1] = plus([w.droop_m; 2], d);
     }
-    // 同一刚体的竖直平移对同轴两端完全相同，在作差前消去。
+    // 四轮均从同一套调整后的姿态求高。差值对两个端点的误差做保守外包。
     let Coupling::IndependentAxles { front_m, rear_m } = trial.coupling;
     for (i, limit) in [front_m, rear_m].into_iter().enumerate() {
         let delta = minus(reference[2 * i], reference[2 * i + 1]);
@@ -154,7 +154,6 @@ impl Leaf {
     pub fn measure(
         section: &ReferenceSection<'_>,
         trial: &Trial<'_>,
-        lift: f64,
         part: usize,
         at: Location,
         budget: &mut MeasurementBudget<'_>,
@@ -187,11 +186,7 @@ impl Leaf {
         if let Some([a, b]) = at.patch_m {
             let gap = section.surface_gap([a, b, trial.underside_m[part]], budget)?;
             budget.charge()?;
-            record(
-                10 + part,
-                plus(gap.vertical_m, [lift; 2]),
-                plus(gap.centre_m, [lift; 2]),
-            )?;
+            record(10 + part, gap.vertical_m, gap.centre_m)?;
             variation = gap.variation_m;
         } else {
             let axle = trial.track.axles;
@@ -212,8 +207,8 @@ impl Leaf {
             for _ in 0..20 {
                 budget.charge()?;
             }
-            let full = wheel_margins(trial, whole, lift);
-            let witness = wheel_margins(trial, centres, lift);
+            let full = wheel_margins(trial, whole);
+            let witness = wheel_margins(trial, centres);
             for i in 0..10 {
                 record(i, full[i], witness[i])?;
             }

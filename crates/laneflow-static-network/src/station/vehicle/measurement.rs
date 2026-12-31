@@ -8,6 +8,7 @@ use super::{
     BodyEnvelope, Candidate, Failure, GeometryReport, Piece, Pose, PoseBounds, SWEEP_WORK_LIMIT,
     SteeringLimits, TRACK_WORK_LIMIT, TrackQuery, Work,
 };
+use super::{Coverage, Motion, WHEELS, steering::Steering};
 use crate::SharedNetworkRevision;
 
 /// 同一批只读测量共用的单向取消信号。取消后必须整体丢弃测量结果。
@@ -126,6 +127,9 @@ impl<'a> MeasurementBudget<'a> {
             candidate,
             pose,
             centre,
+            motion,
+            range_nm,
+            adjusted: false,
         })
     }
 }
@@ -150,6 +154,9 @@ pub struct ReferenceSection<'a> {
     candidate: Candidate<'a, 'a>,
     pose: Pose,
     centre: Option<(Pose, PoseRate, I)>,
+    motion: Motion,
+    range_nm: [u64; 2],
+    adjusted: bool,
 }
 
 /// 局部闭盒内所有点在整段行程上的有符号竖直高差。
@@ -165,6 +172,145 @@ pub struct SurfaceGap {
 }
 
 impl ReferenceSection<'_> {
+    /// 返回按水平速度下界和参考三维速度上界换算的两项控制量变化界。
+    /// 第一项足以构造匀速率受限的线性段，第二项包含任意合法升降对时间的影响。
+    /// 若车速不大于升降速率，第二项无法用此法限制。
+    ///
+    /// # Errors
+    /// 只接受未调整的参考段和正车速。投影导数不可靠时不给出时间界。
+    pub fn control_factors(&self, speed: f64, lift_rate: f64) -> Result<[f64; 2], Failure> {
+        if self.adjusted
+            || !speed.is_finite()
+            || speed <= 0.
+            || !lift_rate.is_finite()
+            || lift_rate < 0.
+        {
+            return Err(Failure::InvalidInput);
+        }
+        let (_, rate, _) = self.centre.as_ref().ok_or(Failure::TravelResolution)?;
+        let v = self.motion.v;
+        let horizontal = (v[0].square() + v[1].square()).sqrt();
+        // 设实际后轴每单位参数行程为 R，参考为 R0。三角不等式给出
+        // R <= R0 + |升降导数| <= R0 + 升降速率上限 * R / 车速。
+        let factor = I::point(speed) - I::point(lift_rate);
+        let upper = if factor.lo > 0. {
+            (rate.rear_speed / factor).hi
+        } else {
+            f64::INFINITY
+        };
+        let lower = (horizontal / I::point(speed)).lo;
+        if !(lower > 0. && upper >= lower) {
+            return Err(Failure::TravelResolution);
+        }
+        Ok([lower, upper])
+    }
+
+    /// 在同一物理位置包围一组主动调整，依次为竖直升降、纵坡和横坡增量。
+    /// 用于复核必经点的全域排除，不能给出运动速率证据。
+    ///
+    /// # Errors
+    /// 非点区间、重复调整、输入越界或姿态求界失败时拒绝。
+    pub fn adjustment_box(
+        mut self,
+        domain: [[f64; 2]; 3],
+        budget: &mut MeasurementBudget<'_>,
+    ) -> Result<Self, Failure> {
+        budget.charge()?;
+        let change = domain.map(|[lo, hi]| I { lo, hi });
+        if self.adjusted
+            || self.range_nm[0] != self.range_nm[1]
+            || !change.into_iter().all(I::finite)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        let (h, dh) = self.motion.heading()?;
+        let mut rates = self
+            .pose
+            .rates(self.candidate.query.axles, self.motion.v, h, dh)?;
+        self.pose.adjust(&mut rates, h, dh, change, [I::ZERO; 3])?;
+        self.adjusted = true;
+        Ok(self)
+    }
+
+    /// 在原行程参数上对一段连续线性调姿重建实际刚体，检查轮迹、两前轮转向和三轴变化率。
+    /// 只核对本段，调用方仍须验证整条行程的接缝、模式、保护和扫过范围。
+    ///
+    /// # Errors
+    /// 重复调整、见证没有覆盖整段、输入无效或任一必需几何条件未证时返回原因。
+    pub fn controlled(
+        mut self,
+        span: AdjustmentSpan,
+        steering: SteeringLimits,
+        budget: &mut MeasurementBudget<'_>,
+    ) -> Result<Self, Failure> {
+        budget.charge()?;
+        let [lo, hi] = span.range_nm;
+        let [start, end] = self.range_nm;
+        if self.adjusted
+            || lo > start
+            || hi < end
+            || (lo == hi && span.from != span.to)
+            || !span.from.into_iter().chain(span.to).all(f64::is_finite)
+            || !span.rates.into_iter().all(|x| x.is_finite() && x >= 0.)
+        {
+            return Err(Failure::InvalidInput);
+        }
+        let steer = Steering::new(steering)?;
+        if end > start && !steer.moving() {
+            return Err(Failure::InvalidInput);
+        }
+        let slope: Vector = std::array::from_fn(|i| {
+            if span.from[i] == span.to[i] {
+                I::ZERO
+            } else {
+                (I::point(span.to[i]) - I::point(span.from[i])) / I::meters(hi - lo)
+            }
+        });
+        let value = |a, b| {
+            let distance = I::meters(a - lo).hull(I::meters(b - lo));
+            std::array::from_fn(|i| I::point(span.from[i]) + distance * slope[i])
+        };
+        let (h, dh) = self.motion.heading()?;
+        let axle = self.candidate.query.axles;
+        let mut rate = self.pose.rates(axle, self.motion.v, h, dh)?;
+        self.pose
+            .adjust(&mut rate, h, dh, value(start, end), slope)?;
+        for (s, limit) in slope.into_iter().zip(span.rates) {
+            budget.charge()?;
+            if !s.finite()
+                || (s.abs() * I::point(steering.speed_m_s)).hi
+                    > (I::point(limit) * rate.rear_speed).lo
+            {
+                return Err(Failure::TravelResolution);
+            }
+        }
+        budget.charge()?;
+        steer.check_adjusted(&self.motion, &self.pose, &rate, axle)?;
+        match self.candidate.wheels(&self.pose, &mut budget.0)? {
+            Coverage::Inside => (),
+            Coverage::Uncertain(i) | Coverage::Outside(i, _) => {
+                return Err(Failure::Footprint(WHEELS[i]));
+            }
+        }
+        if let Some((centre, rates, _)) = &mut self.centre {
+            budget.charge()?;
+            let mid = start + (end - start) / 2;
+            let Piece::Motion(m) =
+                self.candidate
+                    .trace
+                    .piece(&self.candidate.surface, [mid; 2], &mut budget.0)?
+            else {
+                return Err(Failure::SteeringSeam);
+            };
+            let (h, dh) = m.heading()?;
+            let mut centre_rate = centre.rates(axle, m.v, h, dh)?;
+            centre.adjust(&mut centre_rate, h, dh, value(mid, mid), slope)?;
+            *rates = rate;
+        }
+        self.adjusted = true;
+        Ok(self)
+    }
+
     /// 所查行程的完整姿态包络。
     #[must_use]
     pub fn pose(&self) -> PoseBounds {
@@ -238,4 +384,17 @@ impl ReferenceSection<'_> {
             variation_m: [ds, da, db].map(|v| v.abs().hi),
         })
     }
+}
+
+/// 原行程上的线性调整。三个分量依次为竖直升降（米）、纵向坡度增量和横向坡度增量。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AdjustmentSpan {
+    /// 沿原行程参数递增的闭区间，单位纳米。
+    pub range_nm: [u64; 2],
+    /// 起点调整量。
+    pub from: [f64; 3],
+    /// 终点调整量。
+    pub to: [f64; 3],
+    /// 按真实后轴三维车速换算的每秒变化量绝对上限。
+    pub rates: [f64; 3],
 }

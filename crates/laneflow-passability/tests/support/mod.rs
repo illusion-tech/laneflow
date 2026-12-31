@@ -17,6 +17,16 @@ use laneflow_static_network::{
 
 /// 一条全宽可支承车道。曲线经来源写入、编译、发射、成套检查，再从该制品建网。
 pub fn road(curvature: f64, grade: f64, spatial: SpatialBuildOption) -> Arc<SharedNetworkRevision> {
+    road_with_cuts(curvature, grade, spatial, &[], false)
+}
+
+pub fn road_with_cuts(
+    curvature: f64,
+    grade: f64,
+    spatial: SpatialBuildOption,
+    cuts: &[f64],
+    reverse: bool,
+) -> Arc<SharedNetworkRevision> {
     let profile = CompileProfile::single_network_1m_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
         NetworkVehicleDesign::PASSENGER,
@@ -63,39 +73,110 @@ pub fn road(curvature: f64, grade: f64, spatial: SpatialBuildOption) -> Arc<Shar
     let lane =
         AuthoringLaneReference::owner_scoped(vec!["part".into(), "section".into()], "through")
             .unwrap();
+    let lanes = vec![lane.clone()];
+    let mut elements = vec![RoadEditingCorridorElement::RoadSection(section.clone())];
+    let mut reference_section = section.clone();
+    let reference = if reverse {
+        reference_section =
+            RoadSectionReference::owner_scoped(vec!["part".into()], "other").unwrap();
+        elements.push(RoadEditingCorridorElement::RoadSection(
+            reference_section.clone(),
+        ));
+        let forward =
+            AuthoringLaneReference::owner_scoped(vec!["part".into(), "other".into()], "forward")
+                .unwrap();
+        module
+            .add_declaration(RoadEditingDeclaration::RoadSection(
+                RoadSectionInput::try_new(
+                    "other",
+                    "motorLane",
+                    vec![forward.clone()],
+                    RoadCorridorReference::local("part").unwrap(),
+                )
+                .unwrap(),
+            ))
+            .unwrap();
+        module
+            .add_declaration(RoadEditingDeclaration::LaneEdge(
+                LaneEdgeInput::try_new("reference", 10., vec![], None).unwrap(),
+            ))
+            .unwrap();
+        module
+            .add_declaration(RoadEditingDeclaration::AuthoringLane(
+                AuthoringLaneInput::try_new(
+                    "forward",
+                    LaneEdgeReference::local("reference").unwrap(),
+                    RoadEditingLaneDirection::Forward,
+                    LinearWidthProfile::try_new(8., 8.).unwrap(),
+                    None,
+                    reference_section.clone(),
+                )
+                .unwrap()
+                .with_wheel_support(Some(true)),
+            ))
+            .unwrap();
+        forward
+    } else {
+        lane.clone()
+    };
     let corridor = RoadCorridorInput::try_new(
         "part",
         RoadAlignmentReference::try_new("road").unwrap(),
         0.,
         RoadEditingStationEnd::AlignmentEnd,
-        section.clone(),
-        lane.clone(),
-        vec![RoadEditingCorridorElement::RoadSection(section.clone())],
+        reference_section,
+        reference,
+        elements,
     )
     .unwrap()
     .with_cross_section(CrossSectionCoverage::Complete, vec![]);
+    let mut edges = Vec::new();
+    for i in 0..=cuts.len() {
+        let name = format!("edge-{i}");
+        let next = if i < cuts.len() {
+            vec![LaneEdgeReference::local(format!("edge-{}", i + 1)).unwrap()]
+        } else {
+            vec![]
+        };
+        module
+            .add_declaration(RoadEditingDeclaration::LaneEdge(
+                LaneEdgeInput::try_new(&name, 10., next, None).unwrap(),
+            ))
+            .unwrap();
+        edges.push(LaneEdgeReference::local(name).unwrap());
+    }
     for declaration in [
         RoadEditingDeclaration::RoadCorridor(corridor),
         RoadEditingDeclaration::RoadSection(
             RoadSectionInput::try_new(
                 "section",
                 "motorLane",
-                vec![lane],
+                lanes,
                 RoadCorridorReference::local("part").unwrap(),
             )
             .unwrap(),
         ),
-        RoadEditingDeclaration::LaneEdge(
-            LaneEdgeInput::try_new("edge", 10., vec![], None).unwrap(),
-        ),
         RoadEditingDeclaration::AuthoringLane(
             AuthoringLaneInput::try_new(
                 "through",
-                LaneEdgeReference::local("edge").unwrap(),
-                RoadEditingLaneDirection::Forward,
+                edges[0].clone(),
+                if reverse {
+                    RoadEditingLaneDirection::Backward
+                } else {
+                    RoadEditingLaneDirection::Forward
+                },
                 LinearWidthProfile::try_new(8., 8.).unwrap(),
                 None,
                 section,
+            )
+            .unwrap()
+            .with_edge_chain(
+                edges,
+                if reverse {
+                    cuts.iter().copied().rev().collect()
+                } else {
+                    cuts.to_vec()
+                },
             )
             .unwrap()
             .with_wheel_support(Some(true)),
@@ -111,6 +192,13 @@ pub fn road(curvature: f64, grade: f64, spatial: SpatialBuildOption) -> Arc<Shar
         RoadEditingModuleInput::try_new("native", source.as_bytes(), None).unwrap(),
     )
     .unwrap();
+    build(unit, spatial)
+}
+
+pub fn build(
+    unit: CompilationUnitBuilder,
+    spatial: SpatialBuildOption,
+) -> Arc<SharedNetworkRevision> {
     let compiled = Compiler::new().compile(unit.build().unwrap()).unwrap();
     let product = emit_portable_candidate(
         &compiled,
@@ -140,7 +228,11 @@ pub fn road(curvature: f64, grade: f64, spatial: SpatialBuildOption) -> Arc<Shar
 pub fn trial(network: &SharedNetworkRevision) -> Trial<'_> {
     let corridor = RoadCorridorOrdinal::try_from_usize(0).unwrap();
     let relations = network.traffic().relations();
-    let section = relations.corridor_reference_section(corridor).unwrap();
+    let laneflow_static_network::CorridorElement::RoadSection(section) =
+        relations.corridor_elements(corridor).unwrap()[0]
+    else {
+        panic!("missing section")
+    };
     let frame = network.station_mapping().surface_spans(corridor)[0].frame;
     let end = network
         .station_mapping()
@@ -204,16 +296,17 @@ pub fn trial(network: &SharedNetworkRevision) -> Trial<'_> {
     }
 }
 
-pub fn active() -> ActiveHeave {
-    ActiveHeave {
+pub fn active() -> ActiveBody<'static> {
+    ActiveBody {
         source: NonZeroU64::MIN,
         model: 1,
         load: 1,
         speed_m_s: [0., 15.],
-        heights_m: [0., 0.01],
-        rate_m_s: 0.01,
-        entry_m: [0., 0.01],
-        exit_m: [0., 0.01],
+        domain: [[0., 0.01], [0.; 2], [0.; 2]],
+        rates: [0.01, 0., 0.],
+        entry: [[0., 0.01], [0.; 2], [0.; 2]],
+        exit: [[0., 0.01], [0.; 2], [0.; 2]],
+        modes: Modes::Single,
         protected: Some(BodyEnvelope {
             rear_overhang_m: 0.9,
             front_from_rear_m: 7.,
