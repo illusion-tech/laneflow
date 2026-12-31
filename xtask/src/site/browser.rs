@@ -30,6 +30,14 @@ const GALLERY_FILE: &str = "examples/index.html";
 /// 一段录屏，以及点了才下载它的链接。
 const PLAYER: &str = "[data-part=\"player\"]";
 const CLIP: &str = "[data-part=\"clip\"]";
+/// 播放按钮，以及已经放进页面的各段录屏。
+const TOGGLE: &str = "[data-part=\"toggle\"]";
+const VIDEOS: &str = "[data-part=\"stage\"] video";
+/// 示例页在手机上的可见部分：步骤排在画面下方，画面滚出屏幕后仍能点到。
+const PHONE: (u32, u32) = (390, 720);
+/// 每次滚动的距离与最多滚动的次数。手机上的画面高约 210，滚动四五次即离开屏幕。
+const NUDGE: i32 = 60;
+const NUDGES: usize = 12;
 /// 不存在的地址。
 const MISSING: &str = "/missing/";
 /// 切换语言的链接，以及每一页与它的译文。
@@ -153,7 +161,11 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             check_theme(&browser, port)?;
             check_live_language(&browser, gate, port)?;
             check_missing_scripts(&browser, &shared.missing, port)?;
-            check_controls(&browser, port)
+            check_controls(&browser, port)?;
+            if dist.join(GALLERY_FILE).is_file() {
+                check_player(&browser, gate, port)?;
+            }
+            Ok(())
         });
     // 关闭会话才会结束浏览器进程。
     let closed = browser.command("DELETE", "", &json!({}));
@@ -240,6 +252,79 @@ fn check_gallery(browser: &Browser<'_>, clips: &AtomicU32, port: u16) -> Result<
         }
         println!("`{page}`：录屏在点击后下载并播放");
     }
+    Ok(())
+}
+
+/// 录屏没有下载完时，访客最后的选择须保留；画面不在屏幕上时不播放。
+fn check_player(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<(), String> {
+    let hold = || gate.lock().map_err(|error| error.to_string());
+    browser.show_in(PHONE)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", GALLERY[0].0))?;
+    let player = browser.find(PLAYER)?;
+    let step = |number| browser.find(&format!("{PLAYER} li:nth-child({number}) button"));
+    let (second, third) = (step(2)?, step(3)?);
+    let is = |state: &str| wait_until(|| Ok(browser.state(&player)? == state));
+
+    let held = hold()?;
+    browser.press(&second)?;
+    browser.press(&third)?;
+    drop(held);
+    let start = browser.attribute(&third, "data-at")?.unwrap_or_default();
+    let is_playing = is("playing")?;
+    let clips = browser.clips()?;
+    let is_chosen =
+        matches!(clips.as_slice(), [(_, at)] if start.parse().is_ok_and(|start: f64| *at >= start));
+    if !is_playing || !is_chosen {
+        return Err(format!(
+            "录屏下载期间先后选了第 2、3 步，应从 {start} 秒开始播放，实际为 {clips:?}"
+        ));
+    }
+
+    browser.press(&browser.find(TOGGLE)?)?;
+    if !is("paused")? {
+        return Err("录屏没有按播放按钮暂停".to_owned());
+    }
+    let paused = browser.clips()?;
+    let theme = browser.find(THEME)?;
+    let held = hold()?;
+    browser.press(&theme)?;
+    browser.press(&theme)?;
+    drop(held);
+    if !wait_until(|| Ok(browser.clips()? == paused))? {
+        let clips = browser.clips()?;
+        return Err(format!(
+            "录屏暂停时换外观，没有下载完又换回，应停在原处 {paused:?}，实际为 {clips:?}"
+        ));
+    }
+    // 换两次，最后回到原来的外观，不影响之后的核对。
+    for _ in 0..2 {
+        let before = browser.clips()?;
+        browser.press(&theme)?;
+        let is_swapped = wait_until(|| {
+            let clips = browser.clips()?;
+            Ok(matches!((clips.as_slice(), before.as_slice()),
+                ([(clip, at)], [(old, from)]) if clip != old && (at - from).abs() < 0.05))
+        })?;
+        if !is_swapped {
+            let clips = browser.clips()?;
+            return Err(format!(
+                "录屏暂停时换外观，应换成另一段并停在原处 {before:?}，实际为 {clips:?}"
+            ));
+        }
+    }
+
+    // 不在屏幕上的画面不会因为滚动而暂停，所以第二次能暂停，说明选步骤时画面滚了回来。
+    // 第 3 步离结尾只有几秒，滚动期间可能放完，这里用第 2 步。
+    for start in ["从选中的步骤播放", "在画面离开屏幕后先滚回画面再播放"] {
+        browser.press(&second)?;
+        if !is("playing")? || !browser.scroll_until_paused(&player)? {
+            return Err(format!(
+                "录屏应{start}，并在画面再次滚出屏幕时暂停，实际为 {:?}",
+                browser.clips()?
+            ));
+        }
+    }
+    println!("录屏保留下载期间的选择与换外观前的位置，画面离开屏幕即暂停，选步骤时滚回来再播放");
     Ok(())
 }
 
@@ -592,6 +677,33 @@ impl Browser<'_> {
             .ok_or_else(|| format!("ChromeDriver 没有返回 `{selector}`: {element}"))
     }
 
+    /// 放进页面的各段录屏：文件地址与放到的位置，单位为秒。
+    fn clips(&self) -> Result<Vec<(String, f64)>, String> {
+        let query = json!({ "using": "css selector", "value": VIDEOS });
+        let found = self.command("POST", "/elements", &query)?;
+        let ids = found.as_array().into_iter().flatten();
+        ids.filter_map(|clip| clip.as_object()?.values().next()?.as_str())
+            .map(|id| {
+                let of = |name| {
+                    self.command("GET", &format!("/element/{id}/property/{name}"), &json!({}))
+                };
+                let source = of("src")?.as_str().unwrap_or_default().to_owned();
+                Ok((source, of("currentTime")?.as_f64().unwrap_or(f64::NAN)))
+            })
+            .collect()
+    }
+
+    /// 逐次向下滚动，直到录屏暂停。总距离足以让画面离开屏幕，用时远短于录屏。
+    fn scroll_until_paused(&self, player: &str) -> Result<bool, String> {
+        for _ in 0..NUDGES {
+            self.scroll(NUDGE)?;
+            if self.state(player)? == "paused" {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// 页面脚本写在演示区域上的状态。
     fn state(&self, element: &str) -> Result<String, String> {
         let state = self.attribute(element, "data-state")?;
@@ -739,7 +851,7 @@ impl Browser<'_> {
 /// 检查与服务器共用的状态：让服务器表现出的故障，以及它收到的请求。
 #[derive(Default)]
 struct Shared {
-    /// 被占用时，`.wasm` 的请求一直等待。
+    /// 被占用时，`.wasm` 与录屏的请求一直等待。
     gate: Mutex<()>,
     /// 地址含有这段文字的文件视为不存在。
     missing: Mutex<Option<&'static str>>,
@@ -766,10 +878,13 @@ fn serve(dist: PathBuf, shared: &Arc<Shared>) -> io::Result<u16> {
 fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<()> {
     let mut lines = BufReader::new(stream).lines();
     let request = lines.next().unwrap_or_else(|| Ok(String::new()))?;
+    let mut range = None;
     for line in lines {
-        if line?.is_empty() {
+        let line = line?;
+        if line.is_empty() {
             break;
         }
+        range = range.or_else(|| range_start(&line));
     }
     let path = request.split_whitespace().nth(1).unwrap_or_default();
     let mut file = dist.join(path.trim_start_matches('/'));
@@ -797,19 +912,38 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
         }
         Some("mp4") => {
             shared.clips.fetch_add(1, Ordering::Relaxed);
+            drop(shared.gate.lock());
             "video/mp4"
         }
         Some("webp") => "image/webp",
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
+    // 录屏须能按范围读取，否则浏览器不能跳到还没有下载的位置。
+    let (status, range, content) =
+        match range.and_then(|start| Some((start, content.get(start..)?))) {
+            Some((start, rest)) if status == "200 OK" && !rest.is_empty() => {
+                let total = content.len();
+                let range = format!("Content-Range: bytes {start}-{}/{total}\r\n", total - 1);
+                ("206 Partial Content", range, rest)
+            }
+            _ => (status, String::new(), content.as_slice()),
+        };
     write!(
         stream,
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n",
+         Accept-Ranges: bytes\r\n{range}Connection: close\r\n\r\n",
         content.len()
     )?;
-    stream.write_all(&content)
+    stream.write_all(content)
+}
+
+/// 请求从文件的哪个字节开始。浏览器读取录屏时只用 `bytes=起点-` 这一种写法，其余当作读取整个文件。
+fn range_start(header: &str) -> Option<usize> {
+    let (name, value) = header.split_once(':')?;
+    let start = value.trim().strip_prefix("bytes=")?.strip_suffix('-')?;
+    name.eq_ignore_ascii_case("range")
+        .then(|| start.parse().ok())?
 }
 
 /// 只在检查期间运行的 ChromeDriver，丢弃时结束。
@@ -925,6 +1059,14 @@ mod tests {
         let hidden = json!({ "x": 0, "y": 0, "width": 0, "height": 0 });
         assert!(!is_inside(&hidden, (375, 400)));
         assert!(!is_inside(&Value::Null, (375, 400)));
+    }
+
+    #[test]
+    fn a_clip_is_served_from_the_requested_byte() {
+        assert_eq!(range_start("Range: bytes=1024-"), Some(1_024));
+        assert_eq!(range_start("range:bytes=0-\r\n"), Some(0));
+        assert_eq!(range_start("Range: bytes=0-99"), None);
+        assert_eq!(range_start("Content-Range: bytes=5-"), None);
     }
 
     #[test]
