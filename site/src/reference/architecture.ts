@@ -102,7 +102,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         {
           topic: 'Rendering',
           host: 'Creates the entities and draws vehicles, roads and signals.',
-          laneflow: 'Provides the pose of every vehicle and the state of every signal.',
+          laneflow: 'Provides the poses of vehicles that are driving or parked in a space, and the state of every signal.',
         },
         {
           topic: 'Road changes',
@@ -118,13 +118,13 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
     },
     data: {
       heading: 'From road description to live traffic',
-      text: 'The compiler writes a road file only when the description passes every check, and the runtime loads nothing but compiled files. Vehicle types live in a file of their own, so changing them does not mean recompiling the roads.',
+      text: 'The compiler writes a road file only when the description passes every check, and the static network library builds the shared road network from that file. The host has to verify the network against the road file before its first use. Vehicle types live in a file of their own, so changing them does not mean recompiling the roads.',
       stages: ['Describe', 'Compile', 'Load', 'Run', 'Output'],
       roads: { title: 'Road description', text: 'Lanes, junctions, signals and right of way, in code or LFRE' },
       vehicles: { title: 'Vehicle types', text: 'Classes, dimensions and car-following parameters' },
       roadFile: { title: 'Road file', text: 'LFCA, compiled and checked' },
       vehicleFile: { title: 'Vehicle file', text: 'LFPS, compiled and checked' },
-      revision: { title: 'Shared road network', text: 'Read-only, in memory' },
+      revision: { title: 'Shared road network', text: 'Read-only, in memory, verified by the host before use' },
       profiles: { title: 'Vehicle type set', text: 'Read-only, in memory' },
       world: { title: 'TrafficWorld', text: 'Vehicles, routes, signals and right of way of one simulation' },
       poses: { title: 'Poses in 3D', text: 'From SpatialSession, which is optional' },
@@ -140,7 +140,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         { title: 'Move', text: 'Compute the new speed and position of each vehicle under those decisions.' },
         { title: 'Commit', text: 'All new states take effect together. If anything fails, the step is discarded.' },
       ],
-      parallel: 'Computed on several threads',
+      parallel: 'Can run on several threads',
       serial: 'Computed on one thread',
     },
     rules: {
@@ -155,8 +155,8 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
           text: 'Several worlds can use the same road network in memory while each advances on its own.',
         },
         {
-          title: 'Geometry is optional',
-          text: 'A server that draws nothing can leave the road geometry out of memory.',
+          title: '3D geometry is optional',
+          text: 'A server that draws nothing can leave the geometry for 3D poses out of memory.',
         },
         {
           title: 'Commands never half apply',
@@ -229,7 +229,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         {
           topic: '渲染',
           host: '创建实体并渲染车辆、道路和信号灯。',
-          laneflow: '提供每辆车的位姿和每组信号灯的状态。',
+          laneflow: '提供行驶中和停放在车位上的车辆位姿，以及每组信号灯的状态。',
         },
         {
           topic: '路网切换',
@@ -245,13 +245,13 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
     },
     data: {
       heading: '从道路描述到交通模拟',
-      text: '编译器对道路描述进行完整检查，并生成供运行时加载的路网文件。车型参数独立编译，调整车型时无需重新编译路网。',
+      text: '编译器对道路描述进行完整检查后生成路网文件，静态路网库再将其构建为共享路网。应用需要在首次使用前认证共享路网与路网文件一致。车型参数独立编译，调整车型时无需重新编译路网。',
       stages: ['编制', '编译', '加载', '运行', '输出'],
       roads: { title: '道路描述', text: '车道、路口、信号与路权规则，支持 LFRE 格式' },
       vehicles: { title: '车型参数', text: '类别、尺寸与跟驰参数' },
       roadFile: { title: '路网文件', text: 'LFCA 格式，通过检查的路网数据' },
       vehicleFile: { title: '车型文件', text: 'LFPS 格式，通过检查的车型数据' },
-      revision: { title: '共享路网', text: '内存中的只读路网数据' },
+      revision: { title: '共享路网', text: '内存中的只读数据，使用前由应用认证' },
       profiles: { title: '车型配置集', text: '内存中的只读车型数据' },
       world: { title: 'TrafficWorld', text: '车辆、路线、信号和路权的实时状态' },
       poses: { title: '三维位姿', text: '由可选的空间模块根据车道位置计算' },
@@ -267,7 +267,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         { title: '运动', text: '根据裁决结果计算每辆车的新速度和新位置。' },
         { title: '提交', text: '所有新状态同时生效，计算失败时保持上一步的状态不变。' },
       ],
-      parallel: '多线程计算',
+      parallel: '可并行计算',
       serial: '单线程计算',
     },
     rules: {
@@ -282,8 +282,8 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
           text: '多个相互独立的模拟可以共享内存中的同一份路网数据。',
         },
         {
-          title: '按需加载道路几何',
-          text: '无需渲染的服务器可以不加载道路几何，以减少内存占用。',
+          title: '按需加载三维几何',
+          text: '无需渲染的服务器可以不加载用于计算三维位姿的几何数据，以减少内存占用。',
         },
         {
           title: '命令具有原子性',

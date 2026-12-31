@@ -74,8 +74,8 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
         items: [
           {
             title: 'Following and braking',
-            text: 'Each step, a vehicle’s speed follows from the gap ahead, the speed limit and the next stop line. Braking starts early enough to stop in time.',
-            limit: 'If a stop appears too late to brake for, the vehicle still stops before the line, harder than its type allows.',
+            text: 'Each step, a vehicle’s speed follows from the gap ahead, the speed limit and the next stop line. Braking starts early for stops that are known in advance.',
+            limit: 'When a reason to stop appears suddenly, a vehicle may brake harder than its type allows.',
             reference: 'driving',
             example: 'rest',
           },
@@ -106,7 +106,7 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           {
             title: 'Right of way',
             text: 'Protected and permissive turns, right turns on red, and yielding at junctions without signals. The rules come from a policy chosen when the world is created.',
-            limit: 'Only conflicts between motor vehicles are considered. Right turn on red follows Chinese traffic law.',
+            limit: 'Only conflicts between motor vehicles are considered. Right turn on red covers one Chinese rule: vehicles may turn on a round red light after giving way, but not on a red arrow or where the turn is prohibited.',
             reference: 'driving',
             example: 'junction',
           },
@@ -141,8 +141,8 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           },
           {
             title: 'Live switching',
-            text: 'Vehicles on the road keep their identity, position and speed when the world moves to a new network.',
-            limit: 'If a single vehicle cannot carry on, or is in the middle of a lane change, the switch is refused and the old network stays.',
+            text: 'Vehicles on the road keep their identity, their speed and their progress along the lane when the world moves to a new network.',
+            limit: 'If a single vehicle cannot carry on, or has not fully left the lane it is changing from, the switch is refused and the old network stays. Where a lane changes shape, vehicles on it may appear to jump.',
             reference: 'cutover',
             example: 'cutover',
           },
@@ -165,8 +165,8 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           },
           {
             title: 'Traffic observation',
-            text: 'Export the vehicle count, occupied length and speeds of every stretch of lane, and use them to weigh routes.',
-            limit: 'LaneFlow does not include a pathfinding algorithm.',
+            text: 'Export the vehicle count, the occupied length and the sum of speeds for every stretch of lane, and use them to work out average speeds and weigh routes.',
+            limit: 'Counts and speeds go to the lane where the front of the vehicle is. LaneFlow does not include a pathfinding algorithm.',
             reference: 'observation',
           },
         ],
@@ -187,8 +187,8 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           },
           {
             title: 'Poses',
-            text: 'For each vehicle, the 3D position of the front bumper, the direction of travel and the up direction of the road.',
-            limit: 'The host works out which way the body points in a turn. One coordinate frame reaches about 16 km from its origin on each axis; larger networks need several.',
+            text: 'For vehicles that are driving or parked in a space: the 3D position of the front bumper, the direction of travel and the up direction of the road.',
+            limit: 'A vehicle that has finished its route or is parked in a garage has no pose, but it has not been removed. The host works out which way the body points in a turn. One coordinate frame reaches about 16 km from its origin on each axis; larger networks need several.',
             reference: 'spatial',
             example: 'culling',
           },
@@ -235,7 +235,7 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           {
             title: '跟驰与制动',
             text: 'LaneFlow 根据前车间距、道路限速和前方停止线计算车速，使车辆在需要停车时提前制动。',
-            limit: '制动距离不足时，车辆会以超出车型上限的减速度停在停止线前。',
+            limit: '需要紧急停车时，车辆的减速度可能超出车型上限。',
             reference: 'driving',
             example: 'rest',
           },
@@ -266,7 +266,7 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           {
             title: '路权',
             text: '支持保护型转向、许可型转向、红灯右转和无信号路口让行，具体规则由创建模拟时选定的路权策略决定。',
-            limit: '仅处理机动车之间的冲突。红灯右转目前仅按中国交通法规处理。',
+            limit: '仅处理机动车之间的冲突。红灯右转目前仅支持中国的圆形红灯规则：车辆让行后可以右转，但右转箭头为红灯或设有右转禁令时不得通行。',
             reference: 'driving',
             example: 'junction',
           },
@@ -301,8 +301,8 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           },
           {
             title: '路网切换',
-            text: '模拟运行期间可以切换到新路网，在途车辆的身份、位置和速度保持不变。',
-            limit: '存在正在换道或无法在新路网上继续行驶的车辆时，LaneFlow 会拒绝切换并继续使用原路网。',
+            text: '模拟运行期间可以切换到新路网，在途车辆的身份、速度和在当前车道上的行驶进度保持不变。',
+            limit: '换道车辆尚未完全驶离原车道，或有车辆无法在新路网上继续行驶时，LaneFlow 会拒绝切换并继续使用原路网。车道形状改变时，车辆的显示位置可能发生跳变。',
             reference: 'cutover',
             example: 'cutover',
           },
@@ -325,8 +325,8 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           },
           {
             title: '交通观测',
-            text: 'LaneFlow 提供每段车道的车辆数、占用长度和车速，可用于评估路况和规划路线。',
-            limit: 'LaneFlow 不包含寻路算法。',
+            text: 'LaneFlow 提供每段车道的车辆数、车身占用长度和车速总和，可用于计算平均车速和规划路线。',
+            limit: '车辆数和车速总和按车头所在的车道统计。LaneFlow 不包含寻路算法。',
             reference: 'observation',
           },
         ],
@@ -347,8 +347,8 @@ export const capabilities: Readonly<Record<Language, CapabilitiesCopy>> = {
           },
           {
             title: '空间位姿',
-            text: 'LaneFlow 提供每辆车前保险杠的三维坐标、行驶方向和上方向。',
-            limit: '车身在弯道中的朝向由应用推算。单个坐标系在各轴上覆盖原点两侧各约 16 千米，更大的路网需要使用多个坐标系。',
+            text: '对于行驶中和停放在车位上的车辆，LaneFlow 提供前保险杠的三维坐标、行驶方向和上方向。',
+            limit: '走完路线或停入车库的车辆没有位姿，但并未被移除。车身在弯道中的朝向由应用推算。单个坐标系在各轴上覆盖原点两侧各约 16 千米，更大的路网需要使用多个坐标系。',
             reference: 'spatial',
             example: 'culling',
           },

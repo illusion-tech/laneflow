@@ -88,7 +88,7 @@ export const copy: Readonly<Record<Language, GalleryCopy>> = {
       },
       cutover: {
         title: 'Live road-network switching',
-        text: 'Road changes do not require a restart. When the new network takes effect, vehicles already on the road keep their identity, position and speed, and continue driving.',
+        text: 'Road changes do not require a restart. When the new network takes effect, vehicles already on the road keep their identity, their speed and their progress along the lane, and continue driving.',
         steps: [
           { title: 'Initial network', text: 'Four vehicles circulate around the block.' },
           {
@@ -169,7 +169,7 @@ export const copy: Readonly<Record<Language, GalleryCopy>> = {
       },
       cutover: {
         title: '运行中切换路网',
-        text: '道路改线不需要重启模拟。在途车辆会保留原有的身份、位置和速度并在新路网上继续行驶。',
+        text: '道路改线不需要重启模拟。在途车辆会保留身份、速度和在当前车道上的行驶进度，并在新路网上继续行驶。',
         steps: [
           { title: '初始路网', text: '四辆车沿街区环路行驶。' },
           {
