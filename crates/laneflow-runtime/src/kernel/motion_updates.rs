@@ -109,7 +109,9 @@ mod tests {
         );
         assert!(updates.resource_rows.capacity() >= 17);
         let reserved = updates.retained_logical_bytes();
-        updates.resource_rows.extend([0, 2, 4]);
+        updates
+            .resource_rows
+            .extend([0, 2, 4].map(super::ResourceRow::new));
         updates.clear();
         assert!(updates.resource_rows.is_empty());
         assert_eq!(updates.retained_logical_bytes(), reserved);
@@ -409,6 +411,30 @@ impl MotionRowReport {
     }
 }
 
+/// 资源行在补齐与横移结束后保持有序，序号只由收尾写入，零也是有效值。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResourceRow {
+    index: u32,
+    pub(crate) sequence: u32,
+}
+
+impl ResourceRow {
+    #[inline]
+    fn new(index: usize) -> Self {
+        // 每车至多一条更新，车辆容量为 u32。插入、查找和排序均只认更新下标。
+        debug_assert!(u32::try_from(index).is_ok());
+        Self {
+            index: index as u32,
+            sequence: 0,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn index(self) -> usize {
+        self.index as usize
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MotionUpdates {
     pub(crate) motion: Vec<MotionBlock>,
@@ -417,7 +443,7 @@ pub(crate) struct MotionUpdates {
     control: Vec<ControlUpdate>,
     control_by_row: Vec<u32>,
     /// P6 三个消费者共用的规范有序行号；每拍重建，不持有资源裁决权。
-    resource_rows: Vec<usize>,
+    resource_rows: Vec<ResourceRow>,
     published: bool,
 }
 
@@ -548,7 +574,7 @@ impl MotionUpdates {
         self.resource_rows
             .try_reserve(retain_total)
             .map_err(|_| StepError::VehicleStorageAllocFailed)?;
-        self.resource_rows.resize(retain_total, 0);
+        self.resource_rows.resize(retain_total, ResourceRow::new(0));
         // 资源行/稀疏行写入与有效位置位互不依赖，同一次分派完成：第 i 段写第 i 段
         // 的资源行与稀疏行，并给第 i 块物理块置位。有效位按物理块分段：已消费行
         // 正是 Current 中有效、rank 落在前缀内且已完成的行。
@@ -558,11 +584,11 @@ impl MotionUpdates {
             let blocks = self.motion.len();
             let block_chunk = blocks.div_ceil(parts).max(1);
             let block_parts = blocks.div_ceil(block_chunk);
-            let mut retain_rest: &mut [usize] = &mut self.resource_rows;
+            let mut retain_rest: &mut [ResourceRow] = &mut self.resource_rows;
             let mut special_rest: &mut [u32] = specials;
             let mut blocks_rest: &mut [MotionBlock] = &mut self.motion[..blocks];
             type AdoptWork<'a> = (
-                Option<(&'a mut [usize], &'a mut [u32])>,
+                Option<(&'a mut [ResourceRow], &'a mut [u32])>,
                 &'a mut [MotionBlock],
             );
             let mut work: [AdoptWork<'_>; ADOPT_MAX_PARTS] =
@@ -593,7 +619,7 @@ impl MotionUpdates {
                         let rank = start + rank;
                         let report = reports[row.physical];
                         if report.finalize_hints.retain() {
-                            retain[retain_at] = rank;
+                            retain[retain_at] = ResourceRow::new(rank);
                             retain_at += 1;
                         }
                         if report.has_effects() {
@@ -750,8 +776,18 @@ impl MotionUpdates {
         }
     }
 
-    pub(crate) fn resource_rows(&self) -> &[usize] {
+    pub(crate) fn resource_rows(&self) -> &[ResourceRow] {
         &self.resource_rows
+    }
+
+    #[inline]
+    pub(crate) fn set_resource_sequence(&mut self, resource: usize, sequence: u32) {
+        self.resource_rows[resource].sequence = sequence;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn resource_indices(&self) -> Vec<usize> {
+        self.resource_rows.iter().map(|row| row.index()).collect()
     }
 
     /// 容量已在 P5 求值前准备；筛选不分配，也不改变首错或资源消费顺序。
@@ -764,7 +800,7 @@ impl MotionUpdates {
         self.resource_rows.clear();
         for index in 0..self.order.len() {
             if select(self.row(index, current)) {
-                self.resource_rows.push(index);
+                self.resource_rows.push(ResourceRow::new(index));
             }
         }
     }
@@ -778,14 +814,15 @@ impl MotionUpdates {
                 || changed.waiting.is_some()
                 || changed.maneuver.is_some())
                 && self.resource_rows[..original]
-                    .binary_search(&changed.logical_index)
+                    .binary_search_by_key(&changed.logical_index, |row| row.index())
                     .is_err()
             {
-                self.resource_rows.push(changed.logical_index);
+                self.resource_rows
+                    .push(ResourceRow::new(changed.logical_index));
             }
         }
         if self.resource_rows.len() != original {
-            self.resource_rows.sort_unstable();
+            self.resource_rows.sort_unstable_by_key(|row| row.index);
         }
     }
 
@@ -800,7 +837,7 @@ impl MotionUpdates {
             physical,
         });
         // 手工逻辑值 fixture 默认保留完整遍历，独立于生产筛选谓词。
-        self.resource_rows.push(index);
+        self.resource_rows.push(ResourceRow::new(index));
         self.set(index, state, current)
             .expect("test next control allocation");
     }
@@ -835,7 +872,7 @@ impl MotionUpdates {
             )?;
         }
         if hints.retain() {
-            self.resource_rows.push(index);
+            self.resource_rows.push(ResourceRow::new(index));
         }
         Ok(())
     }
@@ -955,11 +992,14 @@ impl MotionUpdates {
             state.status != VehicleStatus::Active,
         );
         if retain_before != hints.retain() {
-            match self.resource_rows.binary_search(&index) {
+            match self
+                .resource_rows
+                .binary_search_by_key(&index, |row| row.index())
+            {
                 Ok(position) => {
                     self.resource_rows.remove(position);
                 }
-                Err(position) => self.resource_rows.insert(position, index),
+                Err(position) => self.resource_rows.insert(position, ResourceRow::new(index)),
             }
         }
         Ok(())

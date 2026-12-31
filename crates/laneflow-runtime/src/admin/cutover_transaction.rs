@@ -775,10 +775,6 @@ impl CutoverTransaction<'_> {
             &mut candidate.workspace.waiting_staged_decisions,
         );
         std::mem::swap(
-            &mut world.state.workspace.waiting_non_entry_anchors,
-            &mut candidate.workspace.waiting_non_entry_anchors,
-        );
-        std::mem::swap(
             &mut world.state.workspace.staged_transition_events,
             &mut candidate.workspace.staged_transition_events,
         );

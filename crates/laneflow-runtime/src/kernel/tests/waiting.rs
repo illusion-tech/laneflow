@@ -55,7 +55,6 @@ fn non_entry_outputs_discover_once_and_generate_only_present_anchors() {
     for _ in 0..64 {
         NON_ENTRY_GENERATION_VISITS.set(0);
         NON_ENTRY_DISCOVERY_VISITS.set(0);
-        NON_ENTRY_SEQUENCE_VISITS.set(0);
         let active = world.state.derived.active_order.len();
         world.step(TickInput::new(100)).unwrap();
         let decisions = world.latest_waiting_decisions();
@@ -72,8 +71,6 @@ fn non_entry_outputs_discover_once_and_generate_only_present_anchors() {
             super::super::resource_rows::LAST_RESOURCE_ROW_COUNT.get()
         );
         assert!(NON_ENTRY_DISCOVERY_VISITS.get() <= active);
-        assert_eq!(NON_ENTRY_SEQUENCE_VISITS.get(), 0);
-        assert!(world.state.workspace.waiting_non_entry_anchors.is_empty());
         assert!(decisions.windows(2).all(|pair| {
             (pair[0].vehicle_update_sequence(), pair[0].anchor().hop())
                 <= (pair[1].vehicle_update_sequence(), pair[1].anchor().hop())
@@ -137,21 +134,6 @@ fn non_entry_scratch_failure_preserves_published_batch_and_same_tick_retry() {
         }
     }
     assert!(first_output_tick > 1);
-    assert!(
-        reference
-            .state
-            .workspace
-            .waiting_non_entry_anchors
-            .capacity()
-            >= 8
-    );
-    let retained = reference.state.retained_memory().world_owned_bytes();
-    let anchors = std::mem::take(&mut reference.state.workspace.waiting_non_entry_anchors);
-    assert_eq!(
-        retained - reference.state.retained_memory().world_owned_bytes(),
-        crate::kernel::state::vec_bytes(&anchors)
-    );
-    reference.state.workspace.waiting_non_entry_anchors = anchors;
     let mut failures = 0;
     for fail_after in 0..16 {
         let mut world = multi_gate_world(8);
@@ -172,7 +154,6 @@ fn non_entry_scratch_failure_preserves_published_batch_and_same_tick_retry() {
         assert_eq!(world.capture_snapshot().unwrap(), before);
         assert_eq!(world.latest_waiting_decisions(), decisions);
         assert_eq!(world.latest_transition_events(), events);
-        assert!(world.state.workspace.waiting_non_entry_anchors.is_empty());
         world.step(TickInput::new(100)).unwrap();
         assert_eq!(
             world.capture_snapshot().unwrap(),
@@ -187,18 +168,7 @@ fn non_entry_scratch_failure_preserves_published_batch_and_same_tick_retry() {
             reference.latest_transition_events()
         );
     }
-    assert!(failures >= 2, "anchor growth and decision reservation");
-    eprintln!(
-        "non-entry scratch payload={} capacity={} retained={} motion_entry={}",
-        size_of::<NonEntryGateAnchor>(),
-        reference
-            .state
-            .workspace
-            .waiting_non_entry_anchors
-            .capacity(),
-        crate::kernel::state::vec_bytes(&reference.state.workspace.waiting_non_entry_anchors),
-        size_of::<crate::kernel::tick::MotionCacheEntry>()
-    );
+    assert!(failures > 0, "non-entry output growth was exercised");
 }
 
 #[test]
@@ -234,7 +204,7 @@ fn warmed_non_entry_outputs_need_no_waiting_scratch_growth() {
     for _ in 0..64 {
         world.step(TickInput::new(100)).unwrap();
     }
-    let capacity = world.state.workspace.waiting_non_entry_anchors.capacity();
+    let capacity = world.state.workspace.waiting_staged_decisions.capacity();
     assert!(capacity >= 8);
     for vehicle in world.live_vehicles().to_vec() {
         world.despawn_vehicle(vehicle).unwrap();
@@ -254,7 +224,7 @@ fn warmed_non_entry_outputs_need_no_waiting_scratch_growth() {
     }
     assert!(outputs >= 8);
     assert_eq!(
-        world.state.workspace.waiting_non_entry_anchors.capacity(),
+        world.state.workspace.waiting_staged_decisions.capacity(),
         capacity
     );
 }
@@ -1227,8 +1197,6 @@ fn waiting_retained_bytes(world: &TrafficWorld) -> u64 {
             * size_of::<Option<std::num::NonZeroU32>>()
         + world.state.workspace.next_state_by_vehicle.len() * size_of::<u32>()
         + world.state.workspace.waiting_staged_decisions.capacity() * size_of::<WaitingDecision>()
-        + world.state.workspace.waiting_non_entry_anchors.capacity()
-            * size_of::<NonEntryGateAnchor>()
         + world.state.workspace.staged_transition_events.capacity()
             * size_of::<TrafficTransitionEvent>()
         + world.state.workspace.waiting_next_counters.len() * size_of::<u64>()

@@ -30,14 +30,6 @@ impl From<&crate::VehicleState> for WaitingTraversalInput {
     }
 }
 
-/// 本拍正式 motion 中已发现的非入口 Gate；只引用 updates 和编译路线。
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct NonEntryGateAnchor {
-    update_index: usize,
-    maneuver_occurrence_index: u32,
-    hop: u32,
-}
-
 /// 少于此行数时串行生成非入口决定；测试构建取 1，让多线程 fixture 走并行路径。
 #[cfg(not(test))]
 const NON_ENTRY_PARALLEL_ROWS: usize = 1_024;
@@ -46,19 +38,11 @@ const NON_ENTRY_PARALLEL_ROWS: usize = 1;
 /// 并行生成的段数上限。
 const NON_ENTRY_MAX_PARTS: usize = 128;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum NonEntryStatus {
-    #[default]
-    Complete,
-    CacheMiss,
-    AllocFailed,
-}
-
 /// 一段行的非入口决定；缓冲随池保留，段内顺序即行序。
 #[derive(Default)]
 pub(crate) struct NonEntryPart {
     decisions: Vec<WaitingDecision>,
-    status: NonEntryStatus,
+    alloc_failed: bool,
 }
 
 #[cfg(feature = "execution-evidence")]

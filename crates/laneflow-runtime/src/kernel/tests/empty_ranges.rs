@@ -92,7 +92,7 @@ fn empty_ranges_match_linear_projection_at_every_edge_boundary() {
                             .unwrap();
                         assert_eq!(selected, actual, "selected events match the complete visit");
                         if !expected_decisions.is_empty() {
-                            assert_eq!(updates.resource_rows(), [0], "Gate decision obligation");
+                            assert_eq!(updates.resource_indices(), [0], "Gate decision obligation");
                         }
                         assert_eq!(
                             actual

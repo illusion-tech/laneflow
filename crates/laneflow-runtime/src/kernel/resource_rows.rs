@@ -147,17 +147,20 @@ impl StepWorkspace<'_> {
                 updates
                     .resource_rows()
                     .windows(2)
-                    .all(|pair| pair[0] < pair[1])
+                    .all(|pair| pair[0].index() < pair[1].index())
             );
             assert!(
                 updates
                     .resource_rows()
                     .last()
-                    .is_none_or(|&index| index < updates.len())
+                    .is_none_or(|row| row.index() < updates.len())
             );
             for index in 0..updates.len() {
                 assert_eq!(
-                    updates.resource_rows().binary_search(&index).is_ok(),
+                    updates
+                        .resource_rows()
+                        .binary_search_by_key(&index, |row| row.index())
+                        .is_ok(),
                     self.reference_resource_row(updates.row(index, &self.committed.vehicles)),
                     "post-Waiting resource selection row={index}"
                 );
@@ -346,7 +349,7 @@ mod tests {
             updates
                 .set_handoff_motion(0, state, vehicles, Some(&route), &lengths)
                 .unwrap();
-            assert_eq!(updates.resource_rows().contains(&0), retained);
+            assert_eq!(updates.resource_indices().contains(&0), retained);
         }
         let physical = vehicles.active_row(handle).unwrap();
         updates.reports[physical].finalize_hints = FinalizeHints::frozen(true);
@@ -354,7 +357,7 @@ mod tests {
         updates
             .set_handoff_motion(0, ordinary, vehicles, Some(&route), &lengths)
             .unwrap();
-        assert_eq!(updates.resource_rows(), [0]);
+        assert_eq!(updates.resource_indices(), [0]);
     }
 
     #[test]
@@ -400,14 +403,14 @@ mod tests {
                 .unwrap();
         }
         updates.supplement_resource_rows();
-        assert_eq!(updates.resource_rows(), [0, 2]);
+        assert_eq!(updates.resource_indices(), [0, 2]);
         let reserved_with_controls = updates.retained_logical_bytes();
         assert!(reserved_with_controls >= reserved);
         world
             .state
             .step_workspace()
             .complete_resource_rows(&mut updates);
-        assert_eq!(updates.resource_rows(), [0, 2]);
+        assert_eq!(updates.resource_indices(), [0, 2]);
         assert_eq!(updates.retained_logical_bytes(), reserved_with_controls);
     }
 
@@ -477,7 +480,7 @@ mod tests {
             .state
             .step_workspace()
             .select_resource_rows(&mut updates);
-        assert_eq!(updates.resource_rows(), [0]);
+        assert_eq!(updates.resource_indices(), [0]);
         let mut selected = Vec::new();
         world
             .state

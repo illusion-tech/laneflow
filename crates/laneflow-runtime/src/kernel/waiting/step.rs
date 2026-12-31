@@ -11,10 +11,9 @@ use super::model::{
 };
 use super::preview::{prepare_waiting_previews_dispatched, prepare_waiting_previews_fused};
 use super::{
-    NON_ENTRY_MAX_PARTS, NON_ENTRY_PARALLEL_ROWS, NonEntryGateAnchor, NonEntryPart, NonEntryStatus,
-    front_at_hop_boundary, front_strictly_upstream, next_crossed_waiting, non_entry_gate_anchors,
-    non_entry_gate_outcome, post_step_physical_rank, reserve_waiting_exact,
-    waiting_plan_for_preview,
+    NON_ENTRY_MAX_PARTS, NON_ENTRY_PARALLEL_ROWS, NonEntryPart, front_at_hop_boundary,
+    front_strictly_upstream, next_crossed_waiting, non_entry_gate_anchors, non_entry_gate_outcome,
+    post_step_physical_rank, reserve_waiting_exact, waiting_plan_for_preview,
 };
 use crate::kernel::tables::distance_to_occurrence_start;
 use crate::{TrafficTransitionEvent, TrafficTransitionKind};
@@ -34,7 +33,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         self.workspace.waiting_plans.clear();
         self.workspace.waiting_claims.clear();
         self.workspace.waiting_staged_decisions.clear();
-        self.workspace.waiting_non_entry_anchors.clear();
         self.workspace.staged_transition_events.clear();
         #[cfg(test)]
         let sparse_clear = crate::kernel::sparse_cost_research::begin(
@@ -472,10 +470,11 @@ impl crate::kernel::phase::StepWorkspace<'_> {
 
     pub(crate) fn finalize_waiting_outputs(
         &mut self,
-        updates: &crate::kernel::motion_updates::MotionUpdates,
+        finalized: crate::kernel::conflict_tick::FinalizedRows<'_>,
         tick: u64,
         execution: Option<&crate::kernel::execution::ExecutionResources>,
     ) -> Result<(), crate::StepError> {
+        let updates = finalized.updates();
         for plan in self.workspace.waiting_plans.iter().copied() {
             self.workspace
                 .waiting_staged_decisions
@@ -509,133 +508,88 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         if !staged {
             self.stage_non_entry_serial(updates)?;
         }
-        self.workspace.waiting_non_entry_anchors.clear();
         self.workspace
             .waiting_staged_decisions
             .sort_unstable_by_key(|decision| {
                 (decision.vehicle_update_sequence, decision.anchor.hop)
             });
-        self.stage_transition_events(updates, tick, execution)?;
+        self.stage_transition_events(finalized, tick, execution)?;
         Ok(())
     }
 
-    /// 逐行发现非入口 Gate 锚点，再按 live 序号生成决定。
+    /// 正式资源行已给出更新序号。逐行发现并直接生成，省去锚点表与第二次读车。
+    fn visit_non_entry(
+        read: crate::kernel::phase::StepReadView<'_>,
+        updates: &crate::kernel::motion_updates::MotionUpdates,
+        rows: &[crate::kernel::motion_updates::ResourceRow],
+        mut emit: impl FnMut(WaitingDecision) -> Result<(), crate::StepError>,
+    ) -> Result<(), crate::StepError> {
+        let lengths = read.binding.revision.traffic().lane_lengths_millimetres();
+        for &resource in rows {
+            let row = updates.row(resource.index(), &read.committed.vehicles);
+            let source = row.source;
+            let compiled = read.committed.routes[source.route().index() as usize]
+                .compiled
+                .as_ref()
+                .expect("live route");
+            let position = source.position();
+            for (maneuver_occurrence_index, hop) in
+                non_entry_gate_anchors(compiled, position.route_edge_index, row.position(), lengths)
+            {
+                // 黄灯困境区豁免仍基于拍初位置与速度。
+                let outcome = non_entry_gate_outcome(
+                    read,
+                    compiled.hop_gate[hop as usize].expect("indexed Gate"),
+                    source.profile(),
+                    source.speed_mm_s(),
+                    crate::kernel::conflict_tick::gate_hop_line_distance(compiled, &position, hop),
+                );
+                emit(WaitingDecision {
+                    vehicle: source.handle(),
+                    vehicle_update_sequence: resource.sequence,
+                    zone: None,
+                    anchor: WaitingRouteAnchor {
+                        route: source.route(),
+                        maneuver_occurrence_index,
+                        hop,
+                    },
+                    outcome,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     fn stage_non_entry_serial(
         &mut self,
         updates: &crate::kernel::motion_updates::MotionUpdates,
     ) -> Result<(), crate::StepError> {
-        self.workspace.waiting_non_entry_anchors.clear();
-        for &update_index in updates.resource_rows() {
-            let row = updates.row(update_index, &self.committed.vehicles);
-            let compiled = self.committed.routes[row.source.route().index() as usize]
-                .compiled
-                .as_ref()
-                .expect("live route");
-            for (maneuver_occurrence_index, hop) in non_entry_gate_anchors(
-                compiled,
-                row.source.position().route_edge_index,
-                row.position(),
-                self.binding.revision.traffic().lane_lengths_millimetres(),
-            ) {
-                let anchors = &mut self.workspace.waiting_non_entry_anchors;
-                if anchors.len() == anchors.capacity() {
-                    #[cfg(test)]
-                    if waiting_reservation_injected_failure() {
-                        return Err(crate::StepError::WaitingScratchAllocFailed);
-                    }
-                    // 按已发现的行摊还增长，不按全路线或车辆容量预留。
-                    anchors
-                        .try_reserve(1)
-                        .map_err(|_| crate::StepError::WaitingScratchAllocFailed)?;
+        let read = crate::kernel::phase::StepReadView {
+            handoff_grants: None,
+            binding: self.binding,
+            committed: &self.committed,
+            derived: &self.derived,
+            contender_frontier: None,
+            new_vehicle: None,
+        };
+        let out = &mut self.workspace.waiting_staged_decisions;
+        Self::visit_non_entry(read, updates, updates.resource_rows(), |decision| {
+            if out.len() == out.capacity() {
+                #[cfg(test)]
+                if waiting_reservation_injected_failure() {
+                    return Err(crate::StepError::WaitingScratchAllocFailed);
                 }
-                anchors.push(NonEntryGateAnchor {
-                    update_index,
-                    maneuver_occurrence_index,
-                    hop,
-                });
+                out.try_reserve(1)
+                    .map_err(|_| crate::StepError::WaitingScratchAllocFailed)?;
             }
-        }
-        reserve_waiting_exact(
-            &mut self.workspace.waiting_staged_decisions,
-            self.workspace.waiting_non_entry_anchors.len(),
-        )?;
-        let mut live_cursor = 0;
-        let mut previous_update = None;
-        let mut vehicle_update_sequence = 0;
-        for index in 0..self.workspace.waiting_non_entry_anchors.len() {
             #[cfg(test)]
             NON_ENTRY_GENERATION_VISITS.set(NON_ENTRY_GENERATION_VISITS.get() + 1);
-            let anchor = self.workspace.waiting_non_entry_anchors[index];
-            let old = self
-                .committed
-                .vehicles
-                .slot(updates.slot_index(anchor.update_index))
-                .state
-                .expect("staged live vehicle");
-            if previous_update != Some(anchor.update_index) {
-                let sequence = self
-                    .workspace
-                    .motion_cache
-                    .get(anchor.update_index)
-                    .filter(|entry| entry.vehicle == old.handle)
-                    .map(|entry| entry.update_sequence);
-                let sequence = if let Some(sequence) = sequence {
-                    live_cursor = sequence;
-                    sequence
-                } else {
-                    // 可选运动缓存可能仅保留前缀；缺失时仍从正式 live 顺序线性合并。
-                    loop {
-                        #[cfg(test)]
-                        NON_ENTRY_SEQUENCE_VISITS.set(NON_ENTRY_SEQUENCE_VISITS.get() + 1);
-                        match self.committed.live_order.get(live_cursor) {
-                            Some(vehicle) if *vehicle == old.handle => break live_cursor,
-                            Some(_) => live_cursor += 1,
-                            None => return Err(crate::StepError::WaitingInvariantViolation),
-                        }
-                    }
-                };
-                vehicle_update_sequence = u32::try_from(sequence)
-                    .map_err(|_| crate::StepError::WaitingInvariantViolation)?;
-                previous_update = Some(anchor.update_index);
-            }
-            let compiled = self.committed.routes[old.route.index() as usize]
-                .compiled
-                .as_ref()
-                .expect("live route");
-            let gate = compiled.hop_gate[anchor.hop as usize].expect("indexed Gate");
-            // F5 复审修：finalize 消费拍初有效决定（黄灯困境区豁免的门
-            // 发布 NotRequired），与 Conflict 发布同源；灯色仍取本 tick
-            // 起始，发布后的信号刷新不改写历史决定。
-            let position = crate::kernel::vehicle_store::MotionPosition::from(&old);
-            let outcome = non_entry_gate_outcome(
-                self.read_view(),
-                gate,
-                old.profile,
-                old.speed_mm_s,
-                crate::kernel::conflict_tick::gate_hop_line_distance(
-                    compiled, &position, anchor.hop,
-                ),
-            );
-            self.workspace
-                .waiting_staged_decisions
-                .push(WaitingDecision {
-                    vehicle: old.handle,
-                    vehicle_update_sequence,
-                    zone: None,
-                    anchor: WaitingRouteAnchor {
-                        route: old.route,
-                        maneuver_occurrence_index: anchor.maneuver_occurrence_index,
-                        hop: anchor.hop,
-                    },
-                    outcome,
-                });
-        }
-        Ok(())
+            out.push(decision);
+            Ok(())
+        })
     }
 
-    /// 按行分段并行生成非入口决定，join 后按段序拼接；段序即行序，拼接结果
-    /// 与串行生成相同。序号只取本拍运动缓存，任一行缺缓存时不写任何输出并
-    /// 返回 `false`，由串行路径从 live 顺序线性合并。
+    /// 段内直接读正式序号，私有暂存不足时尚未拼接，可退回串行。
     fn stage_non_entry_parallel(
         &mut self,
         updates: &crate::kernel::motion_updates::MotionUpdates,
@@ -643,120 +597,54 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         parts: &mut Vec<NonEntryPart>,
     ) -> Result<bool, crate::StepError> {
         let rows = updates.resource_rows();
-        let count = resources
+        let budget = resources
             .dispatch_threads()
             .saturating_mul(4)
-            .min(NON_ENTRY_MAX_PARTS)
-            .min(rows.len())
-            .max(1);
-        let span = rows.len().div_ceil(count).max(1);
+            .clamp(1, NON_ENTRY_MAX_PARTS);
+        let span = rows.len().div_ceil(budget).max(1);
+        let count = rows.len().div_ceil(span);
         if parts.len() < count {
-            parts
-                .try_reserve(count - parts.len())
-                .map_err(|_| crate::StepError::WaitingScratchAllocFailed)?;
+            if parts.try_reserve(count - parts.len()).is_err() {
+                return Ok(false);
+            }
             parts.resize_with(count, NonEntryPart::default);
         }
         let read = self.read_view();
-        let motion_cache = &self.workspace.motion_cache;
-        let lengths = self.binding.revision.traffic().lane_lengths_millimetres();
         resources.for_each_part(&mut parts[..count], 1, |part, out| {
             let out = &mut out[0];
             out.decisions.clear();
-            out.status = NonEntryStatus::Complete;
-            let start = (part * span).min(rows.len());
+            let start = part * span;
             let end = (start + span).min(rows.len());
-            for &update_index in &rows[start..end] {
-                let row = updates.row(update_index, &read.committed.vehicles);
-                let compiled = read.committed.routes[row.source.route().index() as usize]
-                    .compiled
-                    .as_ref()
-                    .expect("live route");
-                let mut sequence = None;
-                for (maneuver_occurrence_index, hop) in non_entry_gate_anchors(
-                    compiled,
-                    row.source.position().route_edge_index,
-                    row.position(),
-                    lengths,
-                ) {
-                    let old = read
-                        .committed
-                        .vehicles
-                        .slot(updates.slot_index(update_index))
-                        .state
-                        .expect("staged live vehicle");
-                    let vehicle_update_sequence = match sequence {
-                        Some(sequence) => sequence,
-                        None => {
-                            let Some(cached) = motion_cache
-                                .get(update_index)
-                                .filter(|entry| entry.vehicle == old.handle)
-                                .and_then(|entry| u32::try_from(entry.update_sequence).ok())
-                            else {
-                                out.status = NonEntryStatus::CacheMiss;
-                                return;
-                            };
-                            *sequence.insert(cached)
-                        }
-                    };
-                    let compiled = read.committed.routes[old.route.index() as usize]
-                        .compiled
-                        .as_ref()
-                        .expect("live route");
-                    let gate = compiled.hop_gate[hop as usize].expect("indexed Gate");
-                    // F5 复审修：同串行路径，消费拍初有效决定（黄灯困境区豁免
-                    // 的门发布 NotRequired）；灯色仍取本 tick 起始。
-                    let position = crate::kernel::vehicle_store::MotionPosition::from(&old);
-                    let outcome = non_entry_gate_outcome(
-                        read,
-                        gate,
-                        old.profile,
-                        old.speed_mm_s,
-                        crate::kernel::conflict_tick::gate_hop_line_distance(
-                            compiled, &position, hop,
-                        ),
-                    );
-                    if out.decisions.try_reserve(1).is_err() {
-                        out.status = NonEntryStatus::AllocFailed;
-                        return;
-                    }
-                    out.decisions.push(WaitingDecision {
-                        vehicle: old.handle,
-                        vehicle_update_sequence,
-                        zone: None,
-                        anchor: WaitingRouteAnchor {
-                            route: old.route,
-                            maneuver_occurrence_index,
-                            hop,
-                        },
-                        outcome,
-                    });
-                }
-            }
+            out.alloc_failed =
+                Self::visit_non_entry(read, updates, &rows[start..end], |decision| {
+                    out.decisions
+                        .try_reserve(1)
+                        .map_err(|_| crate::StepError::WaitingScratchAllocFailed)?;
+                    out.decisions.push(decision);
+                    Ok(())
+                })
+                .is_err();
         });
         let parts = &parts[..count];
-        if parts
-            .iter()
-            .any(|part| part.status == NonEntryStatus::CacheMiss)
-        {
-            return Ok(false);
-        }
-        if parts
-            .iter()
-            .any(|part| part.status == NonEntryStatus::AllocFailed)
-        {
-            return Err(crate::StepError::WaitingScratchAllocFailed);
-        }
-        let total = parts.iter().map(|part| part.decisions.len()).sum();
-        reserve_waiting_exact(&mut self.workspace.waiting_staged_decisions, total)?;
+        let mut total = 0usize;
         for part in parts {
-            self.workspace
-                .waiting_staged_decisions
-                .extend_from_slice(&part.decisions);
+            if part.alloc_failed {
+                return Ok(false);
+            }
+            total = total
+                .checked_add(part.decisions.len())
+                .ok_or(crate::StepError::WaitingScratchAllocFailed)?;
+        }
+        let out = &mut self.workspace.waiting_staged_decisions;
+        reserve_waiting_exact(out, total)?;
+        for part in parts {
+            out.extend_from_slice(&part.decisions);
         }
         #[cfg(test)]
         {
             NON_ENTRY_DISCOVERY_VISITS.set(NON_ENTRY_DISCOVERY_VISITS.get() + rows.len());
             NON_ENTRY_GENERATION_VISITS.set(NON_ENTRY_GENERATION_VISITS.get() + total);
+            NON_ENTRY_PARALLEL_VISITS.set(NON_ENTRY_PARALLEL_VISITS.get() + total);
         }
         Ok(true)
     }
@@ -792,7 +680,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         }
         self.workspace.waiting_claims.clear();
         self.workspace.waiting_plans.clear();
-        self.workspace.waiting_non_entry_anchors.clear();
         self.workspace.waiting_staged_decisions.clear();
         self.workspace.staged_transition_events.clear();
         #[cfg(test)]

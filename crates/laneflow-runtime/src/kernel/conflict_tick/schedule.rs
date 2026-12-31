@@ -315,7 +315,7 @@ impl FinalizePart {
 pub(super) fn reservation_passage_total(
     read: crate::kernel::phase::StepReadView<'_>,
     updates: &crate::kernel::motion_updates::MotionUpdates,
-    rows: &[usize],
+    rows: &[crate::kernel::motion_updates::ResourceRow],
 ) -> usize {
     // 这里只统计拍初预约。本拍新授权由收尾调用方独立计入。
     if read.conflict_read().committed_reservations().is_empty() {
@@ -326,7 +326,7 @@ pub(super) fn reservation_passage_total(
         counts.reservation_rows_scanned += rows.len();
     });
     rows.iter()
-        .map(|index| updates.slot_index(*index))
+        .map(|row| updates.slot_index(row.index()))
         .filter_map(|slot| read.committed.vehicles.active_handle(slot))
         .filter_map(|handle| read.conflict_reservation(handle))
         .map(|reservation| reservation.passage_range().passage_count() as usize)

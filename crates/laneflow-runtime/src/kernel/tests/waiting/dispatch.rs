@@ -1,9 +1,9 @@
 use super::*;
 
 #[test]
-fn parallel_non_entry_decisions_match_serial_and_fall_back_on_cache_miss() {
+fn parallel_non_entry_decisions_use_formal_sequence_even_without_motion_cache() {
     let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
-    // 4 线程走分段生成；缓存上限 0 时每行缺序号，整段退回串行线性合并。
+    // 运动缓存完整、缺失和截断时均由收尾提供序号。
     let run = |workers: u32, cache_limit: Option<usize>| {
         let _cache = cache_limit.map(crate::kernel::tick::transaction_tests::CacheLimitGuard::set);
         let mut world = multi_gate_world(17);
@@ -12,7 +12,7 @@ fn parallel_non_entry_decisions_match_serial_and_fall_back_on_cache_miss() {
         let mut non_entry = 0;
         for _ in 0..64 {
             NON_ENTRY_GENERATION_VISITS.set(0);
-            NON_ENTRY_SEQUENCE_VISITS.set(0);
+            NON_ENTRY_PARALLEL_VISITS.set(0);
             world.step(TickInput::new(100)).unwrap();
             let decisions = world.latest_waiting_decisions().to_vec();
             let generated = decisions
@@ -20,11 +20,10 @@ fn parallel_non_entry_decisions_match_serial_and_fall_back_on_cache_miss() {
                 .filter(|decision| decision.zone().is_none())
                 .count();
             assert_eq!(NON_ENTRY_GENERATION_VISITS.get(), generated);
-            if cache_limit.is_none() {
-                assert_eq!(NON_ENTRY_SEQUENCE_VISITS.get(), 0);
-            } else if generated > 0 {
-                assert!(NON_ENTRY_SEQUENCE_VISITS.get() > 0, "serial fallback ran");
-            }
+            assert_eq!(
+                NON_ENTRY_PARALLEL_VISITS.get(),
+                if workers > 1 { generated } else { 0 }
+            );
             non_entry += generated;
             outputs.push((decisions, world.latest_transition_events().to_vec()));
         }
@@ -34,6 +33,7 @@ fn parallel_non_entry_decisions_match_serial_and_fall_back_on_cache_miss() {
     assert!(non_entry > 0, "fixture produces non-entry decisions");
     assert_eq!(run(4, None).0, reference);
     assert_eq!(run(4, Some(0)).0, reference);
+    assert_eq!(run(4, Some(3)).0, reference);
 }
 
 #[test]

@@ -1534,7 +1534,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         let conflict_evidence =
             super::execution_evidence::stage(super::execution_evidence::Stage::ConflictFinalize);
         self.complete_resource_rows(updates);
-        self.finalize_conflict_step_with(updates, execution)?;
+        let finalized = self.finalize_conflict_step_with(updates, execution)?;
         #[cfg(test)]
         drop(conflict_timer);
         #[cfg(feature = "execution-evidence")]
@@ -1545,7 +1545,7 @@ impl crate::kernel::phase::StepWorkspace<'_> {
         #[cfg(feature = "execution-evidence")]
         let output_evidence =
             super::execution_evidence::stage(super::execution_evidence::Stage::WaitingOutputs);
-        self.finalize_waiting_outputs(updates, tick_index, execution)?;
+        self.finalize_waiting_outputs(finalized, tick_index, execution)?;
         self.workspace.clear_motion_cache();
         #[cfg(test)]
         drop(output_timer);
