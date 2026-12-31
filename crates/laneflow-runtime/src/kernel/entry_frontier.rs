@@ -14,6 +14,7 @@ use laneflow_static_contract::{
 use laneflow_static_network::BoundedDistance;
 
 use super::conflict::{PreparedApproachEta, interpret_gate_policy};
+use super::conflict_tick::ConflictInvariant;
 use super::phase::{StepReadView, StepWorkspace};
 use super::tables::{ConflictPassageOccurrence, distance_to_occurrence_progress};
 use super::vehicle_store::{MotionPosition, MotionRead};
@@ -1406,7 +1407,7 @@ fn full_walk(step: &mut StepWorkspace<'_>, horizon_ms: u64) -> Result<(), StepEr
         if state.status != VehicleStatus::Active {
             continue;
         }
-        walk_vehicle(step, vehicle, state, sequence, horizon_ms, None, true)?;
+        record_walk(step, vehicle, state, sequence, horizon_ms, None)?;
     }
     Ok(())
 }
@@ -1429,11 +1430,11 @@ fn held_walk(
     let increment_len = step.workspace.frontier_maintenance.scratch_increments.len();
     for index in 0..invalid_len {
         let vehicle = step.workspace.frontier_maintenance.scratch_invalid[index];
-        walk_if_new(step, vehicle, horizon_ms, &demanded, true)?;
+        walk_if_new(step, vehicle, horizon_ms, &demanded)?;
     }
     for index in 0..increment_len {
         let vehicle = step.workspace.frontier_maintenance.scratch_increments[index];
-        walk_if_new(step, vehicle, horizon_ms, &demanded, true)?;
+        walk_if_new(step, vehicle, horizon_ms, &demanded)?;
     }
     let near_len = step.workspace.frontier_maintenance.scratch_near.len();
     // 近距车辆的重放命中只读本车状态与本车槽位；本拍只有本车的遍历会改写
@@ -1485,7 +1486,7 @@ fn held_walk(
             .replay_hit(&state, horizon_ms)
             .is_none()
         {
-            walk_if_new(step, vehicle, horizon_ms, &demanded, true)?;
+            walk_if_new(step, vehicle, horizon_ms, &demanded)?;
         }
     }
 
@@ -1504,15 +1505,7 @@ fn held_walk(
         let Some((state, sequence)) = accepted_source(step, vehicle)? else {
             continue;
         };
-        walk_vehicle(
-            step,
-            vehicle,
-            state,
-            sequence,
-            horizon_ms,
-            Some(&demanded),
-            true,
-        )?;
+        record_walk(step, vehicle, state, sequence, horizon_ms, Some(&demanded))?;
     }
     step.workspace.frontier_maintenance.scratch_demanded = demanded;
     Ok(())
@@ -1523,7 +1516,6 @@ fn walk_if_new(
     vehicle: VehicleHandle,
     horizon_ms: u64,
     demanded: &[ConflictPassageAddress],
-    record: bool,
 ) -> Result<(), StepError> {
     let Some((state, sequence)) = accepted_source(step, vehicle)? else {
         return Ok(());
@@ -1531,15 +1523,7 @@ fn walk_if_new(
     if !step.workspace.frontier_maintenance.mark(vehicle.index())? {
         return Ok(());
     }
-    walk_vehicle(
-        step,
-        vehicle,
-        state,
-        sequence,
-        horizon_ms,
-        Some(demanded),
-        record,
-    )
+    record_walk(step, vehicle, state, sequence, horizon_ms, Some(demanded))
 }
 
 /// 先确认句柄仍是活动车辆并取得 live 序号，再允许调用方占用槽位标记。
@@ -1662,13 +1646,24 @@ fn collect_targets(
     result
 }
 
-/// 让行目标的一段并行输出：段内遇错即停；缓冲随池跨拍保留容量。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetError {
+    Invariant,
+    /// 私有缓冲扩容失败时改走两遍收集。
+    Full,
+}
+
+impl From<ConflictInvariant> for TargetError {
+    fn from(_: ConflictInvariant) -> Self {
+        Self::Invariant
+    }
+}
+
+/// 让行目标的一段并行输出。缓冲随池跨拍保留容量。
 #[derive(Default)]
 pub(crate) struct TargetPart {
     targets: Vec<ConflictPassageAddress>,
-    error: Option<StepError>,
-    /// 段缓冲扩容失败：本次改走两遍收集。
-    full: bool,
+    error: Option<TargetError>,
 }
 
 #[cfg(feature = "execution-evidence")]
@@ -1717,28 +1712,18 @@ fn collect_targets_parallel(
         let out = &mut out[0];
         out.targets.clear();
         out.error = None;
-        out.full = false;
         let start = (part * span).min(total);
         let end = (start + span).min(total);
         for index in start..end {
             let Some(state) = source(index) else {
                 continue;
             };
-            let mut full = false;
             let targets = &mut out.targets;
             let collected = collect_vehicle_targets(read, state, delta_s, &mut |address| {
-                if targets.try_reserve(1).is_err() {
-                    full = true;
-                    return Err(StepError::ConflictScratchAllocFailed);
-                }
+                targets.try_reserve(1).map_err(|_| TargetError::Full)?;
                 targets.push(address);
                 Ok(())
             });
-            // 段缓冲扩容失败不是领域错误：标记后整次改走两遍收集。
-            if full {
-                out.full = true;
-                return;
-            }
             if let Err(error) = collected {
                 out.error = Some(error);
                 return;
@@ -1746,12 +1731,18 @@ fn collect_targets_parallel(
         }
     });
     let used = &buffers[..parts];
-    if used.iter().any(|part| part.full) {
+    if used
+        .iter()
+        .any(|part| part.error == Some(TargetError::Full))
+    {
         drop(buffers);
         return collect_targets_counted(resources, read, total, source, delta_s, demanded);
     }
-    if let Some(error) = used.iter().find_map(|part| part.error) {
-        return Err(error);
+    if used
+        .iter()
+        .any(|part| part.error == Some(TargetError::Invariant))
+    {
+        return Err(StepError::ConflictInvariantViolation);
     }
     let sum = used
         .iter()
@@ -1784,7 +1775,7 @@ fn collect_targets_counted(
         .min(total)
         .max(1);
     let span = total.div_ceil(parts).max(1);
-    let mut counts = [(0_usize, None::<StepError>); TARGETS_MAX_PARTS];
+    let mut counts = [(0_usize, None::<ConflictInvariant>); TARGETS_MAX_PARTS];
     resources.for_each_part(&mut counts[..parts], 1, |part, out| {
         let start = (part * span).min(total);
         let end = (start + span).min(total);
@@ -1803,7 +1794,7 @@ fn collect_targets_counted(
         }
     });
     if let Some(error) = counts[..parts].iter().find_map(|count| count.1) {
-        return Err(error);
+        return Err(error.into());
     }
     let sum: usize = counts[..parts].iter().map(|count| count.0).sum();
     demanded.clear();
@@ -1838,238 +1829,119 @@ fn collect_targets_counted(
                 continue;
             };
             // 第一遍已证明本段无错，这里只按同一顺序写入。
-            let _ = collect_vehicle_targets(read, state, delta_s, &mut |address| {
-                output[at] = address;
-                at += 1;
-                Ok(())
-            });
+            let _: Result<(), ConflictInvariant> =
+                collect_vehicle_targets(read, state, delta_s, &mut |address| {
+                    output[at] = address;
+                    at += 1;
+                    Ok(())
+                });
         }
     });
     Ok(())
 }
 
-fn collect_vehicle_targets(
+fn collect_vehicle_targets<E: From<ConflictInvariant>>(
     read: crate::kernel::phase::StepReadView<'_>,
     state: VehicleState,
     delta_s: f32,
-    emit: &mut impl FnMut(ConflictPassageAddress) -> Result<(), StepError>,
-) -> Result<(), StepError> {
+    emit: &mut impl FnMut(ConflictPassageAddress) -> Result<(), E>,
+) -> Result<(), E> {
     let profile = read
         .binding
         .profiles
         .get(state.profile)
-        .ok_or(StepError::ConflictInvariantViolation)?;
+        .ok_or(ConflictInvariant)?;
     let class = profile.class();
     let reach = one_tick_reach_mm(state.speed_mm_s, profile.max_accel(), delta_s);
-    let mut gate_list_index = 0usize;
-    loop {
-        let mut hops = [0u32; 8];
-        let mut hop_count = 0usize;
-        let mut finished = true;
-        {
-            let Some(compiled) = read.compiled_route(state.route) else {
-                return Err(StepError::ConflictInvariantViolation);
-            };
-            let cursor = if state.progress_mm == 0 && state.carry_um == 0 {
-                state.route_edge_index.saturating_sub(1)
-            } else {
-                state.route_edge_index
-            };
-            let first = compiled
-                .gate_hops
-                .partition_point({
-                    #[cfg(test)]
-                    super::route_query_research::note_search("entry_frontier:1242");
-                    |hop| *hop < cursor
-                })
-                .max(gate_list_index);
-            for (offset, gate_hop) in compiled.gate_hops[first..].iter().copied().enumerate() {
-                let in_reach = if !reach.is_finite() || gate_hop < state.route_edge_index {
-                    true
-                } else {
-                    let (Ok(from_index), Ok(gate_index)) = (
-                        usize::try_from(state.route_edge_index),
-                        usize::try_from(gate_hop),
-                    ) else {
-                        return Err(StepError::ConflictInvariantViolation);
-                    };
-                    let Some(to_index) = gate_index.checked_add(1) else {
-                        return Err(StepError::ConflictInvariantViolation);
-                    };
-                    match super::tables::distance_to_occurrence_start(
-                        &compiled.occurrence_segments,
-                        &compiled.occurrence_offsets,
-                        &compiled.segment_totals,
-                        from_index,
-                        state.progress_mm,
-                        to_index,
-                    ) {
-                        Some(BoundedDistance::Finite(mm)) => f64::from(mm) <= reach,
-                        Some(BoundedDistance::BeyondFinite) => false,
-                        None => true,
-                    }
-                };
-                if !in_reach {
-                    break;
-                }
-                if hop_count == hops.len() {
-                    finished = false;
-                    gate_list_index = first + offset;
-                    break;
-                }
-                let gate = compiled
-                    .hop_gate
-                    .get(
-                        usize::try_from(gate_hop)
-                            .map_err(|_| StepError::ConflictInvariantViolation)?,
-                    )
-                    .copied()
-                    .flatten();
-                let Some(gate) = gate else {
-                    // 无 gate 的冲突 hop（T hop，#1199）：资源候选——其冲突
-                    // 出现记录地址直接作为近门目标发射（append_gate_targets 按
-                    // range 出现记录收集），不走 gate 法规。
-                    if compiled.conflict_gate_ranges[usize::try_from(gate_hop)
-                        .map_err(|_| StepError::ConflictInvariantViolation)?]
-                    .len != 0
-                    {
-                        hops[hop_count] = gate_hop;
-                        hop_count += 1;
-                    }
-                    continue;
-                };
-                let GatePolicyDecision::Candidate(kind) =
-                    read.gate_policy_decision(gate, state.profile)
-                else {
-                    continue;
-                };
-                if kind == GateCandidateKind::Protected {
-                    continue;
-                }
-                hops[hop_count] = gate_hop;
-                hop_count += 1;
-            }
-        }
-        for gate_hop in hops[..hop_count].iter().copied() {
-            append_gate_targets(read, state, gate_hop, class, emit)?;
-        }
-        if finished {
-            break;
-        }
-    }
-    Ok(())
-}
-
-fn append_gate_targets(
-    read: crate::kernel::phase::StepReadView<'_>,
-    state: VehicleState,
-    gate_hop: u32,
-    class: laneflow_static_contract::ParticipantClassOrdinal,
-    emit: &mut impl FnMut(ConflictPassageAddress) -> Result<(), StepError>,
-) -> Result<(), StepError> {
-    let mut occurrences = [ConflictPassageAddress::new(
-        laneflow_static_contract::ConflictZoneOrdinal::from_raw(0),
-        laneflow_static_contract::ParticipantStreamOrdinal::from_raw(0),
-        0,
-    ); 32];
-    let mut occurrence_count = 0usize;
-    let mut occurrence_cursor = 0usize;
-    loop {
-        let mut batch = 0usize;
-        {
-            let Some(compiled) = read.compiled_route(state.route) else {
-                return Err(StepError::ConflictInvariantViolation);
-            };
-            let range = *compiled
-                .conflict_gate_ranges
-                .get(usize::try_from(gate_hop).map_err(|_| StepError::ConflictInvariantViolation)?)
-                .ok_or(StepError::ConflictInvariantViolation)?;
-            let end = usize::try_from(
-                range
-                    .start
-                    .checked_add(range.len)
-                    .ok_or(StepError::ConflictInvariantViolation)?,
-            )
-            .map_err(|_| StepError::ConflictInvariantViolation)?;
-            let start = usize::try_from(range.start)
-                .map_err(|_| StepError::ConflictInvariantViolation)?
-                + occurrence_cursor;
-            let Some(slice) = compiled.conflicts.get(start..end) else {
-                return Err(StepError::ConflictInvariantViolation);
-            };
-            for occurrence in slice.iter().take(occurrences.len()) {
-                occurrences[batch] = occurrence.address();
-                batch += 1;
-            }
-        }
-        if batch == 0 {
-            break;
-        }
-        for occurrence in occurrences[..batch].iter().copied() {
-            let target_len = {
-                let Some(policy) = read.policy() else {
-                    return Err(StepError::ConflictInvariantViolation);
-                };
-                let Some((zone, targets)) = policy.yield_targets(
-                    occurrence.stream(),
-                    class,
-                    occurrence.passage_local_index(),
-                ) else {
-                    return Err(StepError::ConflictInvariantViolation);
-                };
-                if zone != occurrence.zone() {
-                    return Err(StepError::ConflictInvariantViolation);
-                }
-                targets.len()
-            };
-            for target_index in 0..target_len {
-                let address = {
-                    let Some(policy) = read.policy() else {
-                        return Err(StepError::ConflictInvariantViolation);
-                    };
-                    let Some((_, targets)) = policy.yield_targets(
-                        occurrence.stream(),
-                        class,
-                        occurrence.passage_local_index(),
-                    ) else {
-                        return Err(StepError::ConflictInvariantViolation);
-                    };
-                    let Some(target) = targets.get(target_index) else {
-                        return Err(StepError::ConflictInvariantViolation);
-                    };
-                    ConflictPassageAddress::new(
-                        occurrence.zone(),
-                        target.stream(),
-                        target.passage_local_index(),
-                    )
-                };
-                emit(address)?;
-            }
-        }
-        occurrence_cursor += batch;
-        occurrence_count += batch;
-        if batch < occurrences.len() {
-            break;
-        }
-    }
-    let _ = occurrence_count;
-    Ok(())
-}
-
-fn walk_vehicle(
-    step: &mut StepWorkspace<'_>,
-    vehicle: VehicleHandle,
-    state: VehicleState,
-    sequence: u32,
-    horizon_ms: u64,
-    wanted: Option<&[ConflictPassageAddress]>,
-    record: bool,
-) -> Result<(), StepError> {
-    if record {
-        record_walk(step, vehicle, state, sequence, horizon_ms, wanted)
+    let compiled = read.compiled_route(state.route).ok_or(ConflictInvariant)?;
+    let cursor = if state.progress_mm == 0 && state.carry_um == 0 {
+        state.route_edge_index.saturating_sub(1)
     } else {
-        replay_walk(step, vehicle, state, sequence, horizon_ms, wanted)
+        state.route_edge_index
+    };
+    // 车头恰好滚动至下一条边时，仍须考虑刚经过的门。
+    let first = compiled.hops.get(cursor as usize).map_or_else(
+        || {
+            compiled.gate_hops.partition_point({
+                #[cfg(test)]
+                super::route_query_research::note_search("entry_frontier:1242");
+                |hop| *hop < cursor
+            })
+        },
+        |hop| hop.gate_first as usize,
+    );
+    for &gate_hop in &compiled.gate_hops[first..] {
+        let in_reach = if !reach.is_finite() || gate_hop < state.route_edge_index {
+            true
+        } else {
+            let (Ok(from_index), Ok(gate_index)) = (
+                usize::try_from(state.route_edge_index),
+                usize::try_from(gate_hop),
+            ) else {
+                return Err(ConflictInvariant.into());
+            };
+            let Some(to_index) = gate_index.checked_add(1) else {
+                return Err(ConflictInvariant.into());
+            };
+            match super::tables::distance_to_occurrence_start(
+                &compiled.occurrence_segments,
+                &compiled.occurrence_offsets,
+                &compiled.segment_totals,
+                from_index,
+                state.progress_mm,
+                to_index,
+            ) {
+                Some(BoundedDistance::Finite(mm)) => f64::from(mm) <= reach,
+                Some(BoundedDistance::BeyondFinite) => false,
+                None => true,
+            }
+        };
+        if !in_reach {
+            break;
+        }
+        let index = usize::try_from(gate_hop).map_err(|_| ConflictInvariant)?;
+        // T hop 没有门策略，仍按同一范围收集冲突出现记录。
+        if let Some(gate) = compiled.hop_gate.get(index).copied().flatten() {
+            let GatePolicyDecision::Candidate(kind) =
+                read.gate_policy_decision(gate, state.profile)
+            else {
+                continue;
+            };
+            if kind == GateCandidateKind::Protected {
+                continue;
+            }
+        }
+        let range = compiled
+            .conflict_gate_ranges
+            .get(index)
+            .ok_or(ConflictInvariant)?;
+        let end = range
+            .start
+            .checked_add(range.len)
+            .ok_or(ConflictInvariant)?;
+        let occurrences = compiled
+            .conflicts
+            .get(range.start as usize..end as usize)
+            .ok_or(ConflictInvariant)?;
+        // 路线和策略在整次收集期间只读，直接消费借用的目标列表。
+        for occurrence in occurrences {
+            let policy = read.policy().ok_or(ConflictInvariant)?;
+            let (zone, targets) = policy
+                .yield_targets(occurrence.stream, class, occurrence.passage_local_index)
+                .ok_or(ConflictInvariant)?;
+            if zone != occurrence.zone {
+                return Err(ConflictInvariant.into());
+            }
+            for target in targets {
+                emit(ConflictPassageAddress::new(
+                    zone,
+                    target.stream(),
+                    target.passage_local_index(),
+                ))?;
+            }
+        }
     }
+    Ok(())
 }
 
 fn record_walk(
@@ -2188,24 +2060,6 @@ fn record_walk(
         gate_distance,
         max_accel,
     )
-}
-
-fn replay_walk(
-    step: &mut StepWorkspace<'_>,
-    vehicle: VehicleHandle,
-    state: VehicleState,
-    sequence: u32,
-    horizon_ms: u64,
-    wanted: Option<&[ConflictPassageAddress]>,
-) -> Result<(), StepError> {
-    let Some(stored_progress) = step
-        .workspace
-        .frontier_maintenance
-        .replay_hit(&state, horizon_ms)
-    else {
-        return record_walk(step, vehicle, state, sequence, horizon_ms, wanted);
-    };
-    replay::cached(step, state, sequence, stored_progress, horizon_ms, wanted)
 }
 
 pub(crate) fn finite_entry_distance(
@@ -2630,6 +2484,66 @@ mod tests {
                 None => expected = Some(observed),
             }
         }
+    }
+
+    #[test]
+    fn target_walk_reuses_rolled_gate_and_visits_the_entire_passage_range() {
+        let revision = crate::admin::cutover_migration::tests::conflict_scale_revision();
+        let mut world = crate::admin::cutover_migration::tests::conflict_scale_world(revision, 1);
+        let car = world.state.committed.live_order[0];
+        let state = world.vehicle(car).unwrap();
+        let slot = state.route.index() as usize;
+        let gate = state.route_edge_index;
+        let collect = |world: &crate::TrafficWorld| {
+            let read = world.state.read_view();
+            let row = read.vehicle_state(car).unwrap();
+            let mut out = Vec::new();
+            let result: Result<(), crate::StepError> =
+                super::collect_vehicle_targets(read, row, 0.004, &mut |address| {
+                    out.push(address);
+                    Ok(())
+                });
+            (result, out)
+        };
+
+        let (result, expected) = collect(&world);
+        result.unwrap();
+        assert_eq!(expected.len(), 1);
+        set_pose(&mut world, car, gate + 1, 0, 0);
+        assert_eq!(collect(&world), (Ok(()), expected.clone()));
+        set_pose(&mut world, car, gate + 1, 1, 0);
+        assert_eq!(collect(&world), (Ok(()), Vec::new()));
+
+        // 一次收集跨过原 32 项边界。最后一项的异常也必须能定位到。
+        set_pose(&mut world, car, gate + 1, 0, 0);
+        let route = world.state.committed.routes[slot]
+            .compiled
+            .as_mut()
+            .unwrap();
+        let first = route.conflicts[0];
+        route.conflicts.resize(33, first);
+        route.conflict_gate_ranges[gate as usize].len = 33;
+        let repeated = vec![expected[0]; 33];
+        assert_eq!(collect(&world), (Ok(()), repeated.clone()));
+        let route = world.state.committed.routes[slot]
+            .compiled
+            .as_mut()
+            .unwrap();
+        route.hops.clear();
+        route.hop_gate[gate as usize] = None;
+        assert_eq!(collect(&world), (Ok(()), repeated));
+        let route = world.state.committed.routes[slot]
+            .compiled
+            .as_mut()
+            .unwrap();
+        route.conflicts[32].passage_local_index = u32::MAX;
+        assert_eq!(
+            collect(&world),
+            (
+                Err(crate::StepError::ConflictInvariantViolation),
+                vec![expected[0]; 32]
+            )
+        );
     }
 
     fn sorted_insertions(
