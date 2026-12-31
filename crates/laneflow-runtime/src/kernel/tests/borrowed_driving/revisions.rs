@@ -434,3 +434,119 @@ fn two_real_signal_revisions_survive_cutover_and_recovery() {
         }
     }
 }
+
+#[test]
+fn each_world_entry_requires_the_replayed_proof_for_its_own_revision() {
+    use crate::{ClearanceError, CutoverError, InstallError, SnapshotRestoreError};
+    // 几何、门、资产名和策略相同，只有相位时长不同。每次只拿走依据或错交邻版依据，
+    // 保留目标制品自身的摘要、长度、修订、差异和快照，避免由外层身份检查提前拒绝。
+    let a = timed(14_000);
+    let b = timed(16_000);
+    let diff = b.diff_from(&a).unwrap();
+    let mut w = TrafficWorld::install(input(&a, vehicles(), 1)).unwrap();
+    let r = register(&mut w, &a)[0];
+    let car = spawn(&mut w, r, 0, 35_990, 4_000);
+    w.step(TickInput::new(STEP)).unwrap();
+    let window = w.state.clearance_windows(car).unwrap();
+    let before = w.capture_snapshot().unwrap();
+    let bytes = crate::encode_lfrs(&before);
+    let binding = w.world_binding();
+    let origin = crate::LfcaOriginBinding::from_canonical_origin(*w.revision().canonical_origin());
+    let descriptor = crate::NetworkRevisionCutoverDescriptor::new(
+        origin,
+        origin,
+        None,
+        crate::MigrationPolicyKind::SameRevisionRestore,
+        binding,
+    );
+    let decisions = w.latest_conflict_decisions().to_vec();
+    assert!(!decisions.is_empty());
+    let cursor = w.event_cursor();
+    let invalid = || InstallError::Clearance(ClearanceError::Source);
+    for swap in [false, true] {
+        let wrong = |target, other| {
+            let mut setup = input(target, vehicles(), 1);
+            let CommittedNetworkSource::Published { reference } = &mut setup.source else {
+                unreachable!()
+            };
+            reference.turn_evidence = if swap {
+                let CommittedNetworkSource::Published { reference } =
+                    input(other, vehicles(), 1).source
+                else {
+                    unreachable!()
+                };
+                Some(reference.turn_evidence.unwrap())
+            } else {
+                None
+            };
+            setup
+        };
+        assert_eq!(TrafficWorld::install(wrong(&a, &b)).err(), Some(invalid()));
+        let fresh = wrong(&a, &b);
+        if !swap {
+            assert_eq!(before.source(), &fresh.source);
+        }
+        assert_eq!(
+            crate::restore_lfrs(
+                &bytes,
+                fresh.revision.clone(),
+                fresh.profiles,
+                fresh.source.clone(),
+                fresh.config,
+                fresh.execution,
+                crate::SnapshotRestoreLimits::new(1 << 20, 1 << 12),
+            )
+            .err(),
+            Some(SnapshotRestoreError::Install(invalid()))
+        );
+        assert_eq!(
+            w.cutover_same_revision(
+                fresh.revision,
+                fresh.source,
+                &descriptor,
+                &crate::CutoverPreflightLimits::new(1 << 20)
+            )
+            .err(),
+            Some(CutoverError::PolicyInstall(invalid()))
+        );
+        assert_eq!(
+            prepare_input(&mut w, wrong(&b, &a), &diff).err(),
+            Some(CutoverError::PolicyInstall(invalid()))
+        );
+        assert_eq!(w.capture_snapshot().unwrap(), before);
+        assert_eq!(w.world_binding(), binding);
+        assert_eq!(w.latest_conflict_decisions(), decisions);
+        assert_eq!(w.event_cursor(), cursor);
+    }
+    let fresh = input(&a, vehicles(), 1);
+    let _events = w
+        .cutover_same_revision(
+            fresh.revision,
+            fresh.source,
+            &descriptor,
+            &crate::CutoverPreflightLimits::new(1 << 20),
+        )
+        .unwrap();
+    assert_eq!(w.state.clearance_windows(car), Some(window));
+    // 同版重绑也会发布事件。两条执行从相同的已提交游标开始。
+    let mut cold = matrix::resume_with(&a, &w.capture_snapshot().unwrap(), vehicles());
+    for world in [&mut w, &mut cold] {
+        change(world, &b, &diff);
+    }
+    assert_eq!(
+        w.state.clearance_windows(car).unwrap().original,
+        window.original
+    );
+    matrix::equal(&w, &cold);
+    for _ in 0..400 {
+        w.step(TickInput::new(STEP)).unwrap();
+        cold.step(TickInput::new(STEP)).unwrap();
+        matrix::equal(&w, &cold);
+        if w.vehicle(car).unwrap().status() == VehicleStatus::Completed {
+            assert!(w.conflict_reservation(car).is_none());
+            assert!(w.state.clearance_windows(car).is_none());
+            return;
+        }
+    }
+    panic!("换版后车辆未完成");
+}

@@ -180,6 +180,37 @@ fn topology_and_access_fail_closed_before_compilation() {
 }
 
 #[test]
+fn inspection_and_comparison_cannot_promote_identical_borrowed_artifacts() {
+    use laneflow_artifact_inspect::{
+        diff::diff_bytes,
+        inspect::{InspectError, InspectOptions, inspect},
+        session::{DisplayPolicy, SessionConfig},
+    };
+    use laneflow_static_contract::PortableObjectKind;
+
+    let trial = solve(&junction()).unwrap();
+    let [network, map, diff] = trial.objects().artifacts;
+    let config = SessionConfig::hardened();
+    let policy = DisplayPolicy::default();
+    let read = |bytes: &[u8]| inspect(bytes, &InspectOptions::default(), &policy, &config);
+    // 单独的映射和差异可以检视，不能替代 LFCA 的值域检查。
+    read(map).unwrap();
+    read(diff).unwrap();
+    let Err(error) = laneflow_format::preflight_object_values(
+        network,
+        PortableObjectKind::CanonicalArtifact,
+        config.format,
+    ) else {
+        panic!("生产预检不能接受借道声明");
+    };
+    assert!(matches!(read(network), Err(InspectError::Preflight(reason)) if reason == error));
+    let report = diff_bytes(network, network, &policy, &config);
+    assert!(report.bytes_equal);
+    assert_eq!(report.expected.check, Err(error));
+    assert_eq!(report.actual.check, Err(error));
+}
+
+#[test]
 fn editing_and_publication_stay_closed() {
     use laneflow_format::FormatLimits;
     use laneflow_static_contract::PortableObjectKind;
