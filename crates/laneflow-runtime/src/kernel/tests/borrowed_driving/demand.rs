@@ -243,6 +243,9 @@ fn run(case: &Case<'_>, rows: &mut [Demand], control: bool, horizon: Option<u32>
             }
             if let Some(c) = cycle {
                 replay = Some(Replay::start(&w, t, c, routes));
+            } else if control {
+                // 单路口对照组只剩不共用进出口的直行车，包括已完成但仍在册的车。
+                shared_entry::assert_gap_work(&w, (0, 0));
             }
             assert!(values[1].outside > 0 && values[1].censored_wait > 0);
             if horizon.is_some() {

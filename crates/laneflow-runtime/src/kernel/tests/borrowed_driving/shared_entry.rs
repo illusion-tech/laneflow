@@ -51,6 +51,59 @@ pub(super) fn zero_gap() -> test_profiles::Profiles {
     test_profiles::compile(MODULE, &[car])
 }
 
+pub(super) fn assert_gap_work(w: &TrafficWorld, expected: (usize, usize)) {
+    use crate::kernel::design_vehicle::take_gap_work;
+
+    take_gap_work();
+    let saved = w.capture_snapshot().unwrap();
+    assert_eq!(take_gap_work(), expected, "捕获");
+    let direct = w
+        .direct_state_digest(crate::SnapshotDigestLimits::new(1 << 20))
+        .unwrap();
+    assert_eq!(take_gap_work(), expected, "摘要");
+    assert_eq!(direct, crate::deterministic_state_digest(&saved).unwrap());
+    w.state.check_migrated_windows().unwrap();
+    assert_eq!(take_gap_work(), expected, "换版窗口");
+}
+
+#[test]
+fn unrelated_traffic_only_adds_leaders_for_affected_followers() {
+    let mut j = opposing();
+    j.roads[2].outside_mm = 65_000;
+    let t = compile(&j);
+    for other in [0, 4, 12] {
+        let mut w = TrafficWorld::install(input(&t, zero_gap(), 1)).unwrap();
+        let routes = register(&mut w, &t);
+        for i in 0..other {
+            spawn(&mut w, routes[1], 0, 5_000 * (i + 1), 0);
+        }
+        // 先只有无关直行，再加入借道车和跟在它后面的同进口普通车。
+        for affected in 0..=2 {
+            if affected == 1 {
+                w.spawn_vehicle(gate_car(routes[0], 500, 0)).unwrap();
+            } else if affected == 2 {
+                w.spawn_vehicle(gate_car(routes[2], 5_001, 0)).unwrap();
+            }
+            let active = other as usize + affected;
+            assert_gap_work(&w, (affected * active, affected * active.saturating_sub(1)));
+        }
+    }
+}
+
+#[test]
+fn an_ordinary_follower_that_cannot_stop_before_the_shared_entry_is_checked_early() {
+    let t = compile(&opposing());
+    let stations = &t.paths()[2].stations_mm;
+    let before = u32::try_from(stations[1] - stations[0] - 1).unwrap();
+    for (speed, expected) in [(0, (2, 1)), (173, (4, 2))] {
+        let mut w = TrafficWorld::install(input(&t, zero_gap(), 1)).unwrap();
+        let routes = register(&mut w, &t);
+        w.spawn_vehicle(gate_car(routes[0], 500, 0)).unwrap();
+        spawn(&mut w, routes[2], 0, before, speed);
+        assert_gap_work(&w, expected);
+    }
+}
+
 #[test]
 fn a_straight_follower_uses_the_margin_only_behind_the_borrowed_car() {
     let t = compile(&opposing());
