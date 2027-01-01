@@ -95,6 +95,8 @@ const THEME: &str = "[data-part=\"theme\"]";
 const CHOSEN_THEME: &str = "data-theme";
 /// WebDriver 中的回车键。
 const ENTER: &str = "\u{e007}";
+/// WebDriver 中的 Shift 键，单独按下不起作用。
+const SHIFT: &str = "\u{e008}";
 /// 超过页面高度的滚动距离：正数到底部，演示移出屏幕；负数回到顶部。
 const WHOLE_PAGE: i32 = 20_000;
 /// 默认窗口的高度随 Chrome 版本与平台变化。图表须完整显示，核对才会一直运行。
@@ -103,6 +105,16 @@ const WINDOW: (u32, u32) = (1280, 1200);
 const CLOCK_WINDOW: (u32, u32) = (500, 600);
 /// 横放的手机、小屏手机，以及分屏后又窄又矮的窗口。这是页面可见部分的大小，不含浏览器自身的界面。
 const SMALL_VIEWPORTS: [(u32, u32); 4] = [(740, 390), (375, 553), (500, 450), (375, 400)];
+/// 窄屏上打开导航的按钮，以及导航与其中最后一个链接。加入菜单之前发布的网站没有按钮，回退时不核对。
+const MENU: &str = "button[popovertarget=\"menu\"]";
+const MENU_MARK: &str = "popovertarget=\"menu\"";
+const MENU_LIST: &str = "#menu";
+const MENU_END: &str = "#menu a:last-child";
+const BRAND: &str = ".brand";
+/// 很矮的手机横放，菜单放不下全部链接；以及同一台平板竖放与横放，横放时导航回到页首。
+const MENU_LOW: (u32, u32) = (640, 320);
+const MENU_TALL: (u32, u32) = (768, 1024);
+const MENU_WIDE: (u32, u32) = (1024, 768);
 const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
@@ -178,6 +190,11 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             check_theme(&browser, port)?;
             check_live_language(&browser, gate, port)?;
             check_missing_scripts(&browser, &shared.missing, port)?;
+            if fs::read_to_string(dist.join("index.html"))
+                .is_ok_and(|page| page.contains(MENU_MARK))
+            {
+                check_menu(&browser, port)?;
+            }
             check_controls(&browser, port)?;
             if dist.join(GALLERY_FILE).is_file() {
                 check_player(&browser, gate, port)?;
@@ -485,7 +502,7 @@ fn check_controls(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     for viewport in SMALL_VIEWPORTS {
         browser.show_in(viewport)?;
         for (name, control) in &controls {
-            let rect = browser.command("GET", &format!("{control}/rect"), &json!({}))?;
+            let rect = browser.rect(control)?;
             if !is_inside(&rect, viewport) {
                 return Err(format!(
                     "页面可见部分为 {viewport:?} 时，控件 `{name}` 应在其中，实际位于 {rect}"
@@ -504,6 +521,43 @@ fn check_controls(browser: &Browser<'_>, port: u16) -> Result<(), String> {
         }
     }
     println!("手机横放、小屏手机与分屏的窗口中，首屏的控件都在窗口内，可以操作");
+    Ok(())
+}
+
+/// 窄屏的菜单：窗口很矮时也能到达最后一个链接；打开后转到宽屏，导航回到页首，不盖住标志。
+fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
+    let [menu, list, end, brand] =
+        [MENU, MENU_LIST, MENU_END, BRAND].map(|part| browser.find(part));
+    let (menu, list, end, brand) = (menu?, list?, end?, brand?);
+
+    browser.show_in(MENU_LOW)?;
+    browser.click(&menu)?;
+    browser.focus(&end)?;
+    let rect = browser.rect(&end)?;
+    if !is_inside(&rect, MENU_LOW) {
+        return Err(format!(
+            "页面可见部分为 {MENU_LOW:?} 时，菜单的最后一个链接应能滚动到其中，实际位于 {rect}"
+        ));
+    }
+
+    // 转到宽屏之前菜单是打开的，之后不再是弹出层；转回窄屏仍是收起的。
+    browser.show_in(MENU_TALL)?;
+    let was_open = browser.is_displayed(&list)?;
+    browser.show_in(MENU_WIDE)?;
+    let side = |rect: &Value, size: &str| rect[size].as_f64().unwrap_or(f64::NAN);
+    let is_beside = wait_until(|| {
+        let [brand, list] = [browser.rect(&brand)?, browser.rect(&list)?];
+        Ok(side(&brand, "x") + side(&brand, "width") <= side(&list, "x"))
+    })?;
+    browser.show_in(MENU_TALL)?;
+    let is_open = browser.is_displayed(&list)?;
+    if !was_open || !is_beside || is_open {
+        return Err(format!(
+            "菜单应在转到宽屏后收起：之前打开 {was_open}，宽屏上在标志右侧 {is_beside}，转回后打开 {is_open}"
+        ));
+    }
+    println!("窄屏的菜单可以到达最后一个链接，转到宽屏后导航回到页首");
     Ok(())
 }
 
@@ -878,8 +932,18 @@ impl Browser<'_> {
 
     /// 元素上边缘在整个页面中的位置，与滚动无关。
     fn top(&self, element: &str) -> Result<Value, String> {
-        let mut rect = self.command("GET", &format!("{element}/rect"), &json!({}))?;
-        Ok(rect["y"].take())
+        Ok(self.rect(element)?["y"].take())
+    }
+
+    /// 元素在整个页面中的位置与大小。
+    fn rect(&self, element: &str) -> Result<Value, String> {
+        self.command("GET", &format!("{element}/rect"), &json!({}))
+    }
+
+    /// 焦点移到链接上，浏览器随之把它滚动到可见的位置。
+    fn focus(&self, link: &str) -> Result<(), String> {
+        self.command("POST", &format!("{link}/value"), &json!({ "text": SHIFT }))
+            .map(|_| ())
     }
 
     /// 控制台里的错误。被安全策略拦下的内容与脚本错误都在其中。
