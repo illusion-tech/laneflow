@@ -328,15 +328,17 @@ pub(in crate::kernel) struct SelectedMotionDistances {
     pub(in crate::kernel) parking: Option<(crate::ParkingReservation, BoundedDistance)>,
     pub(in crate::kernel) parking_brake: Option<BoundedDistance>,
     pub(in crate::kernel) protection: Option<u32>,
+    pub(in crate::kernel) borrowed_leader: Option<(i64, u32)>,
 }
 
-/// 沿已选轨迹计算到终点、停车入口和他车保护的距离。
+/// 沿已选轨迹计算到终点、停车入口、借道跟车前车和他车保护的距离。
 pub(in crate::kernel) fn selected_motion_distances<'a>(
     state: StepReadView<'a>,
     route: &'a CompiledRoute,
     record: &ActiveRouteHandoff,
     prepared: Option<&PreparedRouteHandoff>,
     parking_binding: Option<crate::ParkingBinding>,
+    horizon_mm: u32,
 ) -> Result<SelectedMotionDistances, RouteHandoffEntrantError> {
     let mut work = Work {
         used: 0,
@@ -351,6 +353,13 @@ pub(in crate::kernel) fn selected_motion_distances<'a>(
     let route_end = selected
         .route_end_distance(route)
         .ok_or_else(|| work.invariant())?;
+    let borrowed_leader = if state.binding.has_borrowed_turns() {
+        state
+            .borrowed_handoff_leader(vehicle, route, record, selected.terminal_front, horizon_mm)
+            .map_err(|_| work.invariant())?
+    } else {
+        None
+    };
     let (cursor, progress) = selected.terminal_front;
     let parking = state
         .parking_stop_distance(
@@ -372,6 +381,7 @@ pub(in crate::kernel) fn selected_motion_distances<'a>(
         )
     });
     let distances = |protection| SelectedMotionDistances {
+        borrowed_leader,
         route_end,
         parking_brake,
         parking,

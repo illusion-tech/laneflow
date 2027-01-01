@@ -367,11 +367,11 @@ impl TrafficWorld {
 }
 
 /// 已选曲线余长下界与车尾清空后开始普通续行的前杠游标。
-pub(super) struct SelectedPath<'a> {
+pub(in crate::kernel) struct SelectedPath<'a> {
     pub(super) path: LocatedTrajectory<'a>,
     pub(super) remaining_mm: u64,
     pub(super) clearance_remaining_mm: u64,
-    pub(super) terminal_front: (u32, u32),
+    pub(in crate::kernel) terminal_front: (u32, u32),
 }
 
 impl SelectedPath<'_> {
@@ -392,7 +392,7 @@ impl SelectedPath<'_> {
 
 impl ActiveRouteHandoff {
     /// 冷恢复和同拍授权从相同的准备计划取得续行起点。
-    pub(super) fn selected_path<'a>(
+    pub(in crate::kernel) fn selected_path<'a>(
         &self,
         world: StepReadView<'a>,
         route: &'a CompiledRoute,
@@ -1163,6 +1163,30 @@ impl StepWorkspace<'_> {
             };
             if !matches_entry(vehicle, &sample) {
                 continue;
+            }
+            if world.binding.has_borrowed_turns() {
+                let horizon = crate::kernel::tick::leader_query_horizon(
+                    vehicle.speed_mm_s,
+                    profile,
+                    world.binding.config.fixed_delta_time_ms() as f32 / 1_000.0,
+                )
+                .ok_or(StepError::HandoffUnproven)?;
+                if let Some((gap, _)) = world
+                    .borrowed_handoff_leader(
+                        vehicle,
+                        route,
+                        &record,
+                        prepared.terminal_front,
+                        horizon.bumper_gap_mm,
+                    )
+                    .map_err(|_| StepError::HandoffUnproven)?
+                    && (gap < 1 + i64::from(vehicle.carry_um != 0)
+                        || !world
+                            .stops_behind(&vehicle, gap)
+                            .ok_or(StepError::HandoffUnproven)?)
+                {
+                    continue;
+                }
             }
             let Some(physical) = protections(
                 route,
