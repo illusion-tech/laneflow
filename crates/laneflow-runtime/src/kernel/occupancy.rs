@@ -2744,29 +2744,40 @@ pub(crate) mod tests {
                 state.rebuild_occupancy_index().unwrap();
             }
             let expected = occupancy_full_fingerprint(&state.derived.occupancy);
-            let failed = pool.install(|| {
-                SKIP_BUCKET_GROUP.set(Some(0));
-                let result = state.rebuild_occupancy_index_with(Some(pool));
-                SKIP_BUCKET_GROUP.set(None);
-                result
-            });
-            assert_eq!(failed, Err(StepError::OccupancyIntervalIncomplete));
-            assert!(!state.occupancy_current());
-            assert_eq!(state.derived.occupancy.ahead_epoch, 0);
-            state.rebuild_occupancy_index_with(Some(pool)).unwrap();
-            assert_eq!(
-                occupancy_full_fingerprint(&state.derived.occupancy),
-                expected
+            let groups = OccupancyGroups::new(
+                state.derived.occupancy.buckets.len(),
+                pool.dispatch_threads(),
             );
+            assert!(groups.count > 1);
+            for missing in [0, groups.count - 1] {
+                let failed = pool.install(|| {
+                    SKIP_BUCKET_GROUP.set(Some(missing));
+                    let result = state.rebuild_occupancy_index_with(Some(pool));
+                    SKIP_BUCKET_GROUP.set(None);
+                    result
+                });
+                assert_eq!(failed, Err(StepError::OccupancyIntervalIncomplete));
+                assert!(!state.occupancy_current());
+                assert_eq!(state.derived.occupancy.ahead_epoch, 0);
+                state.rebuild_occupancy_index_with(Some(pool)).unwrap();
+                assert_eq!(
+                    occupancy_full_fingerprint(&state.derived.occupancy),
+                    expected
+                );
+            }
         }
     }
 
     #[test]
     fn bucket_partition_omits_empty_tail_slots() {
-        for buckets in 0..260 {
-            let layout = OccupancyGroups::new(buckets, 4);
-            assert_eq!(layout.count, buckets.div_ceil(layout.span));
-            assert!(layout.count <= 16);
+        for threads in [4, crate::kernel::config::MAX_SUPPORTED_WORKERS as usize] {
+            let limit = threads * OCCUPANCY_PARTS_PER_THREAD;
+            assert_eq!(OccupancyGroups::new(limit, threads).count, limit);
+            for buckets in 0..260 {
+                let layout = OccupancyGroups::new(buckets, threads);
+                assert_eq!(layout.count, buckets.div_ceil(layout.span));
+                assert!(layout.count <= limit);
+            }
         }
     }
 

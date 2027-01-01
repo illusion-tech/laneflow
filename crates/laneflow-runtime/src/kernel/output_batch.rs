@@ -177,6 +177,8 @@ mod tests {
             for _ in 0..64 {
                 let input = TickInput::new(100);
                 let expected = reference.step(input).unwrap();
+                let sequence = world.state.committed.observation_state_sequence;
+                let conflicts = world.latest_conflict_decisions().to_vec();
                 let before = world.capture_snapshot().unwrap();
                 let decisions = world.latest_waiting_decisions().to_vec();
                 let events = world.latest_transition_events().to_vec();
@@ -198,6 +200,8 @@ mod tests {
                             StepError::ConflictScratchAllocFailed => seen[1] = true,
                             _ => panic!("{error:?}"),
                         }
+                        assert_eq!(world.state.committed.observation_state_sequence, sequence);
+                        assert_eq!(world.latest_conflict_decisions(), conflicts);
                         assert_eq!(world.capture_snapshot().unwrap(), before);
                         assert_eq!(world.latest_waiting_decisions(), decisions);
                         assert_eq!(world.latest_transition_events(), events);
@@ -217,6 +221,14 @@ mod tests {
                 assert_eq!(
                     world.capture_snapshot().unwrap(),
                     reference.capture_snapshot().unwrap()
+                );
+                assert_eq!(
+                    world.state.committed.observation_state_sequence,
+                    sequence.checked_next().unwrap()
+                );
+                assert_eq!(
+                    world.latest_conflict_decisions(),
+                    reference.latest_conflict_decisions()
                 );
                 assert_eq!(
                     world.latest_waiting_decisions(),
