@@ -8,11 +8,15 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-part="c
   const code = button.previousElementSibling?.textContent.trim();
   if (!code) throw new Error('复制按钮前面没有代码');
   button.hidden = false;
+  // 按钮中还有玻璃的画布，只改文字。
+  const say = (words: string): void => {
+    if (button.firstChild) button.firstChild.nodeValue = words;
+  };
   button.addEventListener('click', () => {
     navigator.clipboard.writeText(code).then(
-      () => (button.textContent = text().copied),
-      () => (button.textContent = text().failed),
+      () => say(text().copied),
+      () => say(text().failed),
     );
-    setTimeout(() => (button.textContent = text().copy), 1_600);
+    setTimeout(() => say(text().copy), 1_600);
   });
 }

@@ -214,8 +214,8 @@ button {
   outline-offset: -1px;
 }
 
-/* 标出当前页。 */
-.top nav a[aria-current] {
+/* 标出当前页。由着色器绘制时，换成一片会移动的透镜。 */
+.top nav:not([data-drawn], [data-live]) a[aria-current] {
   background: light-dark(#ffffff, #ffffff2b);
   box-shadow:
     inset 0 1px 0 light-dark(#fff, #ffffff3d),
@@ -362,6 +362,30 @@ button {
   backdrop-filter: blur(18px) saturate(1.5);
 }
 
+/* 由着色器绘制，样式中的玻璃撤去（optics/glass.ts）。画布在部件的内容下面，比部件大一圈。 */
+[data-glass][data-drawn] {
+  isolation: isolate;
+  background: none;
+  box-shadow: none;
+  backdrop-filter: none;
+
+  &::before {
+    content: none;
+  }
+}
+
+/* 透镜浮起来时，文字画在玻璃里（optics/marker.ts）。颜色不变，重画时仍要读取。 */
+[data-lifted] {
+  -webkit-text-fill-color: transparent;
+}
+
+.glass {
+  position: absolute;
+  z-index: -1;
+  max-width: none;
+  pointer-events: none;
+}
+
 /* 位置与圆角由各个部件决定，这里只给默认值。 */
 :where([data-glass]) {
   position: relative;
@@ -421,6 +445,28 @@ button {
   box-shadow: none;
 }
 
+/* 菜单的玻璃，在菜单的文字下面。按钮的玻璃抛出去之后，按钮本身隐去。 */
+.menu-glass {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.menu-glass canvas {
+  position: fixed;
+}
+
+.side .menu[data-thrown] {
+  opacity: 0;
+}
+
 /* 引力波经过时盖在页面上的画面（optics/wave.ts）。期间关闭过渡，画下来的才是换好之后的样子。 */
 .wave {
   position: fixed;
@@ -464,7 +510,7 @@ button {
   background: var(--frost);
 }
 
-/* 一排选项，由一块玻璃承载；选中的一项浮起。 */
+/* 一排选项，由一块玻璃承载；选中的一项上有透镜（optics/marker.ts）。 */
 .choice {
   display: flex;
   align-items: center;
@@ -500,8 +546,15 @@ button {
   color: var(--ink);
 }
 
+.choice[data-drawn] {
+  touch-action: pan-y;
+}
+
 .choice button[aria-pressed='true'] {
   color: var(--ink);
+}
+
+.choice:not([data-drawn]) button[aria-pressed='true'] {
   background: light-dark(#ffffff, #ffffff29);
   box-shadow:
     inset 0 1px 0 light-dark(#fff, #ffffff3d),
@@ -826,8 +879,23 @@ footer a:hover {
     border-radius: 25px;
   }
 
-  .top nav a[aria-current] {
+  .top nav:not([data-live]) a[aria-current] {
     background: color-mix(in srgb, var(--ink) 7%, transparent);
+  }
+
+  /* 玻璃由着色器绘制（optics/menu.ts）；胀开的过程中，文字也画在玻璃里。 */
+  .top nav[data-live]:popover-open {
+    background: none;
+    box-shadow: none;
+    backdrop-filter: none;
+
+    &::before {
+      content: none;
+    }
+  }
+
+  .top nav[data-live='opening'] a {
+    opacity: 0;
   }
 
   .side .repository {

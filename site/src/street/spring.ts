@@ -3,12 +3,18 @@ export class Spring {
   value: number;
   target: number;
   velocity = 0;
-  readonly #stiffness: number;
-  readonly #damping: number;
+  #stiffness: number;
+  #damping: number;
 
   constructor(value: number, stiffness: number, damping: number) {
     this.value = value;
     this.target = value;
+    this.#stiffness = stiffness;
+    this.#damping = damping;
+  }
+
+  /** 换一种手感，位置与速度不变。 */
+  tune(stiffness: number, damping: number): void {
     this.#stiffness = stiffness;
     this.#damping = damping;
   }

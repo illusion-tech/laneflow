@@ -113,6 +113,7 @@ class Moment {
   /** 点按时间线或阶段之后，移到那里的过程。 */
   readonly #glide = new Glide();
   #isPlaying = !prefersStill.matches;
+  #isVisible = false;
   #phase = -1;
   #width = 1;
 
@@ -169,8 +170,18 @@ class Moment {
     onThemeChange(() => this.#draw());
     // 暂停时也要用网页字体重画线程的编号。
     void document.fonts.ready.then(() => this.#draw());
-    onVisibility(root, (isVisible) => this.#clock.run(isVisible));
+    onVisibility(root, (isVisible) => {
+      this.#isVisible = isVisible;
+      this.#clock.run(isVisible);
+      this.#markLive();
+    });
     this.#measure();
+  }
+
+  /** 画面正在变化时，上面的玻璃每帧重画。 */
+  #markLive(): void {
+    const isMoving = this.#isVisible && (this.#isPlaying || this.#glide.isMoving || this.#rearranged < REARRANGE);
+    for (const backdrop of [this.#lanes, this.#board.root]) backdrop.toggleAttribute('data-moving', isMoving);
   }
 
   #label(): void {
@@ -199,6 +210,7 @@ class Moment {
   }
 
   #frame(seconds: number): void {
+    this.#markLive();
     if (!this.#isPlaying && !this.#glide.isMoving && this.#rearranged === REARRANGE) return;
     this.#rearranged = Math.min(REARRANGE, this.#rearranged + seconds);
     if (this.#glide.isMoving) this.#at = this.#glide.step(seconds);

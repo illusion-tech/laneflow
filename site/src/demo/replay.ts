@@ -71,6 +71,7 @@ export class Replay {
   #isHeld = false;
   #rewind: { readonly from: number; readonly to: number; elapsed: number; readonly done: () => void } | undefined;
   #isPlaying = false;
+  #isVisible = false;
   /** 正在准备下一次运行，暂时不接受操作。 */
   #isBusy = true;
   #age = 0;
@@ -129,6 +130,7 @@ export class Replay {
       if (this.#isHeld) this.#glide.target = this.#target;
       else this.#glide.start(this.#at, this.#target);
       this.#isHeld = true;
+      this.#markLive();
     });
     for (const type of ['change', 'pointerup', 'pointercancel'] as const) this.#scrub.addEventListener(type, () => (this.#isHeld = false));
     const { canvas } = this.#board;
@@ -147,7 +149,9 @@ export class Replay {
     });
     // 画面滚出屏幕之后，下方的控件仍可以操作，因此按整块演示判断。
     onVisibility(element(this.#root, '.replay', HTMLElement), (isVisible) => {
+      this.#isVisible = isVisible;
       this.#clock.run(isVisible && this.#state !== 'failed');
+      this.#markLive();
       if (isVisible && this.#generation === 0) void this.#prepare();
     });
     // 快要滚动到时先完成第一次运行。
@@ -314,6 +318,7 @@ export class Replay {
 
   #finish(): void {
     this.#isBusy = false;
+    this.#markLive();
     this.#label();
   }
 
@@ -327,6 +332,7 @@ export class Replay {
     this.#tip.removeAttribute('data-shown');
     this.#show('failed');
     this.#draw();
+    this.#markLive();
   }
 
   #release(): void {
@@ -358,6 +364,7 @@ export class Replay {
       this.#at = Math.min(to, now.reached, last.samples.length - 1);
       if (this.#target !== undefined && this.#at === to && !this.#glide.isMoving && !this.#isHeld) {
         this.#target = undefined;
+        this.#markLive();
       }
       if (this.#at >= LENGTH && this.#isPlaying && this.#target === undefined) this.#setPlaying(false);
     }
@@ -534,7 +541,14 @@ export class Replay {
   #setPlaying(isPlaying: boolean): void {
     this.#isPlaying = isPlaying;
     if (isPlaying) this.#target = undefined;
+    this.#markLive();
     this.#label();
+  }
+
+  /** 画面正在变化时，上面的玻璃每帧重画。 */
+  #markLive(): void {
+    const isMoving = this.#isVisible && this.#state !== 'failed' && (this.#isPlaying || this.#isBusy || this.#target !== undefined);
+    for (const backdrop of [this.#board.root, this.#track]) backdrop.toggleAttribute('data-moving', isMoving);
   }
 
   #label(): void {
