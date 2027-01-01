@@ -1063,16 +1063,13 @@ fn reserve_for_grant<T>(values: &mut Vec<T>, required: usize) -> Result<(), Conf
     #[cfg(test)]
     super::check_allocation_failpoint()?;
     let additional = required - values.len();
-    if grow_grant_table(values, additional) {
-        return Ok(());
+    if crate::kernel::output_batch::grow_batch(values, additional, grow_grant_table, |out, n| {
+        out.try_reserve_exact(n).is_ok()
+    }) {
+        Ok(())
+    } else {
+        Err(ConflictAcquireError::ScratchAllocFailed)
     }
-    // 这八张表的非零大小记录采用 Vec 的最小四项、随后翻倍的增长方式。
-    if required < values.capacity().saturating_mul(2).max(4)
-        && values.try_reserve_exact(additional).is_ok()
-    {
-        return Ok(());
-    }
-    Err(ConflictAcquireError::ScratchAllocFailed)
 }
 
 #[inline]

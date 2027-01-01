@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-parking-system"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "定义停车资源、预留、停入、离场与车辆移除。"
 scope = "ParkingFacility / ParkingSpace 静态模型、显式与虚拟停车资源、 Traffic Runtime 生命周期、快照/修订切换、Spatial/Adapter 和复杂度边界"
 applicability = "#applicability"
@@ -22,7 +22,10 @@ related = ["adr-0010", "adr-0025", "adr-0036", "design-adapter-api", "design-bor
 届时车身占用相同也须保留仍受尺寸约束的原机动路径及其出现位置，见[参与者配置集与设计车辆][parking-rebind]
 §5.3。在此之前，路线重绑仍执行现行生产检查。
 
-[#1925][issue-1925] 补充 §6 的停车到达结果存储与失败规则，整拍收益待验收。
+[#1925][issue-1925] 采用 §6 的首条到达内联，多条复用向量。
+[#1946][pr-1946] 在本机小世界观察到冷首拍尾延迟下降，零到达也有同类收益。
+预热后同时到达未见稳定收益，不能单独归因于内联。普通万车未见稳定整拍加速，
+测量未覆盖 #707 城市认证。#1925 继续跟踪评审改动后的整拍复测和等待计划最慢段耗时。
 它改变第一条观测的分配行为，不改变到达判据或停车命令。
 
 [借道转弯设计][borrowed-lane-turns] §2.3 限制借道路口内部边及邻接位置的停车接入。
@@ -923,6 +926,7 @@ Active 插入/删除仍有 `O(A_i)` 查找或连续内存移动。位置表保�
 [chinese-style-city-workload]: chinese-style-city-workload.md
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
+[pr-1946]: https://github.com/illusion-tech/laneflow/pull/1946
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [parking-rebind]: participant-profile-set.md#parking-rebind
 [borrowed-lane-turns]: borrowed-lane-turns.md

@@ -3,7 +3,7 @@ schema_version = 1
 id = "adr-0030"
 kind = "adr"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "规定单世界精确并行及执行配置分离。"
 scope = "TrafficWorld 首版独立计算并行、执行配置、快照与修订切换边界"
 date = "2026-09-16"
@@ -20,7 +20,10 @@ related = ["adr-0003", "adr-0021", "design-traffic-runtime-execution-config", "d
 当 N ≥ 2 时，由 N 个池线程计算；该线程职责边界的修订依据见 #814。
 
 [#1925][issue-1925] 决定逐车错误的表示、等待计划的交付方式和停车到达的增长时机。
-分发与串行执行共用下述规则。实现选择仍需在同等负载下做整拍验收。
+串行与并行都沿用局部错误、每份预览一次求值和首条到达内联。
+[#1946][pr-1946] 的本机合成负载显示密集多门首拍、集中首次授权和小世界冷首拍
+有局部收益。普通万车未见稳定整拍加速，结果不覆盖 #707 城市认证。
+[#1925][issue-1925] 继续跟踪最慢段耗时及评审改动后的整拍复测。
 
 设计入口： [#220][issue-220]
 关联设计： [并行执行][parallel-execution]、
@@ -136,8 +139,10 @@ panic 的 join、失效与 drop 边界见详细设计，不冒充可重试 StepE
 
 并行专用暂存不足不产生公开错误。整批回退只能在该次计算首次共享预留或写入前选择。
 非入口门决定的段表或段内空间不足时，沿用已生成的入口决定，只重算非入口批次。
-完整 join 后在归并时选择执行路径，保留必需回报最早失效的位置。
-串行回退仍在该处停止，先报告此前已发生的错误。收尾全量预留需要的统计缺失时，
+完整 join 后在归并时选择执行路径。通常保留必需回报最早失效的位置，串行回退
+仍在该处停止，先报告此前已发生的错误。入口前沿目标有一处例外。遍历失败与缺段
+均报 `ConflictInvariantViolation`，且批次通过前没有更早的共享写入或容量义务。
+只要确定整批失效，取走全部段状态后就可报错，省去重扫。收尾全量预留需要的统计缺失时，
 从冻结输入重算，不以零代替。已落账的前缀不重做。具体顺序见
 [并行执行 §4、§5][parallel-execution]。
 
@@ -190,6 +195,7 @@ P4 串行限制潜在加速，但减少首版每拍图准备、跨组件资源�
 
 [issue-220]: https://github.com/illusion-tech/laneflow/issues/220
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
+[pr-1946]: https://github.com/illusion-tech/laneflow/pull/1946
 [parallel-execution]: ../design/traffic-runtime-parallel-execution.md
 [runtime-snapshot]: ../design/traffic-runtime-snapshot.md
 [execution-config]: ../design/traffic-runtime-execution-config.md

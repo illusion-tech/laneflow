@@ -3,7 +3,7 @@ schema_version = 1
 id = "adr-0031"
 kind = "adr"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "规定列式运动正本与独立 SIMD 数值边界。"
 scope = "规定列式运动正本与独立 SIMD 数值边界。"
 applicability = "#applicability"
@@ -40,8 +40,12 @@ related = ["design-traffic-runtime-columnar-execution"]
 
 本决策接受目标架构，不等于生产实施、整拍收益或城市认证完成。具体实验、证据和进度留在 Issue/PR。
 
-[#1925][issue-1925] 将运动行已有的错误隔离延伸到校验与归并。列式路径在切分计算块前复制有效位，按实际命中分发稀疏填充。整拍收益待验收。
+[#1925][issue-1925] 将局部错误延伸到行校验与归并，随块复制有效位，按实际命中
+分发稀疏填充。[#1946][pr-1946] 在本机合成负载上比较了填充与压紧的代价。
+普通万车未见稳定整拍加速，局部结果不覆盖 #707 城市认证。最慢段耗时和评审
+改动后的整拍复测仍由 #1925 跟踪。
 
 [issue-814]: https://github.com/illusion-tech/laneflow/issues/814
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
+[pr-1946]: https://github.com/illusion-tech/laneflow/pull/1946
 [columnar-execution]: ../design/traffic-runtime-columnar-execution.md

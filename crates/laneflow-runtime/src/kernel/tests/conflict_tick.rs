@@ -513,8 +513,29 @@ fn p2_scope_matches_uncached_reference_through_waiting_hold_and_release() {
 }
 
 #[test]
+fn finalize_dispatch_visits_each_assigned_slot_exactly_once_before_returning() {
+    use super::schedule::FINALIZE_MAX_PARTS;
+    let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
+    let mut world = conflict_scale_world(conflict_scale_revision(), 32);
+    for workers in [1, 4, 16] {
+        install_execution(&mut world, workers);
+        let resources = world.execution.resources();
+        for wanted in 0..=FINALIZE_MAX_PARTS {
+            let mut slots = [None; FINALIZE_MAX_PARTS];
+            resources.for_each_part(&mut slots[..wanted], 1, |part, output| {
+                assert_eq!(output.len(), 1);
+                assert!(output[0].replace(part).is_none());
+            });
+            for (index, slot) in slots.iter().enumerate() {
+                assert_eq!(*slot, (index < wanted).then_some(index));
+            }
+        }
+    }
+}
+
+#[test]
 fn private_finalize_growth_failure_retries_only_the_resource_rows_before_publication() {
-    use super::schedule::{FINALIZE_MAX_PARTS, FinalizePart};
+    use super::schedule::{FINALIZE_MAX_PARTS, FinalizePart, FinalizeSummary};
     let _lock = crate::kernel::execution::RESOURCE_TEST_LOCK.lock().unwrap();
     let revision = conflict_scale_revision();
     let mut reference = conflict_scale_world(Arc::clone(&revision), 32);
@@ -524,6 +545,11 @@ fn private_finalize_growth_failure_retries_only_the_resource_rows_before_publica
         let mut parts = world.execution.resources().finalize_parts().unwrap();
         parts.resize_with(FINALIZE_MAX_PARTS, FinalizePart::default);
         for part in parts.iter_mut() {
+            // 模拟复用带有上拍成功标记的缓冲。拒绝增长的段必须显式覆盖它。
+            part.summary = Some(FinalizeSummary {
+                reservation_passages: usize::MAX,
+                may_emit_non_entry: true,
+            });
             part.deny_growth = true;
         }
     }
@@ -555,6 +581,9 @@ fn private_finalize_growth_failure_retries_only_the_resource_rows_before_publica
                     .all(|part| part.decisions.capacity() == 0 && part.transitions.capacity() == 0)
             );
             if parts.iter().any(|part| !part.deny_growth) {
+                for part in parts.iter().filter(|part| !part.deny_growth) {
+                    assert!(part.summary.is_none());
+                }
                 fallback_tick = Some(tick);
                 for part in parts.iter_mut() {
                     part.deny_growth = false;

@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-near-gate-frontier"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "定义近门车辆集合、入口更新与休眠。"
 scope = "TrafficWorld 冲突接近记录的维护，以及红灯门前的到达下界"
 applicability = "#applicability"
@@ -27,7 +27,10 @@ related = ["adr-0021", "design-signal-system", "design-traffic-runtime-conflict-
 - [`../adr/0021-traffic-infrastructure-and-host-boundary.md`][adr-0021]
 
 本文规定让行本拍看见谁，以及到达下界如何取值。[#1925][issue-1925] 补充目标
-收集中的共享增长和首错顺序。三种收集路径共用同一批次，整拍性能待验收。让行规则、数据格式和 Adapter 不变。
+收集中的共享增长和首错顺序。三种收集路径共用同一批次。让行规则、数据格式和
+Adapter 不变。[#1946][pr-1946] 的本机合成对照覆盖集中授权和冲突重放。
+集中首次授权有局部收益，普通万车未见稳定整拍加速，未覆盖 #707 城市认证。
+#1925 继续跟踪等待计划最慢段耗时和评审改动后的整拍复测。
 
 ## 1. 结论
 
@@ -100,7 +103,10 @@ v * dt + 0.5 * (a * 1000) * dt^2 + 2 mm
 的后缀。串行在拒绝后按发射顺序重新生成，跳过已保存项。分段暂存不足时先计数再填充，
 首遍计数饱和后仍检查遍历错误。填充段交还完整切片，零项段也必须交还。
 收集失败清空逻辑长度，保留容量可变。三条路径共用
-[并行执行 §4.2][frontier-targets]。私有暂存不足只改变计算路径。
+[并行执行 §4.2][frontier-targets]。单遍收集归并时取走全部段状态，避免下一拍误用。
+若已有缺段或遍历错误，直接报告 `ConflictInvariantViolation`。即使较早的段因私有
+空间不足而中断，重走它也只能产生同一错误，且共享表尚无写入或预留义务。
+只有私有空间不足而没有已知失效时，才改用计数再填充。
 
 整批目标收集成功后才按地址排序去重。后续按确定的地址顺序和 `live_order` 序号
 处理复用名单。cell 里仍然只保留两个不同 owner，排序规则不变。
@@ -217,6 +223,7 @@ v * dt + 0.5 * (a * 1000) * dt^2 + 2 mm
 [conflict-occurrence]: traffic-runtime-conflict-occurrence.md
 [frontier-targets]: traffic-runtime-parallel-execution.md#frontier-targets
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
+[pr-1946]: https://github.com/illusion-tech/laneflow/pull/1946
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
 [right-of-way]: traffic-runtime-right-of-way-policy.md
 [waiting-conflict]: waiting-zone-conflict-right-of-way.md

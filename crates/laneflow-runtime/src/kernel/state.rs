@@ -1289,7 +1289,6 @@ impl TickWorkspace {
                             report.retained_logical_bytes()
                         }
                         crate::kernel::execution::DispatchSlot::Pending
-
                         | crate::kernel::execution::DispatchSlot::Skipped => 0,
                     })
                     .sum::<usize>(),

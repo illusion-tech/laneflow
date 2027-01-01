@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-columnar-execution"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "定义列式批量执行、共享输入和稀疏资源控制。"
 scope = "定义列式批量执行、共享输入和稀疏资源控制。"
 applicability = "#applicability"
@@ -18,7 +18,10 @@ related = ["adr-0031", "design-traffic-runtime-integer-geometry", "design-traffi
 
 §2 共享输入遵循停止目标的拍内输入时序。
 
-[#1925][issue-1925] 补充 §4 的行校验、首错归并及到达增长规则。整拍收益待验收。
+[#1925][issue-1925] 采用 §4 的分块校验、按序归并、按需填充和首条到达内联。
+[#1946][pr-1946] 在本机对照了稀疏输出、停车与普通万车。小世界冷首拍的收益
+不能外推至预热后的停车。普通万车未见稳定整拍加速，未覆盖 #707 城市认证。
+最慢段耗时和评审改动后的整拍复测仍由 #1925 跟踪。
 
 设计入口： [#814][issue-814]
 关联决策： [ADR 0031][adr-0031]
@@ -229,6 +232,7 @@ P1 occupancy 保留精确区间、循环 occurrence、跨边车身、零进度�
 
 [issue-814]: https://github.com/illusion-tech/laneflow/issues/814
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
+[pr-1946]: https://github.com/illusion-tech/laneflow/pull/1946
 [adr-0031]: ../adr/0031-columnar-motion-authority.md
 [traffic-runtime-phase-protocol]: traffic-runtime-phase-protocol.md
 [parallel-execution]: traffic-runtime-parallel-execution.md

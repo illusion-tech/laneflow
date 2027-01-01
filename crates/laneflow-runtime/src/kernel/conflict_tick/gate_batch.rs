@@ -49,12 +49,7 @@ impl GateBatch {
     ) -> bool {
         additional.is_some_and(|n| {
             n <= out.capacity() - out.len()
-                || grow(out, n)
-                || (out
-                    .len()
-                    .checked_add(n)
-                    .is_some_and(|needed| needed < out.capacity().saturating_mul(2).max(4))
-                    && exact(out, n))
+                || crate::kernel::output_batch::grow_batch(out, n, grow, exact)
         })
     }
 
