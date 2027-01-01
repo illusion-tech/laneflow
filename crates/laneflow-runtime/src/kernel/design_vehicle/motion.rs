@@ -7,7 +7,7 @@ use crate::kernel::motion_updates::MotionUpdates;
 use crate::kernel::phase::StepReadView;
 use crate::kernel::tick::{follower_safe_room_um, leader_query_horizon};
 use crate::kernel::vehicle_store::MotionRead;
-use crate::{StepError, VehicleState, VehicleStatus};
+use crate::{StepError, VehicleHandle, VehicleState, VehicleStatus};
 use laneflow_motion_kernel::stop_distance_um;
 use laneflow_static_contract::MAX_SPEED_MM_S;
 use laneflow_static_network::VehicleProfileView;
@@ -136,13 +136,7 @@ impl StepReadView<'_> {
             Ok(())
         };
         if let Some(n) = nearest {
-            let v = self
-                .new_vehicle
-                .filter(|new| new.state.handle == n.vehicle)
-                .map(|new| *new.state)
-                .or_else(|| self.vehicle_state(n.vehicle))
-                .ok_or(Unresolved)?;
-            inspect(v)?;
+            inspect(self.motion_leader_state(n.vehicle)?)?;
         }
         if near_gate {
             for held in self.conflict_read().committed_reservations() {
@@ -150,6 +144,93 @@ impl StepReadView<'_> {
             }
         }
         Ok(best)
+    }
+
+    fn motion_leader_state(
+        self,
+        handle: VehicleHandle,
+    ) -> Result<VehicleState, VehicleDesignError> {
+        self.new_vehicle
+            .filter(|new| new.state.handle == handle)
+            .map(|new| *new.state)
+            .or_else(|| self.vehicle_state(handle))
+            .ok_or(Unresolved)
+    }
+
+    /// 借道走廊两侧端面齐平、等长且未分段。自申请至清尾，始终在本次
+    /// 目标出现的纵向坐标上查队尾。查询用的前杠不改变真实游标和占用。
+    pub(in crate::kernel) fn borrowed_handoff_leader(
+        self,
+        vehicle: VehicleState,
+        route: &CompiledRoute,
+        record: &crate::kernel::handoff::execution::ActiveRouteHandoff,
+        terminal: (u32, u32),
+        horizon_mm: u32,
+    ) -> Result<Option<(i64, u32)>, VehicleDesignError> {
+        let Some(mut projected) = Self::borrowed_target_position(vehicle, record, terminal)? else {
+            return Ok(None);
+        };
+        // 运动提案的间隙只收整毫米，并另扣真实前杠余数。在此处才向前取整，
+        // 不能把额外扣去的不足一毫米又当作拍末已经走过的距离。
+        if projected.carry_um > vehicle.carry_um {
+            projected.progress_mm = projected.progress_mm.checked_add(1).ok_or(Unresolved)?;
+        }
+        projected.carry_um = vehicle.carry_um;
+        self.target_motion_leader(projected, route, horizon_mm)
+    }
+
+    pub(super) fn borrowed_target_position(
+        vehicle: VehicleState,
+        record: &crate::kernel::handoff::execution::ActiveRouteHandoff,
+        terminal: (u32, u32),
+    ) -> Result<Option<VehicleState>, VehicleDesignError> {
+        let target = record.source_index.checked_add(1).ok_or(Unresolved)?;
+        if terminal.0 != target
+            || ![record.source_index, target].contains(&vehicle.route_edge_index)
+        {
+            return Ok(None);
+        }
+        // 车身回正时，前杠单拍推进量可能大于后轴行程。以终点前杠为基准，
+        // 按纵向跨度减后轴累计三维行程算余程。核对提交状态时保留微米余数。
+        let span = record.rear_stations_mm[0].abs_diff(record.rear_stations_mm[1]);
+        let remaining = span
+            .checked_mul(1_000)
+            .ok_or(Unresolved)?
+            .saturating_sub(record.rear_travel_um);
+        let front = (u64::from(terminal.1) * 1_000)
+            .saturating_sub(remaining)
+            .max(u64::from(vehicle.progress_mm) * 1_000 + u64::from(vehicle.carry_um));
+        Ok(Some(VehicleState {
+            route_edge_index: target,
+            progress_mm: (front / 1_000) as u32,
+            carry_um: (front % 1_000) as u16,
+            ..vehicle
+        }))
+    }
+
+    fn target_motion_leader(
+        self,
+        projected: VehicleState,
+        route: &CompiledRoute,
+        horizon_mm: u32,
+    ) -> Result<Option<(i64, u32)>, VehicleDesignError> {
+        let shared = self
+            .shared_motion_leader(&projected, route, horizon_mm)?
+            .map(|(gap, speed, _)| (gap, speed));
+        if !self
+            .borrowed_motion_scope(&projected, route, horizon_mm)
+            .ok_or(Unresolved)?
+            .near()
+        {
+            return Ok(shared);
+        }
+        let target = self.body_of(&projected).ok_or(Unresolved)?;
+        let Some(lead) = self.nearest_leader(projected.handle, target, horizon_mm) else {
+            return Ok(shared);
+        };
+        let speed = self.motion_leader_state(lead.vehicle)?.speed_mm_s;
+        let ordinary = (lead.gap_mm, speed);
+        Ok(Some(shared.map_or(ordinary, |other| ordinary.min(other))))
     }
 
     pub(in crate::kernel) fn validate_borrowed_motion(
@@ -182,17 +263,9 @@ impl StepReadView<'_> {
                 }
                 _ => range,
             };
-            let start = route
-                .mileage_mm(before.route_edge_index, before.progress_mm)
-                .ok_or(invalid)?;
-            let end = route
-                .mileage_mm(after.route_edge_index, after.progress_mm)
-                .ok_or(invalid)?;
-            if before.route != after.route || end < start {
-                return Err(invalid);
-            }
+            let advance = front_advance_mm(route, before, after).ok_or(invalid)?;
             // 到线可能只清掉余数。不能把这部分算成倒退后多出的可用间隙。
-            let travel = (end - start)
+            let travel = advance
                 .unsigned_abs()
                 .checked_mul(1_000)
                 .and_then(|mm| mm.checked_add(u64::from(after.carry_um)))
@@ -200,9 +273,9 @@ impl StepReadView<'_> {
                 .saturating_sub(u64::from(before.carry_um));
             // 前视只负责提前制动。未到进口且拍末仍能停在进口前时，普通前驱允许静止相切。
             if let MotionRange::Approaching(distance) = scope
-                && end - start < distance
+                && advance < distance
                 && stop_distance_um(after.speed_mm_s, profile.emergency_decel())
-                    <= follower_safe_room_um(distance - (end - start), 0, after.carry_um)
+                    <= follower_safe_room_um(distance - advance, 0, after.carry_um)
             {
                 continue;
             }
@@ -269,6 +342,35 @@ impl StepReadView<'_> {
         }
         Some(true)
     }
+}
+
+/// 借道走廊的横移边对等长、端面齐平，前杠进度共用原点。路线里程却把
+/// 这两边串接起来。只扣除本拍实际跨过的横移接缝，保留普通短边和清尾余程。
+fn front_advance_mm(
+    route: &CompiledRoute,
+    before: VehicleState,
+    after: VehicleState,
+) -> Option<i64> {
+    let first = before.route_edge_index;
+    let last = after.route_edge_index;
+    if before.route != after.route || first > last {
+        return None;
+    }
+    let mut mm = route
+        .mileage_mm(last, after.progress_mm)?
+        .checked_sub(route.mileage_mm(first, before.progress_mm)?)?;
+    if first != last {
+        let windows = route.handoff_windows();
+        let start = windows.partition_point(|&(i, _)| i < first);
+        for &(i, _) in &windows[start..] {
+            if i >= last {
+                break;
+            }
+            let shift = route.mileage_mm(i + 1, 0)? - route.mileage_mm(i, 0)?;
+            mm = mm.checked_sub(shift)?;
+        }
+    }
+    (mm >= 0).then_some(mm)
 }
 
 fn fits(

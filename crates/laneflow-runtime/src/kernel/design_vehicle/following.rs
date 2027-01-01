@@ -350,6 +350,31 @@ impl WorldState {
         Ok(())
     }
 
+    /// 横移授权后，目标车道仍可出现新队尾。投放和冷恢复都用与运动提案相同
+    /// 的查询起点核对停车界。只有真实游标参与占用和前车位置计算。
+    fn following_positions(
+        &self,
+        vehicle: VehicleState,
+    ) -> Result<impl Iterator<Item = VehicleState>, VehicleDesignError> {
+        let read = self.read_view();
+        let projected = if let Some((record, plan)) = read.selected_handoff(vehicle.handle) {
+            let route = read.compiled_route(vehicle.route).ok_or(Unresolved)?;
+            let path = record
+                .selected_path(read, route, vehicle, plan)
+                .ok_or(Unresolved)?;
+            StepReadView::borrowed_target_position(vehicle, record, path.terminal_front)?.filter(
+                |p| {
+                    p.route_edge_index != vehicle.route_edge_index
+                        || p.progress_mm != vehicle.progress_mm
+                        || p.carry_um != vehicle.carry_um
+                },
+            )
+        } else {
+            None
+        };
+        Ok(std::iter::once(vehicle).chain(projected))
+    }
+
     /// 插入、离场和重绑时，候选既可能是后车，也可能成为原路线上的新前车。
     pub(in crate::kernel) fn check_borrowed_neighbors(
         &self,
@@ -372,8 +397,10 @@ impl WorldState {
             let retained = self
                 .conflict_reservation(handle)
                 .map(|r| r.maneuver_occurrence_index());
-            let target = self.borrowed_follower(other, retained)?;
-            self.check_borrowed_pair(other, target, candidate)?;
+            for position in self.following_positions(other)? {
+                let target = self.borrowed_follower(position, retained)?;
+                self.check_borrowed_pair(position, target, candidate)?;
+            }
         }
         Ok(())
     }
@@ -391,22 +418,33 @@ impl WorldState {
             let held = self
                 .conflict_reservation(handle)
                 .map(|r| r.maneuver_occurrence_index());
-            let target = self.borrowed_follower(follower, held)?;
-            if target.is_none() && !self.read_view().may_share_gap(&follower)? {
+            for position in self.following_positions(follower)? {
+                self.check_leaders_for(position, held)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_leaders_for(
+        &self,
+        follower: VehicleState,
+        held: Option<u32>,
+    ) -> Result<(), VehicleDesignError> {
+        let target = self.borrowed_follower(follower, held)?;
+        if target.is_none() && !self.read_view().may_share_gap(&follower)? {
+            return Ok(());
+        }
+        for &other in self.live_vehicles() {
+            #[cfg(test)]
+            GAP_WORK.set((GAP_WORK.get().0 + 1, GAP_WORK.get().1));
+            if other == follower.handle {
                 continue;
             }
-            for &other in self.live_vehicles() {
+            let leader = self.vehicle_state(other).ok_or(Unresolved)?;
+            if leader.status == VehicleStatus::Active {
                 #[cfg(test)]
-                GAP_WORK.set((GAP_WORK.get().0 + 1, GAP_WORK.get().1));
-                if other == handle {
-                    continue;
-                }
-                let leader = self.vehicle_state(other).ok_or(Unresolved)?;
-                if leader.status == VehicleStatus::Active {
-                    #[cfg(test)]
-                    GAP_WORK.set((GAP_WORK.get().0, GAP_WORK.get().1 + 1));
-                    self.check_borrowed_pair(follower, target, leader)?;
-                }
+                GAP_WORK.set((GAP_WORK.get().0, GAP_WORK.get().1 + 1));
+                self.check_borrowed_pair(follower, target, leader)?;
             }
         }
         Ok(())

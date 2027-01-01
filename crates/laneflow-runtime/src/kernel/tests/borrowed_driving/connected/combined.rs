@@ -3,6 +3,8 @@ use super::*;
 use laneflow_static_contract::ParkingFacilityOrdinal;
 use turn::Access;
 
+#[path = "combined/braking.rs"]
+mod braking;
 #[path = "combined/trace.rs"]
 mod trace;
 

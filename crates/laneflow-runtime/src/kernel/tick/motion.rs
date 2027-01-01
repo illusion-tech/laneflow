@@ -110,16 +110,34 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                 ),
             ),
         };
+        let selected_handoff = self.selected_handoff(state.handle());
+        let selected = match selected_handoff {
+            Some((record, plan)) => Some(
+                crate::kernel::handoff::selected_motion_distances(
+                    self,
+                    compiled,
+                    record,
+                    plan,
+                    parking_binding,
+                    horizon.bumper_gap_mm,
+                )
+                .ok()?,
+            ),
+            None => None,
+        };
         let (leader, retain_gap) = if self.binding.has_borrowed_turns() {
+            let target = selected.as_ref().and_then(|d| d.borrowed_leader);
             let shared = self
                 .shared_motion_leader(state, compiled, horizon.bumper_gap_mm)
                 .ok()?;
-            let hold = shared
-                .is_some_and(|(distance, _, _)| leader.is_none_or(|(gap, _)| distance <= gap));
-            let leader = leader
+            let protected = shared
+                .map(|(gap, speed, _)| (gap, speed))
                 .into_iter()
-                .chain(shared.map(|(gap, speed, _)| (gap, speed)))
+                .chain(target)
                 .min();
+            let hold = protected
+                .is_some_and(|(distance, _)| leader.is_none_or(|(gap, _)| distance <= gap));
+            let leader = leader.into_iter().chain(protected).min();
             (
                 leader,
                 hold || (leader.is_some()
@@ -132,24 +150,13 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         };
         let leader_gap = leader.map(|(gap, _)| gap);
         let leader_speed_mm_s = leader.map_or(0, |(_, speed)| speed);
-        let selected_handoff = self.selected_handoff(state.handle());
-        let (route_end, parking, parking_brake, reservation_distance) = match selected_handoff {
-            Some((record, plan)) => {
-                let distances = crate::kernel::handoff::selected_motion_distances(
-                    self,
-                    compiled,
-                    record,
-                    plan,
-                    parking_binding,
-                )
-                .ok()?;
-                (
-                    distances.route_end,
-                    distances.parking,
-                    distances.parking_brake,
-                    distances.protection,
-                )
-            }
+        let (route_end, parking, parking_brake, reservation_distance) = match selected {
+            Some(distances) => (
+                distances.route_end,
+                distances.parking,
+                distances.parking_brake,
+                distances.protection,
+            ),
             None => (
                 remaining_to_route_end(hop.remaining_to_end?, position.progress_mm),
                 self.parking_stop_distance(
