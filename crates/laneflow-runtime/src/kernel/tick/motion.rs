@@ -295,6 +295,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             emergency_decel: profile.emergency_decel(),
             leader_gap,
             retain_gap,
+            follower_room_um: laneflow_motion_kernel::NO_FOLLOWER_ROOM,
             leader_speed_mm_s,
             carry_um: position.carry_um,
             route_end,
@@ -306,6 +307,18 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             envelope_m,
             proposal: None,
         };
+        let mut room = inputs
+            .safe_room_um()
+            .filter(|&r| super::follower_feasible(inputs.speed_mm_s, inputs.emergency_decel, r));
+        // 摆放预检会指定前车或单独试算无前车。保留它原有的硬截断判据：
+        // 不可行的近车约束若改为向零取整，恰好耗尽的间隙会被误留 1 µm。
+        // 共用进口在命令入口另作双向检查，实际步进再逐拍保持。
+        if room.is_none() && leader_gap_override.is_none() && self.binding.has_borrowed_turns() {
+            room = self
+                .entry_hold_room(state, compiled, profile, leader_gap)
+                .ok()?;
+        }
+        inputs.follower_room_um = room.unwrap_or(laneflow_motion_kernel::NO_FOLLOWER_ROOM);
         if let Some(distance) = reservation_distance {
             inputs.preserve_handoff_clearance(
                 distance,
@@ -419,7 +432,7 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
         }
 
         let hard_room = limits.hard_room_mm;
-        let follower_room = inputs.feasible_follower_room_um();
+        let follower_room = inputs.follower_room_um;
         let safe_quantize = follower_room != laneflow_motion_kernel::NO_FOLLOWER_ROOM;
         let exhausted_speed = |regular: Option<u32>, arrives: bool| {
             // 整数几何 §5.1：保持义务下的到线零速，优先于其余正常行。

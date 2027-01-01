@@ -85,31 +85,15 @@ impl StepReadView<'_> {
         )
         .ok_or(Unresolved)?;
         // 出口只需查询真实纵向占用。进口还需覆盖车尾恰在门线上的预约。
-        let moves = self.binding.revision.traffic().maneuvers();
         let edges = body.edges_within(i64::from(horizon_mm) + 1);
-        let mut affected = route.maneuvers.iter().any(|m| {
+        let (entry, near_gate) = self.entry_window(body, edges, horizon_mm)?;
+        let exit = route.maneuvers.iter().any(|m| {
             // 前车可能已经横跨接缝，车尾落在前视窗内，出口本身还在窗外。
             m.exit_route_edge_index as usize >= body.cursor
                 && (m.entry_route_edge_index as usize) < body.cursor + edges.len()
                 && self.binding.borrowed_steering(m.path).is_none()
         });
-        let mut near_gate = false;
-        for (offset, &edge) in edges.iter().enumerate() {
-            if moves
-                .transition_candidates(edge)
-                .ok_or(Unresolved)?
-                .iter()
-                .any(|m| {
-                    m.transition_index() == 0
-                        && self.binding.borrowed_steering(m.maneuver_path()).is_some()
-                })
-            {
-                affected = true;
-                let end = route.mileage_mm((body.cursor + offset + 1) as u32, 0);
-                near_gate |= end.is_some_and(|s| s - body.front_mm <= i64::from(horizon_mm));
-            }
-        }
-        if !affected {
+        if !entry && !exit {
             return Ok(None);
         }
         let nearest = self.nearest_leader(state.handle(), body, horizon_mm);

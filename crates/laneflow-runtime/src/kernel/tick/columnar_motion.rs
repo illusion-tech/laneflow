@@ -140,7 +140,7 @@ impl Batch {
         self.leader[row] = leader_gap_m(basis.leader_gap).unwrap_or(f32::INFINITY);
         self.leader_speed[row] = si_speed(basis.leader_speed_mm_s);
         self.safe_room[row] = basis.safe_room_m();
-        self.feasible_follower_room_um[row] = basis.feasible_follower_room_um();
+        self.feasible_follower_room_um[row] = basis.follower_room_um;
         self.route_end[row] = finite_meters(basis.route_end).unwrap_or(f32::INFINITY);
         self.route_end_mm[row] = super::hold_target_mm(Some(basis.route_end));
         self.envelope[row] = basis.envelope_m;

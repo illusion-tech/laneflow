@@ -31,6 +31,90 @@ fn add_pool(mut j: Junction) -> Junction {
 }
 
 #[test]
+fn changing_the_approach_at_a_parking_pool_rechecks_even_a_hidden_follower() {
+    let mut j = add_pool(shared_entry::opposing());
+    j.roads[0].speed_mm_s = 13_900;
+    let t = compile(&j);
+    let mut w = TrafficWorld::install(input(&t, profiles(), 1)).unwrap();
+    let r = register(&mut w, &t);
+    let facility = ParkingFacilityOrdinal::from_raw(0);
+    let entrance = w
+        .revision()
+        .traffic()
+        .relations()
+        .parking_facility(facility)
+        .unwrap()
+        .virtual_entries()
+        .iter()
+        .position(|a| a.progress_mm() == 24_000)
+        .unwrap();
+    let anchor = VirtualEntryAnchorSelector::from_raw(entrance as u32);
+    let car = spawn(&mut w, r[2], 0, 23_000, 0);
+    w.reserve_parking(
+        car,
+        ReserveParkingTarget::VirtualPool {
+            facility,
+            entry_anchor: anchor,
+            entry_route_occurrence: 0,
+        },
+    )
+    .unwrap();
+    let rebind = RebindParkingTarget::VirtualPool {
+        facility,
+        new_route: r[0],
+        new_current_route_occurrence: 0,
+        new_entry_anchor: anchor,
+        new_entry_route_occurrence: 0,
+    };
+    let direct = spawn(&mut w, r[2], 0, 13_000, 12_500);
+    let before = w.capture_snapshot().unwrap();
+    let cursor = w.event_cursor();
+    let error = w.rebind_parking_route(car, rebind).unwrap_err();
+    assert!(
+        matches!(error,crate::ParkingError::VehicleDesign(
+        crate::VehicleDesignError::BorrowedGap{leader,follower,..}
+    ) if leader==car && follower==direct),
+        "{error:?}"
+    );
+    assert_eq!(w.capture_snapshot().unwrap(), before);
+    assert_eq!(w.event_cursor(), cursor);
+    w.despawn_vehicle(direct).unwrap();
+    w.rebind_parking_route(car, rebind).unwrap();
+    let pool = ParkingTarget::VirtualPool(facility);
+    for _ in 0..200 {
+        w.step(TickInput::new(STEP)).unwrap();
+        if w.parking_arrived(car, pool) {
+            break;
+        }
+    }
+    w.park_vehicle(car, pool).unwrap();
+    let middle = spawn(&mut w, r[2], 0, 17_000, 0);
+    let hidden = spawn(&mut w, r[2], 0, 9_000, 13_900);
+    let leave = LeaveParkingTarget::VirtualPool {
+        facility,
+        route: r[0],
+        exit_anchor: VirtualExitAnchorSelector::from_raw(0),
+        exit_route_occurrence: 0,
+    };
+    let before = w.capture_snapshot().unwrap();
+    let cursor = w.event_cursor();
+    let error = w.leave_parking(car, leave).unwrap_err();
+    assert!(
+        matches!(error,crate::ParkingError::VehicleDesign(
+        crate::VehicleDesignError::BorrowedGap{leader,follower,..}
+    ) if leader==car && follower==hidden),
+        "{error:?}"
+    );
+    assert_eq!(w.capture_snapshot().unwrap(), before);
+    assert_eq!(w.event_cursor(), cursor);
+    w.despawn_vehicle(hidden).unwrap();
+    w.leave_parking(car, leave).unwrap();
+    assert_eq!(w.vehicle(car).unwrap().progress_mm(), 24_000);
+    assert_eq!(w.vehicle(middle).unwrap().progress_mm(), 17_000);
+    w.step(TickInput::new(STEP)).unwrap();
+}
+
+#[test]
 fn parking_rebind_and_reentry_use_the_final_approach() {
     let mut j = with_pool();
     j.accesses[0].sides[0].2 -= 1;
