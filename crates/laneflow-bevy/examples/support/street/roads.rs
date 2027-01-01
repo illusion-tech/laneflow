@@ -75,6 +75,8 @@ pub(crate) struct Roads {
     pub outlines: Vec<Vec<Vec3>>,
     /// 路缘为停车位或坡道断开的地方：中心与半径。这里不种树。
     pub clearings: Vec<(Vec3, f32)>,
+    /// 有的拐角是为车身让出来的，只够原尺寸的车驶过。
+    pub is_tight: bool,
 }
 
 /// 路缘向外让出的一段。里程沿路缘量，距离从路缘量起。
@@ -631,6 +633,8 @@ impl Roads {
                 let next = &junction.arms[(index + 1) % junction.arms.len()];
                 let (line, moved) = corner(junction, arm, next, half);
                 outline.extend(&line);
+                self.is_tight |= moved.is_some();
+                let moved = moved.unwrap_or_default();
                 let outer = corner_walk(&line, moved, arm, next);
                 self.flare(line[0], arm.right * moved[0]);
                 self.flare(line[line.len() - 1], next.right * -moved[1]);
@@ -776,15 +780,15 @@ impl Roads {
     }
 }
 
-/// 从一条臂的右侧路边接到下一条臂的左侧路边；另给出两端各向外让出了多少。
-fn corner(junction: &Junction, arm: &Arm, next: &Arm, half: f32) -> (Vec<Vec3>, [f32; 2]) {
+/// 从一条臂的右侧路边接到下一条臂的左侧路边。拐角为车身让出了位置时，另给出两端各向外让出多少。
+fn corner(junction: &Junction, arm: &Arm, next: &Arm, half: f32) -> (Vec<Vec3>, Option<[f32; 2]>) {
     let (from, to) = (arm.corners(half)[1], next.corners(half)[0]);
     let (last, first) = (&arm.mouths[arm.mouths.len() - 1], &next.mouths[0]);
     let hugging = junction.crossings.iter().find(|crossing| {
         [(last.lane, first.lane), (first.lane, last.lane)].contains(&(crossing.from, crossing.to))
     });
     let mut inner = Vec::new();
-    let mut moved = [0.0; 2];
+    let mut moved = None;
     if let Some(crossing) = hugging {
         let is_inbound = crossing.from == first.lane;
         let mut swept = swept(&crossing.line, if is_inbound { 1.0 } else { -1.0 });
@@ -812,12 +816,12 @@ fn corner(junction: &Junction, arm: &Arm, next: &Arm, half: f32) -> (Vec<Vec3>, 
         }
         if is_tight {
             marks = eased(&marks);
+            moved = Some([0, count - 1].map(|end| marks[end].1 - half));
         }
         for index in 1..count - 1 {
             let aside = line::right_of(line::heading(&path, index)) * marks[index].1;
             inner.push(path[index] - aside);
         }
-        moved = [0, count - 1].map(|end| marks[end].1 - half);
     } else if let Some(meet) = meeting(from, arm.out, to, next.out) {
         // 没有贴边的转弯路径：两条路边延长线的交点处取圆角。
         let (a, b) = ((from - meet).dot(arm.out), (to - meet).dot(next.out));
@@ -828,7 +832,8 @@ fn corner(junction: &Junction, arm: &Arm, next: &Arm, half: f32) -> (Vec<Vec3>, 
             start.lerp(meet, t).lerp(meet.lerp(end, t), t)
         }));
     }
-    let ends = [from + arm.right * moved[0], to - next.right * moved[1]];
+    let shift = moved.unwrap_or_default();
+    let ends = [from + arm.right * shift[0], to - next.right * shift[1]];
     let line = ends[..1].iter().copied().chain(inner).chain([ends[1]]);
     (line::tidy(line.collect()), moved)
 }

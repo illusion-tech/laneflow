@@ -9,7 +9,9 @@ use bevy::{
 
 use super::{
     super::street::{Street, city::Tree, surface::Surface},
-    Script, lamps,
+    Script,
+    cars::Growth,
+    lamps,
     look::{AtNight, Palette, Tint},
 };
 
@@ -100,6 +102,7 @@ impl Props<'_, '_> {
         for old in &self.paving {
             self.commands.entity(old).despawn();
         }
+        self.commands.insert_resource(Growth(street.car_growth()));
         let roads = &street.roads;
         for (tint, surface) in [
             (Tint::Road, &roads.asphalt),
