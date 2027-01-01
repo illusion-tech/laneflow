@@ -1,8 +1,10 @@
 ---
 import Page from '../layouts/Page.astro';
+import Picture from '../layouts/Picture.astro';
 import { source, type Language } from '../links';
 import '../styles/reference.css';
 import { architecture } from './architecture';
+import Step from './Step.astro';
 
 interface Props {
   language: Language;
@@ -20,15 +22,34 @@ const columns = [
   [data.world],
   [data.poses, data.state],
 ] as const;
-/** 一次步进中由多个线程计算的阶段。 */
-const PARALLEL = [true, true, false, true, false] as const;
+/** 五列各自的插图。 */
+const pictures = ['build-1', 'build-2', 'build-3', 'build-4', 'build-6'] as const;
+/** 页首的四层，自下而上。 */
+const layers = [
+  { name: 'build-1', title: data.roads.title },
+  { name: 'build-3', title: data.revision.title },
+  { name: 'layer-state', title: data.world.title },
+  { name: 'layer-scene', title: text.duties.host },
+] as const;
 ---
 
 <Page language={language} title={text.title} description={text.description} path="/architecture/">
   <div class="reference">
-    <header class="opening">
-      <h1>{text.heading}</h1>
-      <p class="lead">{text.lead}</p>
+    <header class="opening tall">
+      <div class="words">
+        <h1>{text.heading}</h1>
+        <p class="lead">{text.lead}</p>
+      </div>
+      <div class="layers" aria-hidden="true">
+        {
+          layers.map((layer) => (
+            <div>
+              <Picture name={layer.name} />
+              <span>{layer.title}</span>
+            </div>
+          ))
+        }
+      </div>
     </header>
 
     <section id="duties">
@@ -36,6 +57,7 @@ const PARALLEL = [true, true, false, true, false] as const;
         <h2>{text.duties.heading}</h2>
         <p class="lead">{text.duties.text}</p>
       </div>
+      <div class="plate sheet">
       <table class="duties">
         <thead>
           <tr>
@@ -49,13 +71,14 @@ const PARALLEL = [true, true, false, true, false] as const;
             text.duties.rows.map((row) => (
               <tr>
                 <th scope="row">{row.topic}</th>
-                <td data-side={text.duties.host}>{row.host}</td>
-                <td data-side="LaneFlow">{row.laneflow}</td>
+                <td><small>{text.duties.host}</small>{row.host}</td>
+                <td><small>LaneFlow</small>{row.laneflow}</td>
               </tr>
             ))
           }
         </tbody>
       </table>
+      </div>
     </section>
 
     <section id="data">
@@ -67,9 +90,12 @@ const PARALLEL = [true, true, false, true, false] as const;
         {
           columns.map((column, index) => (
             <li>
-              <span class="stage">{data.stages[index]}</span>
+              <div class="stage">
+                <Picture name={pictures[index] ?? pictures[0]} />
+                <span>{data.stages[index]}</span>
+              </div>
               {column.map((item) => (
-                <div class:list={['node', item === data.poses && 'optional']}>
+                <div class:list={['node', 'plate', item === data.poses && 'hollow']}>
                   <h3>{item.title}</h3>
                   <p>{item.text}</p>
                 </div>
@@ -85,23 +111,8 @@ const PARALLEL = [true, true, false, true, false] as const;
         <h2>{text.step.heading}</h2>
         <p class="lead">{text.step.text}</p>
       </div>
-      <ol class="phases">
-        {
-          text.step.phases.map((phase, index) => (
-            <li>
-              <div class:list={['threads', PARALLEL[index] ? 'many' : 'one']} role="img" aria-label={PARALLEL[index] ? text.step.parallel : text.step.serial}>
-                <i /><i /><i /><i />
-              </div>
-              <h3>{phase.title}</h3>
-              <p>{phase.text}</p>
-            </li>
-          ))
-        }
-      </ol>
-      <p class="legend note" aria-hidden="true">
-        <span><i class="many" />{text.step.parallel}</span>
-        <span><i class="one" />{text.step.serial}</span>
-      </p>
+      <Step text={text.step} />
+      <p class="note">{text.step.note}</p>
     </section>
 
     <section id="rules">
@@ -109,7 +120,7 @@ const PARALLEL = [true, true, false, true, false] as const;
       <div class="rules">
         {
           text.rules.items.map((item) => (
-            <div>
+            <div class="plate">
               <h3>{item.title}</h3>
               <p>{item.text}</p>
             </div>
@@ -123,7 +134,7 @@ const PARALLEL = [true, true, false, true, false] as const;
         <h2>{text.crates.heading}</h2>
         <p class="lead">{text.crates.text}</p>
       </div>
-      <dl class="crates">
+      <dl class="crates plate">
         {
           text.crates.rows.map((row) => (
             <div>
@@ -143,9 +154,9 @@ const PARALLEL = [true, true, false, true, false] as const;
     <section id="next" class="next">
       <h2>{text.next.heading}</h2>
       <ul>
-        <li><a href={`${root}/capabilities/`}>{text.next.capabilities}</a></li>
-        <li><a href={`${root}/get-started/#connect`}>{text.next.start}</a></li>
-        <li><a href={source('architecture')} hreflang="zh-CN">{text.next.document}</a></li>
+        <li><a class="plate" href={`${root}/capabilities/`}>{text.next.capabilities}</a></li>
+        <li><a class="plate" href={`${root}/get-started/#connect`}>{text.next.start}</a></li>
+        <li><a class="plate" href={source('architecture')} hreflang="zh-CN">{text.next.document}</a></li>
       </ul>
     </section>
   </div>

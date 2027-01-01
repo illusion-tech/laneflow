@@ -1,5 +1,6 @@
 ---
 import Page from '../layouts/Page.astro';
+import Picture from '../layouts/Picture.astro';
 import { source, type Language } from '../links';
 import '../styles/reference.css';
 import { capabilities, reference } from './capabilities';
@@ -11,6 +12,8 @@ interface Props {
 const { language } = Astro.props;
 const text = capabilities[language];
 const root = language === 'zh' ? '/zh' : '';
+/** 各组的插图，也是组的锚点。 */
+const pictures = ['driving', 'junctions', 'parking', 'networks', 'state', 'integration'] as const;
 /** 依据只有中文。 */
 const foreign = language === 'zh' ? undefined : 'zh-CN';
 ---
@@ -27,10 +30,13 @@ const foreign = language === 'zh' ? undefined : 'zh-CN';
 
     <div class="groups">
       {
-        text.groups.map((group) => (
-          <section class="group">
-            <h2>{group.title}</h2>
-            <div>
+        text.groups.map((group, index) => (
+          <section class="group" id={pictures[index]}>
+            <div class="sign">
+              <Picture name={`tile-${pictures[index]}`} />
+              <h2>{group.title}</h2>
+            </div>
+            <div class="plate">
               {group.items.map((item) => (
                 <article>
                   <h3>{item.title}</h3>
@@ -60,8 +66,10 @@ const foreign = language === 'zh' ? undefined : 'zh-CN';
         ))
       }
       <section class="group">
-        <h2>{text.missing.heading}</h2>
-        <div>
+        <div class="sign">
+          <h2>{text.missing.heading}</h2>
+        </div>
+        <div class="plate hollow">
           <ul class="missing-list">
             {
               text.missing.items.map((item) => (
@@ -77,9 +85,9 @@ const foreign = language === 'zh' ? undefined : 'zh-CN';
     <section id="next" class="next">
       <h2>{text.next.heading}</h2>
       <ul>
-        <li><a href={`${root}/architecture/`}>{text.next.architecture}</a></li>
-        <li><a href={`${root}/examples/`}>{text.next.examples}</a></li>
-        <li><a href={source('capabilities')} hreflang="zh-CN">{text.next.document}</a></li>
+        <li><a class="plate" href={`${root}/architecture/`}>{text.next.architecture}</a></li>
+        <li><a class="plate" href={`${root}/examples/`}>{text.next.examples}</a></li>
+        <li><a class="plate" href={source('capabilities')} hreflang="zh-CN">{text.next.document}</a></li>
       </ul>
     </section>
   </div>

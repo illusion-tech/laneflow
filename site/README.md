@@ -1,7 +1,7 @@
 # 官网
 
-LaneFlow 官网的源码，使用 Astro 与 Starlight，输出纯静态文件。目前有双语的首页、上手页与示例页，
-以及 404 页面。设计、语言边界与发布方式见[对外网站设计][website]，npm 依赖的规则见
+LaneFlow 官网的源码，使用 Astro 与 Starlight，输出纯静态文件。目前有双语的首页、上手页、示例页、架构页、
+能力与限制页，以及 404 页面。设计、语言边界与发布方式见[对外网站设计][website]，npm 依赖的规则见
 [依赖安全基线][dependency-security]第 9 节。
 
 ## 准备
@@ -55,17 +55,20 @@ npm run preview
 | 路径              | 内容                                                                   |
 | ----------------- | ---------------------------------------------------------------------- |
 | `src/home/`       | 首页模板与文案；两种语言写在同一个 `copy.ts` 中，须同时修改            |
+| `src/board/`      | 俯视的路口：一张底图与上面的车辆，用于首页的重放演示与架构页的单步慢放 |
 | `src/examples/`   | 示例页：文案、录屏的参数与播放器；两种语言写在同一个 `copy.ts` 中      |
 | `src/reference/`  | 架构页、能力与限制页：模板与文案；两种语言写在同一个文件中，须同时修改 |
 | `src/street/`     | 首页的街景：建筑、车辆、灯光、镜头、玻璃面板与主题切换的绘制           |
+| `src/studio/`     | 插图的拍摄参数与拍摄页面，只在开发服务器上有                           |
+| `src/styles/`     | 全站共用的样式；只属于一个部件的样式写在该部件的 `<style>` 中          |
 | `src/pages/`      | 网址入口；上手页的两种语言各写在自己的文件中，须同时修改               |
 | `src/layouts/`    | 各页共用的页首、页尾、命令块与代码高亮                                 |
 | `src/commands.ts` | 页面给出的命令                                                         |
-| `src/demo/`       | 演示：装载、时钟、控件与哈希核对；交通状态全部来自演示 crate           |
+| `src/demo/`       | 演示：装载、时钟、控件、重放与哈希核对；交通状态全部来自演示 crate     |
 | `src/scripts/`    | 各页共用的脚本：明暗主题、切换语言、复制按钮与预先下载                 |
-| `src/assets/`     | 静态画面、分享图、打包后的车辆模型，以及示例的录屏与画面               |
-| `src/fonts/`      | 首页字体的子集与许可证原文                                             |
-| `build/`          | 构建插件：记录文件来源、删除无用文件、裁剪 three.js、写入文件大小      |
+| `src/assets/`     | 静态画面、分享图、插图、打包后的车辆模型，以及示例的录屏与画面         |
+| `src/fonts/`      | 字体的子集与许可证原文                                                 |
+| `build/`          | 构建插件：记录输出文件的来源、删除没有用到的文件、裁剪 three.js 等     |
 
 - 页面用到的素材与脚本须经构建工具引用。放进 `public/` 的文件没有来源记录，核对会失败。
 - 网站链接到的仓库文件登记在 `src/documents.json` 中。移动这些文件时须同时更新，`check-docs` 会核对。
@@ -73,12 +76,28 @@ npm run preview
 - 从 npm 包引入会打包进页面的代码时，在 `xtask/data/site.toml` 中登记核对记录；其中取自他处而保留的代码，连同
   许可证原文一并登记。
 - 品牌标记直接引用 `assets/brand/`，不复制。
+- 部件的 `<style>` 中不使用嵌套的选择器，Astro 不会为里面的规则限定范围；选择子部件中的元素时用 `:global()`。
 
 ## 着色器
 
 街景的光影着色器用 GLSL 写在 `src/street/shaders/` 中，只允许用于首页场景，见[对外网站设计][website]第 4 节。
 升级 three.js 时，`build/three.ts` 要删去的片段如果找不到，构建会失败，须重新核对其中取自他处的代码，再更新
 `xtask/data/site.toml` 中的记录。
+
+## 更新插图
+
+`src/assets/art/` 与 `src/assets/board/` 中的图由首页的街景拍成，参数写在 `src/studio/shots.ts` 中。修改街景的绘制、
+车辆模型或路口的布局后重拍：
+
+1. 启动开发服务器，用支持 WebGL 2 的浏览器打开 `/studio`。每个文件有一个按钮，按下后拍摄并下载，图片为 PNG，大小
+   已经是最终的大小。
+2. 转为 WebP，替换同名文件。`art/` 用质量 80，`board/` 中的 `ground-*` 用质量 74，`cars-*` 用质量 86：
+
+   ```powershell
+   ffmpeg -i build-1-light.png -c:v libwebp -quality 80 site/src/assets/art/build-1-light.webp
+   ```
+
+3. `steps.json` 是架构页单步慢放使用的车辆位置，直接替换，不需要转换。
 
 ## 更新静态画面
 
@@ -137,7 +156,8 @@ ffmpeg -i target/site/culling-dark/00000.png -vf scale=1600:-2:flags=lanczos -c:
 
 ## 更新字体
 
-首页的两款字体只保留用到的字。文案用了新的汉字时，`check-site` 会列出缺少的字，这时须重新生成中文子集：
+两款字体只保留用到的字。中文分为两个文件：`noto-sans-sc.woff2` 是首页用到的字，`noto-sans-sc-more.woff2` 是其余页面
+才用到的字，首页不下载它。文案用了新的汉字时，`check-site` 会列出缺少的字，这时须重新生成其中一个文件：
 
 1. 从 `xtask/data/site.toml` 中写明的来源取得上游字体，核对它的 SHA-256。
 2. 把缺少的字加入该文件的 `characters`，用 fonttools（需要 `brotli`）生成子集：
@@ -147,7 +167,8 @@ ffmpeg -i target/site/culling-dark/00000.png -vf scale=1600:-2:flags=lanczos -c:
    pyftsubset sc.ttf --text-file=characters.txt --flavor=woff2 --layout-features=kern,liga,locl --output-file=noto-sans-sc.woff2
    ```
 
-3. 替换 `src/fonts/` 中的文件，并更新登记的摘要。
+3. 替换 `src/fonts/` 中的文件，并更新登记的摘要。修改 `noto-sans-sc-more.woff2` 时，还须把 `src/styles/fonts.css` 中它的
+   `unicode-range` 改为同样的字。
 
 Overpass 保留的范围固定，修改文案时不必重新生成。它的子集用下面的命令生成：
 

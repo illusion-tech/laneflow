@@ -1,5 +1,8 @@
 ---
+import corridorDark from '../assets/examples/corridor-dark.webp';
+import corridorLight from '../assets/examples/corridor-light.webp';
 import { dependencies, headless, toolchain, windowed } from '../commands';
+import Still from '../examples/Still.astro';
 import Commands from '../layouts/Commands.astro';
 import Page from '../layouts/Page.astro';
 import { source } from '../links';
@@ -13,130 +16,168 @@ import '../styles/guide.css';
   path="/get-started/"
 >
   <article class="guide">
-    <h1>Get started</h1>
-    <p class="lead">
-      There is no crates.io release, so you work from a copy of the source. LaneFlow has not reached
-      1.0, and the API and formats can change without notice.
-    </p>
+    <header class="opening">
+      <h1>Get started</h1>
+      <p class="lead">
+        There is no crates.io release, so you work from a copy of the source. LaneFlow has not reached
+        1.0, and the API and formats can change without notice.
+      </p>
+    </header>
 
-    <h2 id="setup">What you need</h2>
-    <ul>
-      <li>
-        Git and <a href="https://rustup.rs/">rustup</a>. The repository pins Rust {toolchain}, and rustup
-        picks it up on the first build.
-      </li>
-      <li>
-        A C compiler and linker: Visual Studio Build Tools on Windows, the Xcode command line tools on
-        macOS, or gcc on Linux.
-      </li>
-      <li>
-        For the windowed examples, a graphics driver with Vulkan, Metal or DirectX 12. On Linux they open
-        an X11 window, so a Wayland desktop needs XWayland.
-      </li>
-    </ul>
+    <section>
+      <span class="number" aria-hidden="true">1</span>
+      <h2 id="setup">What you need</h2>
+      <div>
+        <ul>
+          <li>
+            Git and <a href="https://rustup.rs/">rustup</a>. The repository pins Rust {toolchain}, and rustup
+            picks it up on the first build.
+          </li>
+          <li>
+            A C compiler and linker: Visual Studio Build Tools on Windows, the Xcode command line tools on
+            macOS, or gcc on Linux.
+          </li>
+          <li>
+            For the windowed examples, a graphics driver with Vulkan, Metal or DirectX 12. On Linux they open
+            an X11 window, so a Wayland desktop needs XWayland.
+          </li>
+        </ul>
+      </div>
+    </section>
 
-    <h2 id="window">See it in a window</h2>
-    <Commands language="en" label="Commands to run the windowed example" text={windowed} />
-    <p>
-      The first build compiles Bevy, which takes a few minutes and about 4 GB of disk space. Then a
-      window opens on the road from the homepage, with 100 cars, and the camera follows one of them.
-      Press 2 for the whole road, 1 to go back to that car, and N to switch between light and dark.
-      Scroll to zoom, drag with the left button to pan, and with the right button to orbit. For more or
-      fewer cars, from 50 to 200, add <code class="keep">-- --vehicles 200</code> to the command.
-    </p>
-    <p>
-      Six more examples are available, with recordings and descriptions on the
-      <a href="/examples/">examples page</a>. To integrate LaneFlow into your own Bevy project, start with
-      <a href={source('quickstart')}><code>quickstart</code></a>, which has the least code.
-    </p>
+    <section>
+      <span class="number" aria-hidden="true">2</span>
+      <h2 id="window">See it in a window</h2>
+      <div>
+        <Still light={corridorLight} dark={corridorDark} />
+        <Commands language="en" label="Commands to run the windowed example" text={windowed} />
+        <p>
+          The first build compiles Bevy, which takes a few minutes and about 4 GB of disk space. Then a
+          window opens on the road from the homepage, with 100 cars, and the camera follows one of them.
+          Press 2 for the whole road, 1 to go back to that car, and N to switch between light and dark.
+          Scroll to zoom, drag with the left button to pan, and with the right button to orbit. For more or
+          fewer cars, from 50 to 200, add <code class="keep">-- --vehicles 200</code> to the command.
+        </p>
+        <p>
+          Six more examples are available, with recordings and descriptions on the
+          <a href="/examples/">examples page</a>. To integrate LaneFlow into your own Bevy project, start with
+          <a href={source('quickstart')}><code>quickstart</code></a>, which has the least code.
+        </p>
+      </div>
+    </section>
 
-    <h2 id="headless">Run it headless</h2>
-    <Commands language="en" label="Command to run the headless example" text={headless} />
-    <p>
-      This one needs no window and no engine. It loads a road network, adds one car, advances the
-      simulation 64 steps and prints how far the car got.
-    </p>
+    <section>
+      <span class="number" aria-hidden="true">3</span>
+      <h2 id="headless">Run it headless</h2>
+      <div>
+        <Commands language="en" label="Command to run the headless example" text={headless} />
+        <p>
+          This one needs no window and no engine. It loads a road network, adds one car, advances the
+          simulation 64 steps and prints how far the car got.
+        </p>
+      </div>
+    </section>
 
-    <h2 id="connect">Connect your own engine</h2>
-    <p>
-      Until there is a release, point Cargo at the source. With your project next to the
-      <code>laneflow</code> directory:
-    </p>
-    <Commands language="en" label="Cargo dependencies" lang="toml" text={dependencies} />
-    <p>
-      Your project needs Rust {toolchain} or newer. The headless example,
-      <a href={source('headless')}><code>headless.rs</code></a>, is a complete program to follow. Its
-      roads, vehicle types, routes and right-of-way policy come from the demo scene, read by the
-      repository’s <code>laneflow-scenario</code> crate. Your project supplies its own.
-    </p>
-    <ol>
-      <li>
-        <strong>Load the road network.</strong> Check the compiled file with
-        <code>check_canonical_network_input</code>, then load it with
-        <code>build_shared_network_revision</code>.
-      </li>
-      <li>
-        <strong>Verify it.</strong> Call <code>attest_published_shared_network_revision</code> with the
-        same file and options, and go on only if it passes.
-      </li>
-      <li>
-        <strong>Create a world.</strong> Vehicle types come in a file of their own. Read it with
-        <code>CheckedParticipantProfileSet::read</code>, then hand <code>TrafficWorld::install</code> the
-        network, the vehicle types and a right-of-way policy. This is also where you set how many cars
-        and routes to make room for, and the fixed step length.
-      </li>
-      <li>
-        <strong>Add traffic.</strong> Register a route with <code>register_route</code> and put a car on
-        it with <code>spawn_vehicle</code>. Which routes to use, and when cars set off, is up to you.
-      </li>
-      <li>
-        <strong>Advance it.</strong> Call <code>step</code> with the step length you chose. Any other
-        value is rejected.
-      </li>
-      <li>
-        <strong>Draw it.</strong> The headless example draws nothing, so it leaves the road geometry out.
-        To put it back, change <code>SpatialBuildOption::Omit</code> to <code>RetainAvailable</code> and
-        delete the check in <code>admit_and_build</code> that treats geometry as an error. Then open a
-        <code>SpatialSession</code> on <code>world.revision()</code> and call
-        <code>extract_pose_batch</code> after each step, as in
-        <a href="/#frame">the code on the homepage</a>.
-      </li>
-    </ol>
-    <p>
-      On Bevy, <code>LaneFlowPlugin</code> from <code>laneflow-bevy</code> advances the simulation for
-      you, and <code>LaneFlowSession</code> gives you each car’s position and heading to copy to its
-      entity. The <code>quickstart</code> example shows both.
-    </p>
+    <section>
+      <span class="number" aria-hidden="true">4</span>
+      <h2 id="connect">Connect your own engine</h2>
+      <div>
+        <p>
+          Until there is a release, point Cargo at the source. With your project next to the
+          <code>laneflow</code> directory:
+        </p>
+        <Commands language="en" label="Cargo dependencies" lang="toml" text={dependencies} />
+        <p>
+          Your project needs Rust {toolchain} or newer. The headless example,
+          <a href={source('headless')}><code>headless.rs</code></a>, is a complete program to follow. Its
+          roads, vehicle types, routes and right-of-way policy come from the demo scene, read by the
+          repository’s <code>laneflow-scenario</code> crate. Your project supplies its own.
+        </p>
+        <ol class="plate">
+          <li>
+            <span class="number" aria-hidden="true">1</span>
+            <strong>Load the road network</strong> Check the compiled file with
+            <code>check_canonical_network_input</code>, then load it with
+            <code>build_shared_network_revision</code>.
+          </li>
+          <li>
+            <span class="number" aria-hidden="true">2</span>
+            <strong>Verify it</strong> Call <code>attest_published_shared_network_revision</code> with the
+            same file and options, and go on only if it passes.
+          </li>
+          <li>
+            <span class="number" aria-hidden="true">3</span>
+            <strong>Create a world</strong> Vehicle types come in a file of their own. Read it with
+            <code>CheckedParticipantProfileSet::read</code>, then hand <code>TrafficWorld::install</code> the
+            network, the vehicle types and a right-of-way policy. This is also where you set how many cars
+            and routes to make room for, and the fixed step length.
+          </li>
+          <li>
+            <span class="number" aria-hidden="true">4</span>
+            <strong>Add traffic</strong> Register a route with <code>register_route</code> and put a car on
+            it with <code>spawn_vehicle</code>. Which routes to use, and when cars set off, is up to you.
+          </li>
+          <li>
+            <span class="number" aria-hidden="true">5</span>
+            <strong>Advance it</strong> Call <code>step</code> with the step length you chose. Any other
+            value is rejected.
+          </li>
+          <li>
+            <span class="number" aria-hidden="true">6</span>
+            <strong>Draw it</strong> The headless example draws nothing, so it leaves the road geometry out.
+            To put it back, change <code>SpatialBuildOption::Omit</code> to <code>RetainAvailable</code> and
+            delete the check in <code>admit_and_build</code> that treats geometry as an error. Then open a
+            <code>SpatialSession</code> on <code>world.revision()</code> and call
+            <code>extract_pose_batch</code> after each step, as in
+            <a href="/#frame">the code on the homepage</a>.
+          </li>
+        </ol>
+        <p>
+          On Bevy, <code>LaneFlowPlugin</code> from <code>laneflow-bevy</code> advances the simulation for
+          you, and <code>LaneFlowSession</code> gives you each car’s position and heading to copy to its
+          entity. The <code>quickstart</code> example shows both.
+        </p>
+      </div>
+    </section>
 
-    <h2 id="roads">Bring your own roads</h2>
-    <p>
-      There is no visual editor, and maps such as OpenStreetMap cannot be imported directly. You describe
-      roads in one of two ways, and <code>laneflow-compiler</code> turns them into the file you load:
-    </p>
-    <ul>
-      <li>
-        <strong>In Rust.</strong> <code>SyntheticModuleBuilder</code> adds lanes, junctions, signals and
-        parking piece by piece. <a href={source('parkingScene')}>The parking example</a> builds its whole
-        network this way when it starts.
-      </li>
-      <li>
-        <strong>From another tool.</strong> Write LFRE road editing files, a FlatBuffers format. The
-        repository has <a href={source('crosslangWriters')}>small writers in C++ and C#</a> to look at.
-      </li>
-    </ul>
-    <p>
-      Vehicle types compile to a separate file that holds body size, wheelbase and car-following
-      parameters. Write them in TOML, or in Rust <a href={source('exampleAuthoring')}>as the examples do</a>.
-    </p>
+    <section>
+      <span class="number" aria-hidden="true">5</span>
+      <h2 id="roads">Bring your own roads</h2>
+      <div>
+        <p>
+          There is no visual editor, and maps such as OpenStreetMap cannot be imported directly. You describe
+          roads in one of two ways, and <code>laneflow-compiler</code> turns them into the file you load:
+        </p>
+        <ul>
+          <li>
+            <strong>In Rust.</strong> <code>SyntheticModuleBuilder</code> adds lanes, junctions, signals and
+            parking piece by piece. <a href={source('parkingScene')}>The parking example</a> builds its whole
+            network this way when it starts.
+          </li>
+          <li>
+            <strong>From another tool.</strong> Write LFRE road editing files, a FlatBuffers format. The
+            repository has <a href={source('crosslangWriters')}>small writers in C++ and C#</a> to look at.
+          </li>
+        </ul>
+        <p>
+          Vehicle types compile to a separate file that holds body size, wheelbase and car-following
+          parameters. Write them in TOML, or in Rust <a href={source('exampleAuthoring')}>as the examples do</a>.
+        </p>
+      </div>
+    </section>
 
-    <h2 id="next">Go deeper</h2>
-    <ul>
-      <li><a href="/capabilities/">What it can do, and its limits</a></li>
-      <li><a href="/architecture/">Architecture</a></li>
-      <li>
-        <a href={source('sourceIntegration')} hreflang="zh-CN">The headless example, step by step</a> (Chinese only)
-      </li>
-      <li><a href={source('bevyExamples')} hreflang="zh-CN">The Bevy adapter and its examples</a> (Chinese only)</li>
-    </ul>
+    <section class="next">
+      <h2 id="next">Go deeper</h2>
+      <ul>
+        <li><a class="plate" href="/capabilities/">What it can do, and its limits</a></li>
+        <li><a class="plate" href="/architecture/">Architecture</a></li>
+        <li>
+          <a class="plate" href={source('sourceIntegration')} hreflang="zh-CN"
+            >The headless example, step by step (Chinese only)</a
+          >
+        </li>
+        <li><a class="plate" href={source('bevyExamples')} hreflang="zh-CN">The Bevy adapter and its examples (Chinese only)</a></li>
+      </ul>
+    </section>
   </article>
 </Page>
