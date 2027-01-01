@@ -51,5 +51,31 @@ export const toClasses: Transformer = {
     node.children = node.children
       .flatMap(inside)
       .flatMap((item) => (item.type === 'element' && item.properties['class'] ? [item] : inside(item)));
+    node.children = joined(node.children).flatMap((item) => (item.type === 'text' ? words(item.value) : [item]));
   },
 };
+
+type Item = Parameters<NonNullable<Transformer['code']>>[0]['children'][number];
+
+/** 相邻的文字合在一起，`laneflow-bevy` 在语法中是好几段。 */
+function joined(items: readonly Item[]): Item[] {
+  const result: Item[] = [];
+  for (const item of items) {
+    const last = result.at(-1);
+    if (item.type === 'text' && last?.type === 'text') result[result.length - 1] = { type: 'text', value: last.value + item.value };
+    else result.push(item);
+  }
+  return result;
+}
+
+/** 带连字符的词单独标出，样式不让它在连字符处折行。 */
+function words(text: string): Item[] {
+  return text
+    .split(/([\w./]+(?:-[\w./]+)+)/)
+    .map((part, index): Item =>
+      index % 2
+        ? { type: 'element', tagName: 'span', properties: { class: 'word' }, children: [{ type: 'text', value: part }] }
+        : { type: 'text', value: part },
+    )
+    .filter((item) => item.type !== 'text' || item.value);
+}

@@ -54,13 +54,18 @@ export class Run {
     if (isKept) this.#save();
   }
 
-  /** 访客移走一辆车，此后不再执行原来记录的操作。 */
-  remove(id: number): void {
+  /**
+   * 访客移走一辆车，此后不再执行原来记录的操作。已经移走的车到下一步才从状态中消失，其间再次移走它时不做任何事，
+   * 返回 `false`。
+   */
+  remove(id: number): boolean {
     const { simulation, removals } = this;
+    if (removals.slice(0, this.#applied).some((removal) => removal.id === id)) return false;
     removals.length = this.#applied;
     simulation.remove(id);
     removals.push({ tick: simulation.tick, id });
     this.#applied += 1;
+    return true;
   }
 
   dispose(): void {

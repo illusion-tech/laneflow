@@ -68,7 +68,7 @@
 }
 
 html {
-  scroll-padding-top: 40px;
+  scroll-padding-top: 100px;
 }
 
 body {
@@ -90,14 +90,14 @@ h3 {
 }
 
 h2 {
-  font-size: clamp(30px, 3.6vw, 50px);
-  font-weight: 700;
-  line-height: 1.08;
-  letter-spacing: -0.03em;
+  font-size: clamp(34px, 4.4vw, 62px);
+  font-weight: 750;
+  line-height: 1.06;
+  letter-spacing: -0.04em;
 }
 
 :lang(zh-CN) h2 {
-  line-height: 1.22;
+  line-height: 1.18;
 }
 
 h3 {
@@ -107,6 +107,15 @@ h3 {
 
 p {
   margin: 0;
+}
+
+/* 最后一行不只剩一两个字；只有几行的说明让各行长短相近。 */
+:is(p, li, dd, td) {
+  text-wrap: pretty;
+}
+
+:is(td, .lead, .phases p, .rules p, .steps p, .build p, .flow p) {
+  text-wrap: balance;
 }
 
 a {
@@ -131,8 +140,25 @@ button {
 
 /* 页首。标有 `data-glass` 的部件平时是磨砂玻璃；首页的街景运行时，由画面绘制它们的玻璃。 */
 .rail {
-  position: relative;
+  position: sticky;
   z-index: 5;
+  top: 0;
+  pointer-events: none;
+}
+
+.rail :is(a, button, nav) {
+  pointer-events: auto;
+}
+
+/* 页面滚到页首下面时逐渐模糊、淡出，不与标志和按钮重叠。 */
+.rail::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 -28px;
+  background: linear-gradient(color-mix(in srgb, var(--page) 94%, transparent) 42%, transparent);
+  backdrop-filter: blur(10px);
+  mask: linear-gradient(#000 55%, transparent);
 }
 
 .top {
@@ -179,8 +205,21 @@ button {
 
 .top nav a {
   padding: 9px 16px;
+  border-radius: 99px;
   color: var(--soft);
   text-decoration: none;
+}
+
+.top nav a:focus-visible {
+  outline-offset: -1px;
+}
+
+/* 标出当前页。 */
+.top nav a[aria-current] {
+  background: light-dark(#ffffff, #ffffff2b);
+  box-shadow:
+    inset 0 1px 0 light-dark(#fff, #ffffff3d),
+    0 3px 11px light-dark(#0000001f, #00000052);
 }
 
 .top nav .repository {
@@ -359,6 +398,29 @@ button {
   outline-offset: 3px;
 }
 
+/*
+ * 沙盘板。与插图中的沙盘同样的做法：亮面朝上，左上方有一道亮边，下方露出板的厚度与影子。
+ */
+.plate {
+  --thick: 5px;
+
+  border-radius: 28px;
+  background: linear-gradient(168deg, light-dark(#ffffff, #1a1d22), light-dark(#f4f5f7, #101216));
+  box-shadow:
+    inset 0 1.25px 0 light-dark(#ffffff, #ffffff2b),
+    inset 0 0 0 1px light-dark(#0c0e110d, #ffffff0f),
+    0 var(--thick) 0 light-dark(#d5d8dd, #050608),
+    0 var(--thick) 0 1px light-dark(#c9ccd2, #ffffff0a),
+    0 30px 54px -14px var(--shade);
+}
+
+/* 还没有的部分只有轮廓，没有厚度。 */
+.plate.hollow {
+  border: 1.5px dashed light-dark(#c3c8d0, #3a3f48);
+  background: none;
+  box-shadow: none;
+}
+
 /* 共用的部件 */
 .button {
   display: inline-grid;
@@ -376,6 +438,64 @@ button {
 
 .button:hover {
   border-color: currentColor;
+}
+
+.button[data-glass] {
+  border: 0;
+  background: var(--frost);
+}
+
+/* 一排选项，由一块玻璃承载；选中的一项浮起。 */
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 56px;
+  padding: 0 6px 0 22px;
+}
+
+.choice span {
+  margin-right: 12px;
+  color: var(--soft);
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.choice button {
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 99px;
+  background: none;
+  color: var(--soft);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  transition:
+    color 0.25s,
+    background 0.25s,
+    box-shadow 0.25s;
+}
+
+.choice button:hover {
+  color: var(--ink);
+}
+
+.choice button[aria-pressed='true'] {
+  color: var(--ink);
+  background: light-dark(#ffffff, #ffffff29);
+  box-shadow:
+    inset 0 1px 0 light-dark(#fff, #ffffff3d),
+    0 3px 11px light-dark(#00000024, #00000052);
+}
+
+/* 只给读屏软件。 */
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .skip {
@@ -424,7 +544,6 @@ button {
   color: var(--soft);
   font-size: clamp(16px, 1.35vw, 19px);
   line-height: 1.6;
-  text-wrap: pretty;
 }
 
 .note {
@@ -440,10 +559,51 @@ button {
 .code {
   margin: 0;
   padding: 26px 28px;
-  border-radius: 24px;
-  background: var(--panel);
+  border-radius: 28px;
+  background: linear-gradient(168deg, light-dark(#ffffff, #1a1d22), light-dark(#f4f5f7, #101216));
+  box-shadow:
+    inset 0 1.25px 0 light-dark(#ffffff, #ffffff2b),
+    inset 0 0 0 1px light-dark(#0c0e110d, #ffffff0f),
+    0 5px 0 light-dark(#d5d8dd, #050608),
+    0 5px 0 1px light-dark(#c9ccd2, #ffffff0a),
+    0 30px 54px -14px var(--shade);
   font: 14px/1.85 var(--code);
   overflow-x: auto;
+}
+
+/* 代码比窗口宽时，滚动条与时间轴的轨道同样粗细，两端避开圆角。 */
+.code::-webkit-scrollbar {
+  height: 22px;
+}
+
+.code::-webkit-scrollbar-button {
+  display: none;
+}
+
+.code::-webkit-scrollbar-track {
+  margin-inline: 16px;
+}
+
+.code::-webkit-scrollbar-track,
+.code::-webkit-scrollbar-thumb {
+  border: 9px solid transparent;
+  border-radius: 11px;
+  background-clip: padding-box;
+}
+
+.code::-webkit-scrollbar-track {
+  background-color: light-dark(#0000001c, #ffffff38);
+}
+
+.code::-webkit-scrollbar-thumb {
+  background-color: var(--ink);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .code {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--soft) 40%, transparent) transparent;
+  }
 }
 
 .code code {
@@ -470,25 +630,87 @@ button {
   color: var(--literal);
 }
 
-/* 折行时不拆开 `--features` 这样的参数。 */
-.commands .code .constant {
+/* 折行时不拆开 `--features` 与 `native-example` 这样的词。 */
+.commands .code :is(.constant, .word) {
   white-space: nowrap;
 }
 
 /* 复制按钮与命令在同一块底色里。命令折行显示，窄屏时也能看到全部参数。 */
 .commands {
-  border-radius: 24px;
-  background: var(--panel);
+  border-radius: 28px;
+  background: linear-gradient(168deg, light-dark(#ffffff, #1a1d22), light-dark(#f4f5f7, #101216));
+  box-shadow:
+    inset 0 1.25px 0 light-dark(#ffffff, #ffffff2b),
+    inset 0 0 0 1px light-dark(#0c0e110d, #ffffff0f),
+    0 5px 0 light-dark(#d5d8dd, #050608),
+    0 5px 0 1px light-dark(#c9ccd2, #ffffff0a),
+    0 30px 54px -14px var(--shade);
 }
 
 .commands .code {
   background: none;
+  box-shadow: none;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .commands .button {
   margin: 0 28px 26px;
+}
+
+/* 延伸阅读：三块可以点开的板。 */
+.next ul {
+  display: grid;
+  list-style: none;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
+  margin: clamp(36px, 5vw, 60px) 0 0;
+  padding: 0;
+}
+
+.next .plate {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 132px;
+  padding: 26px 64px 26px 30px;
+  color: var(--ink);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-decoration: none;
+  transition: translate 0.3s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.next .plate::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 5px);
+  right: 32px;
+  width: 10px;
+  height: 10px;
+  border: solid currentColor;
+  border-width: 2px 2px 0 0;
+  rotate: 45deg;
+}
+
+.next .plate:hover {
+  translate: 0 -4px;
+}
+
+/* 示例的静态画面。 */
+.still {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+}
+
+.still img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 footer {
@@ -538,6 +760,15 @@ footer a:hover {
   .opening {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .next ul {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+  }
+
+  .next .plate {
+    min-height: 0;
+  }
 }
 
 /* 一行放不下导航时，收进菜单。 */
@@ -552,8 +783,9 @@ footer a:hover {
 
   .top nav:popover-open {
     position: fixed;
-    inset: 72px 12px auto;
+    inset: 72px 12px auto auto;
     display: grid;
+    width: min(264px, calc(100vw - 24px));
     height: auto;
     /* 手机横放时放不下全部链接，在菜单内滚动。 */
     max-height: calc(100dvh - 84px);
@@ -571,11 +803,12 @@ footer a:hover {
     align-items: center;
     gap: 10px;
     min-height: 50px;
-    padding: 0 18px;
+    padding: 0 20px;
+    border-radius: 25px;
   }
 
-  .top nav a + a {
-    border-top: 1px solid var(--line);
+  .top nav a[aria-current] {
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
   }
 
   .side .repository {

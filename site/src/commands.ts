@@ -32,9 +32,11 @@ world.step(TickInput::new(16))?;
 ${comments.poseComment}
 cars.clear();
 inputs.clear();
-for (index, (car, source)) in world.committed_pose_sources().enumerate() {
+let sources = world.committed_pose_sources();
+for (index, (car, source)) in sources.enumerate() {
+    let id = PoseRecordId::new(index as u32);
     cars.push(car);
-    inputs.push(PoseInput::from_source(PoseRecordId::new(index as u32), source));
+    inputs.push(PoseInput::from_source(id, source));
 }
 spatial.extract_pose_batch(token, &inputs, &mut poses)?;
 for (car, record) in cars.iter().zip(poses.records()) {
