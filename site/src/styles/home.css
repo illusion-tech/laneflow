@@ -118,7 +118,12 @@
 
 /* 滚动的首屏 */
 :root[data-scripted]:not([data-street='failed']) {
-  --stage: max(100svh, 300px);
+  /*
+   * 手机浏览器的工具栏会随滚动收起与展开，窗口随之变高变矮。画面始终按工具栏收起时的高度绘制，滚动中
+   * 不必改变大小；文字与控件按窗口此刻的高度排开，底部的控件跟着窗口的底边移动。
+   */
+  --stage: max(100lvh, 300px);
+  --shown: max(100dvh, 300px);
   --journey: calc(var(--stage) * 5.6);
 
   /* 页首停留在画面上，到首屏结束时与画面一起离开。 */
@@ -145,7 +150,7 @@
   /* 窗口比首屏还矮时，滚动后停在首屏的下半部分，底部的控件仍可使用。 */
   .stage {
     position: sticky;
-    top: min(0px, 100svh - var(--stage));
+    top: min(0px, 100lvh - var(--stage));
     height: var(--stage);
     overflow: clip;
   }
@@ -159,6 +164,15 @@
     width: 100%;
     height: 100%;
     padding: 0;
+  }
+
+  .picture,
+  .interface {
+    height: var(--shown);
+
+    @media (pointer: coarse) {
+      transition: height 0.3s;
+    }
   }
 
   .picture {
@@ -237,7 +251,7 @@
 
   .status {
     position: absolute;
-    bottom: 26px;
+    bottom: calc(var(--stage) - var(--shown) + 26px);
     left: 50%;
     padding: 0;
     font-size: 13px;

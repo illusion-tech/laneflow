@@ -34,8 +34,8 @@ const CAR_LENGTH = 5;
 const TAG = { height: 104, width: 112, inset: 22 };
 /** 不超过这个宽度时按手机排版，与样式中的断点相同。 */
 const PHONE = 760;
-/** 低于这个高度、又不窄于这个宽度时按横屏排版：文字在左，画面在右。与样式中的断点相同。 */
-const LOW = { height: 600, width: 560 };
+/** 又矮又宽的窗口按横屏排版：文字在左，画面在右。与样式中的断点相同。 */
+const LOW = matchMedia('(max-height: 599.98px) and (min-width: 560px)');
 
 /** 标签不碰到文字的范围：在 `left` 右侧，且在 `top` 以下。 */
 interface Clearance {
@@ -71,7 +71,9 @@ export class StreetView {
   readonly #panes: Panes;
   #traffic: Traffic;
   #width = 1;
+  /** 画面的高度，以及其中露在窗口里的高度。手机浏览器的工具栏展开时，画面的底部被遮住。 */
   #height = 1;
+  #shown = 1;
   #poses: Poses;
   /** 沙盘与街口两个视角中，标签可以出现的范围；下方到底部控件为止。 */
   #clear: readonly [Clearance, Clearance] = [
@@ -226,6 +228,7 @@ export class StreetView {
   /** 画一帧。`rate` 是模拟的播放速度，暂停为 0。 */
   frame(seconds: number, rate: number): void {
     if (this.#pixelRatio !== devicePixelRatio) this.#resize();
+    else if (this.#stage.interface.clientHeight !== this.#shown) this.#reveal();
     this.#traffic.step(seconds, rate);
     this.#moveScroll(seconds);
     this.#shape = this.#camera.move(this.#currentPoses, this.#at, {
@@ -266,7 +269,7 @@ export class StreetView {
   }
 
   get #isLow(): boolean {
-    return this.#height < LOW.height && this.#width >= LOW.width;
+    return LOW.matches;
   }
 
   /** 换主题的波浪还没有经过的地方是否为夜晚。 */
@@ -294,6 +297,13 @@ export class StreetView {
     this.#drawn = '';
   }
 
+  /** 浏览器的工具栏正在收起或展开：控件随窗口的底边移动，画面的大小不变，只重新安排机位。 */
+  #reveal(): void {
+    this.#finishTurn();
+    this.#poses = this.#compose();
+    this.#drawn = '';
+  }
+
   /** 改变画布的大小会清空它，因此立刻重画，不露出后面的静态画面。 */
   #refit(): void {
     this.#resize();
@@ -311,13 +321,14 @@ export class StreetView {
     this.#renderer.setPixelRatio(ratio);
     this.#renderer.setSize(w, h, false);
     this.#screen.resize(w, h, ratio);
-    this.#camera.resize(w, h);
     this.#city.shadowSize = this.#isPhone ? Math.min(shadow, 2_048) : shadow;
     return this.#compose();
   }
 
   /** 按窗口大小与文字的位置安排三个机位。 */
   #compose(): Poses {
+    this.#shown = this.#stage.interface.clientHeight;
+    this.#camera.resize(this.#width, this.#shown, this.#height);
     this.#dockTop = this.#stage.dock.offsetTop;
     return this.#isLow ? this.#composeLow() : this.#composeTall();
   }
@@ -325,7 +336,7 @@ export class StreetView {
   /** 文字在上，画面在下。 */
   #composeTall(): Poses {
     const { copies } = this.#stage;
-    const [w, h, isPhone] = [this.#width, this.#height, this.#isPhone];
+    const [w, h, isPhone] = [this.#width, this.#shown, this.#isPhone];
     // 沙盘放在首屏文字与底部控件之间。
     const bottomOf = (element: HTMLElement): number => element.offsetTop + element.offsetHeight;
     const copyBottom = bottomOf(copies[0]);
@@ -346,9 +357,8 @@ export class StreetView {
       screenX: w / 2,
       screenY: top + room / 2 + 10,
     };
-    const { mistShape } = this.#screen.develop.uniforms;
-    if (w > h) mistShape.value.set(0.27, 0.46, 0.78);
-    else mistShape.value.set(0.06, 0.46, 0.66);
+    if (w > h) this.#spreadMist(0.27, 0.46, 0.78);
+    else this.#spreadMist(0.06, 0.46, 0.66);
     const street: Pose = {
       ...STREET,
       ...(isPhone ? { x: 1.5, azimuth: -34, elevation: 15, height: 52, fov: 46 } : {}),
@@ -371,7 +381,7 @@ export class StreetView {
   /** 手机横放等高度不足的窗口：文字在左，画面在右。 */
   #composeLow(): Poses {
     const { copies, header, plan: { heading, text, readout } } = this.#stage;
-    const [w, h] = [this.#width, this.#height];
+    const [w, h] = [this.#width, this.#shown];
     const top = header.offsetHeight;
     const beside = (element: HTMLElement): Clearance => ({
       left: element.offsetLeft + element.offsetWidth + TAG.inset,
@@ -387,7 +397,7 @@ export class StreetView {
       screenY: top + room / 2 + 6,
     };
     const street: Pose = { ...STREET, screenX: w * 0.72, screenY: h * 0.66 };
-    this.#screen.develop.uniforms.mistShape.value.set(0.62, 0.46, 0.78);
+    this.#spreadMist(0.62, 0.46, 0.78);
     // 路网图中，路口靠近右下角，文字在它的左上方，读数在右上方。
     const gutter = copies[0].offsetLeft;
     const scale = h / 74;
@@ -404,6 +414,13 @@ export class StreetView {
     place(text, { left: gutter, top: top + heading.offsetHeight + 10, width });
     place(readout, { left: plan.screenX + 7 * scale + 14, top });
     return [model, street, plan];
+  }
+
+  /** 薄雾的形状按窗口的高度给出，换算成占整个画面的比例。参数的含义见 develop.frag.glsl。 */
+  #spreadMist(lift: number, low: number, high: number): void {
+    const share = this.#shown / this.#height;
+    const fromTop = (height: number): number => 1 - (1 - height) * share;
+    this.#screen.develop.uniforms.mistShape.value.set(lift * share, fromTop(low), fromTop(high));
   }
 
   #placePlanCopy({ screenX, screenY }: Pose, scale: number, gutter: number): void {

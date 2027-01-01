@@ -39,7 +39,7 @@ export interface Pose {
   /** 从正南起算的方位角与俯角。 */
   readonly azimuth: number;
   readonly elevation: number;
-  /** 注视点处画面的高度，单位为米。 */
+  /** 注视点处窗口的高度，单位为米。 */
   readonly height: number;
   readonly fov: number;
   /** 注视点在画面上的位置，单位为 CSS 像素。 */
@@ -67,10 +67,13 @@ export class JourneyCamera {
   readonly camera = new PerspectiveCamera(20, 1, 1, 1_000);
   readonly #point = new Vector3();
   #width = 1;
+  /** 机位按窗口的高度安排；画面可以更高，多出的部分向下延伸。单位为 CSS 像素。 */
+  #shown = 1;
   #height = 1;
 
-  resize(width: number, height: number): void {
+  resize(width: number, shown: number, height: number): void {
     this.#width = width;
+    this.#shown = shown;
     this.#height = height;
   }
 
@@ -100,11 +103,11 @@ export class JourneyCamera {
     camera.up.set(-sinA * sinE, cosE, -cosA * sinE);
     camera.lookAt(target);
     camera.fov = fov / RADIANS;
-    camera.aspect = this.#width / this.#height;
+    camera.aspect = this.#width / this.#shown;
     camera.near = Math.max(1, distance - 260);
     camera.far = distance + 420;
-    const [w, h] = [this.#width, this.#height];
-    camera.setViewOffset(w, h, w / 2 - between('screenX'), h / 2 - between('screenY'), w, h);
+    const [w, shown] = [this.#width, this.#shown];
+    camera.setViewOffset(w, shown, w / 2 - between('screenX'), shown / 2 - between('screenY'), w, this.#height);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
 
@@ -132,6 +135,6 @@ export class JourneyCamera {
   /** 一米长的物体在车辆所在处占多少 CSS 像素。 */
   pixelsPerMetre({ x, z }: CarView): number {
     const distance = this.#point.set(x, 0.7, z).distanceTo(this.camera.position);
-    return this.#height / (2 * distance * Math.tan((this.camera.fov * RADIANS) / 2));
+    return this.#shown / (2 * distance * Math.tan((this.camera.fov * RADIANS) / 2));
   }
 }
