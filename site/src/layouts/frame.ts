@@ -11,6 +11,9 @@ interface Frame {
   readonly home: string;
   readonly skip: string;
   readonly label: string;
+  /** 窄屏上打开导航的按钮，以及指向仓库的图标。 */
+  readonly menu: string;
+  readonly repository: string;
   readonly theme: string;
   readonly nav: readonly Link[];
   readonly license: string;
@@ -25,13 +28,15 @@ export const frame: Readonly<Record<Language, Frame>> = {
     home: '/',
     skip: 'Skip to content',
     label: 'Main',
+    menu: 'Menu',
+    repository: 'LaneFlow on GitHub',
     theme: 'Switch between light and dark',
     nav: [
+      { text: 'Home', href: '/' },
       { text: 'Get started', href: '/get-started/' },
       { text: 'Examples', href: '/examples/' },
       { text: 'Architecture', href: '/architecture/' },
       { text: 'Capabilities', href: '/capabilities/' },
-      { text: 'GitHub', href: repository },
     ],
     license: 'Licensed under Apache-2.0',
     links: [
@@ -51,13 +56,15 @@ export const frame: Readonly<Record<Language, Frame>> = {
     home: '/zh/',
     skip: '跳到正文',
     label: '主导航',
+    menu: '菜单',
+    repository: 'GitHub 上的 LaneFlow',
     theme: '切换深色与浅色',
     nav: [
+      { text: '首页', href: '/zh/' },
       { text: '上手', href: '/zh/get-started/' },
       { text: '示例', href: '/zh/examples/' },
       { text: '架构', href: '/zh/architecture/' },
       { text: '能力', href: '/zh/capabilities/' },
-      { text: 'GitHub', href: repository },
     ],
     license: '采用 Apache-2.0 许可证',
     links: [

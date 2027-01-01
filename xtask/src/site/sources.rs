@@ -32,6 +32,9 @@ pub(super) struct Registry {
     pub(super) generated: Vec<Generated>,
     #[serde(default)]
     pub(super) embedded: Vec<Embedded>,
+    /// 直接写在 `site/src/` 中、取自他处的内容，例如图标的图形。
+    #[serde(default)]
+    pub(super) copied: Vec<Fragment>,
     #[serde(default)]
     pub(super) fonts: Vec<Font>,
 }
@@ -58,7 +61,7 @@ pub(super) struct Embedded {
     pub(super) fragments: Vec<Fragment>,
 }
 
-/// 组件内嵌的一处第三方代码，在第三方声明中单独列出。
+/// 取自他处的一处内容，在第三方声明中单独列出。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Fragment {
@@ -66,7 +69,7 @@ pub(super) struct Fragment {
     pub(super) license: String,
     /// 许可证原文在仓库中的路径，含版权声明。
     pub(super) text: String,
-    /// 组件注明的出处。
+    /// 出处的网址。
     pub(super) sources: Vec<String>,
 }
 

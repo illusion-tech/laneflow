@@ -5,6 +5,7 @@ import { repository, type Language } from '../links';
 import Base from './Base.astro';
 import Brand from './Brand.astro';
 import { frame } from './frame';
+import GitHubMark from './GitHubMark.astro';
 import ThemeButton from './ThemeButton.astro';
 
 interface Props {
@@ -42,7 +43,8 @@ const other =
   <div class="rail">
     <header class="top" data-part="header">
       <Brand href={text.home} />
-      <nav aria-label={text.label} data-glass="bar">
+      {/* 窄屏上放不下，改由菜单按钮打开。 */}
+      <nav id="menu" popover aria-label={text.label} data-glass="bar">
         {
           text.nav.map((item) => (
             <a href={item.href} aria-current={item.href === paths[language] ? 'page' : undefined}>
@@ -50,8 +52,13 @@ const other =
             </a>
           ))
         }
+        <a class="repository" href={repository}><GitHubMark />GitHub</a>
       </nav>
       <div class="side">
+        <button type="button" class="menu" popovertarget="menu" data-glass="bar" aria-label={text.menu}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16"></path></svg>
+        </button>
+        <a class="repository" data-glass="bar" href={repository} aria-label={text.repository}><GitHubMark /></a>
         <ThemeButton label={text.theme} />
         <a class="language" data-glass="bar" href={other.href} hreflang={other.lang} lang={other.lang}>{other.text}</a>
       </div>

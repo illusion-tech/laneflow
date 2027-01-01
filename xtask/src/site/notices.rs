@@ -83,28 +83,54 @@ pub(super) fn fragments(
         .filter(|record| record.component == package.name)
         .flat_map(|record| &record.fragments)
         .map(|fragment| {
-            let Fragment {
-                name,
-                license,
-                text,
-                sources,
-            } = fragment;
-            let title = format!("{name} (adapted in {} {})", package.name, package.version);
-            if !license::permitted(license, allowed)? {
-                return Err(format!("{title} 的许可证 {license} 不在允许范围内"));
-            }
-            if sources.is_empty() {
-                return Err(format!("{title} 没有写明出处"));
-            }
-            let component = Component {
-                title,
-                license: license.clone(),
-                sources: sources.clone(),
-                texts: vec![("LICENSE".to_owned(), read_text(&root.join(text))?)],
-            };
-            component.licensed()
+            let title = format!(
+                "{} (adapted in {} {})",
+                fragment.name, package.name, package.version
+            );
+            registered(root, title, fragment, allowed)
         })
         .collect()
+}
+
+/// 直接写在网站源码中、取自他处的内容。
+pub(super) fn copied(
+    root: &Path,
+    registry: &Registry,
+    allowed: &BTreeSet<String>,
+) -> Result<Vec<Component>, String> {
+    registry
+        .copied
+        .iter()
+        .map(|fragment| registered(root, fragment.name.clone(), fragment, allowed))
+        .collect()
+}
+
+/// 一处登记过的第三方内容。许可证须在允许范围内，并写明出处、附上原文。
+fn registered(
+    root: &Path,
+    title: String,
+    fragment: &Fragment,
+    allowed: &BTreeSet<String>,
+) -> Result<Component, String> {
+    let Fragment {
+        name: _,
+        license,
+        text,
+        sources,
+    } = fragment;
+    if !license::permitted(license, allowed)? {
+        return Err(format!("{title} 的许可证 {license} 不在允许范围内"));
+    }
+    if sources.is_empty() {
+        return Err(format!("{title} 没有写明出处"));
+    }
+    let component = Component {
+        title,
+        license: license.clone(),
+        sources: sources.clone(),
+        texts: vec![("LICENSE".to_owned(), read_text(&root.join(text))?)],
+    };
+    component.licensed()
 }
 
 /// `.wasm` 所含的外部 crate：演示 crate 在 wasm32 上的普通依赖，不含只在编译时运行的过程宏。
@@ -468,6 +494,32 @@ mod tests {
         assert_eq!(unsourced, Some(format!("{title} 没有写明出处")));
         let forbidden = forbidden.unwrap_or_default();
         assert!(forbidden.contains("GPL-3.0-only"), "{forbidden}");
+    }
+
+    #[test]
+    fn content_copied_into_the_sources_is_listed() {
+        let root =
+            std::env::temp_dir().join(format!("laneflow-site-copied-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("应能创建目录");
+        let list = |license: &str| {
+            let registry: Registry = toml::from_str(&format!(
+                "build_only_licenses = []\n[[copied]]\nname = \"a 1.0.0\"\nlicense = \"{license}\"\n\
+                 text = \"a.txt\"\nsources = [\"https://example.com/a\"]\n"
+            ))
+            .expect("登记应能解析");
+            copied(&root, &registry, &BTreeSet::from(["MIT".to_owned()]))
+        };
+        let untexted = list("MIT");
+        fs::write(root.join("a.txt"), "Copyright A\n").expect("应能写入文件");
+        let (listed, forbidden) = (list("MIT"), list("CC0-1.0"));
+        let _ = fs::remove_dir_all(&root);
+        assert!(untexted.is_err(), "缺少许可证文件");
+        assert!(forbidden.is_err(), "许可证不在允许范围内");
+        let output = render(&listed.expect("登记完整时应通过"));
+        assert!(
+            output.contains("* a 1.0.0\n  MIT\n  https://example.com/a\n  [1]\n"),
+            "{output}"
+        );
     }
 
     #[test]

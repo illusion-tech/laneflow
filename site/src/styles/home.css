@@ -276,8 +276,8 @@
     display: grid;
   }
 
-  /* 玻璃由画面绘制。 */
-  .rail [data-glass],
+  /* 玻璃由画面绘制。打开的菜单盖在文字上方，仍由浏览器绘制。 */
+  .rail [data-glass]:not(:is(:popover-open)),
   .interface [data-glass] {
     background: none;
     box-shadow: none;
