@@ -204,6 +204,11 @@ mod tests {
     }
 
     #[test]
+    fn cars_are_drawn_larger_from_afar() {
+        assert!(testing::scale_from_afar(install) > 1.2);
+    }
+
+    #[test]
     fn the_first_frame_shows_its_own_numbers() {
         testing::assert_captioned(install, |world| read(world).unwrap().text);
     }

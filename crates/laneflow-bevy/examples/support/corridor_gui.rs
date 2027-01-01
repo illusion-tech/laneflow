@@ -175,16 +175,23 @@ mod tests {
     use super::super::{corridor_host, corridor_scene};
     use super::*;
 
+    fn install(app: &mut App) {
+        let config = CorridorPopulationConfig::try_new(100, 0).unwrap();
+        let scene = corridor_scene::build(config).unwrap();
+        let street = corridor_scene::street(&scene.session.world().revision()).unwrap();
+        corridor_host::install(app, scene).unwrap();
+        super::install(app, street, CameraPreset::Car).unwrap();
+    }
+
     #[test]
     fn cars_and_the_pin_are_in_place_before_the_frame_is_drawn() {
-        let install = |app: &mut App| {
-            let config = CorridorPopulationConfig::try_new(100, 0).unwrap();
-            let scene = corridor_scene::build(config).unwrap();
-            let street = corridor_scene::street(&scene.session.world().revision()).unwrap();
-            corridor_host::install(app, scene).unwrap();
-            super::install(app, street, CameraPreset::Car).unwrap();
-        };
         stage::testing::assert_placed(install, show_cars);
         stage::testing::assert_placed(install, track);
+    }
+
+    /// 拐角只够原尺寸的车驶过。
+    #[test]
+    fn cars_keep_their_size_from_afar() {
+        assert_eq!(stage::testing::scale_from_afar(install), 1.0);
     }
 }
