@@ -45,6 +45,17 @@ export interface Frame {
   readonly signals: readonly number[];
 }
 
+/** 一拍的输出，数组与模块返回的相同，供大量保存。 */
+export interface RawFrame {
+  readonly ids: Uint32Array;
+  readonly models: Uint8Array;
+  /** 每辆车依次为前保险杠的位置 `x, z`、朝向 `x, z` 与速度。 */
+  readonly states: Float32Array;
+  readonly signals: Uint8Array;
+}
+
+/** `RawFrame.states` 中每辆车的数值个数。 */
+export const STATE_STRIDE = 5;
 export const RED = 0;
 export const YELLOW = 1;
 
@@ -120,6 +131,24 @@ export class Simulation {
       }),
     );
     return { tick: this.#demo.tick, cars, signals: [...this.#demo.signals()] };
+  }
+
+  raw(): RawFrame {
+    return {
+      ids: this.#demo.vehicleIds(),
+      models: this.#demo.vehicleModels(),
+      states: this.#demo.vehicleStates(),
+      signals: this.#demo.signals(),
+    };
+  }
+
+  get tick(): number {
+    return this.#demo.tick;
+  }
+
+  /** 移走一辆车，从下一拍起生效。 */
+  remove(id: number): void {
+    this.#demo.removeVehicle(id);
   }
 
   digest(): string {

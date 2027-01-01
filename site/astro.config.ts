@@ -5,6 +5,7 @@ import { ownPreload } from './build/preload';
 import { provenance } from './build/provenance';
 import { pruneUnused } from './build/prune';
 import { fileSizes } from './build/sizes';
+import { studio } from './build/studio';
 import { trimThree } from './build/three';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
@@ -34,6 +35,7 @@ export default defineConfig({
       // 首页的代码没有用到 Starlight 的代码块组件。
       expressiveCode: false,
     }),
+    studio(),
     pruneUnused(),
     provenance(),
   ],

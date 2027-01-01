@@ -51,6 +51,8 @@ const SHOP_REACH = 6.5;
 export class NightLights {
   /** 正对镜头的车灯与路灯的光晕。 */
   readonly flares: readonly Mesh[];
+  /** 店面照在地面上的光。 */
+  readonly shops: Mesh;
   readonly #haze = { value: new Vector2(1e4, 2e4) };
   readonly #target = new WebGLRenderTarget(MAP_WIDTH, MAP_HEIGHT, {
     type: HalfFloatType,
@@ -90,7 +92,7 @@ export class NightLights {
     this.#signals.setAttribute('area', this.#area).setAttribute('tone', this.#tone);
     this.#gather(this.#cars, carVertex, carFragment);
     this.#gather(this.#signals, signalVertex, signalFragment);
-    this.#gather(shopFronts(), shopVertex, shopFragment, { cityLamps: uniforms.cityLamps });
+    this.shops = this.#gather(shopFronts(), shopVertex, shopFragment, { cityLamps: uniforms.cityLamps });
     this.flares = [this.#carFlares(uniforms), this.#lampHaze(uniforms)];
   }
 
@@ -151,7 +153,7 @@ export class NightLights {
     vertex: string,
     fragment: string,
     uniforms: Record<string, IUniform> = {},
-  ): void {
+  ): Mesh {
     const material = new ShaderMaterial({
       uniforms,
       defines: { ...lampDefines },
@@ -166,6 +168,7 @@ export class NightLights {
     const mesh = new Mesh(geometry, material);
     mesh.frustumCulled = false;
     this.#scene.add(mesh);
+    return mesh;
   }
 
   /** 每辆车四个方片：左右前灯与左右尾灯。 */

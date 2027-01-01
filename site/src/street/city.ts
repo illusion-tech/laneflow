@@ -31,7 +31,7 @@ import { blockersOf } from './blockers';
 import { CONTACT } from './buildings';
 import { Fleet, MAX_CARS } from './fleet';
 import { SignalBulbs, Trees } from './furniture';
-import { drawn } from './geometry';
+import { type Area, drawn } from './geometry';
 import { DISTRICT, MODEL, MODEL_CORNER } from './layout';
 import { CityUniforms, GroundMaterial, plain, shadowOf, surface } from './materials';
 import { NightLights } from './night';
@@ -74,33 +74,33 @@ export class City {
   readonly scene = new Scene();
   readonly background = new Color();
   readonly night: NightLights;
-  readonly #uniforms = new CityUniforms();
+  readonly uniforms = new CityUniforms();
   readonly #ground = {
-    road: new GroundMaterial(this.#uniforms),
-    pavement: new GroundMaterial(this.#uniforms),
-    plot: new GroundMaterial(this.#uniforms),
-    marking: new GroundMaterial(this.#uniforms, {
+    road: new GroundMaterial(this.uniforms),
+    pavement: new GroundMaterial(this.uniforms),
+    plot: new GroundMaterial(this.uniforms),
+    marking: new GroundMaterial(this.uniforms, {
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     }),
   };
   readonly #materials = {
-    facade: surface(this.#uniforms, ['GROWS', 'BUILDING'], { roughness: 0.8 }),
-    core: surface(this.#uniforms, ['GROWS', 'BUILDING', 'ROOMS'], { roughness: 0.35 }),
-    pole: surface(this.#uniforms, ['GROWS'], { roughness: 0.5 }),
-    signalBox: surface(this.#uniforms, ['GROWS'], { roughness: 0.5, color: '#16181c' }),
-    tree: surface(this.#uniforms, ['GROWS_INSTANCED']),
-    trunk: surface(this.#uniforms, ['GROWS_INSTANCED'], { roughness: 0.5 }),
+    facade: surface(this.uniforms, ['GROWS', 'BUILDING'], { roughness: 0.8 }),
+    core: surface(this.uniforms, ['GROWS', 'BUILDING', 'ROOMS'], { roughness: 0.35 }),
+    pole: surface(this.uniforms, ['GROWS'], { roughness: 0.5 }),
+    signalBox: surface(this.uniforms, ['GROWS'], { roughness: 0.5, color: '#16181c' }),
+    tree: surface(this.uniforms, ['GROWS_INSTANCED']),
+    trunk: surface(this.uniforms, ['GROWS_INSTANCED'], { roughness: 0.5 }),
     section: new MeshStandardMaterial({ roughness: 0.92 }),
-    bulb: plain(this.#uniforms, ['GROWS']),
-    buildingContact: plain(this.#uniforms, ['GROWS', 'FADES'], {
+    bulb: plain(this.uniforms, ['GROWS']),
+    buildingContact: plain(this.uniforms, ['GROWS', 'FADES'], {
       vertexColors: true,
       transparent: true,
       depthWrite: false,
     }),
   };
-  readonly #growsShadow = shadowOf(this.#uniforms, 'GROWS');
+  readonly #growsShadow = shadowOf(this.uniforms, 'GROWS');
   readonly #side = new ModelSide(this.#materials.section);
   readonly #kerbs = kerbLines();
   readonly #trees: Trees;
@@ -117,40 +117,47 @@ export class City {
   readonly #sky = new HemisphereLight();
   readonly #sun = new DirectionalLight();
   readonly #fog = new Fog(0, 1e4, 2e4);
+  readonly #corner: number;
   #palette: Palette = DAY;
   #carColors: readonly Color[] = [];
   #chosenColor = new Color();
 
-  constructor({ ground: shapes, blocks, posts }: Scenery) {
-    const { cityModel, cityCarLight } = this.#uniforms;
+  /** `model` 是沙盘从街区中切下的范围，`corner` 是它的圆角半径。 */
+  constructor({ ground: shapes, blocks, posts }: Scenery, model: Area = MODEL, corner = MODEL_CORNER) {
+    this.#corner = corner;
+    const { cityModel, cityCarLight } = this.uniforms;
     cityModel.value.set(
-      (MODEL.west + MODEL.east) / 2,
-      (MODEL.north + MODEL.south) / 2,
-      (MODEL.east - MODEL.west) / 2,
-      (MODEL.south - MODEL.north) / 2,
+      (model.west + model.east) / 2,
+      (model.north + model.south) / 2,
+      (model.east - model.west) / 2,
+      (model.south - model.north) / 2,
     );
     const ground = this.#ground;
     const materials = this.#materials;
 
-    this.#place(shapes.road, ground.road.material, { casts: false });
-    this.#place(shapes.pavement, ground.pavement.material, { casts: false });
-    this.#place(shapes.plots, ground.plot.material, { casts: false });
-    this.#place(shapes.markings, ground.marking.material, { casts: false });
+    this.#place(shapes.road, ground.road.material, { name: 'road', casts: false });
+    this.#place(shapes.pavement, ground.pavement.material, { name: 'pavement', casts: false });
+    this.#place(shapes.plots, ground.plot.material, { name: 'plots', casts: false });
+    this.#place(shapes.markings, ground.marking.material, { name: 'markings', casts: false });
     this.#kerbs.frustumCulled = false;
+    this.#side.mesh.name = 'side';
+    this.#kerbs.name = 'kerbs';
     this.scene.add(this.#side.mesh, this.#kerbs);
 
-    this.#place(blocks.facade, materials.facade);
-    this.#place(blocks.core, materials.core);
-    this.#buildingContact = this.#place(blocks.contact, materials.buildingContact, { casts: false, receives: false });
+    this.#place(blocks.facade, materials.facade, { name: 'facade' });
+    this.#place(blocks.core, materials.core, { name: 'core' });
+    this.#buildingContact = this.#place(blocks.contact, materials.buildingContact, { name: 'contact', casts: false, receives: false });
     this.#buildingContact.renderOrder = 1;
 
-    this.#trees = new Trees(materials.tree, materials.trunk, shadowOf(this.#uniforms, 'GROWS_INSTANCED'));
+    this.#trees = new Trees(materials.tree, materials.trunk, shadowOf(this.uniforms, 'GROWS_INSTANCED'));
+    for (const mesh of this.#trees.meshes) mesh.name = 'trees';
     this.scene.add(...this.#trees.meshes);
 
-    this.#place(posts.poles, materials.pole);
-    this.#place(posts.boxes, materials.signalBox);
-    this.#place(posts.bulbs, materials.bulb, { casts: false, receives: false });
+    this.#place(posts.poles, materials.pole, { name: 'poles' });
+    this.#place(posts.boxes, materials.signalBox, { name: 'boxes' });
+    this.#place(posts.bulbs, materials.bulb, { name: 'bulbs', casts: false, receives: false });
     this.#bulbs = new SignalBulbs(posts.heads, new Color('#2a2d33'));
+    this.#bulbs.mesh.name = 'lights';
     this.scene.add(this.#bulbs.mesh);
 
     this.#stopBars = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial(), MAX_NEAR_SIGNALS);
@@ -163,7 +170,7 @@ export class City {
     // 车身下的阴影，沿车长方向以车长为单位，绘制时按每辆车的长度拉伸；宽度为米。
     this.#carContact = new InstancedMesh(
       onGround(1.33, 3.3).translate(-0.5, 0.02, 0),
-      plain(this.#uniforms, ['CUT'], {
+      plain(this.uniforms, ['CUT'], {
         color: 0,
         alphaMap: carShadow(),
         transparent: true,
@@ -173,15 +180,17 @@ export class City {
     );
     this.#carContact.renderOrder = 1;
     this.#carContact.instanceMatrix.setUsage(DynamicDrawUsage);
+    [this.#stopBars.name, this.#stopGlow.name, this.#carContact.name] = ['stops', 'glow', 'shade'];
     for (const mesh of [this.#stopBars, this.#stopGlow, this.#carContact]) mesh.frustumCulled = false;
     this.scene.add(this.#stopBars, this.#stopGlow, this.#carContact);
 
-    this.night = new NightLights(this.#uniforms, MAX_CARS);
+    this.night = new NightLights(this.uniforms, MAX_CARS);
     cityCarLight.value = this.night.texture;
+    this.night.flares.forEach((flare, index) => (flare.name = index ? 'haze' : 'flares'));
     this.scene.add(...this.night.flares);
 
     this.#trail = new Trail(
-      plain(this.#uniforms, ['CUT'], { vertexColors: true, transparent: true, depthWrite: false }),
+      plain(this.uniforms, ['CUT'], { vertexColors: true, transparent: true, depthWrite: false }),
     );
     this.scene.add(this.#trail.mesh);
 
@@ -197,6 +206,7 @@ export class City {
     );
     this.#modelShadow.position.set(cityModel.value.x, -3.45, cityModel.value.y);
     this.#modelShadow.renderOrder = -1;
+    this.#modelShadow.name = 'under';
     this.scene.add(this.#modelShadow);
 
     this.#addLight();
@@ -206,7 +216,8 @@ export class City {
   /** 车辆放进街景之前，由 `prepare` 编译它们的着色器，街景不因此停顿。 */
   async addVehicles(vehicles: VehicleModels, prepare: (group: Group) => Promise<void>): Promise<void> {
     const group = new Group();
-    const fleet = new Fleet(group, vehicles, this.#uniforms);
+    group.name = 'cars';
+    const fleet = new Fleet(group, vehicles, this.uniforms);
     await prepare(group);
     this.#models = vehicles.models;
     this.#fleet = fleet;
@@ -254,8 +265,8 @@ export class City {
     this.#sky.groundColor.set(palette.earth);
     this.#sun.color.set(palette.sun);
     this.#carContact.material.opacity = isNight ? 0.8 : 0.42;
-    this.#uniforms.cityNight.value = Number(isNight);
-    this.#uniforms.headlights.value = Number(isNight);
+    this.uniforms.cityNight.value = Number(isNight);
+    this.uniforms.headlights.value = Number(isNight);
     this.#stopGlow.visible = !isNight;
     for (const flare of this.night.flares) flare.visible = isNight;
     this.#carColors = palette.cars.map((color) => new Color(color));
@@ -263,7 +274,7 @@ export class City {
   }
 
   shape({ open, sink, flat, near, far }: CityShape): void {
-    const uniforms = this.#uniforms;
+    const uniforms = this.uniforms;
     const model = uniforms.cityModel.value;
     const eased = open * open * (3 - 2 * open);
     const mix = (from: number, to: number): number => from + (to - from) * eased;
@@ -273,7 +284,7 @@ export class City {
       mix(model.z, (DISTRICT.east - DISTRICT.west) / 2),
       mix(model.w, (DISTRICT.south - DISTRICT.north) / 2),
     );
-    const corner = mix(MODEL_CORNER, 1);
+    const corner = mix(this.#corner, 1);
     uniforms.cityCorner.value = corner;
     uniforms.citySink.value = sink;
     uniforms.cityFlat.value = flat;
@@ -302,7 +313,7 @@ export class City {
   /** 画出此刻的车流；`lookAt` 决定每辆车的样子。 */
   update({ cars, signals }: TrafficView, chosen: CarView | undefined, lookAt: (car: CarView) => CarLook): void {
     const isNight = this.#isNight;
-    const ground = this.#uniforms.cityGround.value;
+    const ground = this.uniforms.cityGround.value;
     const all = [...cars.values()];
     const visible = all
       .filter(({ x, z }) => Math.abs(x - ground.x) < ground.z + 5 && Math.abs(z - ground.y) < ground.w + 5)
@@ -376,9 +387,10 @@ export class City {
   #place(
     geometry: BufferGeometry,
     material: Material,
-    { casts = true, receives = true }: { casts?: boolean; receives?: boolean } = {},
+    { name = '', casts = true, receives = true }: { name?: string; casts?: boolean; receives?: boolean } = {},
   ): Mesh {
     const mesh = new Mesh(geometry, material);
+    mesh.name = name;
     mesh.castShadow = casts;
     mesh.receiveShadow = receives;
     mesh.frustumCulled = false;
