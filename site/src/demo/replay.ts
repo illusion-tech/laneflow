@@ -39,7 +39,13 @@ interface Leaving {
 export class Replay {
   readonly #root: HTMLElement;
   readonly #board: Board;
-  readonly #clock = new FrameClock((elapsed) => this.#frame(elapsed / 1_000));
+  readonly #clock = new FrameClock((elapsed) => {
+    try {
+      this.#frame(elapsed / 1_000);
+    } catch (error) {
+      this.#fail(error);
+    }
+  });
   readonly #verdict: HTMLElement;
   readonly #count: HTMLElement;
   readonly #result: HTMLElement;
@@ -63,7 +69,7 @@ export class Replay {
   #target: number | undefined;
   readonly #glide = new Glide();
   #isHeld = false;
-  #rewind: { readonly from: number; readonly to: number; elapsed: number } | undefined;
+  #rewind: { readonly from: number; readonly to: number; elapsed: number; readonly done: () => void } | undefined;
   #isPlaying = false;
   /** 正在准备下一次运行，暂时不接受操作。 */
   #isBusy = true;
@@ -111,7 +117,7 @@ export class Replay {
       else this.#setPlaying(!this.#isPlaying);
     });
     this.#remove.addEventListener('click', () => this.#suggested !== undefined && void this.#take(this.#suggested));
-    this.#again.addEventListener('click', () => void this.#replay());
+    this.#again.addEventListener('click', () => this.#now?.removals.length && void this.#replay());
     this.#shuffle.addEventListener('click', () => {
       this.#seed = (this.#seed + 1) % native.runs.length;
       this.#showNative();
@@ -126,11 +132,8 @@ export class Replay {
     });
     for (const type of ['change', 'pointerup', 'pointercancel'] as const) this.#scrub.addEventListener(type, () => (this.#isHeld = false));
     const { canvas } = this.#board;
-    canvas.addEventListener('pointermove', (event) => {
-      this.#hovered = event.pointerType === 'mouse' ? this.#carAt(event) : undefined;
-      canvas.style.cursor = this.#hovered === undefined ? '' : 'pointer';
-    });
-    canvas.addEventListener('pointerleave', () => (this.#hovered = undefined));
+    canvas.addEventListener('pointermove', (event) => this.#hover(event.pointerType === 'mouse' ? this.#carAt(event) : undefined));
+    canvas.addEventListener('pointerleave', () => this.#hover(undefined));
     canvas.addEventListener('click', (event) => {
       const id = this.#carAt(event);
       if (id !== undefined) void this.#take(id);
@@ -163,10 +166,7 @@ export class Replay {
   async #prepare(): Promise<void> {
     const isCurrent = this.#begin('running');
     this.#progress = 0;
-    for (const run of new Set([this.#now, this.#last, this.#checked])) run?.dispose();
-    this.#now = undefined;
-    this.#last = undefined;
-    this.#checked = undefined;
+    this.#release();
     this.#browser.textContent = '…';
     try {
       const first = await Run.create(native.vehicles, this.#seed, []);
@@ -220,28 +220,44 @@ export class Replay {
     this.#last = before;
     this.#now = undefined;
     this.#leaving = [];
-    this.#rewind = { from: Math.min(this.#at, before.reached), to, elapsed: prefersStill.matches ? REWIND : 0 };
+    this.#setPlaying(true);
     try {
-      const now = await this.#runTo(before.removals, to, isCurrent);
+      // 画面回到起点之前，新的运行即使已经就绪也不接受操作。
+      const [now] = await Promise.all([this.#runTo(before.removals, to, isCurrent), this.#rewindTo(to)]);
       if (!now) return;
+      if (!isCurrent()) return now.dispose();
+      this.#rewind = undefined;
       this.#now = now;
-      this.#setPlaying(true);
       this.#finish();
     } catch (error) {
       if (isCurrent()) this.#fail(error);
     }
   }
 
+  /** 画面平稳地退回 `to`，到达之后完成。中途开始另一次运行时也完成。 */
+  #rewindTo(to: number): Promise<void> {
+    return new Promise((done) => {
+      this.#rewind = { from: this.#at, to, elapsed: prefersStill.matches ? REWIND : 0, done };
+    });
+  }
+
+  /** 此刻移走车辆时，操作记录在哪一次保存。移走的车到下一次保存才消失，因此最后一次保存不能再移走。 */
+  get #moment(): number | undefined {
+    const at = Math.ceil(this.#at);
+    return this.#isBusy || !this.#now || at >= LENGTH ? undefined : at;
+  }
+
   /** 移走一辆车。时间轴停在过去时，从那一刻重新推进，原来在它之后的操作不再保留。 */
   async #take(id: number): Promise<void> {
-    if (this.#isBusy || !this.#now || this.#at >= LENGTH) return;
-    const at = Math.min(Math.ceil(this.#at), this.#now.reached);
+    const at = this.#moment;
+    if (at === undefined || !this.#now) return;
     this.#hasTried = true;
-    this.#hovered = undefined;
+    this.#hover(undefined);
     this.#target = undefined;
+    let isCurrent = (): boolean => true;
     try {
       if (at < this.#now.reached) {
-        const isCurrent = this.#begin();
+        isCurrent = this.#begin();
         const removals = this.#now.removals.filter(({ tick }) => tick < at * STRIDE);
         const now = await this.#runTo(removals, at, isCurrent);
         if (!now) return;
@@ -257,7 +273,7 @@ export class Replay {
       this.#setPlaying(true);
       this.#label();
     } catch (error) {
-      this.#fail(error);
+      if (isCurrent()) this.#fail(error);
     }
   }
 
@@ -279,6 +295,7 @@ export class Replay {
     const generation = this.#generation;
     this.#isBusy = true;
     this.#target = undefined;
+    this.#rewind?.done();
     this.#rewind = undefined;
     if (state) this.#show(state);
     this.#label();
@@ -290,12 +307,23 @@ export class Replay {
     this.#label();
   }
 
+  /** 停止播放并说明没有结果，不自动重试。正在准备的运行随之过时。 */
   #fail(error: unknown): void {
     console.error(error);
+    this.#begin();
+    this.#release();
+    this.#clock.run(false);
+    this.#hover(undefined);
+    this.#tip.removeAttribute('data-shown');
+    this.#show('failed');
+    this.#draw();
+  }
+
+  #release(): void {
+    for (const run of new Set([this.#now, this.#last, this.#checked])) run?.dispose();
     this.#now = undefined;
     this.#last = undefined;
-    this.#clock.run(false);
-    this.#show('failed');
+    this.#checked = undefined;
   }
 
   // ---- 每一帧
@@ -306,12 +334,11 @@ export class Replay {
     for (const leaving of this.#leaving) leaving.elapsed += seconds;
     this.#leaving = this.#leaving.filter(({ elapsed }) => elapsed < REMOVAL);
     if (this.#rewind) {
-      const { from, to } = this.#rewind;
+      const { from, to, done } = this.#rewind;
       this.#rewind.elapsed = Math.min(REWIND, this.#rewind.elapsed + seconds);
       const share = this.#rewind.elapsed / REWIND;
       this.#at = from + (to - from) * share * share * (3 - 2 * share);
-      // 新的运行推进到起点之后才开始。
-      if (share === 1 && !this.#isBusy) this.#rewind = undefined;
+      if (share === 1) done();
     } else if (last && now && !this.#isBusy) {
       const wanted = this.#target !== undefined ? this.#glide.step(seconds) : (this.#isPlaying ? this.#at + (seconds * 1_000) / (STRIDE * now.simulation.tickMs) : this.#at);
       const to = Math.min(LENGTH, wanted);
@@ -326,6 +353,8 @@ export class Replay {
     }
     this.#check();
     this.#suggest();
+    if (this.#moment === undefined) this.#hover(undefined);
+    if (this.#remove.ariaDisabled !== String(this.#suggested === undefined)) this.#label();
     this.#draw();
   }
 
@@ -404,7 +433,7 @@ export class Replay {
       context.stroke();
       context.globalAlpha = 1;
     }
-    const pointed = this.#hovered === undefined || this.#isBusy ? undefined : cars.get(this.#hovered);
+    const pointed = this.#hovered === undefined ? undefined : cars.get(this.#hovered);
     if (pointed) board.outline(pointed, board.colour('--ink'), { gap: 0.95, width: 0.3 });
     this.#showTip(cars);
     this.#tell(comparison, cars.size);
@@ -412,9 +441,15 @@ export class Replay {
 
   // ---- 选车
 
+  #hover(id: number | undefined): void {
+    if (this.#hovered === id) return;
+    this.#hovered = id;
+    this.#board.canvas.style.cursor = id === undefined ? '' : 'pointer';
+  }
+
   #carAt(event: MouseEvent): number | undefined {
     const now = this.#now;
-    if (!now || this.#isBusy) return undefined;
+    if (!now || this.#moment === undefined) return undefined;
     const spot = this.#board.spotAt(event);
     const reach = REACH / this.#board.metre;
     let nearest: { readonly id: number; readonly distance: number } | undefined;
@@ -432,7 +467,7 @@ export class Replay {
   /** 建议移走的车：画面中排在前面、后方跟车最多的一辆。选定之后不变，直到它离开。 */
   #suggest(): void {
     const now = this.#now;
-    if (!now || this.#isBusy) return void (this.#suggested = undefined);
+    if (!now || this.#moment === undefined) return void (this.#suggested = undefined);
     const cars = carsAt(now, Math.min(this.#at, now.reached));
     const old = this.#suggested === undefined ? undefined : cars.get(this.#suggested);
     if (old && this.#board.isInView(old, -4)) return;
@@ -498,8 +533,9 @@ export class Replay {
     this.#play.ariaPressed = String(this.#isPlaying);
     const hasRemoved = Boolean(this.#now?.removals.length);
     this.#root.toggleAttribute('data-changed', hasRemoved);
-    this.#remove.disabled = this.#isBusy;
-    this.#again.disabled = this.#isBusy || !hasRemoved;
+    // 键盘焦点可能正在按钮上，用 disabled 会让它丢失。
+    this.#remove.ariaDisabled = String(this.#moment === undefined || this.#suggested === undefined);
+    this.#again.ariaDisabled = String(this.#isBusy || !hasRemoved);
     // 移走车辆之后，下一步是重放。
     this.#remove.dataset['glass'] = hasRemoved ? 'bar' : 'ink';
     this.#again.dataset['glass'] = hasRemoved ? 'ink' : 'bar';

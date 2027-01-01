@@ -26,14 +26,15 @@ const { text, digest } = Astro.props;
         <div class="grip" data-glass="bar" aria-hidden="true"></div>
       </div>
     </div>
-    <output data-part="count"></output>
+    {/* 步数每帧都在变，不用会自动播报的 output。 */}
+    <p class="count" data-part="count"></p>
     <ul class="key">
       <li><i class="ring"></i>{text.last}</li>
       <li><i class="body"></i>{text.now}</li>
     </ul>
     <div class="actions" data-part="controls" hidden>
       <button type="button" data-part="remove" data-glass="ink">{text.remove}</button>
-      <button type="button" data-part="again" data-glass="bar" disabled>{text.again}</button>
+      <button type="button" data-part="again" data-glass="bar" aria-disabled="true">{text.again}</button>
       <button type="button" data-part="shuffle" data-glass="bar">{text.shuffle}</button>
     </div>
     <dl class="hashes">
@@ -164,7 +165,7 @@ const { text, digest } = Astro.props;
     gap: 20px;
   }
 
-  .deck output {
+  .deck .count {
     grid-area: count;
     min-width: 6.5em;
     color: var(--soft);
@@ -180,7 +181,7 @@ const { text, digest } = Astro.props;
     transition: opacity 0.3s;
   }
 
-  .deck button:disabled {
+  .deck button[aria-disabled='true'] {
     opacity: 0.42;
     cursor: default;
   }
@@ -343,7 +344,7 @@ const { text, digest } = Astro.props;
     }
 
     .deck .key,
-    .deck output {
+    .deck .count {
       font-size: 13px;
     }
 
@@ -356,7 +357,7 @@ const { text, digest } = Astro.props;
       height: 13px;
     }
 
-    .deck output {
+    .deck .count {
       min-width: 0;
     }
 
