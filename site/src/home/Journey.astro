@@ -18,7 +18,7 @@ const { model, street, plan, controls, readout } = text;
 
 <section class="journey" data-demo="hero" data-state="still" aria-labelledby="title">
   <div class="stage" data-part="stage">
-    <div class="picture"></div>
+    <div class="picture" data-backdrop></div>
     <canvas role="img" aria-label={text.scene}></canvas>
     <div class="interface" data-part="interface">
       <div class="copy model" data-part="model-copy">
@@ -54,7 +54,7 @@ const { model, street, plan, controls, readout } = text;
         <div data-part="tag-card" data-glass="card"><b data-part="tag-speed"></b><span>{readout.heading} <span data-part="tag-heading"></span></span></div>
       </div>
       {/* 街景出现之前，按它的位置与大小显示的静态画面。 */}
-      <div class="preview"></div>
+      <div class="preview" data-backdrop></div>
       <p class="hint" data-part="hint" aria-hidden="true">{text.hint}</p>
       <div class="dock" data-part="dock">
         <div class="views" role="group" aria-label={controls.views} data-part="views" data-glass="bar">

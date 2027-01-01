@@ -252,20 +252,20 @@ export class StreetView {
   /** 让波浪从 `link` 扩散开来，经过之处换成另一种语言。减少动态效果时直接换。 */
   turnLanguage(link: HTMLElement, apply: () => void): void {
     this.#finishTurn();
-    const change = (): void => {
-      apply();
-      // 文字的行数可能不同，沙盘随之移动。
-      this.#poses = this.#compose();
-      this.#drawn = '';
-    };
     if (this.#prefersStill.matches) {
-      change();
-      this.#panes.settle();
+      apply();
       this.frame(0, 0);
       return;
     }
     this.#before = { poses: this.#poses, glass: this.#panes.freeze() };
-    this.#turn = this.#turnFrom(link, change);
+    this.#turn = this.#turnFrom(link, apply);
+  }
+
+  /** 页面已经换了语言：文字的行数可能不同，沙盘随之移动。 */
+  relabel(): void {
+    this.#poses = this.#compose();
+    this.#drawn = '';
+    if (!this.#before) this.#panes.settle();
   }
 
   #turnFrom(source: HTMLElement, apply: () => void, toDark?: boolean): PageTurn {
@@ -308,6 +308,12 @@ export class StreetView {
     else if (isRunning || isArriving || this.#hasChanged()) this.#draw();
     else if (hasMoved) this.#screen.redrawGlass();
     if (!this.#turn && isRunning) this.#adaptQuality(seconds);
+  }
+
+  /** 立刻按此刻的样子重画，时间不前进。 */
+  redraw(): void {
+    this.#drawn = '';
+    this.frame(0, 0);
   }
 
   /** 停止绘制，把页面交还给默认的排版。 */

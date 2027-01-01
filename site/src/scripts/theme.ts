@@ -9,16 +9,18 @@ const root = document.documentElement;
 
 /** 换主题的方式：在 `apply` 前后可以加上过渡。返回假表示现在不能过渡。 */
 type Transition = (toDark: boolean, button: HTMLElement, apply: () => void) => boolean;
-let transition: Transition | undefined;
+/** 首屏的街景在画面中时由它过渡，其余时候由整页的引力波过渡。 */
+const transitions: { street?: Transition; page?: Transition } = {};
 
 export function isDark(): boolean {
   const chosen = root.dataset['theme'];
   return chosen ? chosen === 'dark' : system.matches;
 }
 
-/** 首屏就绪后，由它负责换主题时的过渡；传入 `undefined` 恢复为直接切换。 */
-export function setThemeTransition(run: Transition | undefined): void {
-  transition = run;
+/** 传入 `undefined` 时取消。两处都没有设置时直接切换。 */
+export function setThemeTransition(place: keyof typeof transitions, run: Transition | undefined): void {
+  if (run) transitions[place] = run;
+  else delete transitions[place];
 }
 
 /** 系统设置或访客的选择改变了页面的深浅色时通知。 */
@@ -31,6 +33,18 @@ export function onThemeChange(notify: () => void): void {
   };
   system.addEventListener('change', update);
   new MutationObserver(update).observe(root, { attributeFilter: ['data-theme'] });
+}
+
+type Load = (toDark: boolean) => Promise<unknown> | undefined;
+const loads: Load[] = [];
+
+/** 由脚本绘制的部分在换主题之前先取来另一种外观的图片；暂时不需要时返回 `undefined`。 */
+export function beforeThemeChange(load: Load): void {
+  loads.push(load);
+}
+
+export function loadTheme(toDark: boolean): (Promise<unknown> | undefined)[] {
+  return loads.map((load) => load(toDark));
 }
 
 function choose(toDark: boolean): void {
@@ -50,6 +64,7 @@ export function connectThemeButton(button: HTMLElement): void {
   button.addEventListener('click', () => {
     const toDark = !isDark();
     const apply = (): void => choose(toDark);
-    if (!transition?.(toDark, button, apply)) apply();
+    const { street, page } = transitions;
+    if (!street?.(toDark, button, apply) && !page?.(toDark, button, apply)) apply();
   });
 }

@@ -2,7 +2,8 @@
 import { findStage, type Stage } from '../street/stage';
 import type { Traffic } from '../street/traffic';
 import type { StreetView } from '../street/view';
-import { connectLanguageLink, onLanguageChange } from '../scripts/language';
+import { onPaint } from '../optics/paint';
+import { onLanguageChange, setLanguageTransition } from '../scripts/language';
 import { isDark, onThemeChange, setThemeTransition } from '../scripts/theme';
 import { FrameClock } from './clock';
 import { pacer } from './pace';
@@ -125,7 +126,7 @@ export class Hero {
     console.error(error);
     if (this.#hasFailed) return;
     this.#generation += 1;
-    setThemeTransition(undefined);
+    setThemeTransition('street', undefined);
     this.#clock.run(false);
     this.#view?.dispose();
     this.#view = undefined;
@@ -134,6 +135,12 @@ export class Hero {
     this.#root.dataset['state'] = 'failed';
     this.#keepPlace(() => this.#show('failed'));
     this.#status.textContent = strings().failed;
+  }
+
+  /** 街景铺满窗口。 */
+  get #fillsWindow(): boolean {
+    const { top, bottom } = this.#stage.stage.getBoundingClientRect();
+    return this.#isVisible && top < 1 && bottom > innerHeight - 1;
   }
 
   get #hasFailed(): boolean {
@@ -206,14 +213,17 @@ export class Hero {
       this.#runClock();
     });
     onThemeChange(() => this.#view?.setNight(isDark()));
-    setThemeTransition((toDark, button, apply) => {
-      const isShown = this.#isVisible && this.#view !== undefined;
-      return isShown && (this.#view?.turnTheme(toDark, button, apply) ?? false);
+    setThemeTransition('street', (toDark, button, apply) => {
+      return this.#fillsWindow && (this.#view?.turnTheme(toDark, button, apply) ?? false);
     });
-    onLanguageChange(() => this.#namePlay());
-    const link = element(this.#stage.header, 'a[hreflang]', HTMLAnchorElement);
-    connectLanguageLink(link, (apply) => {
-      if (!this.#isVisible || !this.#view) return false;
+    // 首屏只剩一部分时，由整页的引力波过渡，画面须在同一刻重画才能取到。
+    onPaint(() => this.#isVisible && this.#view?.redraw());
+    onLanguageChange(() => {
+      this.#namePlay();
+      this.#view?.relabel();
+    });
+    setLanguageTransition('street', (link, apply) => {
+      if (!this.#fillsWindow || !this.#view) return false;
       this.#view.turnLanguage(link, apply);
       return true;
     });

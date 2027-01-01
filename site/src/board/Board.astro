@@ -11,7 +11,7 @@ interface Props {
 const { label, class: className } = Astro.props;
 ---
 
-<div class:list={['board', className]}>
+<div class:list={['board', className]} data-backdrop>
   <div class="ground">
     <img class="on-light" src={light.src} width={light.width} height={light.height} alt="" loading="lazy" decoding="async" />
     <img class="on-dark" src={dark.src} width={dark.width} height={dark.height} alt="" loading="lazy" decoding="async" />

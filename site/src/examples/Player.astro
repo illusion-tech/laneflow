@@ -32,7 +32,7 @@ const { light, dark, seconds, presses, steps: starts } = clip(name);
   data-part="player"
   data-presses={JSON.stringify(presses)}
 >
-  <div class="stage" data-part="stage">
+  <div class="stage" data-part="stage" data-backdrop>
     <Still light={light.still} dark={dark.still} />
     {
       [light, dark].map((look, index) => (
