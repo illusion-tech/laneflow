@@ -53,6 +53,8 @@ const { model, street, plan, controls, readout } = text;
         <i data-print="stem"></i>
         <div data-part="tag-card" data-glass="card"><b data-part="tag-speed"></b><span>{readout.heading} <span data-part="tag-heading"></span></span></div>
       </div>
+      {/* 街景出现之前，按它的位置与大小显示的静态画面。 */}
+      <div class="preview"></div>
       <p class="hint" data-part="hint" aria-hidden="true">{text.hint}</p>
       <div class="dock" data-part="dock">
         <div class="views" role="group" aria-label={controls.views} data-part="views" data-glass="bar">
@@ -65,7 +67,7 @@ const { model, street, plan, controls, readout } = text;
           }
         </div>
         <div class="controls" role="group" aria-label={controls.label} data-glass="bar">
-          <button type="button" class="play" data-part="play">
+          <button type="button" class="play" data-part="play" disabled>
             <svg viewBox="0 0 14 14" aria-hidden="true">
               <path class="pause" d="M2.5 1h3v12h-3zM8.5 1h3v12h-3z"></path>
               <path class="resume" d="M3 1l9.5 6L3 13z"></path>
@@ -74,10 +76,16 @@ const { model, street, plan, controls, readout } = text;
           <label>
             <span>{controls.vehicles}</span>
             {/* 窄屏不显示左边的文字，名称另外写明。 */}
-            <input type="range" min="50" max="200" step="10" value="100" aria-label={controls.vehicles} data-part="vehicles" />
+            <input type="range" min="50" max="200" step="10" value="100" aria-label={controls.vehicles} data-part="vehicles" disabled />
             <output data-part="count">100</output>
           </label>
-          <button type="button" class="rate" data-part="rate" aria-label={controls.fast} aria-pressed="false">4×</button>
+          <button type="button" class="rate" data-part="rate" aria-label={controls.fast} aria-pressed="false" disabled>4×</button>
+          {/* 加载时盖住右边的控件。 */}
+          <div class="progress" role="progressbar" aria-label={controls.loading} aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-part="progress">
+            <span>{controls.loading}</span>
+            <i data-part="bar"></i>
+            <b data-part="percent">0%</b>
+          </div>
         </div>
         <button type="button" class="next" data-part="next">{controls.next}</button>
       </div>

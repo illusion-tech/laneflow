@@ -3,10 +3,12 @@
  * 玻璃、阴影与换主题的过渡由这里绘制。
  */
 import { NoToneMapping, PCFShadowMap, WebGLRenderer } from 'three';
+import { pacer } from '../demo/pace';
 import { clamp, JourneyCamera, mix, type Pose, type Poses, smooth, stageAt, VIEW_SPOTS } from './camera';
-import { City, type CityShape, studio } from './city';
+import { City, type CityShape, studio, type TrafficView } from './city';
 import { hash } from './hash';
 import { type FrozenGlass, Panes } from './panes';
+import { buildScenery } from './scenery';
 import { Screen } from './screen';
 import type { Stage } from './stage';
 import { JUNCTION_X } from './layout';
@@ -32,6 +34,13 @@ const CLOSE_PIXELS = 90;
 const CAR_LENGTH = 5;
 /** 标签的高度（含引线）与宽度，单位为像素；左边缘在引线左侧这么远。 */
 const TAG = { height: 104, width: 112, inset: 22 };
+/**
+ * 车辆到来时从路口向外依次出现：离路口每远 1 米晚 `perMetre` 秒，再加上至多 `scatter` 秒的先后不一，每辆历时
+ * `growth` 秒。
+ */
+const ARRIVAL = { perMetre: 0.007, scatter: 0.35, growth: 0.55 } as const;
+/** 全部车辆都已出现的时刻。 */
+const ARRIVED = ARRIVAL.perMetre * 250 + ARRIVAL.scatter + ARRIVAL.growth;
 /** 不超过这个宽度时按手机排版，与样式中的断点相同。 */
 const PHONE = 760;
 /** 又矮又宽的窗口按横屏排版：文字在左，画面在右。与样式中的断点相同。 */
@@ -61,6 +70,24 @@ interface Travel {
   passed: number;
 }
 
+const NO_TRAFFIC: TrafficView = { cars: new Map(), signals: [] };
+
+export interface ViewOptions {
+  readonly isNight: boolean;
+  readonly prefersStill: MediaQueryList;
+}
+
+/** 打开画布。浏览器不支持 WebGL 2 时在这里抛出错误，此时还没有开始下载演示。 */
+export function openCanvas(canvas: HTMLCanvasElement): WebGLRenderer {
+  const renderer = new WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = PCFShadowMap;
+  // 色调映射由 develop.frag.glsl 完成。
+  renderer.toneMapping = NoToneMapping;
+  renderer.setClearColor(0, 0);
+  return renderer;
+}
+
 export class StreetView {
   readonly #stage: Stage;
   readonly #prefersStill: MediaQueryList;
@@ -69,7 +96,14 @@ export class StreetView {
   readonly #city: City;
   readonly #camera = new JourneyCamera();
   readonly #panes: Panes;
-  #traffic: Traffic;
+  /** 车辆与模拟下载完之前为 `undefined`，此时只有街景。 */
+  #traffic: Traffic | undefined;
+  /** 加载的进度，0 到 1，在车流出现之前显示。 */
+  progress = 0;
+  /** 这一场车流开始显示以来的时间，单位为秒。 */
+  #sinceArrival = 0;
+  /** 着色器已经编译好，可以绘制。 */
+  #isPrepared = false;
   #width = 1;
   /** 画面的高度，以及其中露在窗口里的高度。手机浏览器的工具栏展开时，画面的底部被遮住。 */
   #height = 1;
@@ -81,6 +115,8 @@ export class StreetView {
     { left: 0, top: 0 },
   ];
   #dockTop = 0;
+  /** 安排版面时读数的高度；它出现之前是 0。 */
+  #readoutHeight = 0;
   #quality = 0;
   #slowness = 0;
   /** 一帧的平均时长（秒）。 */
@@ -116,42 +152,61 @@ export class StreetView {
   #drawn = '';
   #settledFrames = 0;
 
-  constructor(
-    stage: Stage,
-    models: VehicleModels,
-    traffic: Traffic,
-    options: { isNight: boolean; prefersStill: MediaQueryList },
-  ) {
+  /** 先建好没有车辆的街景。较重的工作分段进行，着色器在后台编译，期间页面仍可操作。 */
+  static async create(stage: Stage, renderer: WebGLRenderer, options: ViewOptions): Promise<StreetView> {
+    const pause = pacer();
+    const city = new City(await buildScenery(pause));
+    await pause();
+    city.scene.environment = studio(renderer);
+    await pause();
+    const view = new StreetView(stage, renderer, city, options);
+    try {
+      await view.#prepare();
+    } catch (error) {
+      view.dispose();
+      throw error;
+    }
+    return view;
+  }
+
+  private constructor(stage: Stage, renderer: WebGLRenderer, city: City, options: ViewOptions) {
     this.#stage = stage;
-    this.#traffic = traffic;
+    this.#renderer = renderer;
+    this.#city = city;
     this.#prefersStill = options.prefersStill;
     this.#isNight = options.isNight;
-    this.#renderer = new WebGLRenderer({
-      canvas: stage.canvas,
-      antialias: false,
-      powerPreference: 'high-performance',
-    });
-    this.#renderer.shadowMap.enabled = true;
-    this.#renderer.shadowMap.type = PCFShadowMap;
-    // 色调映射由 develop.frag.glsl 完成。
-    this.#renderer.toneMapping = NoToneMapping;
-    this.#renderer.setClearColor(0, 0);
-    this.#screen = new Screen(this.#renderer);
-    this.#city = new City(models);
-    this.#city.scene.environment = studio(this.#renderer);
+    this.#screen = new Screen(renderer);
     this.#panes = new Panes(stage, this.#screen);
     this.#poses = this.#layOut();
     this.#wear(this.#isNight);
     this.#scrolled = this.#readScroll();
     this.#sizes = new ResizeObserver(() => {
       if (stage.stage.clientWidth !== this.#width || stage.stage.clientHeight !== this.#height) this.#refit();
+      // 读数随车流出现，在那之前量不出它的高度。
+      else if (stage.plan.readout.offsetHeight !== this.#readoutHeight) this.#reveal();
     });
     this.#connect();
   }
 
-  /** 换成另一场模拟，例如改变车辆数之后。 */
+  async #prepare(): Promise<void> {
+    this.#aim();
+    await this.#screen.prepare(this.#city.scene, this.#camera.camera);
+    await this.#city.night.prepare(this.#renderer);
+    await this.#screen.preparePasses();
+    this.#isPrepared = true;
+  }
+
+  async addVehicles(models: VehicleModels): Promise<void> {
+    await this.#city.addVehicles(models, async (group) => {
+      for (const texture of [models.color, models.surface]) this.#renderer.initTexture(texture);
+      await this.#screen.prepare(group, this.#camera.camera, this.#city.scene);
+    });
+  }
+
+  /** 放入一场模拟，或换成另一场，例如改变车辆数之后。 */
   set traffic(traffic: Traffic) {
     this.#traffic = traffic;
+    this.#sinceArrival = 0;
     this.#chosenId = undefined;
     this.#drawn = '';
   }
@@ -171,7 +226,7 @@ export class StreetView {
 
   /** 换到画面中的下一辆车。 */
   chooseNext(): void {
-    const inView = [...this.#traffic.cars.values()].filter((car) => this.#isInView(car, true));
+    const inView = [...this.#cars.values()].filter((car) => this.#isInView(car, true));
     const later = inView.filter(({ id }) => id > (this.#chosenId ?? -1));
     const next = [...(later.length > 0 ? later : inView)].sort((a, b) => a.id - b.id)[0];
     if (next) this.#pickCar(next.id);
@@ -229,12 +284,11 @@ export class StreetView {
   frame(seconds: number, rate: number): void {
     if (this.#pixelRatio !== devicePixelRatio) this.#resize();
     else if (this.#stage.interface.clientHeight !== this.#shown) this.#reveal();
-    this.#traffic.step(seconds, rate);
+    this.#traffic?.step(seconds, rate);
+    const isArriving = this.#traffic !== undefined && this.#sinceArrival < ARRIVED;
+    if (isArriving) this.#sinceArrival = this.#prefersStill.matches ? ARRIVED : this.#sinceArrival + seconds;
     this.#moveScroll(seconds);
-    this.#shape = this.#camera.move(this.#currentPoses, this.#at, {
-      ...this.#sway,
-      spin: this.#spin,
-    });
+    this.#aim();
     if (this.#prefersStill.matches) this.#panes.settle();
     const alphas = this.#showCopies();
     this.#chosen = this.#choose();
@@ -246,9 +300,11 @@ export class StreetView {
       view: this.#view,
       isNight: this.#isNight,
       wasNight: this.#wasNight,
+      progress: this.#traffic ? undefined : this.progress,
     });
     if (this.#turn) this.#drawTurn();
-    else if (rate > 0 || isMoving || this.#hasChanged()) this.#draw();
+    else if (rate > 0 || isArriving || this.#hasChanged()) this.#draw();
+    else if (isMoving) this.#screen.redrawGlass();
     if (!this.#turn && rate > 0) this.#adaptQuality(seconds);
   }
 
@@ -262,6 +318,10 @@ export class StreetView {
     for (const element of [...copies, ...Object.values(plan), tag.root, tag.card, hint]) element.removeAttribute('style');
     copies.forEach((copy) => copy.removeAttribute('data-faded'));
     plan.readout.removeAttribute('data-compact');
+  }
+
+  get #cars(): ReadonlyMap<number, CarView> {
+    return (this.#traffic ?? NO_TRAFFIC).cars;
   }
 
   get #isPhone(): boolean {
@@ -288,6 +348,10 @@ export class StreetView {
     return Math.round(this.#at);
   }
 
+  #aim(): void {
+    this.#shape = this.#camera.move(this.#currentPoses, this.#at, { ...this.#sway, spin: this.#spin });
+  }
+
   // ---- 排版
 
   #resize(): void {
@@ -307,7 +371,7 @@ export class StreetView {
   /** 改变画布的大小会清空它，因此立刻重画，不露出后面的静态画面。 */
   #refit(): void {
     this.#resize();
-    this.frame(0, 0);
+    if (this.#isPrepared) this.frame(0, 0);
   }
 
   #layOut(): Poses {
@@ -330,7 +394,9 @@ export class StreetView {
     this.#shown = this.#stage.interface.clientHeight;
     this.#camera.resize(this.#width, this.#shown, this.#height);
     this.#dockTop = this.#stage.dock.offsetTop;
-    return this.#isLow ? this.#composeLow() : this.#composeTall();
+    const poses = this.#isLow ? this.#composeLow() : this.#composeTall();
+    this.#readoutHeight = this.#stage.plan.readout.offsetHeight;
+    return poses;
   }
 
   /** 文字在上，画面在下。 */
@@ -470,6 +536,7 @@ export class StreetView {
     canvas.addEventListener('pointerup', (event) => this.#release(event), { signal });
     addEventListener('pointercancel', () => (this.#drag = undefined), { signal });
     this.#sizes.observe(stage);
+    this.#sizes.observe(this.#stage.plan.readout);
     // 网页字体载入后，文字的高度可能改变。
     void document.fonts.ready.then(() => signal.aborted || this.#refit());
   }
@@ -504,7 +571,7 @@ export class StreetView {
   /** 选中离点击处最近的车。 */
   #pick(x: number, y: number): void {
     let nearest = this.#view === 1 ? 60 : 34;
-    for (const car of this.#traffic.cars.values()) {
+    for (const car of this.#cars.values()) {
       const place = this.#camera.project(car);
       const distance = Math.hypot(place.x - x, place.y - y);
       if (distance >= nearest || !this.#isInView(car, true)) continue;
@@ -576,7 +643,7 @@ export class StreetView {
 
   /** 显示读数的那辆车：访客选中的，或路口前正在行驶的一辆。 */
   #choose(): CarView | undefined {
-    const { cars } = this.#traffic;
+    const cars = this.#cars;
     const current = this.#chosenId === undefined ? undefined : cars.get(this.#chosenId);
     if (current && this.#isInView(current, this.#isPicked)) return current;
     let best: CarView | undefined;
@@ -595,7 +662,7 @@ export class StreetView {
 
   /** 车辆是否在画面中，且标签不会盖住文字或控件。自动选车时，范围再收窄到画面中部。 */
   #isInView(car: CarView, isPicked: boolean): boolean {
-    if (car.x < -76 || car.x > 76 || car.z < -44 || car.z > 36) return false;
+    if (car.x < -76 || car.x > 76 || car.z < -44 || car.z > 36 || this.#sizeOf(car) < 1) return false;
     const { x, y, isAhead } = this.#camera.project(car);
     const w = this.#width;
     if (!isAhead || x < 14 || x > w - 14 || y > this.#dockTop) return false;
@@ -694,10 +761,18 @@ export class StreetView {
   /** 把旅程此刻的样子与车流写进街景。 */
   #populate(): void {
     if (this.#shape) this.#city.shape(this.#shape);
-    this.#city.update(this.#traffic, this.#chosen, (car) => {
+    this.#city.update(this.#traffic ?? NO_TRAFFIC, this.#chosen, (car) => {
       const length = this.#camera.pixelsPerMetre(car) * CAR_LENGTH * this.#screen.ratio;
-      return length > CLOSE_PIXELS;
+      return { size: this.#sizeOf(car), isClose: length > CLOSE_PIXELS };
     });
+  }
+
+  #sizeOf({ id, x, z }: CarView): number {
+    if (this.#sinceArrival >= ARRIVED) return 1;
+    const delay = Math.min(Math.hypot(x, z), 250) * ARRIVAL.perMetre + hash(id, 7) * ARRIVAL.scatter;
+    const share = clamp((this.#sinceArrival - delay) / ARRIVAL.growth) - 1;
+    // 略微超过原来的大小再回来。
+    return 1 + share ** 3 * 2.2 + share ** 2 * 1.2;
   }
 
   #wear(isNight: boolean): void {

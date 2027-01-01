@@ -6,6 +6,7 @@ import {
   type IUniform,
   LinearFilter,
   Mesh,
+  type Object3D,
   OrthographicCamera,
   PlaneGeometry,
   Scene,
@@ -194,6 +195,28 @@ export class Screen {
     this.glass.uniforms.ratio.value = ratio;
   }
 
+  /**
+   * 编译 `scene` 用到的着色器。显卡驱动在后台编译，期间页面仍可操作；不提前编译，第一次绘制就会一直等到全部完成。
+   * `within` 是它将要放入的场景，默认是它自己。
+   */
+  async prepare(scene: Object3D, camera: Camera, within?: Scene): Promise<void> {
+    this.#renderer.setRenderTarget(this.#scene);
+    await this.#renderer.compileAsync(scene, camera, within);
+  }
+
+  /** 编译各道工序的着色器，不含只在换主题或语言时使用的。 */
+  async preparePasses(): Promise<void> {
+    const compile = (material: ShaderMaterial, to: Target | null): Promise<unknown> => {
+      this.#quad.material = material;
+      this.#renderer.setRenderTarget(to);
+      return this.#renderer.compileAsync(this.#flat, this.#camera);
+    };
+    await Promise.all([
+      ...[this.develop, this.#bright, this.#blur].map((material) => compile(material, this.#street)),
+      compile(this.glass, null),
+    ]);
+  }
+
   /** 把元素的位置写成着色器使用的中心与半宽、半高；`grow` 让它绕中心缩放。 */
   box(to: Vector4, left: number, top: number, width: number, height: number, grow = 1): void {
     const { ratio } = this;
@@ -208,6 +231,11 @@ export class Screen {
   draw(scene: Scene, camera: Camera): void {
     this.#shoot(scene, camera, this.#street);
     this.#drawGlass(null);
+  }
+
+  /** 街景没有变化，只有玻璃在移动时使用，省去绘制街景。 */
+  redrawGlass(): void {
+    this.#run(this.glass, null);
   }
 
   /** 换主题时，同一帧先后按两种主题画一遍；`dress` 在每一遍之前换好布景。 */

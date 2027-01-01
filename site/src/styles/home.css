@@ -30,7 +30,7 @@
 }
 
 .journey canvas,
-.journey :is(.hint, .dock, .tag, .readout) {
+.journey :is(.preview, .hint, .dock, .tag, .readout) {
   display: none;
 }
 
@@ -126,6 +126,13 @@
   --shown: max(100dvh, 300px);
   --journey: calc(var(--stage) * 5.6);
 
+  /* 底部控件的高度与到窗口底边的距离；窄屏上分两行，中间相隔 `--dock-gap`。 */
+  --dock-row: 60px;
+  --dock-rows: 1;
+  --dock-gap: 10px;
+  --dock-bottom: clamp(18px, 3.6vh, 34px);
+  --dock-height: calc(var(--dock-row) * var(--dock-rows) + var(--dock-gap) * (var(--dock-rows) - 1));
+
   /* 页首停留在画面上，到首屏结束时与画面一起离开。 */
   .rail {
     position: absolute;
@@ -155,36 +162,79 @@
     overflow: clip;
   }
 
-  .picture,
+  .picture {
+    display: none;
+  }
+
   .journey canvas,
   .interface {
     position: absolute;
     inset: 0;
-    display: block;
     width: 100%;
     height: 100%;
     padding: 0;
   }
 
-  .picture,
+  /* 第一段文字、沙盘与底部的控件从上到下排列。 */
   .interface {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 0;
     height: var(--shown);
+    padding-bottom: calc(var(--dock-bottom) + var(--dock-height));
 
     @media (pointer: coarse) {
       transition: height 0.3s;
     }
   }
 
-  .picture {
-    background-position: 50% 100%;
-    background-size: auto 100%;
+  .journey canvas {
+    display: block;
+    visibility: hidden;
+    touch-action: pan-y;
   }
 
-  /* 画面准备好之后盖住静态图。 */
-  .journey canvas {
-    opacity: 0;
-    touch-action: pan-y;
-    transition: opacity 0.9s;
+  /*
+   * 街景出现之前的静态画面，与随后绘制的第一帧位置、大小相同：沙盘每米占 `--metre`，中心在这一格的
+   * `--middle` 处，算法与 street/view.ts 的 #composeTall 相同。图片宽 `--across` 米、高 `--down` 米。
+   */
+  .preview {
+    --wide: url('../assets/model-day.webp');
+    --narrow: url('../assets/model-day-narrow.webp');
+    --across: 196;
+    --down: 126;
+    --metre: max(2.4px, min(95cqw / 172, (100cqh + 12px) * 1.06 / 104));
+    --middle: calc(50cqh - 10px);
+
+    position: relative;
+    display: block;
+    container-type: size;
+    transition:
+      opacity 0.6s,
+      visibility 0.6s;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    &:not([data-theme='light']) .preview {
+      --wide: url('../assets/model-night.webp');
+      --narrow: url('../assets/model-night-narrow.webp');
+    }
+  }
+
+  &[data-theme='dark'] .preview {
+    --wide: url('../assets/model-night.webp');
+    --narrow: url('../assets/model-night-narrow.webp');
+  }
+
+  .preview::before {
+    content: '';
+    position: absolute;
+    top: var(--middle);
+    left: 50cqw;
+    width: calc(var(--across) * var(--metre));
+    height: calc(var(--down) * var(--metre));
+    background: var(--wide) 0 0 / 100% 100%;
+    transform: translate(-50%, -50%);
   }
 
   .interface {
@@ -203,7 +253,8 @@
   }
 
   .copy.model {
-    inset: clamp(100px, 14.6vh, 142px) 20px auto;
+    position: relative;
+    margin: clamp(100px, 14.6vh, 142px) 20px 0;
     justify-items: center;
     text-align: center;
   }
@@ -249,31 +300,27 @@
     pointer-events: none;
   }
 
-  .status {
-    position: absolute;
-    bottom: calc(var(--stage) - var(--shown) + 26px);
-    left: 50%;
-    padding: 0;
-    font-size: 13px;
-    transform: translateX(-50%);
-  }
-}
-
-:root[data-scripted][data-street='live'] {
-  .journey canvas {
-    opacity: 1;
-  }
-
-  .journey :is(.hint, .tag) {
-    display: block;
-  }
-
   .journey .dock {
     display: flex;
   }
 
-  .journey .readout {
-    display: grid;
+  /* 加载的进度已经显示在控件上，这里只供读屏软件播报。 */
+  .status {
+    position: absolute;
+    padding: 0;
+    clip-path: inset(50%);
+  }
+}
+
+/* 街景已经出现：画面在静态画面之下就位，静态画面随即淡出。 */
+:root[data-scripted]:is([data-street='open'], [data-street='live']) {
+  .journey canvas {
+    visibility: visible;
+  }
+
+  .preview {
+    opacity: 0;
+    visibility: hidden;
   }
 
   /* 玻璃由画面绘制。打开的菜单盖在文字上方，仍由浏览器绘制。 */
@@ -282,6 +329,21 @@
     background: none;
     box-shadow: none;
     backdrop-filter: none;
+
+    &::before {
+      content: none;
+    }
+  }
+}
+
+/* 车流已经出现。 */
+:root[data-scripted][data-street='live'] {
+  .journey :is(.hint, .tag) {
+    display: block;
+  }
+
+  .journey .readout {
+    display: grid;
   }
 }
 
@@ -390,7 +452,7 @@
 .dock {
   position: absolute;
   z-index: 4;
-  inset: auto 0 clamp(18px, 3.6vh, 34px);
+  inset: auto 0 var(--dock-bottom);
   justify-content: center;
   align-items: center;
   gap: 12px;
@@ -400,7 +462,7 @@
 .dock > [data-glass] {
   display: flex;
   align-items: center;
-  height: 60px;
+  height: var(--dock-row);
 }
 
 .dock button {
@@ -426,7 +488,16 @@
   color: var(--ink);
 }
 
+/* 街景出现之前，当前视角的标记由浏览器绘制。 */
+[data-street='loading'] .views button[aria-pressed='true'] {
+  background: light-dark(#ffffffb3, #ffffff29);
+  box-shadow:
+    inset 0 1px 0 light-dark(#fff, #ffffff3d),
+    0 3px 11px light-dark(#00000024, #00000052);
+}
+
 .controls {
+  position: relative;
   gap: 16px;
   padding-inline: 8px 24px;
   font-variant-numeric: tabular-nums;
@@ -475,6 +546,61 @@
 
 .rate[aria-pressed='true'] {
   color: var(--ink);
+}
+
+/* 加载时，进度盖住播放按钮右边的控件；横条随后变成滑块的轨道。 */
+.controls :is(button, label) {
+  transition:
+    opacity 0.4s,
+    color 0.25s;
+}
+
+.controls button:disabled {
+  cursor: default;
+}
+
+.controls .play:disabled {
+  opacity: 0.35;
+}
+
+.controls :is(label:has(:disabled), .rate:disabled) {
+  opacity: 0;
+}
+
+.progress {
+  position: absolute;
+  inset: 0 24px 0 62px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--soft);
+  transition:
+    opacity 0.3s,
+    visibility 0.3s;
+}
+
+.progress i {
+  flex: 1;
+  height: 4px;
+  border-radius: 99px;
+}
+
+[data-street='loading'] .progress i {
+  background:
+    linear-gradient(var(--ink) 0 0) 0 / var(--loaded, 0%) no-repeat,
+    light-dark(#0000001c, #ffffff47);
+}
+
+.progress b {
+  min-width: 4ch;
+  color: var(--ink);
+  font-weight: 600;
+  text-align: right;
+}
+
+[data-street='live'] .progress {
+  opacity: 0;
+  visibility: hidden;
 }
 
 /* 轨道与滑块由画面绘制，这里只留出可以按住的范围。 */
@@ -845,9 +971,23 @@
 
   /* 小屏手机上收紧间距，沙盘才放得下。 */
   :root[data-scripted]:not([data-street='failed']) {
+    --dock-row: clamp(48px, 8.4svh, 54px);
+    --dock-rows: 2;
+    --dock-bottom: 14px;
+
     .copy.model {
-      top: clamp(68px, 12svh, 86px);
+      margin-top: clamp(68px, 12svh, 86px);
       gap: clamp(8px, 2svh, 14px);
+    }
+
+    .preview {
+      --across: 160;
+      --metre: max(2.4px, min(150cqw / 128, (100cqh - 20px) / 100));
+      --middle: calc(50cqh + 6px);
+    }
+
+    .preview::before {
+      background-image: var(--narrow);
     }
 
     .copy.street {
@@ -863,12 +1003,13 @@
 
   .dock {
     flex-direction: column;
-    gap: 10px;
-    bottom: 14px;
+    gap: var(--dock-gap);
   }
 
-  .dock > [data-glass] {
-    height: clamp(48px, 8.4svh, 54px);
+  .progress {
+    inset: 0 20px 0 56px;
+    gap: 10px;
+    font-size: 13px;
   }
 
   .views button {
@@ -894,14 +1035,27 @@
   }
 
   :root[data-scripted]:not([data-street='failed']) {
-    .picture {
-      --picture: min(64vw, 135svh);
+    --dock-row: clamp(46px, 12svh, 60px);
+    --dock-rows: 1;
+    --dock-bottom: clamp(10px, 3svh, 20px);
 
-      background-position: calc(73vw - 0.8 * var(--picture)) calc(50svh - 0.65 * var(--picture));
-      background-size: auto var(--picture);
+    /* 与 street/view.ts 的 #composeLow 相同；76 像素是页首的高度。 */
+    .preview {
+      --across: 196;
+      --metre: min(52cqw / 172, (100cqh - 76px) / 98);
+      --middle: calc(50cqh + 44px);
+
+      grid-area: 1 / 1 / -1 / -1;
+    }
+
+    .preview::before {
+      left: 73cqw;
+      background-image: var(--wide);
     }
 
     .copy:is(.model, .street) {
+      position: absolute;
+      margin: 0;
       inset: clamp(58px, 18.8svh, 116px) auto auto var(--side);
       gap: clamp(8px, 2.6svh, 16px);
       justify-items: start;
@@ -943,11 +1097,6 @@
 
   .dock {
     flex-direction: row;
-    bottom: clamp(10px, 3svh, 20px);
-  }
-
-  .dock > [data-glass] {
-    height: clamp(46px, 12svh, 60px);
   }
 
   .views button {
@@ -958,15 +1107,16 @@
 
 /* 又窄又矮的窗口，例如分屏：控件排成一行。 */
 @media (max-height: 519.98px) and (max-width: 559.98px) {
+  :root[data-scripted]:not([data-street='failed']) {
+    --dock-row: 48px;
+    --dock-rows: 1;
+    --dock-bottom: 10px;
+  }
+
   .dock {
     flex-direction: row;
     gap: 8px;
-    bottom: 10px;
     font-size: 13px;
-  }
-
-  .dock > [data-glass] {
-    height: 48px;
   }
 
   .views {

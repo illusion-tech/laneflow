@@ -1,6 +1,7 @@
 /** 楼房：外墙的框架、玻璃后面的主体与楼脚的接触阴影。 */
 import { BoxGeometry, BufferGeometry, Float32BufferAttribute } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import type { Pause } from '../demo/pace';
 import { anchored, type Area, around, box, type Point, rounded, solid, tagged } from './geometry';
 import { type Building, BUILDINGS, KERB, type Style } from './layout';
 
@@ -16,20 +17,29 @@ const CURVE = 6;
 /** 楼脚阴影最深处的不透明度。 */
 export const CONTACT = 0.34;
 
-export function buildings(): { facade: BufferGeometry; core: BufferGeometry; contact: BufferGeometry } {
-  const parts = BUILDINGS.map((building, index) => {
+export interface Blocks {
+  readonly facade: BufferGeometry;
+  readonly core: BufferGeometry;
+  readonly contact: BufferGeometry;
+}
+
+export async function buildings(pause: Pause): Promise<Blocks> {
+  const parts: { facade: BufferGeometry[]; core: BufferGeometry; contact: BufferGeometry }[] = [];
+  for (const [index, building] of BUILDINGS.entries()) {
+    await pause();
     const { x, z, width, depth } = building;
     // 着色器按这一组数值计算窗户与房间，见 scene.frag-head.glsl 的 building()。
     const inset = building.style === 'slab' ? cornerOf(building) + 1 : 0.7;
     const code = STYLE_CODES[building.style] * 4_096 + building.storeys * 64 + index + 1;
     const finish = (geometry: BufferGeometry): BufferGeometry =>
       tagged(anchored(geometry.deleteAttribute('uv'), x, z), 'block', [width / 2, depth / 2, inset, code]);
-    return {
+    parts.push({
       facade: facade(building).map(finish),
       core: finish(core(building)),
       contact: anchored(contact(building), x, z),
-    };
-  });
+    });
+  }
+  await pause();
   return {
     facade: mergeGeometries(parts.flatMap((part) => part.facade)),
     core: mergeGeometries(parts.map((part) => part.core)),

@@ -18,6 +18,8 @@ export interface Stage {
   readonly hint: HTMLElement;
   readonly views: readonly HTMLButtonElement[];
   readonly vehicles: HTMLInputElement;
+  /** 加载时显示进度的横条。 */
+  readonly bar: HTMLElement;
   /** 跟随车辆的标签，`card` 是引线上方的玻璃。 */
   readonly tag: {
     readonly root: HTMLElement;
@@ -52,6 +54,7 @@ export function findStage(journey: HTMLElement): Stage {
     hint: part('hint'),
     views: buttons(part('views')),
     vehicles: element(journey, '[data-part="vehicles"]', HTMLInputElement),
+    bar: part('bar'),
     tag: {
       root: part('tag'),
       card: part('tag-card'),

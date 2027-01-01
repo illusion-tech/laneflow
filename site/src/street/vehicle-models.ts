@@ -9,6 +9,8 @@ import {
   Vector3,
 } from 'three';
 import packed from '../assets/vehicles.bin?url';
+import { download, type OnBytes } from '../demo/download';
+import { pacer } from '../demo/pace';
 import type { CarModel } from '../demo/simulation';
 import type { Axles } from './axles';
 
@@ -73,28 +75,35 @@ export interface VehicleModels {
   readonly surface: DataTexture;
 }
 
-export async function loadVehicleModels(): Promise<VehicleModels> {
-  const response = await fetch(packed);
-  if (!response.ok || !response.body) throw new Error(`车辆模型下载失败：${response.status}`);
-  const unpacked = response.body.pipeThrough(new DecompressionStream('gzip'));
+export async function loadVehicleModels(onBytes: OnBytes): Promise<VehicleModels> {
+  const { body } = await download(packed, onBytes);
+  if (!body) throw new Error('车辆模型是空的');
+  const unpacked = body.pipeThrough(new DecompressionStream('gzip'));
   const bytes = new Uint8Array(await new Response(unpacked).arrayBuffer());
   const headerLength = new DataView(bytes.buffer).getUint32(0, true);
   const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLength))) as Header;
   const data = bytes.subarray(4 + headerLength);
   const count = header.vehicles.length;
+  const models: VehicleModel[] = [];
+  const pause = pacer();
+  for (const [row, { name, length, hubs, levels }] of header.vehicles.entries()) {
+    const geometries: BufferGeometry[] = [];
+    for (const level of levels) {
+      await pause();
+      geometries.push(readLevel(data, level, row, count));
+    }
+    const axle = (hub: number): number => -(hubs[hub]?.[0] ?? 0);
+    models.push({
+      name,
+      length,
+      hubs: hubs.map((hub) => new Vector3(...hub)),
+      axles: { front: axle(0), rear: axle(2) },
+      levels: geometries,
+      lamps: findLamps(geometries[0]),
+    });
+  }
   return {
-    models: header.vehicles.map(({ name, length, hubs, levels }, row) => {
-      const geometries = levels.map((level) => readLevel(data, level, row, count));
-      const axle = (hub: number): number => -(hubs[hub]?.[0] ?? 0);
-      return {
-        name,
-        length,
-        hubs: hubs.map((hub) => new Vector3(...hub)),
-        axles: { front: axle(0), rear: axle(2) },
-        levels: geometries,
-        lamps: findLamps(geometries[0]),
-      };
-    }),
+    models,
     color: readTable(data, header.color, count, true),
     surface: readTable(data, header.surface, count, false),
   };

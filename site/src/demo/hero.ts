@@ -5,22 +5,25 @@ import type { StreetView } from '../street/view';
 import { connectLanguageLink, onLanguageChange } from '../scripts/language';
 import { isDark, onThemeChange, setThemeTransition } from '../scripts/theme';
 import { FrameClock } from './clock';
-import { element, nextFrame, onVisibility, prefersStill } from './page';
+import { pacer } from './pace';
+import { element, onVisibility, prefersStill } from './page';
 import { type Frame, Simulation } from './simulation';
 import { strings } from './strings';
 
-/** 开始显示之前先推进这么多步，让画面里已经有车流。分批进行，不阻塞页面。 */
+/** 开始显示之前先推进这么多步，让画面里已经有车流。分段进行，期间页面仍可操作。 */
 const WARM_UP_TICKS = 1_600;
-const WARM_UP_BATCH = 100;
-/** 其中最后这么多步每隔几步记录一帧，正在转弯的车由此得到车身的朝向。 */
+/** 其中最后这么多步每批之后记录一帧，正在转弯的车由此得到车身的朝向。 */
 const RECORDED_TICKS = 400;
-const RECORDED_STEP = 5;
+const BATCH = 5;
+/** 下载在整个进度中占的比例，其余是开始显示之前的推进。 */
+const DOWNLOAD_SHARE = 0.9;
 const SEED = 12;
 const FAST = 4;
 /** 每隔这么多步更新一次页面上记录的步数，供自动核对读取。 */
 const MARK_TICKS = 25;
 
-type State = 'live' | 'failed';
+/** 依次为：街景已经出现、车流开始行驶、无法运行。 */
+type State = 'open' | 'live' | 'failed';
 
 interface Loaded {
   readonly simulation: Simulation;
@@ -34,6 +37,8 @@ export class Hero {
   readonly #play: HTMLButtonElement;
   readonly #rate: HTMLButtonElement;
   readonly #count: HTMLElement;
+  readonly #progress: HTMLElement;
+  readonly #percent: HTMLElement;
   /** 只在访客看得见时走动。 */
   readonly #clock = new FrameClock((elapsed) => this.#frame(elapsed));
   #view: StreetView | undefined;
@@ -42,6 +47,11 @@ export class Hero {
   #isFast = false;
   #isVisible = false;
   #markedTick = -MARK_TICKS;
+  /** 已经下载的字节数，以及整个加载的进度，0 到 1。 */
+  #received = 0;
+  #loaded = 0;
+  /** 街景出现之前，访客选了这个视角。 */
+  #wanted: number | undefined;
   /** 每次重新装载加一，过时的装载据此放弃。 */
   #generation = 0;
 
@@ -52,39 +62,65 @@ export class Hero {
     this.#play = element(root, '[data-part="play"]', HTMLButtonElement);
     this.#rate = element(root, '[data-part="rate"]', HTMLButtonElement);
     this.#count = element(root, '[data-part="count"]', HTMLElement);
+    this.#progress = element(root, '[data-part="progress"]', HTMLElement);
+    this.#percent = element(root, '[data-part="percent"]', HTMLElement);
   }
 
+  /** 先显示没有车辆的街景，此时已可浏览三个视角；车辆与模拟下载完后，车流再出现。 */
   async start(): Promise<void> {
     this.#status.textContent = strings().loading;
-    // three.js 与车辆模型较大，首屏显示之后才下载。
-    const [{ StreetView }, { Traffic }, { checkModels, loadVehicleModels }] = await Promise.all([
+    this.#setPlaying(this.#isPlaying);
+    const { canvas, views } = this.#stage;
+    views.forEach((button, view) => {
+      button.addEventListener('click', () => {
+        this.#wanted = view;
+        this.#view?.go(view);
+      });
+    });
+    // three.js 较大，首屏显示之后才下载。
+    const [{ openCanvas, StreetView }, { Traffic }, { checkModels, loadVehicleModels }] = await Promise.all([
       import('../street/view'),
       import('../street/traffic'),
       import('../street/vehicle-models'),
     ]);
-    const [models, loaded] = await Promise.all([loadVehicleModels(), this.#load()]);
-    if (!loaded) return;
+    const renderer = openCanvas(canvas);
+    canvas.addEventListener('webglcontextlost', () => this.fail(new Error('WebGL 上下文丢失')));
+    const arriving = Promise.all([loadVehicleModels(this.#onBytes), Simulation.download(this.#onBytes)]);
+    // 街景还在准备时就下载失败的，由后面的等待报告。
+    arriving.catch(() => undefined);
+
+    const view = await StreetView.create(this.#stage, renderer, { isNight: isDark(), prefersStill });
+    if (this.#hasFailed) {
+      view.dispose();
+      return;
+    }
+    this.#view = view;
+    this.#connect();
+    view.setNight(isDark());
+    view.progress = this.#loaded;
+    view.frame(0, 0);
+    this.#show('open');
+    if (this.#wanted) view.go(this.#wanted);
+    this.#runClock();
+
+    const [models] = await arriving;
+    const [loaded] = await Promise.all([this.#load(), view.addVehicles(models)]);
+    if (this.#hasFailed) loaded?.simulation.dispose();
+    if (this.#hasFailed || !loaded) return;
     checkModels(models.models, loaded.simulation.scene.models);
     const axles = models.models.map((model) => model.axles);
     const toTraffic = ({ simulation, past }: Loaded): Traffic => new Traffic(simulation, past, axles);
-    const traffic = toTraffic(loaded);
-    this.#traffic = traffic;
-    this.#stage.canvas.addEventListener('webglcontextlost', () => this.fail(new Error('WebGL 上下文丢失')));
-    this.#view = new StreetView(this.#stage, models, traffic, {
-      isNight: isDark(),
-      prefersStill,
-    });
-    this.#connect(toTraffic);
-    this.#view.frame(0, 0);
-    this.#mark();
-    this.#show('live', '');
-    this.#runClock();
+    this.#connectTraffic(toTraffic);
+    this.#replace(toTraffic(loaded));
+    this.#root.dataset['state'] = 'live';
+    this.#show('live');
+    this.#status.textContent = '';
   }
 
   /** 停在静态画面上，不自动重试；其余内容不受影响。 */
   fail(error: unknown): void {
     console.error(error);
-    if (this.#root.dataset['state'] === 'failed') return;
+    if (this.#hasFailed) return;
     this.#generation += 1;
     setThemeTransition(undefined);
     this.#clock.run(false);
@@ -92,14 +128,18 @@ export class Hero {
     this.#view = undefined;
     this.#traffic?.dispose();
     this.#traffic = undefined;
-    this.#keepPlace(() => this.#show('failed', strings().failed));
+    this.#root.dataset['state'] = 'failed';
+    this.#keepPlace(() => this.#show('failed'));
+    this.#status.textContent = strings().failed;
   }
 
-  #show(state: State, status: string): void {
-    this.#root.dataset['state'] = state;
-    // 页首在首屏之外，但外观由首屏决定。
+  get #hasFailed(): boolean {
+    return this.#root.dataset['state'] === 'failed';
+  }
+
+  /** 页首在首屏之外，但外观由首屏决定，因此写在整个页面上。 */
+  #show(state: State): void {
     document.documentElement.dataset['street'] = state;
-    this.#status.textContent = status;
   }
 
   /** 首屏不再需要滚动的高度。访客已经读到下面时，保持正在读的内容不动。 */
@@ -115,23 +155,36 @@ export class Hero {
     style.overflowAnchor = '';
   }
 
+  readonly #onBytes = (count: number): void => {
+    this.#received += count;
+    this.#showProgress();
+  };
+
+  /** `warmedUp` 是开始显示之前的推进已经完成的比例。 */
+  #showProgress(warmedUp = 0): void {
+    const received = Math.min(1, this.#received / (SIMULATION_BYTES + VEHICLE_BYTES));
+    this.#loaded = DOWNLOAD_SHARE * received + (1 - DOWNLOAD_SHARE) * warmedUp;
+    if (this.#view) this.#view.progress = this.#loaded;
+    const percent = `${Math.floor(100 * this.#loaded)}`;
+    if (this.#progress.ariaValueNow === percent) return;
+    this.#progress.ariaValueNow = percent;
+    this.#progress.style.setProperty('--loaded', `${percent}%`);
+    this.#percent.textContent = `${percent}%`;
+  }
+
   /** 建立一场新的模拟。期间又开始了另一次装载时返回 `undefined`。 */
   async #load(): Promise<Loaded | undefined> {
     this.#generation += 1;
     const generation = this.#generation;
     const simulation = await Simulation.create(Number(this.#stage.vehicles.value), SEED);
     const past: Frame[] = [];
+    const pause = pacer();
     try {
-      for (let done = 0; done < WARM_UP_TICKS; done += WARM_UP_BATCH) {
-        if (generation !== this.#generation) break;
-        if (done < WARM_UP_TICKS - RECORDED_TICKS) simulation.advance(WARM_UP_BATCH);
-        else {
-          for (let ticks = 0; ticks < WARM_UP_BATCH; ticks += RECORDED_STEP) {
-            simulation.advance(RECORDED_STEP);
-            past.push(simulation.frame());
-          }
-        }
-        await nextFrame();
+      for (let done = 0; done < WARM_UP_TICKS && generation === this.#generation; done += BATCH) {
+        simulation.advance(BATCH);
+        if (done >= WARM_UP_TICKS - RECORDED_TICKS) past.push(simulation.frame());
+        this.#showProgress(done / WARM_UP_TICKS);
+        await pause();
       }
     } catch (error) {
       simulation.dispose();
@@ -142,9 +195,31 @@ export class Hero {
     return undefined;
   }
 
-  #connect(toTraffic: (loaded: Loaded) => Traffic): void {
-    const { vehicles, views, stage } = this.#stage;
-    this.#setPlaying(this.#isPlaying);
+  /** 街景出现时就可以使用的部分。 */
+  #connect(): void {
+    onVisibility(this.#stage.stage, (visible) => {
+      this.#isVisible = visible;
+      this.#runClock();
+    });
+    onThemeChange(() => this.#view?.setNight(isDark()));
+    setThemeTransition((toDark, button, apply) => {
+      const isShown = this.#isVisible && this.#view !== undefined;
+      return isShown && (this.#view?.turnTheme(toDark, button, apply) ?? false);
+    });
+    onLanguageChange(() => this.#namePlay());
+    const link = element(this.#stage.header, 'a[hreflang]', HTMLAnchorElement);
+    connectLanguageLink(link, (apply) => {
+      if (!this.#isVisible || !this.#view) return false;
+      this.#view.turnLanguage(link, apply);
+      return true;
+    });
+  }
+
+  /** 车流出现时才可以使用的部分。 */
+  #connectTraffic(toTraffic: (loaded: Loaded) => Traffic): void {
+    const { vehicles } = this.#stage;
+    for (const control of [this.#play, this.#rate, vehicles]) control.disabled = false;
+    element(this.#root, '[data-part="next"]', HTMLElement).addEventListener('click', () => this.#view?.chooseNext());
     this.#play.addEventListener('click', () => this.#setPlaying(!this.#isPlaying));
     prefersStill.addEventListener('change', () => {
       if (prefersStill.matches) this.#setPlaying(false);
@@ -160,24 +235,6 @@ export class Hero {
         (loaded) => loaded && this.#replace(toTraffic(loaded)),
         (error: unknown) => this.fail(error),
       );
-    });
-    views.forEach((button, view) => button.addEventListener('click', () => this.#view?.go(view)));
-    element(this.#root, '[data-part="next"]', HTMLElement).addEventListener('click', () => this.#view?.chooseNext());
-    onVisibility(stage, (visible) => {
-      this.#isVisible = visible;
-      this.#runClock();
-    });
-    onThemeChange(() => this.#view?.setNight(isDark()));
-    setThemeTransition((toDark, button, apply) => {
-      const isShown = this.#isVisible && this.#view !== undefined;
-      return isShown && (this.#view?.turnTheme(toDark, button, apply) ?? false);
-    });
-    onLanguageChange(() => this.#namePlay());
-    const link = element(this.#stage.header, 'a[hreflang]', HTMLAnchorElement);
-    connectLanguageLink(link, (apply) => {
-      if (!this.#isVisible || !this.#view) return false;
-      this.#view.turnLanguage(link, apply);
-      return true;
     });
   }
 

@@ -43,6 +43,7 @@ export interface HomeCopy {
       readonly vehicles: string;
       readonly fast: string;
       readonly next: string;
+      readonly loading: string;
     };
     readonly readout: { readonly vehicle: string; readonly position: string; readonly heading: string };
   };
@@ -125,6 +126,7 @@ const en: HomeCopy = {
       vehicles: 'Vehicles',
       fast: 'Four times speed',
       next: 'Select another vehicle',
+      loading: 'Loading',
     },
     readout: { vehicle: 'Vehicle', position: 'Position', heading: 'Heading' },
   },
@@ -242,6 +244,7 @@ const zh: HomeCopy = {
       vehicles: '车辆',
       fast: '四倍速',
       next: '选择另一辆车',
+      loading: '正在加载模拟',
     },
     readout: { vehicle: '车辆', position: '位置', heading: '朝向' },
   },
