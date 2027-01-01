@@ -29,7 +29,10 @@ cargo run --locked -p laneflow-runtime --example headless
 借道世界在 `WorldInstallInput` 中选定固定路权策略，以
 `with_borrowed_network` 绑定同根的发布或重编结果，然后安装。冷恢复和换根也要交付
 该版依据。编制器不进入运行时依赖。跨版时，已登记的横移窗口另需两版重编来源。
-信号许可不保证按时清空，冲突保护持续到实际清尾。
+运行时会报告信号窗口超时，冲突保护持续到实际清尾。发布和重编入口均不传递清空时间
+声明。即使编制侧 `Trial::verify_timing` 通过，只要有适用窗口和可进入的车型，
+`TrafficWorld::verify_clearance_timing` 仍返回 `ClearanceError::Missing`。没有适用
+窗口时的成功也不提供清空时间保证。需要时由宿主独立核验配时，仿真可照常运行。
 
 ## 主要约束与限制
 

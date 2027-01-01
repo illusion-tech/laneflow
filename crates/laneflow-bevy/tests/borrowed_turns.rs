@@ -222,17 +222,16 @@ fn geometry(bytes: &[u8]) -> GeometryInput<'_> {
     }
 }
 
-fn modules(t: &Trial) -> [HandoffSourceModule<'_>; 2] {
+fn modules(t: &Trial) -> Vec<HandoffSourceModule<'_>> {
     let a = t.objects();
-    [
-        (turn::DOCUMENT, a.main),
-        (turn::CORRIDOR, a.corridor.unwrap()),
-    ]
-    .map(|(key, source_bytes)| HandoffSourceModule {
-        namespace: key,
-        document_key: key,
-        source_bytes,
-    })
+    std::iter::once((turn::DOCUMENT, a.main))
+        .chain(a.corridor.map(|bytes| (turn::CORRIDOR, bytes)))
+        .map(|(key, source_bytes)| HandoffSourceModule {
+            namespace: key,
+            document_key: key,
+            source_bytes,
+        })
+        .collect()
 }
 
 fn saved(t: &Trial) -> RoadEditingState {
@@ -378,14 +377,10 @@ fn attest(outcome: AttestationOutcome) {
     );
 }
 
-#[test]
-fn loaded_turn_is_bound_to_its_asset_and_survives_bevy_restore_with_recompiled_sources() {
-    let j = facility(30_000);
-    let t = compile(&j);
-    let state = saved(&t);
+fn published(t: &Trial) -> BorrowedNetwork {
     let lfca = t.objects().artifacts[0];
     let bytes = t.geometry_record(MAX_BYTES).unwrap();
-    let published = borrowed_network::build_published(
+    borrowed_network::build_published(
         KEY,
         lfca,
         Identity::of(lfca),
@@ -393,7 +388,108 @@ fn loaded_turn_is_bound_to_its_asset_and_survives_bevy_restore_with_recompiled_s
         FormatLimits::HARD,
         options(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn a_checked_signal_plan_does_not_supply_a_runtime_clearance_bound() {
+    let mut j = junction();
+    let base = compile(&j);
+    let clearance = base
+        .paths()
+        .iter()
+        .map(|path| {
+            let distance_mm = u32::try_from(path.clear_mm).unwrap() + path.max_length_mm;
+            turn::Clearance {
+                entry_ms: 500,
+                clear_ms: 100 * (15 + distance_mm.div_ceil(450)),
+                distance_mm,
+                lost_steps: 15,
+                progress_mm: 450,
+            }
+        })
+        .collect();
+    j.signal = Some(turn::Signal {
+        controllers: vec![turn::Controller {
+            phases_ms: [20_000, 500, 30_000],
+            offset_ms: 0,
+        }],
+        path_groups: vec![(0, 0), (0, 0)],
+        step_ms: 100,
+        clearance,
+    });
+    let t = compile(&j);
+    t.verify_timing().unwrap();
+    let asset = published(&t);
+    let rebuilt = recompile(&j, &saved(&t));
+    rebuilt.verify_timing().unwrap();
+    let editable = edited(&rebuilt);
+    for input in [
+        setup(asset.revision()).with_borrowed_network(&asset),
+        editor_setup(&rebuilt, &editable.network).with_borrowed_network(&editable.network),
+    ] {
+        let input = input.unwrap();
+        let car = VehicleProfileOrdinal::from_raw(0);
+        let id = input.profiles.get(car).unwrap().id();
+        let mut world = TrafficWorld::install(input).unwrap();
+        let paths = t
+            .paths()
+            .iter()
+            .map(|path| {
+                let edges: Vec<_> = path
+                    .route_edges()
+                    .iter()
+                    .map(|&e| world.revision().identity().ordinal(e).unwrap())
+                    .collect();
+                let r = world
+                    .register_route(RouteRegisterInput::new(edges))
+                    .unwrap();
+                let gate = (0..path.route_edges().len() as u32)
+                    .find_map(|i| world.route_gate(r, i))
+                    .unwrap();
+                (r, gate)
+            })
+            .collect::<Vec<_>>();
+        let before = world.capture_snapshot().unwrap();
+        let result = world.verify_clearance_timing();
+        assert!(
+            matches!(result, Err(runtime::ClearanceError::Missing { gate, profile, .. })
+            if profile == id && paths.iter().any(|(_, g)| g.gate() == gate))
+        );
+        assert_eq!(world.capture_snapshot().unwrap(), before);
+
+        // 实际越过受保护的借道门并清尾，排除无适用窗口或车辆不能入场。
+        let (route, gate) = paths[0];
+        let vehicle = world
+            .spawn_vehicle(
+                VehicleSpawnInput::new(car, route, gate.hop(), gate.progress_mm() - 10, 4_000)
+                    .with_open_entrance(),
+            )
+            .unwrap();
+        world.step(runtime::TickInput::new(100)).unwrap();
+        assert!(world.conflict_reservation(vehicle).is_some());
+        assert_eq!(world.verify_clearance_timing(), result);
+        for _ in 0..500 {
+            if world.vehicle(vehicle).unwrap().status() == runtime::VehicleStatus::Completed {
+                break;
+            }
+            world.step(runtime::TickInput::new(100)).unwrap();
+        }
+        assert_eq!(
+            world.vehicle(vehicle).unwrap().status(),
+            runtime::VehicleStatus::Completed
+        );
+        assert!(world.conflict_reservation(vehicle).is_none());
+    }
+}
+
+#[test]
+fn loaded_turn_is_bound_to_its_asset_and_survives_bevy_restore_with_recompiled_sources() {
+    let j = facility(30_000);
+    let t = compile(&j);
+    let state = saved(&t);
+    let lfca = t.objects().artifacts[0];
+    let published = published(&t);
     let root = published.revision();
     let input = setup(root);
     let CommittedNetworkSource::Published { reference } = &input.source else {
