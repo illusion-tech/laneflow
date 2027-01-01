@@ -17,8 +17,7 @@ use super::{read, unreadable};
 const LICENSE: &str = "OFL-1.1";
 const LICENSE_TITLE: &str = "SIL OPEN FONT LICENSE Version 1.1";
 const EXTENSIONS: [&str; 4] = ["otf", "ttf", "woff", "woff2"];
-/// 使用中文字体子集的页面，以及脚本运行中才显示的文字。
-const PAGES: [&str; 2] = ["index.html", "zh/index.html"];
+/// 脚本运行中才显示的文字。
 const STRINGS: &str = "site/src/demo/strings.ts";
 
 /// 一个字体子集。
@@ -91,7 +90,7 @@ impl Font {
     }
 }
 
-/// 首页显示的汉字与全角标点都在子集里。缺少的字会由访客系统的字体显示，与旁边的字粗细不一。
+/// 页面显示的汉字与全角标点都在子集里。缺少的字会由访客系统的字体显示，与旁边的字粗细不一。
 pub(super) fn check_characters(
     root: &Path,
     fonts: &[Font],
@@ -105,8 +104,8 @@ pub(super) fn check_characters(
         return Ok(Vec::new());
     }
     let mut shown = strings(&read(&root.join(STRINGS))?);
-    for page in PAGES {
-        shown.push_str(&visible_text(pages.get(page).map_or("", String::as_str)));
+    for page in pages.values() {
+        shown.push_str(&visible_text(page));
     }
     let missing: BTreeSet<char> = shown
         .chars()
@@ -121,7 +120,7 @@ pub(super) fn check_characters(
     )])
 }
 
-/// 与 `site/src/styles/home.css` 中字体的 `unicode-range` 一致。
+/// 与 `site/src/styles/fonts.css` 中字体的 `unicode-range` 一致。
 fn is_chinese(character: char) -> bool {
     matches!(character, '\u{3000}'..='\u{303f}' | '\u{4e00}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
 }
