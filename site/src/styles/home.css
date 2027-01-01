@@ -137,7 +137,7 @@
   .rail {
     position: absolute;
     inset: 0 0 auto;
-    height: calc(var(--journey) - var(--stage) + 76px);
+    height: calc(var(--journey) - var(--stage) + var(--header));
     pointer-events: none;
   }
 
@@ -1039,11 +1039,11 @@
     --dock-rows: 1;
     --dock-bottom: clamp(10px, 3svh, 20px);
 
-    /* 与 street/view.ts 的 #composeLow 相同；76 像素是页首的高度。 */
+    /* 与 street/view.ts 的 #composeLow 相同。 */
     .preview {
       --across: 196;
-      --metre: min(52cqw / 172, (100cqh - 76px) / 98);
-      --middle: calc(50cqh + 44px);
+      --metre: min(52cqw / 172, (100cqh - var(--header)) / 98);
+      --middle: calc(50cqh + var(--header) / 2 + 6px);
 
       grid-area: 1 / 1 / -1 / -1;
     }

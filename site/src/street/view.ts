@@ -294,7 +294,7 @@ export class StreetView {
     this.#chosen = this.#choose();
     this.#showLabels(seconds);
     if (this.#turn?.advance(seconds, this.#at, this.#liveLabel())) this.#finishTurn();
-    const isMoving = this.#panes.update(seconds, {
+    const hasMoved = this.#panes.update(seconds, {
       copies: alphas,
       tag: this.#tagAlpha,
       view: this.#view,
@@ -302,10 +302,12 @@ export class StreetView {
       wasNight: this.#wasNight,
       progress: this.#traffic ? undefined : this.progress,
     });
+    // 车流出现之前，街景只随镜头变化；这时进度条在走，只重画玻璃。
+    const isRunning = this.#traffic !== undefined && rate > 0;
     if (this.#turn) this.#drawTurn();
-    else if (rate > 0 || isArriving || this.#hasChanged()) this.#draw();
-    else if (isMoving) this.#screen.redrawGlass();
-    if (!this.#turn && rate > 0) this.#adaptQuality(seconds);
+    else if (isRunning || isArriving || this.#hasChanged()) this.#draw();
+    else if (hasMoved) this.#screen.redrawGlass();
+    if (!this.#turn && isRunning) this.#adaptQuality(seconds);
   }
 
   /** 停止绘制，把页面交还给默认的排版。 */
