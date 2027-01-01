@@ -136,6 +136,13 @@ fn every_main_window_and_overlap_has_its_own_proof_in_original_coordinates() {
             assert_eq!(step.projection.conflict, None);
         }
         verify_costs(&t, m);
+        println!(
+            "radius=100 wheelbase={axle} rear={rear} stations={stations:?} first_geometry={} verified_geometry={} total={} verdict={:?}",
+            original.tracks.work + original.sweep.work,
+            m.geometry.tracks.work + m.geometry.sweep.work,
+            m.work,
+            m.verdict
+        );
         assert_eq!(
             m.verdict,
             Verdict::Pass,
@@ -155,7 +162,12 @@ fn every_main_window_and_overlap_has_its_own_proof_in_original_coordinates() {
 
 #[test]
 fn projection_does_not_release_an_unchecked_sweep_or_missing_extension() {
-    for (radius, length, pad) in [(100., 79., 10.), (35., 24., 10.), (100., 79., 5.)] {
+    for (radius, length, pad) in [
+        (100., 79., 10.),
+        (35., 24., 10.),
+        (35., 24., 5.),
+        (100., 79., 5.),
+    ] {
         let net = arc(radius, length, pad, true);
         let t = along(
             &net,
@@ -167,6 +179,15 @@ fn projection_does_not_release_an_unchecked_sweep_or_missing_extension() {
         let m = &report.motions(0).unwrap()[0];
         verify_costs(&t, m);
         let w = m.windows.as_ref().unwrap();
+        println!(
+            "radius={radius} extension={pad} first_geometry={} verified_geometry={} total={} verdict={:?} tracks_mm={} sweep_mm={}",
+            w.initial.tracks.work + w.initial.sweep.work,
+            m.geometry.tracks.work + m.geometry.sweep.work,
+            m.work,
+            m.verdict,
+            m.geometry.tracks.covered_prefix_mm,
+            m.geometry.sweep.covered_prefix_mm
+        );
         assert_eq!(m.verdict, Verdict::Unproven);
         assert_eq!(w.mode, WindowMode::Projection);
         assert!(w.steps.iter().all(|s| s.projection.conflict.is_none()));

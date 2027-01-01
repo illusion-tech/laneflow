@@ -50,6 +50,7 @@ pub enum Decision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidInput(Key),
+    HypotheticalVehicle(Key),
     Binding(Key),
     Capability(Key),
     InvalidManifest,
@@ -67,6 +68,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::HypotheticalVehicle(k) => write!(f, "假设车型仅能独立试算 {k:?}"),
             Self::InvalidInput(k) => write!(f, "工况输入无效 {k:?}"),
             Self::Binding(k) => write!(f, "工况与修订、走廊或框架不匹配 {k:?}"),
             Self::Capability(k) => write!(f, "主动调姿能力与工况不匹配 {k:?}"),
@@ -219,8 +221,8 @@ impl fmt::Debug for Report<'_> {
 }
 
 impl<'a> Report<'a> {
-    /// 核对每次经过的路面归属和纯升降时的余量组合，旧版证据须重算。
-    pub const RULE_VERSION: u32 = 6;
+    /// 车型依据须在范围筛选和复用前核实，旧版证据须重算。
+    pub const RULE_VERSION: u32 = 7;
 
     /// 预留的逻辑上界。暂存为全部同时执行的组共用的上界，不等于进程驻留内存。
     #[must_use]
@@ -291,7 +293,8 @@ impl<'a> Report<'a> {
         request: Request<'_>,
         condition: Condition,
     ) -> Result<Decision, Error> {
-        self.evaluate(current, request, condition, &[])
+        self.assess_with(current, request, condition, &[], &Cancellation::default())
+            .map(|s| s.decision())
     }
 
     /// 逐条确认仅从范围中排除覆盖缺口。按报告行序传入，未确认的缺口继续生效。
@@ -305,11 +308,38 @@ impl<'a> Report<'a> {
         condition: Condition,
         exclusions: &'r [GapExclusion<'r>],
     ) -> Result<ReducedScope<'r>, Error> {
-        if exclusions.is_empty() || !matches!(self.request, Request::Full(_) | Request::Selected(_))
+        if exclusions.is_empty() {
+            return Err(Error::InvalidExclusion);
+        }
+        self.assess_with(
+            current,
+            request,
+            condition,
+            exclusions,
+            &Cancellation::default(),
+        )
+    }
+
+    /// 在同一取消信号下重新核对提交条件，允许没有排除项。扫描清单、报告及理由时都可停止。
+    ///
+    /// # Errors
+    /// 取消、过期、条件非法或有不属于本次报告的排除项时拒绝，不能沿用旧判断。
+    pub fn assess_with<'r>(
+        &'r self,
+        current: &SharedNetworkRevision,
+        request: Request<'_>,
+        condition: Condition,
+        exclusions: &'r [GapExclusion<'r>],
+        stop: &Cancellation,
+    ) -> Result<ReducedScope<'r>, Error> {
+        scope::check(stop)?;
+        if !exclusions.is_empty()
+            && !matches!(self.request, Request::Full(_) | Request::Selected(_))
         {
             return Err(Error::InvalidExclusion);
         }
-        let decision = self.evaluate(current, request, condition, exclusions)?;
+        let decision = self.evaluate(current, request, condition, exclusions, stop)?;
+        scope::check(stop)?;
         Ok(ReducedScope {
             decision,
             exclusions,
@@ -318,31 +348,63 @@ impl<'a> Report<'a> {
 
     /// 按报告顺序列出需明确确认的工况。已证失败优先，即使确认全部工况也不能抵消失败。
     pub fn confirmations(&self) -> impl Iterator<Item = Confirmation<'_>> {
+        self.confirmation_rows().flatten()
+    }
+
+    /// 按整份清单的次序复核原行和原因。没有待确认项的行也要检查取消。
+    ///
+    /// # Errors
+    /// 扫描前、扫描中或交付前取消时返回 [Error::Cancelled]。
+    pub fn confirmations_match(
+        &self,
+        given: &[Confirmation<'_>],
+        stop: &Cancellation,
+    ) -> Result<bool, Error> {
+        let mut given = given.iter();
+        for row in self.confirmation_rows() {
+            scope::check(stop)?;
+            if let Some(required) = row
+                && given.next() != Some(&required)
+            {
+                return Ok(false);
+            }
+        }
+        scope::check(stop)?;
+        Ok(given.next().is_none())
+    }
+
+    fn confirmation_rows(&self) -> impl Iterator<Item = Option<Confirmation<'_>>> {
         let trials = match self.request {
             Request::Disabled => &[][..],
             Request::Trials(trials) => trials,
             Request::Full(plan) => plan.trials,
             Request::Selected(selection) => selection.plan.trials,
         };
-        self.execution
-            .iter()
-            .zip(&self.entries)
-            .enumerate()
-            .filter_map(move |(index, (execution, row))| {
+        self.execution.iter().zip(&self.entries).enumerate().map(
+            move |(index, (execution, row))| {
                 let reason = row.confirmation_reason(trials[execution.input_index].strategy)?;
                 Some(Confirmation { index, row, reason })
-            })
+            },
+        )
     }
 
-    fn remaining_gaps(&self, exclusions: &[GapExclusion<'_>]) -> Result<bool, Error> {
+    fn remaining_gaps(
+        &self,
+        exclusions: &[GapExclusion<'_>],
+        stop: &Cancellation,
+    ) -> Result<bool, Error> {
         let mut reservation = self.reserved;
         reservation.public::<GapExclusion<'_>>(exclusions.len())?;
         let mut pending = exclusions.iter().peekable();
         let mut gap = self.coverage.is_empty();
-        for row in self.coverage.iter().filter(|r| r.is_gap()) {
+        for row in &self.coverage {
+            scope::check(stop)?;
+            if !row.is_gap() {
+                continue;
+            }
             if let Some(e) = pending.next_if(|e| std::ptr::eq(e.row, row)) {
                 reservation.add(0, e.reason.len() as u64)?;
-                if e.reason.trim().is_empty() {
+                if !has_reason(e.reason, || scope::check(stop))? {
                     return Err(Error::InvalidExclusion);
                 }
             } else {
@@ -361,6 +423,7 @@ impl<'a> Report<'a> {
         request: Request<'_>,
         condition: Condition,
         exclusions: &[GapExclusion<'_>],
+        stop: &Cancellation,
     ) -> Result<Decision, Error> {
         if !std::ptr::eq(self.network, current) {
             return Err(Error::Stale);
@@ -374,10 +437,10 @@ impl<'a> Report<'a> {
             }
             (Request::Trials(a), Request::Trials(b)) if std::ptr::eq(a, b) => (a, true),
             (Request::Full(a), Request::Full(b)) if std::ptr::eq(a, b) => {
-                (a.trials, self.remaining_gaps(exclusions)?)
+                (a.trials, self.remaining_gaps(exclusions, stop)?)
             }
             (Request::Selected(a), Request::Selected(b)) if std::ptr::eq(a, b) => {
-                (a.plan.trials, self.remaining_gaps(exclusions)?)
+                (a.plan.trials, self.remaining_gaps(exclusions, stop)?)
             }
             _ => return Err(Error::Stale),
         };
@@ -386,6 +449,7 @@ impl<'a> Report<'a> {
             ..Reasons::default()
         };
         for (execution, row) in self.execution.iter().zip(&self.entries) {
+            scope::check(stop)?;
             let trial = &trials[execution.input_index];
             reasons.failed |= row.selected == Verdict::Fail;
             reasons.uncertain |= row.selected == Verdict::Unproven;
@@ -393,6 +457,19 @@ impl<'a> Report<'a> {
         }
         Ok(reasons.decision(condition))
     }
+}
+
+// 理由可占剩余公共字节额度。避免 trim 一次扫过整个长串，按 UTF-8 边界切开。
+fn has_reason(mut text: &str, mut poll: impl FnMut() -> Result<(), Error>) -> Result<bool, Error> {
+    while !text.is_empty() {
+        poll()?;
+        let (piece, rest) = text.split_at(text.floor_char_boundary(32 * 1024));
+        if !piece.trim().is_empty() {
+            return Ok(true);
+        }
+        text = rest;
+    }
+    Ok(false)
 }
 
 #[derive(Default)]
@@ -633,6 +710,9 @@ pub fn prepare<'a, 's>(
             return Err(Error::InvalidManifest);
         }
         previous = Some(trial.key);
+        if plan.is_some() && trial.basis == crate::VehicleBasis::Hypothetical {
+            return Err(Error::HypotheticalVehicle(trial.key));
+        }
         let lanes = trial.track.traversable_lanes.len();
         // 先限制输入本身。筛掉的工况也须合法，但不预留其求证工作和明细。
         Reservation::validate(trial.limits, lanes)?;
@@ -743,6 +823,26 @@ mod tests {
         ] {
             assert_eq!(modes.map(|condition| reasons.decision(condition)), expected);
         }
+    }
+
+    #[test]
+    fn scanning_a_reason_observes_cancellation_inside_a_long_utf8_string() {
+        // 全角空格跨 32 KiB 的边界。不能在首块空白后草率拒绝或在多字节字符内切开。
+        let mut reason = "　".repeat(50_000);
+        assert!(!has_reason(&reason, || Ok(())).unwrap());
+        reason.push('路');
+        assert!(has_reason(&reason, || Ok(())).unwrap());
+        let stop = Cancellation::default();
+        let mut polls = 0;
+        let result = has_reason(&reason, || {
+            polls += 1;
+            if polls == 2 {
+                stop.cancel();
+            }
+            scope::check(&stop)
+        });
+        assert_eq!(polls, 2);
+        assert_eq!(result, Err(Error::Cancelled));
     }
 
     #[test]

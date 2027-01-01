@@ -17,6 +17,7 @@ laneflow-static-network = { version = "0.0.0", path = "../../crates/laneflow-sta
 
 [dev-dependencies]
 laneflow-runtime = { version = "0.0.0", path = "../../crates/laneflow-runtime" }
+laneflow-spatial = { version = "0.0.0", path = "../../crates/laneflow-spatial" }
 
 [lints]
 workspace = true

@@ -126,11 +126,21 @@ impl Limits {
     };
 }
 
+/// 试验车型的依据。假设试件可以做独立对照，不能代替声明的车型进入路网覆盖清单。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VehicleBasis {
+    /// 调用方按实际车型及载荷声明参数，并负责核实来源。
+    Declared,
+    /// 仅用于试算的假设试件。
+    Hypothetical,
+}
+
 /// 一次独立试算。完整后轴轨迹、同层投影域及车型轴距由 track 共同绑定。
 /// 以恒定实际后轴车速行驶，允许对一个静止姿态求值。刚体尺寸和限值按给定精确值解释。
 #[derive(Clone, Copy, Debug)]
 pub struct Trial<'a> {
     pub key: Key,
+    pub basis: VehicleBasis,
     /// 车型、载荷、轮廓及行程参数的来源版本。
     pub source: NonZeroU64,
     pub track: TrackQuery<'a>,

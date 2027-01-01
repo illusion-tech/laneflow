@@ -3294,6 +3294,7 @@ dependencies = [
  "laneflow-format",
  "laneflow-passability",
  "laneflow-runtime",
+ "laneflow-spatial",
  "laneflow-static-contract",
  "laneflow-static-network",
 ]

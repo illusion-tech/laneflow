@@ -1,4 +1,5 @@
 mod active_motion;
+mod analytic;
 mod network_coverage;
 mod resources;
 mod revisions;
@@ -108,6 +109,8 @@ fn actual_wheel_positions_and_full_width_panels_on_grades_crests_and_valleys() {
                         "{curve} {grade} {length} {width} {direction} {skew}: {m:?}"
                     );
                     assert!(m.minima.iter().all(Option::is_some));
+                    // 固定行程中点。独立核算同一站位的 13 项余量，另保留上面的整段检查。
+                    analytic::check_midpoint(&net, t, curve, grade);
                     if grade > 0. && skew == 0. {
                         // 竖直零位不投影到坡面法向。直过共同斜平面时没有轮端位移。
                         for limit in m.minima[..8].iter().flatten() {

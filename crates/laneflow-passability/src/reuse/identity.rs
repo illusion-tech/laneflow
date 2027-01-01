@@ -101,6 +101,7 @@ fn same_trial(a: &Trial<'_>, b: &Trial<'_>, stop: &Cancellation) -> Result<bool,
             .map(|v| bits([v.zero_m[0], v.zero_m[1], v.compression_m, v.droop_m]))
     };
     if a.key != b.key
+        || a.basis != b.basis
         || a.source != b.source
         || a.limits != b.limits
         || p.corridor != q.corridor

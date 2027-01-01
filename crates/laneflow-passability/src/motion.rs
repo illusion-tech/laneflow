@@ -275,12 +275,21 @@ impl<'n> Check<'n, '_> {
                 .all(|([lo, hi], [a, b])| a <= lo && hi <= b);
         }
         let leaf = Leaf::measure(&section, self.trial, part, at, budget)?;
-        let mut uncertain = false;
-        for m in leaf.values.iter().flatten() {
+        let mut needs_split = false;
+        for (i, value) in leaf.values.iter().enumerate() {
+            let Some(m) = value else { continue };
             budget.charge()?;
-            uncertain |= m.constraint.classify(m.metres) == Verdict::Unproven;
+            if m.constraint.classify(m.metres) == Verdict::Unproven {
+                // 同一见证点的误差已跨界，且把整段收至该点的下界改善不超过点界宽度时，
+                // 保留整段原界。此处只决定是否继续细分，不能把未证改判为合格或违规。
+                budget.charge()?;
+                let centre = leaf.centre_lower[i];
+                let [lo, hi] = m.metres;
+                needs_split |= m.constraint.classify([centre, hi]) != Verdict::Unproven
+                    || centre - lo > hi - centre;
+            }
         }
-        let split = if refine && uncertain {
+        let split = if refine && needs_split {
             at.refine(leaf.variation)
         } else {
             None

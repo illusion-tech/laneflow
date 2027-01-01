@@ -280,6 +280,7 @@ pub fn on_corridor(network: &SharedNetworkRevision, corridor: RoadCorridorOrdina
         .length_mm();
     let revision = network.network_revision();
     Trial {
+        basis: VehicleBasis::Declared,
         key: Key {
             journey: 1,
             model: 1,

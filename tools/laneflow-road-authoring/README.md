@@ -46,6 +46,9 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
 - `Scope::Affected` 仍需完整新清单。工具只对照当前发布的受检路网和原报告。无发布或旧范围
   不完整时退回全量并说明原因。重新清点覆盖，复用的失败和未证项仍参与判断。
 
+三种启用范围都要求 `Trial::basis` 为 `VehicleBasis::Declared`。假设车型只能单独试算，
+不能通过缩小选择范围或复用旧报告进入发布清单。
+
 `ReportOnly` 允许附带失败或未证的完整报告发布。`BlockOnFailure` 遇到已证失败就阻止，
 其余结果可能需要提示或确认。`RequirePass` 要求剩余范围全部已证通过。
 `Decision::Warn` 允许继续，调用方应展示未证和覆盖缺口。`Decision::Block` 不能用确认放行。
@@ -62,7 +65,8 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
 ## 编辑、取消和宿主边界
 
 重新 `prepare` 或 `discard` 即作废旧候选。重新 `start` 即作废旧查询，即使修订号和请求内容相同。
-可在运行前取得 `Job::cancellation()`，并在提交前调用 `cancel()`。请求无效、分配失败、取消、迟到、
+可在运行前取得 `Job::cancellation()`，并在提交前调用 `cancel()`。
+预览和发布共用此信号，逐行复查提交条件、覆盖排除和继续确认，长理由分块检查。请求无效、分配失败、取消、迟到、
 未满足条件或描述符生成失败均保留上一份发布。已完成的发布不会因事后取消而撤销。
 
 发布位置仅在进程内生效。宿主仍须执行持久化、认证、安装或修订切换的原有检查。

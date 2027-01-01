@@ -13,6 +13,9 @@ use laneflow_runtime::{
     PolicyPin, RouteRegisterInput, TickInput, TrafficTransitionKind, VehicleSpawnInput,
     WorldPolicySelection, encode_lfrs,
 };
+use laneflow_spatial::{
+    CanonicalPoseBatch, FramePlacementToken, PoseInput, PoseRecordId, SpatialSession,
+};
 use laneflow_static_contract::{
     EntityKind, ParticipantStreamOrdinal, RightOfWayPolicySetId, VehicleProfileOrdinal,
 };
@@ -54,7 +57,12 @@ fn missing_interior_surface_cannot_borrow_an_approach_or_change_a_live_world() {
     let inputs = modules(input.as_bytes());
     let compiler = PortableEmissionProvenance::try_new("authoring").unwrap();
     let mut tool = Authoring::default();
-    let candidate = tool.prepare(&inputs, options(&compiler)).unwrap();
+    let mut build = options(&compiler);
+    build.network = SharedNetworkBuildOptions::new(
+        SpatialBuildOption::RetainAvailable,
+        SharedNetworkBuildLimits::new(128 << 20, 64 << 20),
+    );
+    let candidate = tool.prepare(&inputs, build).unwrap();
     let disabled = tool
         .start(&candidate, Validation::default())
         .unwrap()
@@ -157,6 +165,27 @@ fn missing_interior_surface_cannot_borrow_an_approach_or_change_a_live_world() {
         "{:?}",
         checked.entries()
     );
+    unchanged();
+
+    // 只在第一个世界提取本拍实际位姿。保留表现会话，再复算两种策略的全部证据。
+    let mut session = SpatialSession::bind(Arc::clone(net)).unwrap().unwrap();
+    let sources = world.committed_pose_sources().collect::<Vec<_>>();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].0, vehicle);
+    let input = PoseInput::from_source(PoseRecordId::new(1), sources[0].1);
+    let mut batch = CanonicalPoseBatch::new();
+    session
+        .extract_pose_batch(FramePlacementToken::new(1), &[input], &mut batch)
+        .unwrap();
+    assert_eq!(batch.records().len(), 1);
+    assert_eq!(batch.records()[0].record(), input.record());
+    let with_poses = analyze(net, Request::Trials(&trials), &stop).unwrap();
+    assert_eq!(with_poses.entries(), checked.entries());
+    assert_eq!(with_poses.execution(), checked.execution());
+    for i in 0..trials.len() {
+        assert_eq!(with_poses.motions(i), checked.motions(i));
+    }
+    assert_eq!(world.committed_pose_sources().collect::<Vec<_>>(), sources);
     unchanged();
 
     let visits = [
@@ -308,4 +337,115 @@ fn missing_interior_surface_cannot_borrow_an_approach_or_change_a_live_world() {
         }
     }
     panic!("车辆未在预期时间内释放冲突预约");
+}
+
+#[test]
+fn repeating_an_edge_cannot_fill_it_with_two_partial_visits() {
+    use laneflow_passability::{Coverage, Requirement, basic_requirements};
+    let input = source_with(10., crossing::loop_roads);
+    let inputs = modules(input.as_bytes());
+    let compiler = PortableEmissionProvenance::try_new("authoring").unwrap();
+    let mut tool = Authoring::default();
+    let candidate = tool.prepare(&inputs, options(&compiler)).unwrap();
+    let net = candidate.network();
+    let stop = Cancellation::default();
+    let required = basic_requirements(net, &stop).unwrap();
+    let next = |edge| {
+        required.iter().find_map(|r| match r {
+            Requirement::Connection(l) if l.from == edge => Some(l.to),
+            _ => None,
+        })
+    };
+    let a = required
+        .iter()
+        .find_map(|r| match r {
+            Requirement::Edge(e)
+                if next(*e).and_then(next).and_then(next).and_then(next) == Some(*e) =>
+            {
+                Some(*e)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let b = next(a).unwrap();
+    let c = next(b).unwrap();
+    let d = next(c).unwrap();
+    let rel = net.traffic().relations();
+    let owner = |edge| {
+        rel.section_corridor(
+            rel.authoring_section(rel.lane_edge_authoring_lane(edge).unwrap())
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    let trials = [on_road(net, owner(a))];
+    // 连接关系真实，但在单走廊轨迹上声称经过一整圈。返回起始边不能补齐覆盖。
+    let visits = std::array::from_fn::<_, 5, _>(|i| Visit {
+        edge: [a, b, c, d, a][i],
+        travel_mm: [i as u64 * 8_000, (i + 1) as u64 * 8_000],
+        incoming: (i > 0).then_some(Via::Direct),
+    });
+    let journeys = [Journey {
+        key: trials[0].key,
+        visits: &visits,
+    }];
+    let fleet = [Target {
+        model: 1,
+        load: 1,
+        source: trials[0].source,
+    }];
+    let plan = FullNetwork {
+        revision: net.network_revision(),
+        trials: &trials,
+        journeys: &journeys,
+        fleet: &fleet,
+        required: &[],
+    };
+    let review = tool
+        .start(
+            &candidate,
+            Validation {
+                scope: Scope::Full(&plan),
+                condition: Condition::RequirePass,
+            },
+        )
+        .unwrap()
+        .run()
+        .unwrap();
+    let r = review.report();
+    assert_eq!(r.entries()[0].selected, Verdict::Unproven);
+    let issue = r.entries()[0].surface_issue.unwrap();
+    assert_eq!(issue.visit, 1);
+    assert_eq!(issue.other_corridor, Some(owner(b)));
+    assert_eq!(
+        r.coverage()
+            .iter()
+            .find(|r| r.requirement == Requirement::Edge(a))
+            .unwrap()
+            .coverage,
+        Coverage::Partial
+    );
+    assert!(
+        r.coverage()
+            .iter()
+            .filter(|r| matches!(r.requirement, Requirement::Connection(_)))
+            .all(|r| r.is_gap())
+    );
+    assert_eq!(
+        tool.assess(&review, &exclusions(r)).unwrap(),
+        Decision::Block
+    );
+    let warm = laneflow_passability::analyze_affected(
+        net,
+        &plan,
+        Some(laneflow_passability::Baseline {
+            network: net,
+            report: r,
+        }),
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(warm.entries(), r.entries());
+    assert_eq!(warm.coverage(), r.coverage());
+    assert!(warm.motions(0).unwrap().is_empty());
 }

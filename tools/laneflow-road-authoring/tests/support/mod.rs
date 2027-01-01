@@ -152,6 +152,7 @@ pub fn on_road(network: &SharedNetworkRevision, corridor: RoadCorridorOrdinal) -
 
     let revision = network.network_revision();
     Trial {
+        basis: VehicleBasis::Declared,
         key: Key {
             journey: 1,
             model: 1,

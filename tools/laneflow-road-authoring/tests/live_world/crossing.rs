@@ -15,6 +15,7 @@ fn road(
     module: &mut RoadEditingSourceModuleBuilder<'_>,
     key: &str,
     curve: RoadEditingCurveProgram,
+    next: Vec<LaneEdgeReference>,
 ) {
     let section = RoadSectionReference::owner_scoped(vec![key.into()], "section").unwrap();
     let lane =
@@ -63,7 +64,7 @@ fn road(
             .unwrap()
             .with_wheel_support(Some(true)),
         ),
-        D::LaneEdge(LaneEdgeInput::try_new(key, 13., vec![], None).unwrap()),
+        D::LaneEdge(LaneEdgeInput::try_new(key, 13., next, None).unwrap()),
     ] {
         module.add_declaration(item).unwrap();
     }
@@ -84,8 +85,8 @@ pub(super) fn add(module: &mut RoadEditingSourceModuleBuilder<'_>) {
     .into_iter()
     .enumerate()
     {
-        road(module, entry, line(axis, -60., 0.));
-        road(module, exit, line(axis, 13., 73.));
+        road(module, entry, line(axis, -60., 0.), vec![]);
+        road(module, exit, line(axis, 13., 73.), vec![]);
         approaches.extend([edge(entry), edge(exit)]);
         internals.push(edge(inner));
         let movement = MovementReference::owner_scoped(vec!["crossing".into()], key).unwrap();
@@ -195,4 +196,28 @@ pub(super) fn add(module: &mut RoadEditingSourceModuleBuilder<'_>) {
             .unwrap(),
         )
         .unwrap();
+}
+
+pub(super) fn loop_roads(module: &mut RoadEditingSourceModuleBuilder<'_>) {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let radius = 60. / quarter;
+    for (key, next, x, z, tangent) in [
+        ("a", "b", -1., 0., [0., 1.]),
+        ("b", "c", 0., 1., [1., 0.]),
+        ("c", "d", 1., 0., [0., -1.]),
+        ("d", "a", 0., -1., [-1., 0.]),
+    ] {
+        let curve = RoadEditingCurveProgram::try_new_with_tangent(
+            RoadEditingPoint3::try_new(120. + x * radius, 0., z * radius).unwrap(),
+            vec![RoadEditingCurveSegment::circular_arc(60., radius, 0.).unwrap()],
+            Some(tangent),
+        )
+        .unwrap();
+        road(
+            module,
+            key,
+            curve,
+            vec![LaneEdgeReference::local(next).unwrap()],
+        );
+    }
 }

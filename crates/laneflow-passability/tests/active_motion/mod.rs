@@ -95,6 +95,48 @@ fn moving_endpoints_require_a_rate_feasible_witness_and_one_shared_budget() {
 }
 
 #[test]
+fn individually_possible_locked_heights_must_agree_at_the_join() {
+    let net = road(0., 0., SpatialBuildOption::Omit);
+    let low = held([0.; 3]);
+    let high = held([0.01, 0., 0.]);
+    for (entry, exit) in [(low, low), (high, high), (low, high), (high, low)] {
+        let phases = [
+            Phase {
+                end_mm: 4_000,
+                domain: entry,
+            },
+            Phase {
+                end_mm: 8_000,
+                domain: exit,
+            },
+        ];
+        let schedules = [Schedule {
+            id: NonZeroU64::MIN,
+            phases: &phases,
+        }];
+        let active = ActiveBody {
+            modes: Modes::Alternatives(&schedules),
+            rates: [0.; 3],
+            ..support::active()
+        };
+        let cases = [moving(&net, &active)];
+        let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let row = report.entries()[0];
+        assert_eq!(row.reference, Verdict::Pass);
+        if entry == exit {
+            assert_eq!(row.selected, Verdict::Pass);
+        } else {
+            assert_eq!(row.selected, Verdict::Fail);
+            // 每一阶段另有中点，4 米接缝是从零计数的第二个节点。
+            assert_eq!(
+                row.control.exclusions[0],
+                Some(Exclusion::Boundary { knot: 2 })
+            );
+        }
+    }
+}
+
+#[test]
 fn two_compatible_seams_cannot_switch_a_locked_state_and_other_modes_still_count() {
     let net = road(0., 0., SpatialBuildOption::Omit);
     let high = held([0.01, 0., 0.]);

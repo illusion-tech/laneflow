@@ -169,3 +169,206 @@ fn exclusions_charge_their_own_rows_and_utf8_bytes_on_the_bound_report() {
         }
     }
 }
+
+#[test]
+fn hypothetical_input_is_for_independent_queries_only_even_if_filtered_or_cached() {
+    let net = city(200., 2., false);
+    let stop = Cancellation::default();
+    let original = Cases::new(&net, &[0., 100.]);
+    let visits = original.journeys();
+    let plan = original.plan(&visits);
+    let base = analyze(&net, Request::Full(&plan), &stop).unwrap();
+    let mut trials = original.trials.clone();
+    trials[1].basis = VehicleBasis::Hypothetical;
+    let h = Cases::from_trials(&net, trials);
+    let job = Request::Trials(&h.trials);
+    let independent = analyze(&net, job, &stop).unwrap();
+    assert_eq!(independent.entries()[1].selected, Verdict::Pass);
+    assert_eq!(
+        independent.assess(&net, job, Condition::RequirePass),
+        Ok(Decision::Block)
+    );
+    let visits = h.journeys();
+    let plan = h.plan(&visits);
+    let roads = [road_id(&net, 0.)];
+    let sel = Selection {
+        plan: &plan,
+        roads: &roads,
+        targets: plan.fleet,
+    };
+    let err = Error::HypotheticalVehicle(h.trials[1].key);
+    for req in [Request::Full(&plan), Request::Selected(&sel)] {
+        assert_eq!(analyze(&net, req, &stop).unwrap_err(), err);
+    }
+    let old = Some(Baseline {
+        network: &net,
+        report: &base,
+    });
+    assert_eq!(analyze_affected(&net, &plan, old, &stop).unwrap_err(), err);
+}
+
+#[test]
+fn cancelled_submission_never_reuses_a_prior_confirmation_or_exclusion() {
+    let net = city(200., 2., false);
+    let stop = Cancellation::default();
+    let cases = Cases::new(&net, &[0.]);
+    let visits = cases.journeys();
+    let plan = cases.plan(&visits);
+    let req = Request::Full(&plan);
+    let report = analyze(&net, req, &stop).unwrap();
+    let gaps: Vec<_> = report
+        .coverage()
+        .iter()
+        .filter(|r| r.is_gap())
+        .map(|row| GapExclusion {
+            row,
+            rule_version: NonZeroU64::MIN,
+            reason: "另案验证",
+        })
+        .collect();
+    assert!(!gaps.is_empty());
+    assert_eq!(
+        report
+            .assess_with(&net, req, Condition::RequirePass, &gaps, &stop)
+            .unwrap()
+            .decision(),
+        Decision::Continue
+    );
+    assert_eq!(report.confirmations_match(&[], &stop), Ok(true));
+    stop.cancel();
+    assert_eq!(
+        report
+            .assess_with(&net, req, Condition::ReportOnly, &gaps, &stop)
+            .unwrap_err(),
+        Error::Cancelled
+    );
+    assert_eq!(
+        report.confirmations_match(&[], &stop),
+        Err(Error::Cancelled)
+    );
+}
+
+#[test]
+fn retaining_spatial_data_and_reusing_a_baseline_preserve_the_whole_evidence() {
+    let build = |flag| support::road_with_cuts(0., 0., flag, &[10., 50.], false);
+    let first = build(SpatialBuildOption::Omit);
+    let second = build(SpatialBuildOption::RetainAvailable);
+    assert_eq!(first.network_revision(), second.network_revision());
+    assert!(first.spatial().is_none() && second.spatial().is_some());
+    let domain = [[0.001; 2], [0.; 2], [0.; 2]];
+    let active = ActiveBody {
+        model: 2,
+        domain,
+        entry: domain,
+        exit: domain,
+        ..support::active()
+    };
+    fn cases<'a>(net: &'a SharedNetworkRevision, active: &'a ActiveBody<'a>) -> Cases<'a> {
+        let mut fixed = trial(net);
+        fixed.track.trace = RearAxleTrace::Corridor(CorridorTrace {
+            stations_mm: [10_000, 50_000],
+            from_m: [0.; 2],
+            to_m: [0.; 2],
+        });
+        let mut moving = fixed;
+        moving.key.model = 2;
+        moving.strategy = Strategy::VariableBody(active);
+        let mut blocked = fixed;
+        blocked.key.model = 3;
+        blocked.wheels[0].zero_m = [0.75; 2];
+        let mut uncertain = fixed;
+        uncertain.key.model = 4;
+        uncertain.surroundings = None;
+        Cases::from_trials(net, vec![fixed, moving, blocked, uncertain])
+    }
+    let a = cases(&first, &active);
+    let b = cases(&second, &active);
+    let ja = a.journeys();
+    let jb = b.journeys();
+    let pa = a.plan(&ja);
+    let pb = b.plan(&jb);
+    let stop = Cancellation::default();
+    let old = analyze(&first, Request::Full(&pa), &stop).unwrap();
+    let previous = Some(Baseline {
+        network: &first,
+        report: &old,
+    });
+    for workers in [1, 2, 4] {
+        let run = || prepare(&second, Request::Full(&pb), RequestLimits::MAX, &stop).unwrap();
+        let n = NonZeroUsize::new(workers).unwrap();
+        let cold = run().run(n).unwrap();
+        let warm = run().run_affected(previous, n).unwrap();
+        assert_eq!(old.entries(), cold.entries());
+        assert_eq!(cold.entries(), warm.entries());
+        assert_eq!(cold.coverage(), warm.coverage());
+        assert_eq!(old.coverage(), warm.coverage());
+        for (i, expected) in [
+            Verdict::Pass,
+            Verdict::Pass,
+            Verdict::Fail,
+            Verdict::Unproven,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(old.entries()[i].selected, expected);
+            assert_eq!(old.motions(i), cold.motions(i));
+            assert_eq!(old.motions(i), warm.motions(i));
+            assert!(cold.execution()[i].executed_work > 0);
+            assert_eq!(warm.execution()[i].action, Action::Reused { previous: i });
+            assert_eq!(warm.execution()[i].executed_work, 0);
+        }
+    }
+}
+
+#[test]
+fn changing_only_the_excluded_end_of_a_surface_forces_reprojection() {
+    fn bend(grade: f64) -> Arc<SharedNetworkRevision> {
+        let curve = RoadEditingCurveProgram::try_new_with_tangent(
+            RoadEditingPoint3::try_new(0., 0., 0.).unwrap(),
+            vec![
+                RoadEditingCurveSegment::circular_arc(102., 100., 0.).unwrap(),
+                RoadEditingCurveSegment::circular_arc(8., 100., grade).unwrap(),
+            ],
+            Some([0., 1.]),
+        )
+        .unwrap();
+        support::curve_road(curve, SpatialBuildOption::Omit, &[], false, false)
+    }
+    fn cases(n: &SharedNetworkRevision) -> Cases<'_> {
+        let mut t = trial(n);
+        t.track.trace = RearAxleTrace::Corridor(CorridorTrace {
+            stations_mm: [10_000, 89_000],
+            from_m: [0.; 2],
+            to_m: [0.; 2],
+        });
+        t.body.half_width_m = 0.95;
+        t.surroundings.as_mut().unwrap().interior_m = [[-300., 300.]; 3];
+        Cases::from_trials(n, vec![t])
+    }
+    let old = bend(0.);
+    let new = bend(0.01);
+    let a = cases(&old);
+    let b = cases(&new);
+    let corridor = a.trials[0].track.corridor;
+    let before = old.station_mapping().surface_spans(corridor);
+    let after = new.station_mapping().surface_spans(corridor);
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before.last(), after.last());
+    let j = a.journeys();
+    let plan = a.plan(&j);
+    let r = analyze(&old, Request::Full(&plan), &Cancellation::default()).unwrap();
+    let windows = r.motions(0).unwrap()[0].windows.as_ref().unwrap();
+    assert_eq!(windows.steps.len(), 31);
+    assert!(
+        windows
+            .steps
+            .iter()
+            .all(|s| s.window.projection_mm[1] < 102_000 && s.projection.discarded > 0)
+    );
+    for (from, to) in [(&a, &b), (&b, &a)] {
+        let (_, items, _) = compare(from, to);
+        assert_eq!(items[0].action, Action::RoadChanged);
+        assert!(items[0].executed_work > 0);
+    }
+}

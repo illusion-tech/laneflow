@@ -21,7 +21,7 @@ pub use coverage::{
 };
 pub use input::{
     ActiveBody, ClearVolume, Coupling, Domain, Key, Limits, Modes, Phase, Schedule, State,
-    Strategy, Travel, Trial,
+    Strategy, Travel, Trial, VehicleBasis,
 };
 pub use laneflow_static_network::vehicle::Cancellation;
 pub use margin::{Constraint, Location, Minimum, Part, Verdict};

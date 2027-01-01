@@ -106,14 +106,10 @@ impl<'published> Authoring<'published> {
         let report = review.report();
         let network = review.candidate.network();
         let request = report.request();
-        if exclusions.is_empty() {
-            report.assess(network, request, self.condition)
-        } else {
-            report
-                .assess_excluding(network, request, self.condition, exclusions)
-                .map(|scope| scope.decision())
-        }
-        .map_err(Error::Analysis)
+        report
+            .assess_with(network, request, self.condition, exclusions, &review.stop)
+            .map(|scope| scope.decision())
+            .map_err(Error::Analysis)
     }
 
     /// 提交到本工具的发布位置。必须在下一步交给宿主执行原有的认证或切换检查。
@@ -135,8 +131,8 @@ impl<'published> Authoring<'published> {
                 }
                 if !review
                     .report
-                    .confirmations()
-                    .eq(consent.confirmations.iter().copied())
+                    .confirmations_match(consent.confirmations, &review.stop)
+                    .map_err(Error::Analysis)?
                 {
                     return Err(Error::InvalidConfirmation);
                 }
