@@ -341,6 +341,8 @@ struct MotionInputs {
     leader_gap: Option<i64>,
     /// 借道跟车不得用最后的 1 mm 吸收硬投影。停车界已含同一份容差。
     retain_gap: bool,
+    /// 拍初可行的整数停车界，含共用进口的上游前视。浮点跟车仍用真实前车。
+    follower_room_um: u64,
     /// 前车拍初已提交速度；只供 IDM 接近速度项（vehicle-following §9）。
     leader_speed_mm_s: u32,
     /// 本车拍初微米余数；进入 §10.2 整数停车界。
@@ -472,8 +474,7 @@ impl MotionInputs {
         delta_s: f32,
     ) -> Option<()> {
         let budget_um = u64::from(distance_mm) * 1_000;
-        let safe_quantize =
-            self.feasible_follower_room_um() != laneflow_motion_kernel::NO_FOLLOWER_ROOM;
+        let safe_quantize = self.follower_room_um != laneflow_motion_kernel::NO_FOLLOWER_ROOM;
         let fits = |speed: f32| {
             let next = quantize_mm(safe_quantize, speed)?;
             let float_travel = (si_speed(self.speed_mm_s) + speed) * 0.5 * delta_s;
@@ -601,13 +602,6 @@ impl MotionInputs {
     /// 运动内核读取的停车界（米，安全方向收缩）；无前车为 `+∞`。
     fn safe_room_m(&self) -> f32 {
         self.safe_room_um().map_or(f32::INFINITY, safe_room_meters)
-    }
-
-    /// 整数几何 §5 跟车安全量化与已提交速度共同使用的停车界。
-    fn feasible_follower_room_um(&self) -> u64 {
-        self.safe_room_um()
-            .filter(|&room| follower_feasible(self.speed_mm_s, self.emergency_decel, room))
-            .unwrap_or(laneflow_motion_kernel::NO_FOLLOWER_ROOM)
     }
 
     fn raw_proposal(&self, delta_s: f32) -> Option<(f32, f32)> {

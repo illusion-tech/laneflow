@@ -11,6 +11,7 @@ use super::tables::{CompiledRoute, ManeuverOccurrence, RouteRearPosition, route_
 use crate::{RouteHandle, VehicleState, VehicleStatus};
 
 mod approach;
+mod entry;
 mod following;
 mod motion;
 mod preference;

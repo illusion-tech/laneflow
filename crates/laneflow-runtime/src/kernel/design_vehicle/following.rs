@@ -174,7 +174,7 @@ impl StepReadView<'_> {
     }
 
     /// 车尾恰到门时，正长占用可能已经转到不同分支。
-    fn shared_entry_gap(
+    pub(super) fn shared_entry_gap(
         self,
         a: Body<'_>,
         b: Body<'_>,
@@ -313,6 +313,12 @@ impl WorldState {
             && read.needs_shared_gap(&follower, shared.to_entry_mm)?
         {
             self.require_gap(follower, shared.target, leader, shared.gap_mm)?;
+        }
+        if let Some(gap) = ordinary
+            && let Some(upstream) = read.upstream_entry_gap(a, b, gap)?
+            && read.needs_shared_gap(&follower, upstream.to_entry_mm)?
+        {
+            self.require_gap(follower, upstream.target, leader, gap)?;
         }
         let Some(target) = own else {
             return Ok(());

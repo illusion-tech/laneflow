@@ -1,6 +1,9 @@
 //! A1 的三条走法必须来自同一份最终几何。门前净距按车辆次序核对，门后独立查冲突区。
 use super::*;
 
+#[path = "shared_entry/approach.rs"]
+mod approach;
+
 pub(super) fn opposing() -> Junction {
     let mut j = junction();
     j.roads[2] = road(3, [-10_000, 30_000], Heading::South);

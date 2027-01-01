@@ -29,6 +29,57 @@ fn alternatives() -> Junction {
 }
 
 #[test]
+fn upstream_braking_uses_the_current_visit_on_both_laps() {
+    let mut j = alternatives();
+    // 让 D → A 的最后 36 m 成为进口，其余 24 m 是两种走法的共同上游。
+    j.roads[2].corridor = j.roads[0].corridor;
+    let t = compile(&j);
+    let mut car = test_profiles::car("car", "motor");
+    car.iidm.comfortable_deceleration_meters_per_second_squared = 1.;
+    car.iidm.emergency_deceleration_meters_per_second_squared = 2.;
+    let fleet = test_profiles::compile(MODULE, &[car]);
+    for first in [0, 8] {
+        for visit in [1, 5] {
+            let mut w = TrafficWorld::install(input(&t, fleet.clone(), 1)).unwrap();
+            let last = 8 - first;
+            let mut path = Route::through(&t, [10, first, 2, 4, 6, last]);
+            path.trim_exit(&t, last);
+            let mut plain = Route::through(&t, [10, 8, 2, 4, 6, 8]);
+            plain.trim_exit(&t, 8);
+            let a = w.register_route(path.input(&w)).unwrap();
+            let b = w.register_route(plain.input(&w)).unwrap();
+            let i = path.gates[visit].0;
+            let k = plain.gates[visit].0;
+            let previous = plain.stations[k] - plain.stations[k - 1];
+            assert_eq!(previous, 24_000);
+            let at = |route, edge, progress, speed| {
+                VehicleSpawnInput::new(
+                    VehicleProfileOrdinal::from_raw(0),
+                    route,
+                    edge as u32,
+                    progress,
+                    speed,
+                )
+            };
+            // 前车车尾在进口前 2.5 m。后车到进口还有 5.5 m，停车需要 6.25 m。
+            let leader = w.spawn_vehicle(at(a, i, 2_000, 4_000)).unwrap();
+            let candidate = at(b, k - 1, 18_500, 5_000);
+            let saved = w.capture_snapshot().unwrap();
+            let actual = w.spawn_vehicle(candidate);
+            if (if visit == 1 { first } else { last }) == 0 {
+                assert_eq!(actual, Err(crate::SpawnError::UnsafeLeader { leader }));
+                assert_eq!(w.capture_snapshot().unwrap(), saved);
+                w.spawn_vehicle(at(b, k - 1, 18_500, 4_500)).unwrap();
+            } else {
+                actual.unwrap();
+            }
+            w.step(TickInput::new(STEP)).unwrap();
+            w.capture_snapshot().unwrap();
+        }
+    }
+}
+
+#[test]
 fn ordinary_choice_is_local_to_the_requested_visit_and_exact_exit() {
     use crate::RouteDisplayPreference::{PreferOrdinary, ShowAll};
     let t = compile(&alternatives());
