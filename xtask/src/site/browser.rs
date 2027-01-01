@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::mem;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -74,6 +75,16 @@ const VERDICT: &str = "[data-part=\"verdict\"]";
 const REMOVE: &str = "[data-part=\"remove\"]";
 const AGAIN: &str = "[data-part=\"again\"]";
 const AGAIN_MARK: &str = "data-part=\"again\"";
+/// 重放演示的时间轴、步数与标出建议移走的车的提示。
+const SCRUB: &str = "[data-part=\"scrub\"]";
+const COUNT: &str = "[data-part=\"count\"]";
+const TIP: &str = "[data-part=\"tip\"]";
+/// 在时间轴上点按的位置，以离中点的距离占全长的比例计：先后移走两辆车的时刻，以及比较结论的时刻。
+const EARLY: f64 = -0.33;
+const MIDWAY: f64 = -0.16;
+const LATE: f64 = -0.08;
+/// 暂停时，步数在这么久之内不变，画面已经停在点按的时刻。
+const SETTLED: Duration = Duration::from_millis(400);
 const PLAY: &str = "[data-part=\"play\"]";
 /// 首屏底部的控件：三个视角、播放、车辆数与倍速。
 const CONTROLS: [&str; 6] = [
@@ -108,6 +119,8 @@ const MOSTLY_LOADED: u64 = 50;
 /// 换主题的按钮，选择保存在浏览器中，由 `<head>` 中的脚本在显示页面之前应用。
 const THEME: &str = "[data-part=\"theme\"]";
 const CHOSEN_THEME: &str = "data-theme";
+/// WebDriver 中引用页面元素的键，由规范规定。
+const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 /// WebDriver 中的回车键。
 const ENTER: &str = "\u{e007}";
 /// WebDriver 中的 Shift 键，单独按下不起作用。
@@ -211,7 +224,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             if fs::read_to_string(dist.join("index.html"))
                 .is_ok_and(|page| page.contains(AGAIN_MARK))
             {
-                check_rewind(&browser, port)?;
+                check_operations(&browser, port)?;
             }
             check_live_language(&browser, gate, port)?;
             check_missing_scripts(&browser, &shared.missing, port)?;
@@ -548,15 +561,15 @@ fn check_loading(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<()
     Ok(())
 }
 
-/// 重放时画面先平稳地回到起点。其间不能移走车辆，否则操作会记录到画面以外的一步。
-fn check_rewind(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+/// 重放演示中的操作：画面回到起点之后才能移走车辆；停在过去时，点按已经移走的车不影响后来的操作，移走其他
+/// 车辆则从那一刻重新推进。
+fn check_operations(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     browser.resize(WINDOW)?;
-    browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[0]))?;
-    let [verdict, remove, again] = [
-        browser.find(VERDICT)?,
-        browser.find(REMOVE)?,
-        browser.find(AGAIN)?,
-    ];
+    browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[1]))?;
+    let find = |part: &str| browser.find(&format!("{DIGEST_CHECK} {part}"));
+    let [verdict, remove, again] = [find(VERDICT)?, find(REMOVE)?, find(AGAIN)?];
+    let [play, scrub, count] = [find(PLAY)?, find(SCRUB)?, find(COUNT)?];
+    let tip = find(TIP)?;
     let can = |button: &str| {
         browser
             .attribute(button, "aria-disabled")
@@ -567,24 +580,80 @@ fn check_rewind(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             .attribute(&verdict, "data-verdict")
             .map(Option::unwrap_or_default)
     };
+    let width = browser.rect(&scrub)?["width"].as_f64().unwrap_or(0.0);
+    // 重新推进期间不接受操作，完成之后才点按。
+    let tap = |element: &str, right: f64| -> Result<(), String> {
+        if !wait_until(|| can(&remove))? {
+            return Err("重放演示没有恢复，不能继续操作".to_owned());
+        }
+        browser.tap(element, right)
+    };
+    // 每次点按时间轴上相同的位置，停在相同的一步。返回显示的步数。
+    let seek = |share: f64, right: f64| -> Result<String, String> {
+        tap(&scrub, width * share + right)?;
+        let mut shown = String::new();
+        let is_settled = wait_until(|| {
+            thread::sleep(SETTLED);
+            let last = mem::replace(&mut shown, browser.text(&count)?);
+            Ok(last == shown)
+        })?;
+        is_settled
+            .then_some(shown)
+            .ok_or_else(|| "重放演示暂停后仍在推进".to_owned())
+    };
+    // 移走车辆之后会继续播放，因此再暂停。
+    let take = || tap(&remove, 0.0).and_then(|()| tap(&play, 0.0));
+
     if !wait_until(|| can(&remove))? {
         return Err("重放演示没有开始，不能移走车辆".to_owned());
     }
-    browser.press(&remove)?;
-    if !wait_until(|| Ok(can(&again)? && read()? == "moved"))? {
-        return Err(format!("移走一辆车后应有车辆偏离，结论为 {}", read()?));
+    browser.press(&play)?;
+    seek(EARLY, 0.0)?;
+    if !wait_until(|| Ok(browser.attribute(&tip, "data-shown")?.is_some()))? {
+        return Err("重放演示没有标出建议移走的车".to_owned());
     }
-    browser.press(&again)?;
+    take()?;
+    seek(MIDWAY, 0.0)?;
+    take()?;
+    let end = seek(LATE, 0.0)?;
+    let removed = read()?;
+
+    tap(&again, 0.0)?;
     let start = Instant::now();
     while !can(&remove)? && start.elapsed() < DEADLINE {}
     let (is_ready, shown) = (can(&remove)?, read()?);
-    let errors = browser.errors()?;
-    if !is_ready || shown == "busy" || !errors.is_empty() {
+    if removed == "same" || !is_ready || shown == "busy" {
         return Err(format!(
-            "重放时，画面回到起点之后才能移走车辆：可以移走为 {is_ready}，结论为 {shown}\n{errors}"
+            "移走两辆车后应有车辆偏离，结论为 {removed}；重放时画面回到起点之后才能再移走车辆，\
+             可以移走为 {is_ready}，结论为 {shown}"
         ));
     }
-    println!("重放演示回到起点之后才接受操作");
+
+    tap(&play, 0.0)?;
+    // 车到下一次保存才消失，时间轴上的一个像素不到一次保存，因此逐个像素试到它消失之后。移走过一辆车之后
+    // 不再提示，提示留在那辆车的位置上，也不挡住点按。
+    for right in [0.0, 1.0, 2.0] {
+        seek(EARLY, right)?;
+        tap(&tip, 0.0)?;
+        if !wait_until(|| can(&remove))?
+            || browser.attribute(&play, "aria-pressed")?.as_deref() == Some("true")
+        {
+            return Err("停在过去时，点按已经移走的车使演示重新推进".to_owned());
+        }
+    }
+    let kept = (seek(LATE, 0.0)?, read()?);
+    seek(EARLY, 0.0)?;
+    take()?;
+    let changed = (seek(LATE, 0.0)?, read()?);
+    let errors = browser.errors()?;
+    let is_kept = kept == (end.clone(), "same".to_owned());
+    if !is_kept || changed.0 != end || changed.1 == "same" || !errors.is_empty() {
+        return Err(format!(
+            "停在过去时，点按已经移走的车之后{end}的结论应为 same，实际为 {kept:?}；移走其他车辆之后应有车辆\
+             偏离，实际为 {changed:?}\n{errors}"
+        ));
+    }
+    println!("重放演示回到起点之后才接受操作，在过去点按已经移走的车不影响后来的操作");
     Ok(())
 }
 
@@ -1079,6 +1148,19 @@ impl Browser<'_> {
             &json!({ "text": ENTER }),
         )
         .map(|_| ())
+    }
+
+    /// 用鼠标点按元素中心右侧 `right` 处。元素须已经在窗口中。
+    fn tap(&self, element: &str, right: f64) -> Result<(), String> {
+        let id = element.rsplit('/').next().unwrap_or_default();
+        let actions = json!([
+            { "type": "pointerMove", "origin": { ELEMENT: id }, "x": right.round(), "y": 0 },
+            { "type": "pointerDown", "button": 0 },
+            { "type": "pointerUp", "button": 0 },
+        ]);
+        let mouse = json!({ "type": "pointer", "id": "mouse", "actions": actions });
+        self.command("POST", "/actions", &json!({ "actions": [mouse] }))
+            .map(|_| ())
     }
 
     /// 向已有焦点的元素发送回车键。`press` 要先确认按钮可以按下，与页面往返几十次，画面播放时每次都要
