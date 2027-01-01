@@ -1,4 +1,4 @@
-/* 示例页：三段录屏各占一屏，其余四个两两并排。 */
+/* 示例页：三段录屏各占一屏，其余四个两两并排。每个示例是一块操作台，画面、步骤与命令都在上面。 */
 .gallery {
   padding: clamp(48px, 8vw, 104px) var(--side) clamp(80px, 13vh, 150px);
 }
@@ -15,12 +15,41 @@
   margin-top: clamp(96px, 17vh, 184px);
 }
 
-.show > :is(.player, .commands) {
+.show > .desk {
   grid-column: 1 / -1;
+  margin-top: 20px;
 }
 
-.show > .player {
-  margin-top: 20px;
+.desk {
+  --inset: clamp(10px, 1.3vw, 18px);
+
+  padding: var(--inset);
+}
+
+/* 画面嵌在台面里，圆角与台面同心。 */
+.desk :is(.stage, .still) {
+  border-radius: calc(28px - var(--inset) + 4px);
+  background: var(--panel);
+  box-shadow: 0 0 0 1px light-dark(#0c0e1112, #ffffff14);
+}
+
+/* 台面下沿：左边是命令，右边是源代码。 */
+.run {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 20px;
+  margin-top: var(--inset);
+  padding-right: 18px;
+}
+
+.run .commands {
+  background: none;
+  box-shadow: none;
+}
+
+.run .more {
+  font-weight: 600;
 }
 
 /* 点步骤时画面会滚回屏幕，下方留一点空。 */
@@ -32,25 +61,15 @@
 .player {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(240px, 320px);
-  gap: 24px clamp(24px, 3.6vw, 52px);
+  gap: 24px clamp(24px, 3vw, 44px);
   align-items: center;
+  padding-right: clamp(0px, 1.4vw, 20px);
 }
 
-.stage,
-.still {
+.stage {
   position: relative;
   aspect-ratio: 16 / 10;
-  border-radius: 28px;
-  background: var(--panel);
   overflow: hidden;
-}
-
-.still img {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .stage video {
@@ -235,44 +254,65 @@
 .others {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-  gap: clamp(56px, 7vw, 88px) clamp(28px, 4vw, 56px);
+  gap: clamp(28px, 3vw, 44px);
   margin-top: 44px;
 }
 
 .others article {
   display: grid;
-  grid-template-rows: auto auto 1fr auto auto;
-  gap: 10px;
+  grid-template-rows: auto auto 1fr auto;
+}
+
+.others :is(h3, p) {
+  margin-inline: 14px;
 }
 
 .others h3 {
-  margin-top: 14px;
-  font-size: 22px;
+  margin-top: 24px;
+  font-size: 24px;
+  letter-spacing: -0.02em;
 }
 
 .others p {
+  margin-top: 8px;
   color: var(--soft);
-}
-
-.others .commands {
-  margin-top: 10px;
-}
-
-.others .more {
-  margin-top: 4px;
 }
 
 /* 命令大多只有一行，复制按钮放在同一行。 */
 @media (min-width: 561px) {
-  .gallery .commands {
+  .show .commands {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
   }
 
-  .gallery .commands .button {
+  .show .commands .button {
     margin: 0 20px 0 0;
   }
+}
+
+/* 小一些的板上，命令独占一行，按钮与源代码在它下面。 */
+.others .run {
+  grid-template-columns: auto 1fr;
+  gap: 0 20px;
+  padding: 0 14px 12px;
+}
+
+.others .commands {
+  display: contents;
+}
+
+.others .commands .code {
+  grid-column: 1 / -1;
+  padding: 14px 0 18px;
+}
+
+.others .commands .button {
+  margin: 0;
+}
+
+.others .run .more {
+  grid-column: 2;
 }
 
 @media (max-width: 1000px) {
@@ -282,12 +322,18 @@
 
   .steps {
     gap: 24px;
+    padding-inline: 14px;
   }
 }
 
 @media (max-width: 560px) {
-  :is(.stage, .still) {
-    border-radius: 20px;
+  .run {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0 0 12px;
+  }
+
+  .run .more {
+    margin-left: 20px;
   }
 
   :is(.play, .key) {

@@ -23,26 +23,110 @@
   font: inherit;
 }
 
-/* 只给读屏软件。 */
-.unseen {
+/* 架构页的页首：同一个路口的四层，载入时由叠在一起到逐层分开。 */
+@property --gap {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 21%;
+}
+
+.opening.tall {
+  grid-template-columns: 5fr 7fr;
+  align-items: start;
+}
+
+/* 英文标题较长，要让开右侧各层的名称。 */
+:lang(en) .opening.tall h1 {
+  font-size: clamp(44px, 6.1vw, 94px);
+}
+
+.opening.tall .lead {
+  max-width: 19em;
+  margin-top: 28px;
+}
+
+.words {
+  position: sticky;
+  top: 130px;
+}
+
+.layers {
+  position: relative;
+  /* 一张图的高约为宽的 74%，另有三段间隔。 */
+  aspect-ratio: 100 / 134;
+  /* 四层一起放得进窗口。 */
+  width: min(100%, 64vh);
+  margin: -50px 0 0 auto;
+  animation: explode 1.9s cubic-bezier(0.2, 0.9, 0.2, 1) both;
+}
+
+@keyframes explode {
+  from {
+    --gap: 1.5%;
+  }
+}
+
+.layers > div {
   position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+  inset: 0 0 auto;
+}
+
+.layers > div:nth-child(1) {
+  top: calc(var(--gap) * 2.1);
+}
+
+.layers > div:nth-child(2) {
+  top: calc(var(--gap) * 1.4);
+}
+
+.layers > div:nth-child(3) {
+  top: calc(var(--gap) * 0.7);
+}
+
+.layers img {
+  width: 100%;
+  height: auto;
+}
+
+/* 每层的名称在沙盘左角之外，由一条细线相连。 */
+.layers span {
+  position: absolute;
+  top: 47.5%;
+  right: 96%;
+  padding-right: 74px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  translate: 0 -50%;
+}
+
+.layers span::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: 60px;
+  height: 1.5px;
+  background: linear-gradient(90deg, var(--line), var(--soft));
 }
 
 /* 职责划分：应用与 LaneFlow 各占一条车道，中间是分道虚线。 */
+.plate.sheet,
+.plate.crates {
+  margin: clamp(36px, 5vw, 60px) 0 0;
+  padding: clamp(12px, 1.6vw, 22px) clamp(22px, 3vw, 44px);
+}
+
 .duties {
   width: 100%;
-  margin-top: clamp(36px, 5vw, 60px);
   border-collapse: collapse;
   background: repeating-linear-gradient(var(--soft) 0 16px, transparent 16px 40px) 58.5% 0 / 2px 100% no-repeat;
   text-align: start;
 }
 
 .duties :is(th, td) {
-  padding: 18px 0;
+  padding: 20px 0;
   vertical-align: top;
   text-align: start;
 }
@@ -62,9 +146,14 @@
   padding-left: clamp(24px, 4vw, 56px);
 }
 
+/* 窄屏上没有表头，每一格的上方写明是谁的职责。 */
+.duties small {
+  display: none;
+}
+
 .duties thead th {
-  padding-top: 0;
-  font-size: 19px;
+  font-size: 22px;
+  letter-spacing: -0.02em;
 }
 
 .duties tbody tr {
@@ -76,7 +165,7 @@
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   grid-template-rows: auto 1fr 1fr;
-  gap: 14px 34px;
+  gap: 18px 34px;
   margin: clamp(36px, 5vw, 60px) 0 0;
   padding: 0;
   list-style: none;
@@ -88,20 +177,30 @@
   grid-template-rows: subgrid;
 }
 
-.stage {
-  color: var(--soft);
-  font-size: 14px;
+.stage img {
+  width: 114%;
+  max-width: none;
+  height: auto;
+  margin: 0 -7%;
+}
+
+.stage span {
+  display: block;
+  margin-top: 4px;
+  font-size: 19px;
+  font-weight: 700;
 }
 
 .node {
+  --thick: 4px;
+
   position: relative;
   align-content: center;
   padding: 20px 22px;
   border-radius: 22px;
-  background: var(--panel);
 }
 
-.node:only-of-type {
+.stage + .node:last-child {
   grid-row: span 2;
 }
 
@@ -116,13 +215,8 @@
   line-height: 1.55;
 }
 
-.node.optional {
-  background: none;
-  box-shadow: inset 0 0 0 1.5px var(--line);
-}
-
 .pipeline li + li .node::before,
-.pipeline li + li .node:only-of-type::after {
+.pipeline li + li .stage + .node:last-child::after {
   content: '';
   position: absolute;
   top: 50%;
@@ -135,103 +229,48 @@
 }
 
 /* 路网与车型都进入 TrafficWorld。 */
-.pipeline li + li .node:only-of-type::before {
+.pipeline li + li .stage + .node:last-child::before {
   top: 25%;
 }
 
-.pipeline li + li .node:only-of-type::after {
+.pipeline li + li .stage + .node:last-child::after {
   top: 75%;
 }
 
-/* 一次步进：四条线是四个线程，填满的是正在计算的线程。 */
-.phases {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 34px;
-  margin: clamp(36px, 5vw, 60px) 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.threads {
-  display: grid;
-  gap: 10px;
-  margin-bottom: 26px;
-}
-
-.threads i {
-  height: 8px;
-  border-radius: 4px;
-  background: linear-gradient(var(--ink) 0 0) 0 / var(--busy, 0) 100% no-repeat var(--panel);
-}
-
-.threads.many {
-  & i:nth-child(1) {
-    --busy: 94%;
-  }
-
-  & i:nth-child(2) {
-    --busy: 100%;
-  }
-
-  & i:nth-child(3) {
-    --busy: 86%;
-  }
-
-  & i:nth-child(4) {
-    --busy: 97%;
-  }
-}
-
-.threads.one i:first-child {
-  --busy: 100%;
-}
-
-.phases p,
-.rules p {
-  margin-top: 8px;
-  color: var(--soft);
-}
-
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 28px;
+.moment ~ .note {
+  max-width: 62em;
   margin-top: 32px;
-}
-
-.legend i {
-  display: inline-block;
-  width: 26px;
-  height: 14px;
-  margin-right: 10px;
-  vertical-align: -2px;
-}
-
-.legend .many {
-  background: repeating-linear-gradient(var(--ink) 0 2px, transparent 2px 4px);
-}
-
-.legend .one {
-  background: linear-gradient(var(--ink) 0 0) center / 100% 2px no-repeat;
 }
 
 .rules {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 44px clamp(32px, 6vw, 88px);
+  gap: 28px;
   margin-top: clamp(36px, 5vw, 60px);
 }
 
-.crates {
-  margin: clamp(36px, 5vw, 60px) 0 0;
+.rules > div {
+  padding: clamp(26px, 3vw, 42px);
+}
+
+.rules h3 {
+  font-size: clamp(21px, 1.9vw, 26px);
+  letter-spacing: -0.02em;
+}
+
+.rules p {
+  color: var(--soft);
+  margin-top: 12px;
 }
 
 .crates > div {
   display: grid;
   grid-template-columns: 4fr 6fr 2fr;
   gap: 6px clamp(24px, 4vw, 56px);
-  padding-block: 18px;
+  padding-block: 20px;
+}
+
+.crates > div + div {
   border-top: 1px solid var(--line);
 }
 
@@ -252,90 +291,143 @@
   color: var(--soft);
 }
 
-/* 能力：组名停在左侧，右侧逐项列出。 */
+/* 能力：插图与组名停在左侧，右侧逐项列出。 */
 .groups {
   display: grid;
-  gap: clamp(72px, 11vh, 120px);
+  gap: clamp(96px, 15vh, 170px);
 }
 
 .group {
   display: grid;
-  grid-template-columns: 3fr 9fr;
-  gap: 24px clamp(24px, 4vw, 56px);
+  grid-template-columns: 5fr 8fr;
+  gap: 24px clamp(24px, 4vw, 64px);
 }
 
-.group > h2 {
+.sign {
   position: sticky;
-  top: 32px;
+  top: 104px;
   align-self: start;
-  font-size: clamp(26px, 2.6vw, 36px);
+}
+
+.sign img {
+  width: 108%;
+  max-width: none;
+  height: auto;
+  margin: 0 0 6px -6%;
+}
+
+.sign h2 {
+  font-size: clamp(34px, 3.8vw, 54px);
+}
+
+.group > .plate {
+  align-self: start;
+  padding: clamp(6px, 0.8vw, 12px) clamp(22px, 2.6vw, 38px);
 }
 
 .group article {
   display: grid;
-  grid-template-columns: 3fr 6fr auto;
-  gap: 8px clamp(20px, 3vw, 40px);
-  padding-block: 26px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px 24px;
+  padding-block: clamp(24px, 2.4vw, 34px);
+}
+
+.group article + article {
   border-top: 1px solid var(--line);
+}
+
+.group h3 {
+  font-size: clamp(20px, 1.7vw, 24px);
+  letter-spacing: -0.02em;
+}
+
+.group article > div {
+  grid-row: 2;
+  grid-column: 1 / -1;
 }
 
 .limit {
   display: flex;
   gap: 12px;
-  margin-top: 10px;
+  margin-top: 14px;
   color: var(--soft);
   font-size: 15px;
 }
 
 .limit strong {
   flex: none;
+  align-self: start;
+  padding: 2px 10px;
+  border-radius: 99px;
+  background: light-dark(#0c0e110d, #ffffff12);
+  color: var(--ink);
+  font-size: 13px;
   font-weight: 600;
 }
 
 .see {
-  display: grid;
-  align-content: start;
-  justify-items: end;
-  gap: 4px;
-  min-width: 4.5em;
+  display: flex;
+  gap: 18px;
+  align-items: center;
   font-size: 14px;
-  line-height: 1.9;
 }
 
-.missing-list,
-.next ul {
+.missing-list {
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.missing-list li,
-.next li {
-  padding-block: 16px;
-  border-top: 1px solid var(--line);
+.missing-list li {
+  padding-block: 18px;
+}
+
+.missing-list li + li {
+  border-top: 1px dashed var(--line);
 }
 
 .missing-list + .note {
-  margin-top: 10px;
-}
-
-.next ul {
-  margin-top: 28px;
+  margin: 4px 0 20px;
 }
 
 @media (max-width: 1000px) {
   .head,
-  .group {
+  .group,
+  .opening.tall {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .group > h2 {
+  .words,
+  .sign {
     position: static;
+  }
+
+  .layers {
+    width: min(100%, 560px);
+    margin: 0;
+  }
+
+  .layers span {
+    top: 66%;
+    right: auto;
+    left: 2%;
+    padding: 0;
+    font-size: 14px;
+  }
+
+  .layers span::after {
+    content: none;
+  }
+
+  .sign img {
+    width: min(100%, 460px);
+    margin-left: 0;
   }
 
   .pipeline {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: none;
+    gap: 14px;
   }
 
   .pipeline li {
@@ -346,46 +438,34 @@
   }
 
   .stage,
-  .node:only-of-type {
+  .stage + .node:last-child {
     grid-column: 1 / -1;
     grid-row: auto;
   }
 
-  .pipeline li + li .node::before,
-  .pipeline li + li .node:only-of-type::before,
-  .pipeline li + li .node:only-of-type::after {
-    display: none;
+  .stage {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin-top: 18px;
   }
 
-  .phases {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0;
-  }
-
-  .phases li {
-    display: grid;
-    grid-template-columns: 72px minmax(0, 1fr);
-    gap: 0 24px;
-    padding-block: 20px;
-    border-top: 1px solid var(--line);
-  }
-
-  .threads {
-    grid-row: span 2;
-    align-content: center;
-    gap: 6px;
+  .stage img {
+    width: 150px;
     margin: 0;
   }
 
-  .threads i {
-    height: 6px;
+  .pipeline li + li .node::before,
+  .pipeline li + li .stage + .node:last-child::before,
+  .pipeline li + li .stage + .node:last-child::after {
+    display: none;
   }
 }
 
 @media (max-width: 760px) {
   .rules {
     grid-template-columns: minmax(0, 1fr);
-    gap: 32px;
+    gap: 20px;
   }
 
   /* 每一行先写事项，再依次写两边各做什么。 */
@@ -403,6 +483,10 @@
     padding-block: 20px;
   }
 
+  .duties tbody tr:first-child {
+    border-top: 0;
+  }
+
   .duties tr > :is(:first-child, :nth-child(2), :nth-child(3)) {
     width: auto;
     padding: 0;
@@ -412,20 +496,13 @@
     margin-top: 10px;
   }
 
-  .duties td::before {
-    content: attr(data-side);
+  .duties td small {
     display: block;
     color: var(--soft);
     font-size: 14px;
   }
 
-  .crates > div,
-  .group article {
+  .crates > div {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .see {
-    display: flex;
-    gap: 20px;
   }
 }

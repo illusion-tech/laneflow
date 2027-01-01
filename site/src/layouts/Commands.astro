@@ -17,7 +17,7 @@ const { language, label, lang = 'shellscript', text } = Astro.props;
 
 <div class="commands">
   <Code lang={lang} aria-label={label} text={text} />
-  <button type="button" class="button" data-part="copy" hidden>{copyText[language].copy}</button>
+  <button type="button" class="button" data-part="copy" data-glass="bar" hidden>{copyText[language].copy}</button>
 </div>
 <script>
   import '../scripts/copy';

@@ -1,0 +1,276 @@
+---
+// 单个时间步的慢放：上面是路口，下面是各个线程的时间线（step.ts）。没有脚本时只有五个阶段的文字。
+import Board from '../board/Board.astro';
+import PlayButton from '../layouts/PlayButton.astro';
+import type { ArchitectureCopy } from './architecture';
+
+interface Props {
+  text: ArchitectureCopy['step'];
+}
+
+const { text } = Astro.props;
+/** 可选的线程数。 */
+const THREADS = [1, 2, 4, 8];
+/** 由多个线程计算的阶段。 */
+const PARALLEL = [true, true, false, true, false];
+---
+
+<div class="plate moment" data-part="moment">
+  <Board label={text.board}>
+    <div class="tools" data-part="tools" hidden>
+      <PlayButton />
+      <div class="choice" role="group" aria-labelledby="threads-label" data-part="threads" data-glass="bar">
+        <span id="threads-label">{text.threads}</span>
+        {
+          THREADS.map((count) => (
+            <button type="button" data-value={count} aria-pressed={count === 4}>
+              {count}
+            </button>
+          ))
+        }
+      </div>
+    </div>
+  </Board>
+  <div class="lanes" data-part="lanes" data-finished={text.finished} hidden>
+    <canvas aria-hidden="true"></canvas>
+    <input type="range" min="0" max="1" value="0" step="any" aria-label={text.timeline} data-part="scrub" />
+    <div class="grip" data-glass="clear" aria-hidden="true"></div>
+  </div>
+  <ol class="phases">
+    {
+      text.phases.map((phase, index) => (
+        <li data-part="phase">
+          <button type="button" disabled>
+            {phase.title}
+          </button>
+          <p>
+            {phase.text}
+            <small>{PARALLEL[index] ? text.parallel : text.serial}</small>
+          </p>
+        </li>
+      ))
+    }
+  </ol>
+</div>
+<script>
+  import './step';
+</script>
+
+<style>
+  /* 单步慢放（reference/step.ts）：路口、各线程的时间线与五个阶段的说明。 */
+  .moment {
+    --thread-1: light-dark(#257de0, #338ced);
+    --thread-2: light-dark(#f47230, #e76624);
+    --thread-3: light-dark(#00b894, #00a888);
+    --thread-4: light-dark(#f2a600, #d28e05);
+    --thread-5: light-dark(#ee7fac, #e24d8b);
+    --thread-6: light-dark(#008a17, #0aac23);
+    --thread-7: light-dark(#6a4ce2, #9887ef);
+    --thread-8: light-dark(#ec4647, #eb6263);
+
+    margin-top: clamp(36px, 5vw, 60px);
+  }
+
+  .moment :global(.board) {
+    aspect-ratio: 156 / 60;
+    border-radius: 28px 28px 0 0;
+  }
+
+  /* 路口、时间线与文字一起放得进窗口；窗口矮时上下少看一些。 */
+  @media (min-width: 761px) {
+    .moment :global(.board) {
+      aspect-ratio: auto;
+      height: clamp(230px, 100svh - 492px, min(492px, (100vw - 2 * var(--side)) * 60 / 156));
+    }
+  }
+
+  @media (min-width: 761px) and (max-height: 700px) {
+    .moment .lanes {
+      margin-top: 20px;
+    }
+
+    .moment .lanes canvas {
+      height: 124px;
+    }
+  }
+
+  .tools {
+    position: absolute;
+    bottom: clamp(16px, 2.4vw, 28px);
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    translate: -50% 0;
+  }
+
+  .lanes {
+    position: relative;
+    margin: 34px clamp(18px, 2.4vw, 34px) 0;
+    touch-action: pan-y;
+  }
+
+  .lanes canvas {
+    display: block;
+    width: 100%;
+    height: 176px;
+  }
+
+  /* 盖在时间线上的原生滑块，左右各多出半个滑块的宽度。 */
+  .lanes input {
+    position: absolute;
+    top: 0;
+    left: calc(var(--from, 0px) - 18px);
+    width: calc(var(--length, 100%) + 36px);
+    height: 132px;
+    margin: 0;
+    opacity: 0;
+    cursor: grab;
+    touch-action: pan-y;
+  }
+
+  .lanes input:active {
+    cursor: grabbing;
+  }
+
+  .lanes input::-webkit-slider-thumb {
+    width: 36px;
+    height: 132px;
+  }
+
+  .lanes .grip {
+    position: absolute;
+    top: 66px;
+    left: var(--at, 0);
+    width: 36px;
+    height: 168px;
+    border-radius: 18px;
+    translate: -50% -50%;
+    pointer-events: none;
+  }
+
+  .lanes input:focus-visible + .grip {
+    outline: 2px solid var(--link);
+    outline-offset: 3px;
+  }
+
+  /* 五个阶段的文字，与上方的时间线对齐。 */
+  .phases {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    column-gap: 28px;
+    margin: 0;
+    padding: 16px clamp(18px, 2.4vw, 34px) clamp(26px, 3vw, 38px);
+    list-style: none;
+  }
+
+  .phases button {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+
+  .phases button:disabled {
+    cursor: default;
+  }
+
+  .phases p {
+    margin-top: 8px;
+    color: var(--soft);
+  }
+
+  .phases small {
+    display: block;
+    margin-top: 8px;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  [data-live] .phases li {
+    opacity: 0.45;
+    transition: opacity 0.35s;
+  }
+
+  [data-live] .phases :is(li[data-current], li:hover) {
+    opacity: 1;
+  }
+
+  @media (max-width: 760px) {
+    .moment :global(.board) {
+      aspect-ratio: 1;
+    }
+
+    .moment .choice {
+      bottom: 14px;
+    }
+
+    .lanes {
+      margin-inline: 18px;
+    }
+
+    .lanes .grip {
+      width: 30px;
+    }
+
+    .phases {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 20px;
+      padding-inline: 18px;
+    }
+
+    /* 五个名称排成一行，下面只显示当前阶段的说明。 */
+    [data-live] .phases {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 0 6px;
+    }
+
+    [data-live] .phases li {
+      display: contents;
+    }
+
+    [data-live] .phases button {
+      grid-row: 1;
+      min-height: 44px;
+      color: var(--soft);
+      font-size: 17px;
+      letter-spacing: 0;
+    }
+
+    [data-live] .phases [data-current] button {
+      color: var(--ink);
+    }
+
+    [data-live] .phases p {
+      grid-row: 2;
+      grid-column: 1 / -1;
+      visibility: hidden;
+    }
+
+    [data-live] .phases [data-current] p {
+      visibility: visible;
+    }
+  }
+
+  @media (max-width: 380px) {
+    .tools {
+      gap: 8px;
+    }
+
+    .tools .choice {
+      padding-left: 14px;
+    }
+
+    .tools .choice span {
+      margin-right: 6px;
+    }
+
+    .tools .choice button {
+      min-width: 36px;
+    }
+  }
+</style>

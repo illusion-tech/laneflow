@@ -46,6 +46,11 @@ export interface ArchitectureCopy {
     readonly phases: readonly [Item, Item, Item, Item, Item];
     readonly parallel: string;
     readonly serial: string;
+    readonly threads: string;
+    readonly timeline: string;
+    readonly finished: string;
+    readonly board: string;
+    readonly note: string;
   };
   readonly rules: { readonly heading: string; readonly items: readonly Item[] };
   readonly crates: {
@@ -140,8 +145,13 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         { title: 'Move', text: 'Compute the new speed and position of each vehicle under those decisions.' },
         { title: 'Commit', text: 'All new states take effect together. If anything fails, the step is discarded.' },
       ],
-      parallel: 'Parallel, thread count is configurable',
-      serial: 'Computed on one thread',
+      parallel: 'Parallel',
+      serial: 'One thread',
+      threads: 'Threads',
+      timeline: 'Progress through the step',
+      finished: 'Step complete',
+      board: 'A junction seen from above, with the vehicles each phase is working on.',
+      note: 'The host sets the number of threads. Vehicle positions come from a recorded simulation, with the motion of one step exaggerated. The timeline is a diagram: it shows which work runs in parallel, not measured times.',
     },
     rules: {
       heading: 'What you can rely on',
@@ -267,8 +277,13 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
         { title: '运动', text: '根据裁决结果计算每辆车的新速度和新位置。' },
         { title: '提交', text: '所有新状态同时生效，计算失败时保持上一步的状态不变。' },
       ],
-      parallel: '并行计算，线程数可配置',
+      parallel: '并行计算',
       serial: '单线程计算',
+      threads: '线程数',
+      timeline: '时间步的进度',
+      finished: '完成',
+      board: '俯视的路口，标出各阶段正在计算的车辆。',
+      note: '线程数由应用指定。车辆位置取自实际模拟，单步位移经过放大；时间线用于说明各项工作的并行关系，不代表实测耗时。',
     },
     rules: {
       heading: '设计保证',

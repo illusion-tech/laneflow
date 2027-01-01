@@ -35,6 +35,7 @@ function drop(clip: HTMLVideoElement | undefined): void {
 function connect(player: HTMLElement): void {
   const stage = element(player, '[data-part="stage"]', HTMLElement);
   const key = element(player, '[data-part="key"]', HTMLElement);
+  const name = element(key, 'span', HTMLElement);
   const toggle = element(player, '[data-part="toggle"]', HTMLButtonElement);
   /** 指向浅色与深色两段录屏的链接。 */
   const clips = [...player.querySelectorAll<HTMLAnchorElement>('[data-part="clip"]')];
@@ -77,7 +78,7 @@ function connect(player: HTMLElement): void {
       step.ariaCurrent = now >= from && now < to ? 'step' : null;
     });
     const pressed = presses.findLast(({ at }) => at <= now && now < at + KEY_SHOWN);
-    if (pressed) key.textContent = pressed.key;
+    if (pressed) name.textContent = pressed.key;
     key.toggleAttribute('data-shown', Boolean(pressed));
     if (!shown.paused) frame = requestAnimationFrame(draw);
   };

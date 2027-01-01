@@ -59,9 +59,13 @@ const others = [
         <section class="show" id={show.name}>
           <h2 id={`${show.name}-title`}>{text.shows[show.name].title}</h2>
           <p class="lead">{text.shows[show.name].text}</p>
-          <Player name={show.name} text={text.player} steps={text.shows[show.name].steps} />
-          <Commands language={language} label={text.command(show.example)} text={example(show.example)} />
-          <a class="more" href={source(show.document)}>{text.source}</a>
+          <div class="plate desk">
+            <Player name={show.name} text={text.player} steps={text.shows[show.name].steps} />
+            <div class="run">
+              <Commands language={language} label={text.command(show.example)} text={example(show.example)} />
+              <a class="more" href={source(show.document)}>{text.source}</a>
+            </div>
+          </div>
         </section>
       ))
     }
@@ -70,16 +74,18 @@ const others = [
       <div class="others">
         {
           others.map((other) => (
-            <article>
+            <article class="plate desk">
               <Still light={other.light} dark={other.dark} />
               <h3>{text.others[other.name].title}</h3>
               <p>{text.others[other.name].text}</p>
-              <Commands
-                language={language}
-                label={text.command(other.example)}
-                text={example(other.example) + other.more}
-              />
-              <a class="more" href={source(other.name)}>{text.source}</a>
+              <div class="run">
+                <Commands
+                  language={language}
+                  label={text.command(other.example)}
+                  text={example(other.example) + other.more}
+                />
+                <a class="more" href={source(other.name)}>{text.source}</a>
+              </div>
             </article>
           ))
         }
