@@ -69,6 +69,11 @@ const NOT_FOUND: &str = "main.missing";
 const COPY: &str = "[data-part=\"copy\"]";
 const HERO: &str = "[data-demo=\"hero\"]";
 const DIGEST_CHECK: &str = "[data-demo=\"check\"]";
+/// 重放演示的结论，以及移走车辆与重放的按钮。加入它们之前发布的网站没有这些按钮，回退时不核对。
+const VERDICT: &str = "[data-part=\"verdict\"]";
+const REMOVE: &str = "[data-part=\"remove\"]";
+const AGAIN: &str = "[data-part=\"again\"]";
+const AGAIN_MARK: &str = "data-part=\"again\"";
 const PLAY: &str = "[data-part=\"play\"]";
 /// 首屏底部的控件：三个视角、播放、车辆数与倍速。
 const CONTROLS: [&str; 6] = [
@@ -202,6 +207,11 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 .is_ok_and(|page| page.contains(PROGRESS_MARK))
             {
                 check_loading(&browser, &shared, port)?;
+            }
+            if fs::read_to_string(dist.join("index.html"))
+                .is_ok_and(|page| page.contains(AGAIN_MARK))
+            {
+                check_rewind(&browser, port)?;
             }
             check_live_language(&browser, gate, port)?;
             check_missing_scripts(&browser, &shared.missing, port)?;
@@ -535,6 +545,46 @@ fn check_loading(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<()
         ));
     }
     println!("由核对先下载模拟模块时，首屏的进度计入已经收到的部分，车流出现之后才能选车");
+    Ok(())
+}
+
+/// 重放时画面先平稳地回到起点。其间不能移走车辆，否则操作会记录到画面以外的一步。
+fn check_rewind(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.resize(WINDOW)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[0]))?;
+    let [verdict, remove, again] = [
+        browser.find(VERDICT)?,
+        browser.find(REMOVE)?,
+        browser.find(AGAIN)?,
+    ];
+    let can = |button: &str| {
+        browser
+            .attribute(button, "aria-disabled")
+            .map(|value| value.as_deref() == Some("false"))
+    };
+    let read = || {
+        browser
+            .attribute(&verdict, "data-verdict")
+            .map(Option::unwrap_or_default)
+    };
+    if !wait_until(|| can(&remove))? {
+        return Err("重放演示没有开始，不能移走车辆".to_owned());
+    }
+    browser.press(&remove)?;
+    if !wait_until(|| Ok(can(&again)? && read()? == "moved"))? {
+        return Err(format!("移走一辆车后应有车辆偏离，结论为 {}", read()?));
+    }
+    browser.press(&again)?;
+    let start = Instant::now();
+    while !can(&remove)? && start.elapsed() < DEADLINE {}
+    let (is_ready, shown) = (can(&remove)?, read()?);
+    let errors = browser.errors()?;
+    if !is_ready || shown == "busy" || !errors.is_empty() {
+        return Err(format!(
+            "重放时，画面回到起点之后才能移走车辆：可以移走为 {is_ready}，结论为 {shown}\n{errors}"
+        ));
+    }
+    println!("重放演示回到起点之后才接受操作");
     Ok(())
 }
 
