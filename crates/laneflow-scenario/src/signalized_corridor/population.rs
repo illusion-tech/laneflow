@@ -1129,6 +1129,8 @@ impl CorridorPopulationController {
         let removed = self
             .running_slot(vehicle)
             .ok_or(CorridorPopulationError::UnknownCompletionVehicle { vehicle })?;
+        // 上一步的完成记录按原来的下标保存，须在 slot 前移之前清除。
+        self.reset_completion_scratch();
         self.slots.remove(removed);
         self.completion_seen.remove(removed);
         for slot_index in &mut self.pending {
