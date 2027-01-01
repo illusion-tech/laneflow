@@ -65,7 +65,9 @@ fn gate_batch_replays_only_missing_emissions_and_delays_failure_until_after_rows
             for _ in 1..tick {
                 world.step(TickInput::new(100)).unwrap();
             }
+            let sequence = world.state.committed.observation_state_sequence;
             let snapshot = world.capture_snapshot().unwrap();
+            let waiting = world.latest_waiting_decisions().to_vec();
             let previous = world.latest_conflict_decisions().to_vec();
             let events = world.latest_transition_events().to_vec();
             let (result, seen) = run(&mut world, probe);
@@ -85,7 +87,9 @@ fn gate_batch_replays_only_missing_emissions_and_delays_failure_until_after_rows
                 }
             }
             if error.is_some() {
+                assert_eq!(world.state.committed.observation_state_sequence, sequence);
                 assert_eq!(world.capture_snapshot().unwrap(), snapshot);
+                assert_eq!(world.latest_waiting_decisions(), waiting);
                 assert_eq!(world.latest_conflict_decisions(), previous);
                 assert_eq!(world.latest_transition_events(), events);
                 world.step(TickInput::new(100)).unwrap();
@@ -93,6 +97,10 @@ fn gate_batch_replays_only_missing_emissions_and_delays_failure_until_after_rows
             assert_eq!(
                 world.capture_snapshot().unwrap(),
                 reference.capture_snapshot().unwrap()
+            );
+            assert_eq!(
+                world.state.committed.observation_state_sequence,
+                sequence.checked_next().unwrap()
             );
             assert_eq!(
                 world.latest_conflict_decisions(),

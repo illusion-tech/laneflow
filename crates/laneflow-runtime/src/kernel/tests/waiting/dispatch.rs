@@ -931,8 +931,16 @@ fn motion_mixed_errors_follow_rank_and_retry_matches_a_clean_tick() {
                     .unwrap();
                 assert_eq!(report.error, Some(error));
             }
+            assert_eq!(
+                world.state.committed.observation_state_sequence,
+                pristine.state.committed.observation_state_sequence
+            );
             assert_public_outputs_match(&world, &pristine);
             assert_eq!(world.step(TickInput::new(100)).unwrap(), expected);
+            assert_eq!(
+                world.state.committed.observation_state_sequence,
+                reference.state.committed.observation_state_sequence
+            );
             assert_public_outputs_match(&world, &reference);
         }
     }
