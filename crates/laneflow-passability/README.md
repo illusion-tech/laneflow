@@ -120,7 +120,10 @@
 `assess_excluding`。返回的 `ReducedScope` 只适用于剩余范围。确认不能删除已选工况、消除
 已知失败、改变原报告或沿用到另一份报告。需要另行确认继续时仅返回 `Decision::Confirm`。
 
-尚未接入编制工具。更新以两份完整受检修订为输入，不负责局部路网编制。本包不签发运行时通行许可。
+`Report::confirmations` 按行序列出需要确认的原工况和原因，区分参考违规、参考未核清与
+报告超限。调用方可结合 `motions` 查看原证据。即使存在优先阻止提交的已证失败，也保留这份
+清单。[道路编制工具][authoring]在生成发布描述符前执行条件和逐项确认。更新以完整受检修订
+为输入，不负责局部路网编制。本包不签发运行时通行许可。
 
 ## 复核
 
@@ -133,6 +136,7 @@ cargo test --locked -p xtask passability_is_opt_in
 
 完整约束和后续验收范围见[车辆准静态通过性分析][design]。
 
+[authoring]: ../../tools/laneflow-road-authoring/README.md
 [fixture]: tests/support/mod.rs
 [queries]: tests/checked_network.rs
 [coverage]: tests/network_coverage/mod.rs

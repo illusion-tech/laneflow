@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-vehicle-quasi-static-passability"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 decision_date = "2026-12-31"
 summary = "调用方可关闭分析，或按完整行程选择固定参考姿态或主动可控的可变车体姿态，独立设定验证范围和提交条件。"
 scope = "双轴、前轮转向、前后轮距相同的单刚体道路机动车在给定路面、轨迹和载荷下的只读分析及编制工具的提交条件"
@@ -30,7 +30,8 @@ related = ["adr-0021", "adr-0025", "adr-0036", "adr-0037", "design-network-compi
 分窗、窗外排除和跨缝复核。已支持按走廊稳定身份和车型载荷筛选，也可用调用方持有的旧报告
 对照两份完整受检修订，重列覆盖并复用未受影响的整程证据。全走廊外包和索引布局比较偏保守，
 可能扩大重算范围。其他走廊实体无法证明分离时保留未证。暂时只支持恒定实际车速或单个静止
-姿态。编制工具接入仍待实现，整体验收见 §8。
+姿态。[道路编制工具][authoring]已接入 LFRE 来源编译和进程内发布，在生成发布描述符前执行
+§6 的条件。整体验收见 §8。
 
 **普通路网编制默认不执行这项分析。** [路网编译器][compiler]照常核对设计车辆尺寸、
 冲突通行段及门后空间，完成制品生成与成套检查，再构建[受检的共享静态路网][checked]。
@@ -421,6 +422,12 @@ related = ["adr-0021", "adr-0025", "adr-0036", "adr-0037", "design-network-compi
 仅报告也不能绕过此项检查。后台任务完成时须重验当前候选、旧版基线和请求身份。旧候选的
 结果不能批准更新的编辑。阻止或失败时保留当前已提交来源、活动修订和旧报告。
 
+当前实现按同一次建网和同一次查询识别候选与请求。每个发布位置只接受当前编辑，基线来自
+该位置最后一次成功发布。重新编辑、重发请求或提交成功后，旧查询失效。仅修改处理条件时
+可以沿用原报告。继续确认逐一匹配原报告行及其原因，覆盖排除另按原缺口行、理由和规则版本
+检查。工具在生成 LFCP 后再次检查取消信号，把来源、受检修订、成套制品、报告和处理依据
+一并交付。持久化、认证和运行时切换仍由宿主执行。
+
 <a id="reuse"></a>
 ## 7. 只重算受影响的工况
 
@@ -494,4 +501,5 @@ related = ["adr-0021", "adr-0025", "adr-0036", "adr-0037", "design-network-compi
 [compiler]: network-compiler.md
 [checked]: ../adr/0025-checked-canonical-network-and-shared-static-network.md
 [cutover]: traffic-runtime-revision-cutover.md
+[authoring]: ../../tools/laneflow-road-authoring/README.md
 [analysis]: ../../crates/laneflow-passability/README.md

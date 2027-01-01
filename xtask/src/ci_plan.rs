@@ -2087,6 +2087,7 @@ mod tests {
         let analysis = "laneflow-passability";
         assert!(workspace.roots.contains_key(analysis));
         let consumers = workspace.closure(&BTreeSet::from([analysis.to_owned()]));
+        assert!(consumers.contains("laneflow-road-authoring"));
         for package in [
             "laneflow-runtime",
             "laneflow-spatial",

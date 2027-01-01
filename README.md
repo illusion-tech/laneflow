@@ -129,6 +129,7 @@ flowchart TD
 | 运行示例或接入 Bevy    | [`laneflow-bevy`][laneflow-bevy-readme]                                                                      |
 | 嵌入无窗口交通运行时   | [从源码接入无窗口交通运行时][source-integration]、[`laneflow-runtime`][laneflow-runtime-readme]              |
 | 编制路网、了解静态制品 | [`laneflow-compiler`][laneflow-compiler-readme]、[`laneflow-static-network`][laneflow-static-network-readme] |
+| 控制道路编制提交条件   | [`laneflow-road-authoring`][laneflow-road-authoring-readme]                                                  |
 | 试算车辆行程与车底净空 | [`laneflow-passability`][laneflow-passability-readme]                                                        |
 | 组织参考场景与车辆生成 | [`laneflow-scenario`][laneflow-scenario-readme]                                                              |
 | 理解架构和宿主职责     | [架构说明][architecture]、[定位与宿主边界][adr-0021]                                                         |
@@ -152,6 +153,7 @@ LaneFlow 采用 [Apache License 2.0][license]。品牌名称与标记的使用�
 [laneflow-runtime-readme]: crates/laneflow-runtime/README.md
 [laneflow-compiler-readme]: crates/laneflow-compiler/README.md
 [laneflow-static-network-readme]: crates/laneflow-static-network/README.md
+[laneflow-road-authoring-readme]: tools/laneflow-road-authoring/README.md
 [laneflow-passability-readme]: crates/laneflow-passability/README.md
 [laneflow-scenario-readme]: crates/laneflow-scenario/README.md
 [adr-0021]: docs/adr/0021-traffic-infrastructure-and-host-boundary.md

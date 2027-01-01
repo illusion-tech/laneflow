@@ -3287,6 +3287,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "laneflow-road-authoring"
+version = "0.0.0"
+dependencies = [
+ "laneflow-compiler",
+ "laneflow-format",
+ "laneflow-passability",
+ "laneflow-runtime",
+ "laneflow-static-contract",
+ "laneflow-static-network",
+]
+
+[[package]]
 name = "laneflow-road-editing-wire"
 version = "0.0.0"
 dependencies = [

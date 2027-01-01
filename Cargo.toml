@@ -21,6 +21,7 @@ members = [
     "tools/laneflow-junction-generator",
     "tools/laneflow-lust-converter",
     "tools/laneflow-os-probe",
+    "tools/laneflow-road-authoring",
     "tools/laneflow-synth-generator",
     "tools/laneflow-synth-harness",
     "tools/laneflow-traffic-verification",

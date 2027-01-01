@@ -110,6 +110,49 @@ pub struct TrialReport {
     count: usize,
 }
 
+/// 在“已证失败时阻止提交”条件下，须逐项核对的继续理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfirmationReason {
+    ReferenceViolation,
+    ReferenceUnproven,
+    ReportLimit(ReportLimit),
+}
+
+/// 原行绑定工况、策略与核对规则。相同内容的其他报告行不能替代它。
+#[derive(Clone, Copy, Debug)]
+pub struct Confirmation<'a> {
+    /// 在当前报告中的下标，可直接查询 [`Report::motions`] 和 [`Report::execution`]。
+    pub index: usize,
+    pub row: &'a TrialReport,
+    pub reason: ConfirmationReason,
+}
+
+impl PartialEq for Confirmation<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+            && std::ptr::eq(self.row, other.row)
+            && self.reason == other.reason
+    }
+}
+
+impl Eq for Confirmation<'_> {}
+
+impl TrialReport {
+    fn confirmation_reason(&self, strategy: Strategy<'_>) -> Option<ConfirmationReason> {
+        if let Some(limit) = self.report_limit {
+            return Some(ConfirmationReason::ReportLimit(limit));
+        }
+        if !matches!(strategy, Strategy::VariableBody(_)) || self.selected != Verdict::Unproven {
+            return None;
+        }
+        match self.reference {
+            Verdict::Fail => Some(ConfirmationReason::ReferenceViolation),
+            Verdict::Unproven => Some(ConfirmationReason::ReferenceUnproven),
+            Verdict::Pass => None,
+        }
+    }
+}
+
 /// 对当前报告中一项缺口的明确排除。范围由原行的车型载荷和覆盖要求确定。
 #[derive(Clone, Copy, Debug)]
 pub struct GapExclusion<'a> {
@@ -241,6 +284,24 @@ impl<'a> Report<'a> {
         })
     }
 
+    /// 按报告顺序列出需明确确认的工况。已证失败优先，即使确认全部工况也不能抵消失败。
+    pub fn confirmations(&self) -> impl Iterator<Item = Confirmation<'_>> {
+        let trials = match self.request {
+            Request::Disabled => &[][..],
+            Request::Trials(trials) => trials,
+            Request::Full(plan) => plan.trials,
+            Request::Selected(selection) => selection.plan.trials,
+        };
+        self.execution
+            .iter()
+            .zip(&self.entries)
+            .enumerate()
+            .filter_map(move |(index, (execution, row))| {
+                let reason = row.confirmation_reason(trials[execution.input_index].strategy)?;
+                Some(Confirmation { index, row, reason })
+            })
+    }
+
     fn remaining_gaps(&self, exclusions: &[GapExclusion<'_>]) -> Result<bool, Error> {
         let mut reservation = self.reserved;
         reservation.public::<GapExclusion<'_>>(exclusions.len())?;
@@ -296,10 +357,7 @@ impl<'a> Report<'a> {
             let trial = &trials[execution.input_index];
             reasons.failed |= row.selected == Verdict::Fail;
             reasons.uncertain |= row.selected == Verdict::Unproven;
-            reasons.confirm |= row.report_limit.is_some()
-                || (matches!(trial.strategy, Strategy::VariableBody(_))
-                    && row.selected == Verdict::Unproven
-                    && row.reference != Verdict::Pass);
+            reasons.confirm |= row.confirmation_reason(trial.strategy).is_some();
         }
         Ok(reasons.decision(condition))
     }

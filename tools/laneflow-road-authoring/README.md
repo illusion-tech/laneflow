@@ -1,0 +1,73 @@
+# laneflow-road-authoring
+
+这个 Rust 工具库从一组完整的 LFRE 道路编辑模块编制路网。在提交到工具的发布位置前，
+调用方可以要求[车辆准静态通过性分析][design]。默认关闭。分析使用已受检的同一份路网，
+切换车型、载荷和策略无需重新编译。普通编译入口与直接接入运行时的宿主仍按各自原有合同工作。
+
+## 从来源到发布
+
+1. 为一个发布位置创建 `Authoring::default()`。用 `RoadEditingModuleInput` 逐模块提供文档键和
+   LFRE 字节，向 `prepare` 传入完整模块清单和 `BuildOptions`。明确给出编译限额、编译器来源、
+   格式上限和建网选项。首次发射使用创世基线，后续使用上一次成功发布的 LFCA。
+2. `prepare` 完成准入、编译、发射、成套检查和共享静态路网构建。用返回的
+   `Candidate::network()` 只读查询，按[分析包说明][analysis]准备清单。若本次关闭验证，可省去清单。
+3. `start` 固定本次候选、验证范围和提交条件。调用 `Job::run` 取得 `Review`，可在作用域线程中执行。
+   查看 `review.report()` 中的工况、运动明细、覆盖缺口、执行量和复用情况。
+4. `assess` 预览判断。需要时单独确认覆盖排除或继续条件。仅更改结果处理可用 `set_condition`
+   重判原报告。更改验证策略、目标、额度或范围时重新 `start`。
+5. 向 `publish` 提交原 `Review`、`Consent` 与发布者来源。工具复核条件，通过编译器从同一套
+   制品构造 LFCP，再检查取消信号。成功后可用 `published()` 取回原来源、修订、LFCA、LFSM、
+   LFSD、LFCP、报告及判断依据。工具借用来源、候选、清单、报告和确认，调用方须保留这些输入。
+
+例如，已经有 `candidate`、该候选的全量清单 `plan` 和发布者来源 `publisher` 时，
+以下调用只允许所有目标均已证通过、覆盖完整的候选提交。
+
+```rust
+use laneflow_passability::Condition;
+use laneflow_road_authoring::{Consent, Scope, Validation};
+
+let validation = Validation {
+    scope: Scope::Full(&plan),
+    condition: Condition::RequirePass,
+};
+let review = tool.start(&candidate, validation)?.run()?;
+let publication = tool.publish(&review, Consent::default(), &publisher)?;
+```
+
+## 选择范围和条件
+
+- `Validation::default()` 选择 `Scope::Disabled` 和 `Condition::ReportOnly`。报告只记未执行，
+  不读车队、轨迹或旧验证报告。关闭时选择其他条件会拒绝请求。
+- `Scope::Full` 从候选重列基本覆盖。每一组车型和载荷可以独立选择固定参考姿态或可变车体姿态。
+- `Scope::Selected` 按走廊稳定身份和车型载荷选择完整行程。独立试算缺少基本覆盖清单，
+  只能交给分析包查询。
+- `Scope::Affected` 仍需完整新清单。工具只对照当前发布的受检路网和原报告。无发布或旧范围
+  不完整时退回全量并说明原因。重新清点覆盖，复用的失败和未证项仍参与判断。
+
+`ReportOnly` 允许附带失败或未证的完整报告发布。`BlockOnFailure` 遇到已证失败就阻止，
+其余结果可能需要提示或确认。`RequirePass` 要求剩余范围全部已证通过。
+`Decision::Warn` 允许继续，调用方应展示未证和覆盖缺口。`Decision::Block` 不能用确认放行。
+
+- **继续确认**。遇到 `Decision::Confirm`，按 `Report::confirmations()` 的原行顺序逐项展示
+  工况、策略、核对规则版本和具体原因。用 `Confirmation::index` 在 `Report::motions` 中查看未查范围。调用方明确同意后，
+  才把对应的原行和原因放入 `Consent::confirmations`。缺项、重复、错序、错因或使用别份报告
+  均拒绝。成功后原判断仍为 `Confirm`，未证仍为未证。
+- **覆盖排除**。将本次报告的原缺口行、排除理由和规则版本按行序放入 `Consent::exclusions`。
+  预览与发布使用同一清单。排除只收窄声明范围，不能删除工况或抵消失败。
+
+## 编辑、取消和宿主边界
+
+重新 `prepare` 或 `discard` 即作废旧候选。重新 `start` 即作废旧查询，即使修订号和请求内容相同。
+可在运行前取得 `Job::cancellation()`，并在提交前调用 `cancel()`。请求无效、取消、迟到、
+未满足条件或描述符生成失败均保留上一份发布。已完成的发布不会因事后取消而撤销。
+
+发布位置仅在进程内生效。宿主仍须执行持久化、认证、安装或修订切换的原有检查。
+运行时拒绝切换时，原世界继续使用原来源和修订。工具的发布与世界切换是两次独立提交。
+当前工具每次从完整来源编制候选，受影响范围仅节省验证工作。
+
+[端到端用例][tests]从 LFRE 写入开始，覆盖条件矩阵、跨修订复用、宿主安装与切换。
+运行 `cargo test --locked -p laneflow-road-authoring` 复核。
+
+[analysis]: ../../crates/laneflow-passability/README.md
+[design]: ../../docs/design/vehicle-quasi-static-passability.md
+[tests]: tests/authoring.rs

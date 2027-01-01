@@ -39,6 +39,7 @@ pub(super) static GROUPS: &[Group] = &[
             "laneflow-artifact-inspect",
             "laneflow-audit-test-support",
             "laneflow-corridor-generator",
+            "laneflow-road-authoring",
             "laneflow-scenario",
             "laneflow-spatial",
             "laneflow-synth-generator",

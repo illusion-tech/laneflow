@@ -25,8 +25,8 @@ pub use laneflow_static_network::vehicle::Cancellation;
 pub use margin::{Constraint, Location, Minimum, Part, Verdict};
 pub use motion::{Gap, MotionReport};
 pub use request::{
-    Condition, Decision, Error, GapExclusion, ReducedScope, Report, ReportLimit, Request, Search,
-    TrialReport, analyze, analyze_affected,
+    Condition, Confirmation, ConfirmationReason, Decision, Error, GapExclusion, ReducedScope,
+    Report, ReportLimit, Request, Search, TrialReport, analyze, analyze_affected,
 };
 pub use reuse::{Action, Baseline, Execution, Fallback, Update};
 pub use scope::{Envelope, Selection};
