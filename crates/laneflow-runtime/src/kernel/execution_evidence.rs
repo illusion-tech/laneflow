@@ -624,7 +624,37 @@ mod tests {
             assert!(resources.committed_bytes > 0);
             assert!(resources.workspace_bytes > 0);
             assert!(resources.active_plan_bytes > 0);
-            assert_eq!(resources.coordinator_scratch_bytes == 0, workers == 1);
+            // 单车在池内也直接重建占用。线程栈与按需增长的分段缓冲分开计量。
+            assert_eq!(stage(&evidence, "occupancy").dispatch.blocks, 0);
+            assert_eq!(resources.coordinator_scratch_bytes, 0);
+        }
+    }
+
+    #[test]
+    fn coordinator_scratch_tracks_partitioned_work_and_survives_evidence_reset() {
+        use crate::kernel::waiting::tests::multi_gate_world;
+
+        let _lock = RESOURCE_TEST_LOCK.lock().unwrap();
+        for workers in [1, 4] {
+            let mut world = multi_gate_world(128);
+            world.execution = WorldExecution::start_private(config(workers), &world.state);
+            assert_eq!(world.resource_evidence().coordinator_scratch_bytes, 0);
+            world.step(TickInput::new(100)).unwrap();
+            let retained = world.resource_evidence().coordinator_scratch_bytes;
+            let evidence = world.take_execution_evidence();
+            let occupancy = stage(&evidence, "occupancy").dispatch;
+            if workers == 1 {
+                assert_eq!(occupancy.blocks, 0);
+                assert_eq!(retained, 0);
+            } else {
+                assert!(occupancy.blocks > 1);
+                assert!(retained > 0);
+            }
+            assert_eq!(world.take_execution_evidence().steps, 0);
+            assert_eq!(
+                world.resource_evidence().coordinator_scratch_bytes,
+                retained
+            );
         }
     }
 }
