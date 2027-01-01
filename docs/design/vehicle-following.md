@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-vehicle-following"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "定义跟车、纵向控制、安全距离与投影。"
 scope = "Vehicle Following 的 Vehicle Profile、纵向状态、leader/occupancy、IIDM、safe-speed、per-edge 道路限速、minimum-gap-preserving geometry projection、事件、确定性与性能验收"
 applicability = "#applicability"
@@ -702,6 +702,10 @@ v_candidate = max(v_target, v_emergency_floor)
 本拍 `s_a` 减去本拍行程，跟车可行逐拍保持，与前车如何运动无关；整数位移不会使剩余
 间隙落入 1 mm 归零区，§11.3 的几何投影不触发。单拍速度降幅不超过 `b_f*dt` 加向零
 取整的 1 mm/s，由整数几何 §5 的 `ε_v` 覆盖。
+
+[借道转弯设计][borrowed-lane-turns] §4.3 另规定了共用进口前的连续制动条件。最近前车的
+停车界尚不可行时，如有该节适用的前车，仍按该节给出的可行停车界执行安全量化与整数
+保持。该界只用于保持，不能充当新的前车或到位目标。
 
 ## 11. Ballistic integration 与 no-overlap
 

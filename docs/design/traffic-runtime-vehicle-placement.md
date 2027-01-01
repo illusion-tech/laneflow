@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-vehicle-placement"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "定义车辆新生成与替换的运动安全准入。"
 scope = "spawn_vehicle 与 replace_completed_vehicle 在提交前的运动安全准入"
 applicability = "#applicability"
@@ -30,7 +30,8 @@ related = ["adr-0021", "adr-0036", "design-adapter-api", "design-borrowed-lane-t
 [借道转弯设计][borrowed-lane-turns] §4.2、§4.3 的纵向净距检查适用于生成和替换。放入或替换影响到
 借道跟车或共用进出口的局部跟车时，须对受影响的前后车检查正净距下界和跟车可行性，
 含后车即将进入约束范围的制动前视。共用出口上插入前车也须反查尚未整车驶出的普通后车。
-只预演第一拍不重叠仍可能在下一拍相切。
+车尾仍在共用进口上游时也按该节判定本次跟车关系。后车必须能在进口前或在前车后停住，
+放入新前车时还要反查被其他车辆隔开的后车。只预演第一拍不重叠仍可能在下一拍相切。
 
 关联文档：
 
