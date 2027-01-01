@@ -58,7 +58,8 @@ export class Board {
   #size: Spot = { x: 0, z: 0 };
   #colours = new Map<string, string>();
   readonly #ground: HTMLElement;
-  readonly #cars = { light: picture(lightCars.src), dark: picture(darkCars.src) };
+  readonly #cars: Partial<Record<'light' | 'dark', HTMLImageElement>> = {};
+  readonly #redraw: () => void;
   readonly #shadow = softShape();
 
   /** 大小、主题或图片改变之后调用 `redraw`。 */
@@ -70,6 +71,7 @@ export class Board {
     this.canvas = canvas;
     this.context = context;
     this.#ground = ground;
+    this.#redraw = redraw;
     new ResizeObserver(() => {
       this.#measure();
       redraw();
@@ -78,7 +80,6 @@ export class Board {
       this.#colours.clear();
       redraw();
     });
-    for (const image of Object.values(this.#cars)) image.addEventListener('load', redraw, { once: true });
     this.#measure();
   }
 
@@ -167,8 +168,8 @@ export class Board {
     context.scale(size, size);
     if (isNight) this.#headlights(length);
     context.globalAlpha = alpha;
-    const image = this.#cars[this.#theme];
-    if (image.complete && image.naturalWidth) {
+    const image = this.#picture;
+    if (image) {
       const cell = { width: image.naturalWidth / TINTS, height: (image.naturalWidth / TINTS / CELL.width) * CELL.height };
       const share = hash(car.id, 1);
       const column = this.isPlain ? (PLAIN[this.#theme][Math.floor(share * 2)] ?? 0) : Math.floor(share * TINTS);
@@ -235,6 +236,20 @@ export class Board {
     context.fill();
   }
 
+  /** 车辆的图片。当前主题的一张在第一次画车时才下载，下载完后重画，其间沿用另一张。 */
+  get #picture(): HTMLImageElement | undefined {
+    const theme = this.#theme;
+    if (!this.#cars[theme]) {
+      const image = new Image();
+      image.decoding = 'async';
+      image.addEventListener('load', this.#redraw, { once: true });
+      image.src = (theme === 'dark' ? darkCars : lightCars).src;
+      this.#cars[theme] = image;
+    }
+    const { light, dark } = this.#cars;
+    return (theme === 'dark' ? [dark, light] : [light, dark]).find((image) => image?.complete && image.naturalWidth);
+  }
+
   get #theme(): 'light' | 'dark' {
     return isDark() ? 'dark' : 'light';
   }
@@ -251,13 +266,6 @@ export class Board {
     this.canvas.width = Math.round(width * ratio);
     this.canvas.height = Math.round(height * ratio);
   }
-}
-
-function picture(source: string): HTMLImageElement {
-  const image = new Image();
-  image.decoding = 'async';
-  image.src = source;
-  return image;
 }
 
 /** 边缘柔和的车身影子。影子的模糊在较旧的浏览器上也能用，图形本身画在画布之外。 */
