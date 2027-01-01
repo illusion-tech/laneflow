@@ -88,12 +88,32 @@ pub enum Strategy<'a> {
     VariableBody(&'a ActiveBody<'a>),
 }
 
+impl Strategy<'_> {
+    /// 当前核对规则需要的逻辑暂存字节。覆盖有界的待处理栈，不计输出、线程栈或分配器开销。
+    #[must_use]
+    pub const fn scratch_bytes(self) -> u32 {
+        let bytes = crate::motion::SCRATCH_BYTES
+            + match self {
+                Self::FixedReference => 0,
+                Self::VariableBody(_) => crate::control::SCRATCH_BYTES,
+            };
+        bytes as u32
+    }
+}
+
+const _: () = assert!(
+    crate::motion::SCRATCH_BYTES + crate::control::SCRATCH_BYTES
+        <= Limits::MAX.scratch_bytes as usize
+);
+
 /// 整个工况的额度，参考运动和主动调姿试探共用。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub work: u32,
     pub rows: u32,
     pub bytes: u32,
+    /// 独占本工况求证期间的逻辑暂存，不能挪用其他工况的余量。
+    pub scratch_bytes: u32,
 }
 
 impl Limits {
@@ -102,6 +122,7 @@ impl Limits {
         work: 1_048_576,
         rows: 512,
         bytes: 65_536,
+        scratch_bytes: 8 << 20,
     };
 }
 

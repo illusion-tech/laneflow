@@ -2,6 +2,7 @@
 //!
 //! 路网清单核对与几何裁决独立。不能据此签发编制提交、借道或运行时准入许可。
 
+mod budget;
 mod control;
 mod coverage;
 mod input;
@@ -12,6 +13,7 @@ mod reuse;
 mod scope;
 mod windows;
 
+pub use budget::{RequestLimits, Resource};
 pub use control::{Exclusion, Knot, SearchSummary, Witness};
 pub use coverage::{
     Coverage, CoverageRow, FullNetwork, Journey, Link, RequiredSequence, Requirement, Target, Via,
@@ -25,8 +27,9 @@ pub use laneflow_static_network::vehicle::Cancellation;
 pub use margin::{Constraint, Location, Minimum, Part, Verdict};
 pub use motion::{Gap, MotionReport};
 pub use request::{
-    Condition, Confirmation, ConfirmationReason, Decision, Error, GapExclusion, ReducedScope,
-    Report, ReportLimit, Request, Search, TrialReport, analyze, analyze_affected,
+    Condition, Confirmation, ConfirmationReason, Decision, Error, GapExclusion, Prepared,
+    ReducedScope, Report, ReportLimit, Request, Search, TrialReport, analyze, analyze_affected,
+    prepare,
 };
 pub use reuse::{Action, Baseline, Execution, Fallback, Update};
 pub use scope::{Envelope, Selection};

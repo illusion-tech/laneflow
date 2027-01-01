@@ -94,6 +94,35 @@
 例如[分窗用例][windows]中的 79 米弯道，双车道试件虽能证实轮迹，扫过仍有缺口。
 另一个试件的 11 个主体都能通过，只有第 40 米切口的跨缝复核发现转向角跳变。
 
+## 如何分配额度
+
+`analyze` 和 `analyze_affected` 默认串行执行。要限制整个请求或并发数，可以分两步执行。
+
+```rust
+use std::num::NonZeroUsize;
+use laneflow_passability::{RequestLimits, prepare};
+
+let limits = RequestLimits { scratch_bytes: 16 << 20, ..RequestLimits::MAX };
+let ready = prepare(network, request, limits, &stop)?;
+let minimum = ready.reservation();
+let report = ready.run(NonZeroUsize::new(4).unwrap())?;
+```
+
+1. 在清单中为每组指定 `Limits`。每个工况独占自己的工作和报告额度。暂存可以按
+   `strategy.scratch_bytes()` 预留。它按当前目标平台上的待处理栈和计数器类型计算，
+   不含系统线程栈、分配器开销和进程其他内存。暂存不足时该项记 `Search::ScratchLimit`，
+   不执行几何求证，也不复用这条空证据。
+2. `RequestLimits` 从 `MAX` 逐项调低。预检错误 `Error::Budget(resource)` 区分工况数、工作、
+   行数、字节和暂存。工况数按筛选前计算，工作按选中项累加，清单及报告还包括覆盖、索引和归并所需空间。
+   `minimum.scratch_bytes` 是选中工况中最大的单项额度。连一份都放不下时预检拒绝。
+3. `run` 的线程数含调用线程，当前最多 8 个。上例若每项预留 8 MiB，则每次至多执行两项，
+   其余按组内清单顺序执行。全量清单也可以调用 `ready.run_affected(baseline, workers)`。
+   `report.workers()` 给出实际组数，`report.reservation()` 中的暂存为同时运行的各组预留之和。
+   工作和报告的预留不随完成顺序变化。统计实际求证量时累加 `Execution::executed_work`。
+
+[额度边界用例][resources]覆盖限额恰满、并发排队和单工况触限。长弯道上的同一车型可能因行驶
+方向不同而需要不同的工作量。按车型和载荷分组时，应覆盖组内的较难行程，不能从短直路推定上限。
+
 ## 怎样读报告
 
 `Report::entries` 给出参考运动和所选策略各自的裁决、搜索范围及工作量。
@@ -143,4 +172,5 @@ cargo test --locked -p xtask passability_is_opt_in
 [motion]: tests/active_motion/mod.rs
 [windows]: tests/windows/mod.rs
 [revisions]: tests/revisions/mod.rs
+[resources]: tests/resources/mod.rs
 [design]: ../../docs/design/vehicle-quasi-static-passability.md

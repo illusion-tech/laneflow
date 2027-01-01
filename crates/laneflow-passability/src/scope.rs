@@ -1,7 +1,7 @@
 //! 指定范围先对照当前候选，再保留有可能进入该范围的整条行程。
 use crate::{
     Cancellation, Error, FullNetwork, Link, Requirement, Strategy, Target, Trial, Via,
-    request::Reservation,
+    budget::Reservation,
 };
 use laneflow_static_contract::{
     CanonicalFrameId, LaneEdgeOrdinal, RoadCorridorId, RoadCorridorKind, RoadCorridorOrdinal,

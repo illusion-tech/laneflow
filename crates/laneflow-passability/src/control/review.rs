@@ -65,7 +65,7 @@ fn verify_tree(
     expected: u32,
     budget: &mut MeasurementBudget<'_>,
 ) -> Result<bool, Failure> {
-    let mut stack = [(root, 0); SEARCH_DEPTH + 1];
+    let mut stack: super::Branches = [(root, 0); SEARCH_DEPTH + 1];
     let mut pending = 1;
     let mut leaves = 0;
     while pending > 0 {

@@ -24,14 +24,14 @@
 mod candidate;
 mod publication;
 
-use std::{fmt, sync::Arc};
+use std::{fmt, num::NonZeroUsize, sync::Arc};
 
 pub use candidate::{BuildOptions, Candidate};
 use laneflow_compiler::{DiagnosticBundle, PortableEmissionError, PortablePublicationError};
 use laneflow_format::FormatError;
 use laneflow_passability::{
     Baseline, Cancellation, Condition, Error as AnalysisError, FullNetwork, Report, Request,
-    Selection, analyze, analyze_affected,
+    RequestLimits, Selection, prepare,
 };
 use laneflow_static_network::{BuildError, SharedNetworkRevision};
 pub use publication::{Consent, Publication};
@@ -128,14 +128,29 @@ impl<'a> Job<'a, '_> {
     /// # Errors
     /// 清单无效、分析失败或查询取消时不返回部分结果。
     pub fn run(self) -> Result<Review<'a>, Error> {
-        let network = self.candidate.network();
-        let report = match self.scope {
-            Scope::Disabled => analyze(network, Request::Disabled, &self.stop),
-            Scope::Full(plan) => analyze(network, Request::Full(plan), &self.stop),
-            Scope::Selected(selection) => {
-                analyze(network, Request::Selected(selection), &self.stop)
-            }
-            Scope::Affected(plan) => analyze_affected(network, plan, self.baseline, &self.stop),
+        self.run_with(RequestLimits::MAX, NonZeroUsize::MIN)
+    }
+
+    /// 降低本次请求的总额或指定执行线程上限。全部工况共享一次预检，默认入口串行执行。
+    ///
+    /// # Errors
+    /// 输入、额度、线程或取消检查失败时，不交付可提交的部分结果。
+    pub fn run_with(
+        self,
+        limits: RequestLimits,
+        workers: NonZeroUsize,
+    ) -> Result<Review<'a>, Error> {
+        let request = match self.scope {
+            Scope::Disabled => Request::Disabled,
+            Scope::Full(plan) | Scope::Affected(plan) => Request::Full(plan),
+            Scope::Selected(selection) => Request::Selected(selection),
+        };
+        let prepared = prepare(self.candidate.network(), request, limits, &self.stop)
+            .map_err(Error::Analysis)?;
+        let report = if matches!(self.scope, Scope::Affected(_)) {
+            prepared.run_affected(self.baseline, workers)
+        } else {
+            prepared.run(workers)
         }
         .map_err(Error::Analysis)?;
         Ok(Review {

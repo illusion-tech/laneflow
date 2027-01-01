@@ -107,7 +107,7 @@ impl Changes {
     fn build(
         old: &Report<'_>,
         new: &Report<'_>,
-        scratch: &mut crate::request::Reservation,
+        scratch: &mut crate::budget::Reservation,
         stop: &Cancellation,
     ) -> Result<Self, Error> {
         let before = &old.catalog.roads;
@@ -248,7 +248,7 @@ pub(crate) fn prepare<'a>(
     };
     let removed = match compare() {
         Ok(n) => n,
-        Err(Error::Budget) => {
+        Err(Error::Budget(_)) => {
             for item in &mut report.execution {
                 check(stop)?;
                 item.action = Action::Cold;

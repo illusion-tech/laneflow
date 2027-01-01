@@ -12,7 +12,9 @@
 2. `prepare` 完成准入、编译、发射、成套检查和共享静态路网构建。用返回的
    `Candidate::network()` 只读查询，按[分析包说明][analysis]准备清单。若本次关闭验证，可省去清单。
 3. `start` 固定本次候选、验证范围和提交条件。调用 `Job::run` 取得 `Review`，可在作用域线程中执行。
-   查看 `review.report()` 中的工况、运动明细、覆盖缺口、执行量和复用情况。
+   默认串行。需要限制整个请求的额度或指定线程数上限时，改用 `Job::run_with(limits, workers)`。
+   查看 `review.report()` 中的工况、运动明细、覆盖缺口、预留、执行量和复用情况。
+   若预检返回 `Error::Analysis(AnalysisError::Budget(resource))`，本次没有可提交的报告。
 4. `assess` 预览判断。需要时单独确认覆盖排除或继续条件。仅更改结果处理可用 `set_condition`
    重判原报告。更改验证策略、目标、额度或范围时重新 `start`。
 5. 向 `publish` 提交原 `Review`、`Consent` 与发布者来源。工具复核条件，通过编译器从同一套
@@ -68,6 +70,16 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
 [端到端用例][tests]从 LFRE 写入开始，覆盖条件矩阵、跨修订复用、宿主安装与切换。
 运行 `cargo test --locked -p laneflow-road-authoring` 复核。
 
+[额度复算][calibration]使用一次完整编制的候选，在同一中段按 300 条横向偏移和 18 种车型
+生成 5,400 个工况。先等额预留，再把两组车型的实测峰值分别向上取到 2 的整数次幂，
+另按原峰值、少一项和总量超限复验。
+特意保留两端的覆盖缺口。计数只代表这份输入。逻辑字节不衡量进程峰值，求证次数不衡量耗时。
+
+```text
+cargo test --locked -p laneflow-road-authoring --test authoring calibration::compare_5400_reservations -- --exact --ignored --nocapture
+```
+
+[calibration]: tests/calibration/mod.rs
 [analysis]: ../../crates/laneflow-passability/README.md
 [design]: ../../docs/design/vehicle-quasi-static-passability.md
 [tests]: tests/authoring.rs

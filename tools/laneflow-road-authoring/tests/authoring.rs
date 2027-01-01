@@ -1,3 +1,4 @@
+mod calibration;
 mod conditions;
 mod host;
 mod support;
@@ -143,6 +144,25 @@ fn rejection_cancellation_or_bad_lfre_never_advances_the_published_baseline() {
         scope: Scope::Affected(&plan),
         condition: Condition::BlockOnFailure,
     };
+    let short = laneflow_passability::RequestLimits {
+        scratch_bytes: fail.limits.scratch_bytes - 1,
+        ..laneflow_passability::RequestLimits::MAX
+    };
+    let rejected = tool
+        .start(&candidate, rules)
+        .unwrap()
+        .run_with(short, std::num::NonZeroUsize::MAX);
+    assert!(matches!(
+        rejected,
+        Err(Error::Analysis(AnalysisError::Budget(
+            laneflow_passability::Resource::Scratch
+        )))
+    ));
+    assert!(std::ptr::eq(
+        tool.published().unwrap().report(),
+        baseline.report()
+    ));
+
     let blocked = tool.start(&candidate, rules).unwrap().run().unwrap();
     assert_eq!(blocked.report().entries()[0].selected, Verdict::Fail);
     assert_eq!(

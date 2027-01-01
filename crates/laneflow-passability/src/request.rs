@@ -1,11 +1,18 @@
-use std::{fmt, num::NonZeroU64};
+use std::{
+    fmt,
+    num::{NonZeroU64, NonZeroUsize},
+};
+
+mod execution;
+use execution::Group;
 
 use laneflow_static_network::{SharedNetworkRevision, vehicle::MeasurementBudget};
 
 use crate::{
-    Action, Baseline, Cancellation, CoverageRow, Execution, FullNetwork, Key, Limits, MotionReport,
-    SearchSummary, Selection, Strategy, Trial, Update, Verdict, Witness, control, coverage, motion,
-    reuse,
+    Action, Baseline, Cancellation, CoverageRow, Execution, FullNetwork, Key, MotionReport,
+    RequestLimits, Resource, SearchSummary, Selection, Strategy, Trial, Update, Verdict, Witness,
+    budget::{Reservation, detail_limit},
+    control, coverage, motion, reuse,
     scope::{self, Catalog},
 };
 
@@ -49,7 +56,8 @@ pub enum Error {
     InvalidSelection,
     WrongBaseline,
     InvalidExclusion,
-    Budget,
+    Budget(Resource),
+    Worker,
     Allocation,
     Cancelled,
     Stale,
@@ -66,7 +74,8 @@ impl fmt::Display for Error {
             Self::WrongBaseline => f.write_str("旧报告与明确指定的基线修订不匹配"),
             Self::InvalidManifest => f.write_str("行程、覆盖要求或试算清单无效"),
             Self::InvalidExclusion => f.write_str("排除须按本报告的缺口顺序逐项确认并说明理由"),
-            Self::Budget => f.write_str("工况、工作或报告额度超限"),
+            Self::Budget(resource) => write!(f, "预检未通过，{resource}不符合额度要求"),
+            Self::Worker => f.write_str("未能完成全部求证线程"),
             Self::Allocation => f.write_str("无法分配完整报告"),
             Self::Cancelled => f.write_str("本次分析已取消"),
             Self::Stale => f.write_str("报告已不属于当前候选和请求"),
@@ -91,6 +100,8 @@ pub enum Search {
     Excluded,
     Incomplete,
     WorkLimit,
+    /// 无法容纳所选策略的待处理栈，未开始求证。
+    ScratchLimit,
     ReportLimit,
 }
 
@@ -188,7 +199,7 @@ pub struct Report<'a> {
     pub(crate) execution: Vec<Execution>,
     pub(crate) update: Update,
     pub(crate) rule_version: u32,
-    evidence: Vec<MotionReport<'a>>,
+    evidence: Vec<Group<'a>>,
     coverage: Vec<CoverageRow>,
     pub(crate) reserved: Reservation,
 }
@@ -204,8 +215,20 @@ impl fmt::Debug for Report<'_> {
 }
 
 impl<'a> Report<'a> {
-    /// 本版按稳定身份筛选行程并核实跨修订依赖及跨走廊实体。
-    pub const RULE_VERSION: u32 = 4;
+    /// 暂存额度参与工况身份和能否开始求证的判断。
+    pub const RULE_VERSION: u32 = 5;
+
+    /// 预留的逻辑上界。暂存为全部同时执行的组共用的上界，不等于进程驻留内存。
+    #[must_use]
+    pub fn reservation(&self) -> RequestLimits {
+        self.reserved.used
+    }
+
+    /// 实际分配的执行组数，含调用线程。关闭时为零。
+    #[must_use]
+    pub fn workers(&self) -> usize {
+        self.evidence.len()
+    }
 
     #[must_use]
     pub fn rule_version(&self) -> u32 {
@@ -246,7 +269,12 @@ impl<'a> Report<'a> {
     #[must_use]
     pub fn motions(&self, index: usize) -> Option<&[MotionReport<'a>]> {
         let row = self.entries.get(index)?;
-        self.evidence.get(row.start..row.start + row.count)
+        if row.count == 0 {
+            return Some(&[]);
+        }
+        let group = self.evidence.iter().rev().find(|g| g.start <= row.start)?;
+        let start = row.start - group.start;
+        group.motions.get(start..start + row.count)
     }
 
     /// 对原报告重作处理判断。独立试算始终缺少路网基本覆盖。
@@ -309,7 +337,7 @@ impl<'a> Report<'a> {
         let mut gap = self.coverage.is_empty();
         for row in self.coverage.iter().filter(|r| r.is_gap()) {
             if let Some(e) = pending.next_if(|e| std::ptr::eq(e.row, row)) {
-                reservation.add_bytes(e.reason.len())?;
+                reservation.add(0, e.reason.len() as u64)?;
                 if e.reason.trim().is_empty() {
                     return Err(Error::InvalidExclusion);
                 }
@@ -383,87 +411,8 @@ impl Reasons {
     }
 }
 
-// 固定格式的一条运动包含轮迹、扫过、诊断和十三项余量。发布身份借用同一受检修订。
-// 预留固定宽度，计入对齐。明细单独存放，状态行始终可以独立交付。
-const MOTION_ROWS: u32 = 16;
-const MOTION_BYTES: u32 = 4_096;
-const STATUS_BYTES: u32 = 512;
-const _: () = assert!(size_of::<MotionReport<'_>>() <= MOTION_BYTES as usize);
-const _: () = assert!(size_of::<TrialReport>() <= STATUS_BYTES as usize);
-
-#[derive(Default, Clone, Copy)]
-pub(crate) struct Reservation {
-    work: u64,
-    rows: u64,
-    bytes: u64,
-    motions: usize,
-}
-
-impl Reservation {
-    pub(crate) fn public<T>(&mut self, count: usize) -> Result<(), Error> {
-        let bytes = count.checked_mul(size_of::<T>()).ok_or(Error::Budget)?;
-        self.rows = self.rows.checked_add(count as u64).ok_or(Error::Budget)?;
-        self.add_bytes(bytes)
-    }
-
-    fn add_bytes(&mut self, bytes: usize) -> Result<(), Error> {
-        self.bytes = self.bytes.checked_add(bytes as u64).ok_or(Error::Budget)?;
-        if self.rows > 4_194_304 || self.bytes > 512 << 20 {
-            return Err(Error::Budget);
-        }
-        Ok(())
-    }
-
-    fn reserve(&mut self, limits: Limits, lanes: usize, attempts: usize) -> Result<(), Error> {
-        if limits.work > Limits::MAX.work
-            || !(1..=Limits::MAX.rows).contains(&limits.rows)
-            || !(STATUS_BYTES..=Limits::MAX.bytes).contains(&limits.bytes)
-        {
-            return Err(Error::Budget);
-        }
-        // 每个目标含一条清单记录和借用的车道序列。先限序列再乘，防止大切片回绕。
-        if lanes > 4_194_304 {
-            return Err(Error::Budget);
-        }
-        let add = |a: u64, b: u64| a.checked_add(b).ok_or(Error::Budget);
-        self.rows = add(self.rows, 1 + lanes as u64 + u64::from(limits.rows))?;
-        self.bytes = add(
-            self.bytes,
-            size_of::<Trial<'_>>() as u64 + 8 * lanes as u64 + u64::from(limits.bytes),
-        )?;
-        self.work = add(self.work, u64::from(limits.work))?;
-        if self.work > 1_073_741_824 || self.rows > 4_194_304 || self.bytes > 512 << 20 {
-            return Err(Error::Budget);
-        }
-        self.motions += attempts
-            .min(((limits.rows - 1) / MOTION_ROWS) as usize)
-            .min(((limits.bytes - STATUS_BYTES) / MOTION_BYTES) as usize);
-        Ok(())
-    }
-}
-
-pub(crate) fn detail_limit(limits: Limits, count: u32, windows: u64) -> Option<ReportLimit> {
-    let rows = u64::from(1 + count * MOTION_ROWS);
-    let bytes = u64::from(STATUS_BYTES + count * MOTION_BYTES);
-    if windows > u64::from(limits.rows).saturating_sub(rows) || rows > u64::from(limits.rows) {
-        Some(ReportLimit::Rows)
-    } else if bytes + windows * size_of::<crate::WindowStep<'_>>() as u64 > u64::from(limits.bytes)
-    {
-        Some(ReportLimit::Bytes)
-    } else {
-        None
-    }
-}
-
-fn run<'a>(
-    network: &'a SharedNetworkRevision,
-    trial: &Trial<'_>,
-    stop: &Cancellation,
-    evidence: &mut Vec<MotionReport<'a>>,
-) -> Result<TrialReport, Error> {
-    let mut budget = MeasurementBudget::new(trial.limits.work, stop);
-    let start = evidence.len();
-    let mut row = TrialReport {
+fn status(trial: &Trial<'_>) -> TrialReport {
+    TrialReport {
         key: trial.key,
         search: Search::ReportLimit,
         control: SearchSummary::default(),
@@ -472,12 +421,27 @@ fn run<'a>(
         unbound_visit: None,
         report_limit: detail_limit(trial.limits, 1, 0),
         work: 0,
-        start,
+        start: 0,
         count: 0,
-    };
+    }
+}
+
+fn run<'a>(
+    network: &'a SharedNetworkRevision,
+    trial: &Trial<'_>,
+    mut row: TrialReport,
+    stop: &Cancellation,
+    evidence: &mut Vec<MotionReport<'a>>,
+) -> Result<TrialReport, Error> {
+    row.start = evidence.len();
     if row.report_limit.is_some() {
         return Ok(row);
     }
+    if trial.limits.scratch_bytes < trial.strategy.scratch_bytes() {
+        row.search = Search::ScratchLimit;
+        return Ok(row);
+    }
+    let mut budget = MeasurementBudget::new(trial.limits.work, stop);
     let limit_row =
         |mut row: TrialReport, error: motion::Stop, work: u32| -> Result<TrialReport, Error> {
             let motion::Stop::Report(limit) = error else {
@@ -533,7 +497,7 @@ fn run<'a>(
     } else {
         evidence.push(reference);
     }
-    row.count = evidence.len() - start;
+    row.count = evidence.len() - row.start;
     row.work = budget.used();
     Ok(row)
 }
@@ -548,7 +512,7 @@ pub fn analyze<'a>(
     request: Request<'a>,
     stop: &Cancellation,
 ) -> Result<Report<'a>, Error> {
-    execute(network, request, reuse::Source::Cold, stop)
+    prepare(network, request, RequestLimits::MAX, stop)?.run(NonZeroUsize::MIN)
 }
 
 /// 从新候选和完整目标重建覆盖，再按两侧读取和空间依赖更新。返回值只借用新候选与新清单。
@@ -562,20 +526,58 @@ pub fn analyze_affected<'a>(
     baseline: Option<Baseline<'_>>,
     stop: &Cancellation,
 ) -> Result<Report<'a>, Error> {
-    execute(
-        network,
-        Request::Full(plan),
-        reuse::Source::Update(baseline),
-        stop,
-    )
+    prepare(network, Request::Full(plan), RequestLimits::MAX, stop)?
+        .run_affected(baseline, NonZeroUsize::MIN)
 }
 
-fn execute<'a>(
+/// 已完成清单核对、筛选和全请求预留的单次分析。不能更换候选或目标。
+pub struct Prepared<'a, 's> {
+    report: Report<'a>,
+    unbound: Vec<Option<usize>>,
+    stop: &'s Cancellation,
+}
+
+impl<'a> Prepared<'a, '_> {
+    /// 串行所需的预留量。并发时按请求内可容纳的份数排队，不再增加工作或报告额度。
+    #[must_use]
+    pub fn reservation(&self) -> RequestLimits {
+        self.report.reservation()
+    }
+
+    /// 从同一份已核对清单执行，线程数含调用线程。
+    ///
+    /// # Errors
+    /// 取消、分配或执行失败时不交付部分报告。
+    pub fn run(self, workers: NonZeroUsize) -> Result<Report<'a>, Error> {
+        execution::execute(self, reuse::Source::Cold, workers)
+    }
+
+    /// 对全量新清单核对旧证据并重新绑定。缺少基线时退回全量。
+    ///
+    /// # Errors
+    /// 非全量清单、错误基线、取消或执行失败时拒绝。
+    pub fn run_affected(
+        self,
+        baseline: Option<Baseline<'_>>,
+        workers: NonZeroUsize,
+    ) -> Result<Report<'a>, Error> {
+        if !matches!(self.report.request, Request::Full(_)) {
+            return Err(Error::InvalidManifest);
+        }
+        execution::execute(self, reuse::Source::Update(baseline), workers)
+    }
+}
+
+/// 在任何工况求证前核对整份请求。关闭时不访问清单，也无需预留工作和报告。
+///
+/// # Errors
+/// 超出硬上限、输入无效、无法预留、取消或分配失败时拒绝整份请求。
+pub fn prepare<'a, 's>(
     network: &'a SharedNetworkRevision,
     request: Request<'a>,
-    source: reuse::Source<'_>,
-    stop: &Cancellation,
-) -> Result<Report<'a>, Error> {
+    limits: RequestLimits,
+    stop: &'s Cancellation,
+) -> Result<Prepared<'a, 's>, Error> {
     let check = || scope::check(stop);
     check()?;
     let mut report = Report {
@@ -591,7 +593,13 @@ fn execute<'a>(
         reserved: Reservation::default(),
     };
     let (trials, plan, selected) = match request {
-        Request::Disabled => return Ok(report),
+        Request::Disabled => {
+            return Ok(Prepared {
+                report,
+                unbound: Vec::new(),
+                stop,
+            });
+        }
         Request::Trials(t) => (t, None, None),
         Request::Full(p) => (p.trials, Some(p), None),
         Request::Selected(filter) => (filter.plan.trials, Some(filter.plan), Some(filter)),
@@ -599,10 +607,7 @@ fn execute<'a>(
     if trials.is_empty() {
         return Err(Error::InvalidManifest);
     }
-    if trials.len() > 65_536 {
-        return Err(Error::Budget);
-    }
-    let mut reservation = Reservation::default();
+    let mut reservation = Reservation::new(limits, trials.len())?;
     if let Some(filter) = selected {
         filter.validate(network, stop, &mut reservation)?;
     }
@@ -618,14 +623,9 @@ fn execute<'a>(
             return Err(Error::InvalidManifest);
         }
         previous = Some(trial.key);
-        let attempts = if matches!(trial.strategy, Strategy::FixedReference) {
-            1
-        } else {
-            2
-        };
         let lanes = trial.track.traversable_lanes.len();
         // 先限制输入本身。筛掉的工况也须合法，但不预留其求证工作和明细。
-        Reservation::default().reserve(trial.limits, lanes, attempts)?;
+        Reservation::validate(trial.limits, lanes)?;
         if let Strategy::VariableBody(active) = trial.strategy {
             reservation.public::<crate::ActiveBody<'_>>(1)?;
             if let crate::Modes::Alternatives(list) = active.modes {
@@ -645,7 +645,7 @@ fn execute<'a>(
             reservation.public::<laneflow_static_contract::AuthoringLaneOrdinal>(lanes)?;
             continue;
         }
-        reservation.reserve(trial.limits, lanes, attempts)?;
+        reservation.reserve(trial.limits, lanes)?;
         let envelope = report.catalog.envelope(trial);
         let foreign_obstacle = report.catalog.foreign(trial, envelope, stop)?;
         slots.push(Some(report.execution.len()));
@@ -661,6 +661,7 @@ fn execute<'a>(
     if report.execution.is_empty() {
         return Err(Error::InvalidSelection);
     }
+    execution::reserve_groups(&mut reservation, report.execution.len())?;
     let unbound = if let Some(p) = plan {
         let bindings = coverage::inventory(network, p, selected, &slots, stop, &mut reservation)?;
         report.coverage = bindings.rows;
@@ -669,41 +670,12 @@ fn execute<'a>(
         Vec::new()
     };
     report.reserved = reservation;
-    let baseline = reuse::prepare(&mut report, source, &unbound, stop)?;
-    report.entries = scope::storage(report.execution.len())?;
-    report.evidence = scope::storage(report.reserved.motions)?;
-    for item in &mut report.execution {
-        check()?;
-        let i = item.input_index;
-        if let Action::Reused { previous } = item.action {
-            let old = baseline.ok_or(Error::WrongBaseline)?;
-            let mut row = old.entries[previous];
-            row.start = report.evidence.len();
-            for motion in old.motions(previous).ok_or(Error::WrongBaseline)? {
-                check()?;
-                report
-                    .evidence
-                    .push(reuse::copy_motion(network, motion, stop)?);
-            }
-            report.entries.push(row);
-            continue;
-        }
-        let mut trial = trials[i];
-        if item.foreign_obstacle.is_some() {
-            // 其他走廊的实体可能进入声明的空间。保留材料缺口及独立违规，不能据此放行。
-            trial.surroundings = None;
-        }
-        let mut row = run(network, &trial, stop, &mut report.evidence)?;
-        row.unbound_visit = unbound.get(i).copied().flatten();
-        if row.unbound_visit.is_some() && row.selected == Verdict::Pass {
-            row.selected = Verdict::Unproven;
-        }
-        item.executed_work = row.work;
-        check()?;
-        report.entries.push(row);
-    }
     check()?;
-    Ok(report)
+    Ok(Prepared {
+        report,
+        unbound,
+        stop,
+    })
 }
 
 #[cfg(test)]
@@ -764,54 +736,20 @@ mod tests {
     }
 
     #[test]
-    fn reservation_checks_each_dimension_before_measurement() {
-        let reserve = |n: usize, work: u32| {
-            let mut r = Reservation::default();
-            for _ in 0..n {
-                r.reserve(
-                    Limits {
-                        work,
-                        ..Limits::MAX
-                    },
-                    1,
-                    2,
-                )?;
-            }
-            Ok::<_, Error>(r.work)
-        };
-        assert_eq!(reserve(1_024, Limits::MAX.work), Ok(1_073_741_824));
-        assert_eq!(reserve(1_025, Limits::MAX.work), Err(Error::Budget));
-        assert_eq!(reserve(5_400, 198_841), Ok(1_073_741_400));
-        assert_eq!(reserve(5_400, 198_842), Err(Error::Budget));
-        for (row, byte) in [(1, 0), (0, 1)] {
-            let mut r = Reservation {
-                rows: 4_194_304 - 2 - u64::from(Limits::MAX.rows) + row,
-                bytes: (512 << 20)
-                    - size_of::<Trial<'_>>() as u64
-                    - 8
-                    - u64::from(Limits::MAX.bytes)
-                    + byte,
-                ..Reservation::default()
-            };
-            assert!(matches!(r.reserve(Limits::MAX, 1, 2), Err(Error::Budget)));
-        }
-        assert!(matches!(
-            Reservation::default().reserve(Limits::MAX, usize::MAX, 2),
-            Err(Error::Budget)
-        ));
-    }
-
-    #[test]
     fn child_work_counter_observes_cancellation_and_does_not_restart() {
-        let stop = Cancellation::default();
-        let mut budget = MeasurementBudget::new(1_024, &stop);
-        budget.charge().unwrap();
-        stop.cancel();
-        while budget.charge().is_ok() {
-            assert!(budget.used() <= 256);
+        for before in 0..=256 {
+            let stop = Cancellation::default();
+            let mut budget = MeasurementBudget::new(1_024, &stop);
+            for _ in 0..before {
+                budget.charge().unwrap();
+            }
+            stop.cancel();
+            while budget.charge().is_ok() {
+                assert!(budget.used() - before <= 256);
+            }
+            let used = budget.used();
+            assert!(budget.charge().is_err());
+            assert_eq!(budget.used(), used);
         }
-        let used = budget.used();
-        assert!(budget.charge().is_err());
-        assert_eq!(budget.used(), used);
     }
 }

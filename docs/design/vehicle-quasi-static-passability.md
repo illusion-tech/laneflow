@@ -292,6 +292,12 @@ related = ["adr-0021", "adr-0025", "adr-0036", "adr-0037", "design-network-compi
 超限也只该项未证。线程数只影响排队。物理分配失败、缺必需状态行或无法交付整份报告时
 整次失败，不得静默截断。
 
+当前[分析包的额度入口][analysis-budget]区分预检预留、并发预留、
+等价冷算工作和本次实际求证工作。暂存按待处理栈和计数器的逻辑字节核算。
+[编制工具复算][authoring-budget]可对照等额和分组预留。
+长弯道还需按方向复查。同一轴距下，正反向所需工作可能分处等额上限的两侧。
+这些用例只用于校准，仍按本节开头的条件决定是否冻结上限。
+
 公共入口在每次访问索引或原语、求高、根收缩、区间细分、逐约束求界、状态扩展、转移核对
 或证据节点复核前各扣一项。单项只允许定长运算，内部循环及子调用逐次扣除。策略可细分
 计数名称，不能自行减免总数。优先在同一区间直接对车身与路面的差求界，保留共同变量。
@@ -491,6 +497,8 @@ related = ["adr-0021", "adr-0025", "adr-0036", "adr-0037", "design-network-compi
 | 单工况明细行数或字节数超限                   | 分别核对状态行下限、恰满、多一行、多一字节、禁止复用、其他失败仍能阻止提交和不同线程数下的报告一致性                 |
 | 取消、候选替换、分配失败                     | 在检查点停止并保留已提交状态。查询前后世界、事件、预约和原有借道保护不变                                             |
 
+[analysis-budget]: ../../crates/laneflow-passability/README.md
+[authoring-budget]: ../../tools/laneflow-road-authoring/tests/calibration/mod.rs
 [vehicle]: vehicle-following.md#road-vehicle-profile-geometry
 [geometry]: cross-section-stationing-and-lateral-geometry.md
 [pose]: cross-section-stationing-and-lateral-geometry.md#traffic-reference-pose

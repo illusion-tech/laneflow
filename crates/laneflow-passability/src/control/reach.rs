@@ -432,6 +432,9 @@ pub(super) enum ExclusionResult {
     Open,
 }
 
+const DEPTH: usize = 5;
+pub(super) type Pending = [(Domain, usize); DEPTH + 1];
+
 /// 对一个必经位置的整域作区间排除。每次在父域内部切开，两个闭子域都须排除。
 /// 任一求界不足、到达分辨率或分支未穷尽，都不能据此判失败。
 pub(super) fn exclude(
@@ -442,8 +445,7 @@ pub(super) fn exclude(
     plan: Option<Plan>,
     budget: &mut MeasurementBudget<'_>,
 ) -> Result<ExclusionResult, Failure> {
-    const DEPTH: usize = 5;
-    let mut pending = [(domain, 0); DEPTH + 1];
+    let mut pending: Pending = [(domain, 0); DEPTH + 1];
     let mut count = 1;
     let mut leaves = 0;
     while count > 0 {

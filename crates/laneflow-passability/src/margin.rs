@@ -233,7 +233,11 @@ mod tests {
         assert_eq!(zero, [0.; 2]);
         assert_eq!(travel.classify(zero), Verdict::Pass);
         assert_eq!(clearance.classify(zero), Verdict::Fail);
-        for c in [travel, clearance] {
+        assert_eq!(travel.classify([-0., 0.]), Verdict::Pass);
+        assert_eq!(clearance.classify([-0., 0.]), Verdict::Fail);
+        for c in CONSTRAINTS {
+            assert_eq!(c.classify([1e-6, -1e-6]), Verdict::Unproven);
+            assert_eq!(c.classify([0., f64::INFINITY]), Verdict::Unproven);
             assert_eq!(c.classify([-1e-6; 2]), Verdict::Fail);
             assert_eq!(c.classify([1e-6; 2]), Verdict::Pass);
             assert_eq!(c.classify([-1e-6, 1e-6]), Verdict::Unproven);

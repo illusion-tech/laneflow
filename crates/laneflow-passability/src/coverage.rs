@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use laneflow_static_contract::{LaneEdgeOrdinal as Edge, ManeuverPathOrdinal, NetworkRevisionId};
 use laneflow_static_network::{RouteStep, SharedNetworkRevision, vehicle::RearAxleTrace};
 
-use crate::{Cancellation, Error, Key, Trial, request::Reservation};
+use crate::{Cancellation, Error, Key, Trial, budget::Reservation};
 
 /// 全网试验的适用车型和载荷。清单独立于已提交的工况，防止遗漏整款车型。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -567,7 +567,9 @@ pub(crate) fn inventory(
     })?;
     reservation.public::<Option<usize>>(plan.required.len())?;
     let mut sequences = allocate(plan.required.len())?;
-    let mut size = stride.checked_mul(targets.len()).ok_or(Error::Budget)?;
+    let mut size = stride
+        .checked_mul(targets.len())
+        .ok_or(Error::Budget(crate::Resource::Rows))?;
     let mut out = Inventory {
         targets,
         template: allocate(total)?,

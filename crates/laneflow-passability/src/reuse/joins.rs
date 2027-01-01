@@ -2,8 +2,8 @@
 use super::Action;
 use crate::{
     Cancellation, Error, Execution, FullNetwork, Strategy,
+    budget::Reservation,
     coverage::target_of,
-    request::Reservation,
     scope::{check, storage},
 };
 

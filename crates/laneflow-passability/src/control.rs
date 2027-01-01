@@ -19,6 +19,12 @@ mod review;
 const SEARCH_DEPTH: usize = 24;
 use reach::{Chain, ExclusionResult, Proposal, Sample};
 
+type Remaining = [Option<Chain>; MAX_SCHEDULES];
+type Branches = [(Chain, usize); SEARCH_DEPTH + 1];
+// 搜索和排除复核不同时占有分支栈。按最大模式数预留，不能靠少查一支节省空间。
+pub(crate) const SCRATCH_BYTES: usize =
+    size_of::<Remaining>() + size_of::<Branches>() + size_of::<reach::Pending>();
+
 /// 同一后轴轨迹上的控制节点。相邻两段共用这一个绝对位置上的调整量。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Knot {
@@ -161,7 +167,7 @@ impl Solver<'_, '_, '_> {
     fn solve(&mut self, reference: &MotionReport<'_>) -> Result<(), Failure> {
         let length = self.trial.track.trace.length_mm();
         let schedules = self.active.schedules();
-        let mut remaining = [None; MAX_SCHEDULES];
+        let mut remaining: Remaining = [None; MAX_SCHEDULES];
         // 先核实全部模式中的零调整。不能让排在前面的非零试探占去第二条运动的空间。
         if reference.verdict == Verdict::Pass {
             for index in 0..schedules {
@@ -293,7 +299,7 @@ impl Solver<'_, '_, '_> {
         reference: &MotionReport<'_>,
     ) -> Result<bool, Failure> {
         // 只暂存右分支。达到深度限制的非空子域保留未证，任何未查状态都禁止整域排除。
-        let mut stack = [(root, 0); SEARCH_DEPTH + 1];
+        let mut stack: Branches = [(root, 0); SEARCH_DEPTH + 1];
         let mut count = 1;
         let mut open = false;
         let mut leaves = 0;

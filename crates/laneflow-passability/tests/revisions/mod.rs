@@ -1,3 +1,5 @@
+mod limits;
+
 use super::*;
 use laneflow_compiler::road_editing::*;
 use laneflow_compiler::{
@@ -766,6 +768,16 @@ fn every_window_and_static_gap_is_rebound_after_a_second_build() {
             .len(),
         31
     );
+    // 轨迹和修订保持不变。缩短轴距并延长后悬，旧的投影窗口不能继续使用。
+    let mut short = after.trials[0];
+    short.track.axles.wheelbase_m = 2.6;
+    short.body.front_from_rear_m = 3.4;
+    short.body.rear_overhang_m = 3.;
+    let updated = Cases::from_trials(&b, vec![short]);
+    let (_, items, rows) = compare(&before, &updated);
+    assert_eq!(rows, [Verdict::Pass]);
+    assert_eq!(items[0].action, Action::InputChanged);
+    assert!(items[0].executed_work > 0);
 }
 
 #[test]
@@ -884,7 +896,7 @@ fn unrelated_trials_do_not_reserve_selected_work_or_let_invalid_input_slip_throu
         let plan = c.plan(&journeys);
         assert_eq!(
             analyze(&net, Request::Full(&plan), &stop).unwrap_err(),
-            Error::Budget
+            Error::Budget(Resource::Work)
         );
         let filter = Selection {
             plan: &plan,

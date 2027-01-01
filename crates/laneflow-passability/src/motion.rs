@@ -9,7 +9,7 @@ use laneflow_static_network::{
 use crate::margin::{Leaf, add};
 use crate::{
     Location, Minimum, ReportLimit, Trial, Verdict, WindowMode, WindowReport, WindowStep, Witness,
-    request::detail_limit,
+    budget::detail_limit,
     windows::{self, Plan},
 };
 
@@ -48,6 +48,8 @@ pub struct MotionReport<'n> {
 }
 
 const MAX_DEPTH: usize = 32;
+type Pending = [(Location, usize); MAX_DEPTH + 1];
+pub(crate) const SCRATCH_BYTES: usize = size_of::<Pending>() + size_of::<MeasurementBudget<'_>>();
 
 impl Location {
     fn split(self, dimension: usize, seam: Option<u64>) -> Option<[Self; 2]> {
@@ -329,7 +331,7 @@ impl<'n> Check<'n, '_> {
                 patch_m,
             };
             // 每层最多暂存一个右区间。先查小参数侧，深度和暂存都不随总行程增长。
-            let mut stack = [(root, 0); MAX_DEPTH + 1];
+            let mut stack: Pending = [(root, 0); MAX_DEPTH + 1];
             let mut count = 1;
             while count > 0 {
                 count -= 1;

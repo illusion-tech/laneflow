@@ -62,6 +62,17 @@ fn verify_costs(t: &Trial<'_>, m: &MotionReport<'_>) {
     assert_eq!(m.geometry.tracks.work, track);
     assert_eq!(m.geometry.sweep.work, sweep);
     assert!(total <= t.limits.work);
+    println!(
+        "axle={} travel_mm={} reverse={:?} windows={} initial_geometry={} total_geometry={} work={} verdict={:?}",
+        t.track.axles.wheelbase_m,
+        t.track.trace.length_mm(),
+        w.decreasing,
+        w.steps.len(),
+        w.initial.tracks.work + w.initial.sweep.work,
+        track + sweep,
+        total,
+        m.verdict
+    );
 }
 
 #[test]
@@ -69,8 +80,11 @@ fn every_main_window_and_overlap_has_its_own_proof_in_original_coordinates() {
     let net = arc(100., 79., 10., false);
     for (stations, axle, nose, front, rear) in [
         ([10_000, 89_000], 6., 6.8, 6_800, 750),
+        ([89_000, 10_000], 6., 6.8, 6_800, 750),
+        ([10_000, 89_000], 4.2, 5., 5_000, 750),
         ([89_000, 10_000], 4.2, 5., 5_000, 750),
         ([10_000, 89_000], 2.6, 3.4, 3_400, 3_000),
+        ([89_000, 10_000], 2.6, 3.4, 3_400, 3_000),
     ] {
         let mut t = along(&net, stations, axle);
         t.body.front_from_rear_m = nose;
@@ -305,7 +319,12 @@ fn all_windows_charge_the_same_work_and_report_limits() {
         ),
     ] {
         let t = Trial {
-            limits: Limits { work, rows, bytes },
+            limits: Limits {
+                work,
+                rows,
+                bytes,
+                ..Limits::MAX
+            },
             ..original
         };
         let cases = [t];
@@ -529,7 +548,12 @@ fn a_second_motion_cannot_reuse_the_first_motions_space_or_work() {
         ),
     ] {
         let cases = [Trial {
-            limits: Limits { work, rows, bytes },
+            limits: Limits {
+                work,
+                rows,
+                bytes,
+                ..Limits::MAX
+            },
             ..t
         }];
         let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
@@ -573,4 +597,49 @@ fn the_final_millimetre_has_a_closed_seam_and_a_separate_main_window() {
     );
     assert_eq!(m.verdict, Verdict::Pass);
     verify_costs(&t, m);
+}
+
+#[test]
+fn equal_work_on_a_long_arc_can_exhaust_one_direction_only() {
+    use std::num::NonZeroUsize;
+
+    let net = arc(100., 79., 10., false);
+    let mut cases = [
+        along(&net, [10_000, 89_000], 6.),
+        along(&net, [89_000, 10_000], 6.),
+        along(&net, [10_000, 89_000], 4.2),
+        along(&net, [89_000, 10_000], 4.2),
+        along(&net, [10_000, 89_000], 2.6),
+        along(&net, [89_000, 10_000], 2.6),
+    ];
+    for (i, t) in cases.iter_mut().enumerate() {
+        t.key.journey = i as u64;
+        t.key.model = (i / 2 + 1) as u64;
+        if i >= 4 {
+            t.body.rear_overhang_m = 3.;
+        }
+    }
+    let stop = Cancellation::default();
+    let mut equal = cases;
+    let mut grouped = cases;
+    for (i, t) in equal.iter_mut().enumerate() {
+        t.limits.work = 198_841;
+        grouped[i].limits.work = [400_000, 100_000, 80_000][i / 2];
+    }
+    let a = analyze(&net, Request::Trials(&equal), &stop).unwrap();
+    let b = prepare(&net, Request::Trials(&grouped), RequestLimits::MAX, &stop)
+        .unwrap()
+        .run(NonZeroUsize::new(3).unwrap())
+        .unwrap();
+    let cold = analyze(&net, Request::Trials(&cases), &stop).unwrap();
+    assert!(b.reservation().work < a.reservation().work);
+    assert_eq!(a.entries()[0].work, 198_841);
+    assert_eq!(a.entries()[0].selected, Verdict::Unproven);
+    assert!(a.motions(0).unwrap()[0].stopped.is_some());
+    assert_eq!(a.entries()[1..], cold.entries()[1..]);
+    assert_eq!(b.entries(), cold.entries());
+    for i in 0..cases.len() {
+        assert_eq!(b.motions(i), cold.motions(i));
+        assert_eq!(b.entries()[i].selected, Verdict::Pass);
+    }
 }

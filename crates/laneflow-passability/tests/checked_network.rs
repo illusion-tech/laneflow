@@ -1,5 +1,6 @@
 mod active_motion;
 mod network_coverage;
+mod resources;
 mod revisions;
 mod support;
 mod windows;
@@ -11,12 +12,14 @@ use support::{road, trial};
 #[test]
 fn crest_checks_internal_contact_at_the_same_pose() {
     let network = road(-1., 0., SpatialBuildOption::Omit);
-    for (flat, expected, verdict) in [
-        (0.005, 0.0005, Verdict::Pass),
-        (0.004, -0.0005, Verdict::Fail),
-    ] {
+    // 用整数微米按 y = -z²/2000 独立复算，避免沿用待测的浮点求高和余量函数。
+    let half_um = 3_000_000_i64;
+    let rise_um = half_um.pow(2) / (2_000 * 1_000_000);
+    assert_eq!(rise_um, 4_500);
+    for (flat_um, verdict) in [(5_000, Verdict::Pass), (4_000, Verdict::Fail)] {
+        let expected = (flat_um - rise_um) as f64 * 1e-6;
         let mut t = trial(&network);
-        t.underside_m[1] = [flat - 0.55; 2];
+        t.underside_m[1] = [flat_um as f64 * 1e-6 - 0.55; 2];
         let cases = [t];
         let report = analyze(&network, Request::Trials(&cases), &Cancellation::default()).unwrap();
         let motion = &report.motions(0).unwrap()[0];
@@ -85,7 +88,7 @@ fn actual_wheel_positions_and_full_width_panels_on_grades_crests_and_valleys() {
         let net = road(curve, grade, SpatialBuildOption::RetainAvailable);
         for (length, width) in [(2.6, 1.6), (6., 1.6), (6., 2.)] {
             for direction in [-1., 1.] {
-                for skew in [0., 0.2] {
+                for skew in [-0.2, 0., 0.2] {
                     let mut t = trial(&net);
                     t.track.axles.wheelbase_m = length;
                     t.track.axles.half_track_m = width / 2.;
@@ -228,6 +231,7 @@ fn report_limits_are_isolated_and_failures_dominate_missing_evidence() {
             work: 10_000,
             rows: 17,
             bytes: 4_608,
+            ..Limits::MAX
         };
     }
     cases[1].limits.rows -= 1;
@@ -356,7 +360,7 @@ fn entire_manifest_and_model_binding_are_checked_even_without_work() {
         assert_eq!(reject(&[t, modified]), Error::Capability(key));
     }
     next.limits.bytes = 511;
-    assert_eq!(reject(&[t, next]), Error::Budget);
+    assert_eq!(reject(&[t, next]), Error::Budget(Resource::Bytes));
 }
 
 #[test]
@@ -421,20 +425,62 @@ fn corridor_direction_preserves_the_original_geometry_caps() {
 #[test]
 fn contour_uncertainty_is_never_rounded_to_clearance_or_contact() {
     let net = road(0., 0., SpatialBuildOption::Omit);
-    for (range, expected) in [
-        ([-0.549_999; 2], Verdict::Pass),
-        ([-0.550_001; 2], Verdict::Fail),
-        ([-0.550_001, -0.549_999], Verdict::Unproven),
+    for (index, part) in [Part::Front, Part::BetweenAxles, Part::Rear]
+        .into_iter()
+        .enumerate()
+    {
+        for (range, expected) in [
+            ([-0.549_999; 2], Verdict::Pass),
+            ([-0.550_001; 2], Verdict::Fail),
+            ([-0.550_001, -0.549_999], Verdict::Unproven),
+        ] {
+            let mut t = trial(&net);
+            t.body.heights_m[0] = -0.6;
+            t.underside_m[index] = range;
+            t.limits.work = 8_000;
+            let cases = [t];
+            let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+            let m = &r.motions(0).unwrap()[0];
+            assert_eq!(m.verdict, expected, "{part:?} {range:?}");
+            let gap = m.minima[10 + index].unwrap();
+            assert_eq!(gap.constraint, Constraint::Ground(part));
+            assert_eq!(gap.constraint.classify(gap.metres), expected);
+            let [x, _] = gap.upper_at.patch_m.unwrap();
+            let [lo, hi] = [[6., 6.8], [0., 6.], [-0.75, 0.]][index];
+            assert!(lo <= x[0] && x[1] <= hi, "{gap:?}");
+        }
+    }
+}
+
+#[test]
+fn one_micrometre_either_side_of_wheel_travel_and_axle_difference() {
+    use laneflow_static_network::vehicle::Wheel;
+    let net = road(0., 0., SpatialBuildOption::Omit);
+    for (index, constraint) in [
+        (0, Constraint::Compression(Wheel::FrontLeft)),
+        (1, Constraint::Droop(Wheel::FrontLeft)),
+        (8, Constraint::FrontDifference),
     ] {
-        let mut t = trial(&net);
-        t.body.heights_m[0] = -0.6;
-        t.underside_m[1] = range;
-        t.limits.work = 8_000;
-        let cases = [t];
-        let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
-        let m = &r.motions(0).unwrap()[0];
-        assert_eq!(m.verdict, expected, "{m:?}");
-        let gap = m.minima[11].unwrap();
-        assert_eq!(gap.constraint.classify(gap.metres), expected);
+        for (delta, expected) in [(-1e-6, Verdict::Pass), (1e-6, Verdict::Fail)] {
+            let mut t = trial(&net);
+            let sign = if index == 1 { -1. } else { 1. };
+            let limit = if index == 8 { 0.05 } else { 0.01 };
+            t.wheels[0].zero_m = [0.55 + sign * (limit + delta); 2];
+            if index != 8 {
+                t.wheels[0].compression_m = limit;
+                t.wheels[0].droop_m = limit;
+            }
+            let cases = [t];
+            let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+            let m = &r.motions(0).unwrap()[0];
+            let margin = m.minima[index].unwrap();
+            assert_eq!(margin.constraint, constraint);
+            assert_eq!(
+                margin.constraint.classify(margin.metres),
+                expected,
+                "{margin:?}"
+            );
+            assert_eq!(m.verdict, expected);
+        }
     }
 }
