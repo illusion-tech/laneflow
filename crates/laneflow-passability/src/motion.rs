@@ -135,10 +135,8 @@ impl<'n> Check<'n, '_> {
         let t = self.trial;
         let mut windows = plan.report(report.geometry);
         // 计划的全部明细已通过行数和字节数预检，不按原始行程长度无界分配。
-        windows
-            .steps
-            .try_reserve_exact(plan.count() as usize)
-            .map_err(|_| Stop::Allocation)?;
+        windows.steps =
+            crate::scope::storage(plan.count() as usize).map_err(|_| Stop::Allocation)?;
         let mut joined = None;
         for index in 0..plan.count() {
             let before = budget.used();

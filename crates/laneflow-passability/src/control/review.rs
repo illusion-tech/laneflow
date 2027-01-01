@@ -15,8 +15,10 @@ pub(super) fn verify(
 ) -> Result<bool, Failure> {
     let length = trial.track.trace.length_mm();
     let continuous = matches!(reference.geometry.tracks.outcome, TrackOutcome::Covered(_));
-    let (required, rest) = claims.split_at(active.schedules());
-    if rest.iter().any(Option::is_some) {
+    let Some((required, rest)) = claims.split_at_checked(active.schedules()) else {
+        return Ok(false);
+    };
+    if required.is_empty() || rest.iter().any(Option::is_some) {
         return Ok(false);
     }
     for (index, claim) in required.iter().copied().enumerate() {
@@ -138,6 +140,86 @@ fn partition(
 mod tests {
     use super::*;
     use crate::Cancellation;
+    #[test]
+    fn replay_rejects_missing_extra_and_forged_schedule_exclusions() {
+        use crate::{Modes, Phase, Request, Schedule, Strategy, analyze, fixture};
+        use laneflow_static_network::SpatialBuildOption;
+        use std::num::NonZeroU64;
+        let net = fixture::road(-1., 0., SpatialBuildOption::Omit);
+        let phase = |end| Phase {
+            end_mm: 0,
+            domain: [[0., end], [0.; 2], [0.; 2]],
+        };
+        let schedules = [
+            Schedule {
+                id: NonZeroU64::MIN,
+                phases: &[phase(0.0001)],
+            },
+            Schedule {
+                id: NonZeroU64::new(2).unwrap(),
+                phases: &[phase(0.0002)],
+            },
+        ];
+        let active = ActiveBody {
+            modes: Modes::Alternatives(&schedules),
+            ..fixture::active()
+        };
+        let mut t = fixture::trial(&net);
+        t.strategy = Strategy::VariableBody(&active);
+        t.underside_m[1] = [-0.546; 2];
+        let stop = Cancellation::default();
+        let trials = [t];
+        let report = analyze(&net, Request::Trials(&trials), &stop).unwrap();
+        let row = report.entries()[0];
+        assert_eq!(row.selected, Verdict::Fail);
+        let original = row.control.exclusions;
+        let reference = &report.motions(0).unwrap()[0];
+        let replay = |claims: &_, limit| {
+            verify(
+                &net,
+                &t,
+                active,
+                reference,
+                claims,
+                &mut MeasurementBudget::new(limit, &stop),
+            )
+        };
+        let work = row.control.review_work;
+        assert_eq!(replay(&original, work), Ok(true));
+        assert_eq!(replay(&original, work - 1), Err(Failure::WorkLimit));
+        for i in 0..schedules.len() {
+            let Some(Exclusion::Domain { knot, leaves }) = original[i] else {
+                panic!("缺少必经位置的排除依据")
+            };
+            for altered in [
+                None,
+                Some(Exclusion::Domain {
+                    knot,
+                    leaves: leaves - 1,
+                }),
+                Some(Exclusion::Domain {
+                    knot,
+                    leaves: leaves + 1,
+                }),
+                Some(Exclusion::Domain {
+                    knot: u8::MAX,
+                    leaves,
+                }),
+                Some(Exclusion::Boundary { knot }),
+                Some(Exclusion::Rate { knot }),
+                Some(Exclusion::SoleReference),
+                Some(Exclusion::Disconnected { leaves: 0 }),
+            ] {
+                let mut claims = original;
+                claims[i] = altered;
+                assert_eq!(replay(&claims, t.limits.work), Ok(false), "{i} {altered:?}");
+            }
+        }
+        let mut extra = original;
+        extra[2] = original[1];
+        assert_eq!(replay(&extra, work), Ok(false));
+    }
+
     #[test]
     fn both_subdomains_must_cover_the_same_parent_without_cutting_another_axis() {
         let stop = Cancellation::default();

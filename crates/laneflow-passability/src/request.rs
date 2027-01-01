@@ -102,6 +102,8 @@ pub enum Search {
     WorkLimit,
     /// 无法容纳所选策略的待处理栈，未开始求证。
     ScratchLimit,
+    /// 经过缺少同一走廊的路面依据。整条运动没有开始求证。
+    SurfaceUnavailable,
     ReportLimit,
 }
 
@@ -115,6 +117,8 @@ pub struct TrialReport {
     pub selected: Verdict,
     /// 首次无法在真实路网上绑定的经过。其他工况已覆盖该边也不能为本工况补证。
     pub unbound_visit: Option<usize>,
+    /// 不能用本工况路面求高的第一段。更早的车道或站位错配另见 unbound_visit。
+    pub surface_issue: Option<crate::SurfaceIssue>,
     pub report_limit: Option<ReportLimit>,
     pub work: u32,
     start: usize,
@@ -215,8 +219,8 @@ impl fmt::Debug for Report<'_> {
 }
 
 impl<'a> Report<'a> {
-    /// 暂存额度参与工况身份和能否开始求证的判断。
-    pub const RULE_VERSION: u32 = 5;
+    /// 核对每次经过的路面归属和纯升降时的余量组合，旧版证据须重算。
+    pub const RULE_VERSION: u32 = 6;
 
     /// 预留的逻辑上界。暂存为全部同时执行的组共用的上界，不等于进程驻留内存。
     #[must_use]
@@ -419,6 +423,7 @@ fn status(trial: &Trial<'_>) -> TrialReport {
         reference: Verdict::Unproven,
         selected: Verdict::Unproven,
         unbound_visit: None,
+        surface_issue: None,
         report_limit: detail_limit(trial.limits, 1, 0),
         work: 0,
         start: 0,
@@ -434,6 +439,11 @@ fn run<'a>(
     evidence: &mut Vec<MotionReport<'a>>,
 ) -> Result<TrialReport, Error> {
     row.start = evidence.len();
+    if row.surface_issue.is_some() {
+        row.search = Search::SurfaceUnavailable;
+        row.report_limit = None;
+        return Ok(row);
+    }
     if row.report_limit.is_some() {
         return Ok(row);
     }
@@ -533,7 +543,7 @@ pub fn analyze_affected<'a>(
 /// 已完成清单核对、筛选和全请求预留的单次分析。不能更换候选或目标。
 pub struct Prepared<'a, 's> {
     report: Report<'a>,
-    unbound: Vec<Option<usize>>,
+    bindings: Vec<coverage::Binding>,
     stop: &'s Cancellation,
 }
 
@@ -596,7 +606,7 @@ pub fn prepare<'a, 's>(
         Request::Disabled => {
             return Ok(Prepared {
                 report,
-                unbound: Vec::new(),
+                bindings: Vec::new(),
                 stop,
             });
         }
@@ -662,10 +672,10 @@ pub fn prepare<'a, 's>(
         return Err(Error::InvalidSelection);
     }
     execution::reserve_groups(&mut reservation, report.execution.len())?;
-    let unbound = if let Some(p) = plan {
+    let bindings = if let Some(p) = plan {
         let bindings = coverage::inventory(network, p, selected, &slots, stop, &mut reservation)?;
         report.coverage = bindings.rows;
-        bindings.unbound
+        bindings.visits
     } else {
         Vec::new()
     };
@@ -673,7 +683,7 @@ pub fn prepare<'a, 's>(
     check()?;
     Ok(Prepared {
         report,
-        unbound,
+        bindings,
         stop,
     })
 }

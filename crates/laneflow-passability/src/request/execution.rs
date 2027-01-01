@@ -80,7 +80,7 @@ pub(super) fn execute<'a>(
 ) -> Result<Report<'a>, Error> {
     let Prepared {
         mut report,
-        unbound,
+        bindings,
         stop,
     } = prepared;
     check(stop)?;
@@ -90,7 +90,7 @@ pub(super) fn execute<'a>(
         Request::Full(plan) => plan.trials,
         Request::Selected(filter) => filter.plan.trials,
     };
-    let previous = reuse::prepare(&mut report, source, &unbound, stop)?;
+    let previous = reuse::prepare(&mut report, source, &bindings, stop)?;
     let inputs = Inputs {
         network: report.network,
         trials,
@@ -122,9 +122,14 @@ pub(super) fn execute<'a>(
             check(stop)?;
             let trial = &trials[item.input_index];
             let mut row = status(trial);
-            row.unbound_visit = unbound.get(item.input_index).copied().flatten();
+            if let Some(binding) = bindings.get(item.input_index) {
+                row.unbound_visit = binding.unbound;
+                row.surface_issue = binding.surface;
+            }
+            if row.surface_issue.is_none() {
+                capacity += motion_capacity(trial);
+            }
             report.entries.push(row);
-            capacity += motion_capacity(trial);
         }
         report.evidence.push(Group {
             len: end - begin,
@@ -133,7 +138,7 @@ pub(super) fn execute<'a>(
         });
         begin = end;
     }
-    drop(unbound);
+    drop(bindings);
     if groups == 1 {
         inputs.solve(
             &mut report.execution,

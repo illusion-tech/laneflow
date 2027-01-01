@@ -16,8 +16,8 @@ mod windows;
 pub use budget::{RequestLimits, Resource};
 pub use control::{Exclusion, Knot, SearchSummary, Witness};
 pub use coverage::{
-    Coverage, CoverageRow, FullNetwork, Journey, Link, RequiredSequence, Requirement, Target, Via,
-    Visit, basic_requirements,
+    Coverage, CoverageRow, FullNetwork, Journey, Link, RequiredSequence, Requirement, SurfaceIssue,
+    Target, Via, Visit, basic_requirements,
 };
 pub use input::{
     ActiveBody, ClearVolume, Coupling, Domain, Key, Limits, Modes, Phase, Schedule, State,
@@ -34,3 +34,11 @@ pub use request::{
 pub use reuse::{Action, Baseline, Execution, Fallback, Update};
 pub use scope::{Envelope, Selection};
 pub use windows::{WindowKind, WindowMode, WindowReport, WindowStep};
+
+#[cfg(test)]
+extern crate self as laneflow_passability;
+#[cfg(test)]
+mod allocation_tests;
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod fixture;

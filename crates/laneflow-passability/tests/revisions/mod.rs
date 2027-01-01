@@ -1049,3 +1049,86 @@ fn a_reused_unknown_still_blocks_strict_submission_after_every_coverage_gap_is_e
         );
     }
 }
+
+#[test]
+fn stacked_roads_keep_distinct_heights_and_a_foreign_visit_has_no_motion() {
+    use laneflow_static_network::vehicle::MeasurementBudget;
+    let net = city(0., 8., false);
+    let stop = Cancellation::default();
+    let at_height = |y: f32| {
+        (0..3)
+            .map(|i| RoadCorridorOrdinal::try_from_usize(i).unwrap())
+            .find(|&c| {
+                let p = net.station_mapping().surface_spans(c)[0].jets[0];
+                p[0] == 0. && p[1] == y
+            })
+            .unwrap()
+    };
+    let [lower, upper] = [0., 8.].map(at_height);
+    let mut cases = Vec::new();
+    for (road, height) in [(lower, 0.), (upper, 8.)] {
+        let mut t = support::on_corridor(&net, road);
+        t.track.trace = RearAxleTrace::Corridor(CorridorTrace {
+            stations_mm: [10_000, 50_000],
+            from_m: [0.; 2],
+            to_m: [0.; 2],
+        });
+        let mut budget = MeasurementBudget::new(t.limits.work, &stop);
+        let pose = budget
+            .section(&net, &t.track, [20_000_000_000; 2])
+            .unwrap()
+            .pose();
+        let y = height + t.track.axles.reference_height_m;
+        assert!(
+            pose.rear_m[1][0] <= y
+                && y <= pose.rear_m[1][1]
+                && pose.rear_m[1][1] - pose.rear_m[1][0] < 0.001,
+            "{pose:?}"
+        );
+        cases.push(Cases::from_trials(&net, vec![t]));
+    }
+
+    for (these, other) in [(0, 1), (1, 0)] {
+        let c = &cases[these];
+        let visits = c.journeys();
+        let p = c.plan(&visits);
+        let good = analyze(&net, Request::Full(&p), &stop).unwrap();
+        assert_eq!(good.entries()[0].selected, Verdict::Pass);
+        let foreign = &cases[other];
+        let swapped = foreign.journeys();
+        let bad = c.plan(&swapped);
+        let req = Request::Full(&bad);
+        let warm = analyze_affected(
+            &net,
+            &bad,
+            Some(Baseline {
+                network: &net,
+                report: &good,
+            }),
+            &stop,
+        )
+        .unwrap();
+        let cold = analyze(&net, req, &stop).unwrap();
+        assert_eq!(warm.entries(), cold.entries());
+        assert!(!matches!(warm.execution()[0].action, Action::Reused { .. }));
+        let row = warm.entries()[0];
+        assert_eq!(row.search, Search::SurfaceUnavailable);
+        assert_eq!(row.selected, Verdict::Unproven);
+        assert_eq!(
+            row.surface_issue,
+            Some(SurfaceIssue {
+                visit: 0,
+                edge: swapped[0].visits[0].edge,
+                travel_mm: [0, 40_000],
+                other_corridor: Some(foreign.trials[0].track.corridor)
+            })
+        );
+        assert!(warm.motions(0).unwrap().is_empty());
+        let mut invalid = c.trials[0];
+        invalid.track.traversable_lanes = foreign.trials[0].track.traversable_lanes;
+        assert_eq!(
+            analyze(&net, Request::Trials(&[invalid]), &stop).unwrap_err(),
+            Error::Binding(invalid.key)
+        );
+    }
+}

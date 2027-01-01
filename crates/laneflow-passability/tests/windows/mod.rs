@@ -643,3 +643,54 @@ fn equal_work_on_a_long_arc_can_exhaust_one_direction_only() {
         assert_eq!(b.entries()[i].selected, Verdict::Pass);
     }
 }
+
+#[test]
+fn two_roots_on_one_surface_cannot_be_hidden_by_either_local_window() {
+    for grade in [0., 0.01] {
+        let curve = RoadEditingCurveProgram::try_new(
+            point(0.),
+            vec![
+                RoadEditingCurveSegment::line(point(20.)),
+                RoadEditingCurveSegment::circular_arc(30., 50., 0.).unwrap(),
+                RoadEditingCurveSegment::circular_arc(40., 300., grade).unwrap(),
+            ],
+        )
+        .unwrap();
+        let net = support::curve_road(curve, SpatialBuildOption::Omit, &[], false, false);
+        let mut t = trial(&net);
+        // 该点远在车道以外。只验证投影歧义，不能用任一局部解产生路面高度。
+        t.track.trace = RearAxleTrace::Line(RearAxleLine {
+            start_xz_m: [100., 10.],
+            heading_xz: [0., 1.],
+            length_mm: 0,
+        });
+        let stop = Cancellation::default();
+        let cases = [t];
+        let r = analyze(&net, Request::Trials(&cases), &stop).unwrap();
+        let m = &r.motions(0).unwrap()[0];
+        assert_eq!(r.entries()[0].selected, Verdict::Unproven);
+        let conflict = m.initial_projection.conflict.expect("two roots");
+        let [first, second] = conflict.stations_m;
+        assert!(first[0] <= 10. && 10. <= first[1]);
+        assert!(first[1] < 18. && 75. < second[0] && second[1] < 89.);
+        // 第一个根位于水平直线，第二个根位于末段，分别覆盖等高和不同高程。
+        let rows = net.station_mapping().surface_spans(t.track.corridor);
+        assert_eq!(rows[0].jets[0][1], 0.);
+        assert_eq!(rows.last().unwrap().jets[1][1], (40. * grade) as f32);
+        assert!(m.windows.is_none());
+        let mut budget = MeasurementBudget::new(t.limits.work, &stop);
+        for projection_mm in [[1_000, 18_000], [75_000, 89_000]] {
+            let window = GeometryWindow {
+                travel_mm: [0, 0],
+                projection_mm,
+            };
+            let (result, audit) = budget
+                .in_window(&t.track, window, |b| {
+                    b.section(&net, &t.track, [0; 2]).map(|_| ())
+                })
+                .unwrap();
+            assert_eq!(result, Err(SectionError::Geometry(Failure::Projection)));
+            assert_eq!(audit.conflict, Some(conflict));
+        }
+    }
+}

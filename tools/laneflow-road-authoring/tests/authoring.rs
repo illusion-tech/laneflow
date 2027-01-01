@@ -1,6 +1,7 @@
 mod calibration;
 mod conditions;
 mod host;
+mod live_world;
 mod support;
 
 use host::install;

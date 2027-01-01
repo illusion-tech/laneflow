@@ -51,7 +51,9 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
 `Decision::Warn` 允许继续，调用方应展示未证和覆盖缺口。`Decision::Block` 不能用确认放行。
 
 - **继续确认**。遇到 `Decision::Confirm`，按 `Report::confirmations()` 的原行顺序逐项展示
-  工况、策略、核对规则版本和具体原因。用 `Confirmation::index` 在 `Report::motions` 中查看未查范围。调用方明确同意后，
+  工况、策略、核对规则版本和具体原因。先查看原行的 `surface_issue`。有缺面记录时显示边和
+  原行程区间，整程没有运动明细。其余情况可用 `Confirmation::index` 在 `Report::motions` 中
+  查看未查范围。调用方明确同意后，
   才把对应的原行和原因放入 `Consent::confirmations`。缺项、重复、错序、错因或使用别份报告
   均拒绝。成功后原判断仍为 `Confirm`，未证仍为未证。
 - **覆盖排除**。将本次报告的原缺口行、排除理由和规则版本按行序放入 `Consent::exclusions`。
@@ -60,7 +62,7 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
 ## 编辑、取消和宿主边界
 
 重新 `prepare` 或 `discard` 即作废旧候选。重新 `start` 即作废旧查询，即使修订号和请求内容相同。
-可在运行前取得 `Job::cancellation()`，并在提交前调用 `cancel()`。请求无效、取消、迟到、
+可在运行前取得 `Job::cancellation()`，并在提交前调用 `cancel()`。请求无效、分配失败、取消、迟到、
 未满足条件或描述符生成失败均保留上一份发布。已完成的发布不会因事后取消而撤销。
 
 发布位置仅在进程内生效。宿主仍须执行持久化、认证、安装或修订切换的原有检查。
@@ -68,7 +70,8 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
 当前工具每次从完整来源编制候选，受影响范围仅节省验证工作。
 
 [端到端用例][tests]从 LFRE 写入开始，覆盖条件矩阵、跨修订复用、宿主安装与切换。
-运行 `cargo test --locked -p laneflow-road-authoring` 复核。
+[运行中世界用例][live]在车辆越过入口并持有冲突预约时发起查询，逐次对照世界快照、路面、
+事件、裁决和预约，再与对照世界同步运行至预约释放。运行 `cargo test --locked -p laneflow-road-authoring` 复核。
 
 [额度复算][calibration]使用一次完整编制的候选，在同一中段按 300 条横向偏移和 18 种车型
 生成 5,400 个工况。先等额预留，再把两组车型的实测峰值分别向上取到 2 的整数次幂，
@@ -83,3 +86,4 @@ cargo test --locked -p laneflow-road-authoring --test authoring calibration::com
 [analysis]: ../../crates/laneflow-passability/README.md
 [design]: ../../docs/design/vehicle-quasi-static-passability.md
 [tests]: tests/authoring.rs
+[live]: tests/live_world/mod.rs

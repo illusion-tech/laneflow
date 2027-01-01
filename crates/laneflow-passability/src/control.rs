@@ -355,7 +355,10 @@ impl Solver<'_, '_, '_> {
     }
 
     fn test(&mut self, index: usize, witness: Witness) -> Result<bool, Failure> {
-        if witness.knots().iter().all(|k| k.state == [0.; 3]) {
+        if witness.schedule != Some(index)
+            || witness.len > witness.knots.len()
+            || witness.knots().iter().all(|k| k.state == [0.; 3])
+        {
             return Ok(false);
         }
         if self
@@ -546,7 +549,15 @@ mod tests {
         }
         let mut valid = |w: &Witness| verify_witness(active, 1000, w, &mut budget).unwrap();
         assert!(valid(&original));
-        assert!(!valid(&Witness { len: 2, ..original }));
+        for len in [0, 1, 2, usize::MAX] {
+            assert!(!valid(&Witness { len, ..original }));
+        }
+        let mut invalid = original;
+        invalid.knots[1].state[0] = f64::NAN;
+        assert!(!valid(&invalid));
+        invalid = original;
+        invalid.knots[1].at_mm = 0;
+        assert!(!valid(&invalid));
         assert!(!valid(&Witness {
             schedule: Some(1),
             ..original

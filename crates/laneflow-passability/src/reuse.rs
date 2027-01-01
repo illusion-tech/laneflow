@@ -153,7 +153,7 @@ impl Changes {
         old: &Report<'_>,
         new: &Report<'_>,
         i: usize,
-        unbound: Option<usize>,
+        binding: crate::coverage::Binding,
         stop: &Cancellation,
     ) -> Result<Action, Error> {
         let (Request::Full(a), Request::Full(b)) = (old.request, new.request) else {
@@ -178,7 +178,8 @@ impl Changes {
                 index: i,
             },
             stop,
-        )? || old.entries[j].unbound_visit != unbound
+        )? || old.entries[j].unbound_visit != binding.unbound
+            || old.entries[j].surface_issue != binding.surface
         {
             return Ok(Action::InputChanged);
         }
@@ -208,7 +209,7 @@ impl Changes {
 pub(crate) fn prepare<'a>(
     report: &mut Report<'_>,
     source: Source<'a>,
-    unbound: &[Option<usize>],
+    bindings: &[crate::coverage::Binding],
     stop: &Cancellation,
 ) -> Result<Option<&'a Report<'a>>, Error> {
     let Source::Update(baseline) = source else {
@@ -238,7 +239,7 @@ pub(crate) fn prepare<'a>(
     let mut scratch = report.reserved;
     let mut compare = || -> Result<usize, Error> {
         let changes = Changes::build(old, report, &mut scratch, stop)?;
-        for (i, &binding) in unbound.iter().enumerate() {
+        for (i, &binding) in bindings.iter().enumerate() {
             check(stop)?;
             report.execution[i].action = changes.action(old, report, i, binding, stop)?;
         }

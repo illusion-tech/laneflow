@@ -1,3 +1,5 @@
+mod lift;
+
 use super::*;
 use crate::input::MAX_PHASES;
 use crate::windows::Plan;
@@ -528,6 +530,7 @@ fn at_point(
         Some([[0., wheelbase], width]),
         Some([[-t.body.rear_overhang_m, 0.], width]),
     ];
+    let mut opposing = lift::Bounds::default();
     for (i, patch_m) in parts.into_iter().enumerate() {
         let leaf = Leaf::measure(
             &section,
@@ -536,12 +539,16 @@ fn at_point(
             Location { travel_nm, patch_m },
             budget,
         )?;
-        for m in leaf.values.iter().flatten() {
+        for (j, value) in leaf.values.iter().enumerate() {
+            let Some(m) = value else { continue };
             budget.charge()?;
             if m.constraint.classify(m.metres) == Verdict::Fail {
                 return Ok(true);
             }
+            if domain[0][0] < domain[0][1] && domain[1..] == [[0.; 2]; 2] {
+                opposing.include(m.constraint, [leaf.centre_lower[j], m.metres[1]]);
+            }
         }
     }
-    Ok(false)
+    opposing.excludes(domain[0], budget)
 }

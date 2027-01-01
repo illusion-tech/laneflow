@@ -1,10 +1,16 @@
 //! 从受检候选清点有向边与真实连接。覆盖只回答工况是否在清单里，几何裁决另算。
 use std::num::NonZeroU64;
 
-use laneflow_static_contract::{LaneEdgeOrdinal as Edge, ManeuverPathOrdinal, NetworkRevisionId};
+use laneflow_static_contract::{
+    LaneEdgeOrdinal as Edge, ManeuverPathOrdinal, NetworkRevisionId, RoadCorridorOrdinal,
+};
 use laneflow_static_network::{RouteStep, SharedNetworkRevision, vehicle::RearAxleTrace};
 
-use crate::{Cancellation, Error, Key, Trial, budget::Reservation};
+use crate::{
+    Cancellation, Error, Key, Trial,
+    budget::Reservation,
+    scope::{check, storage},
+};
 
 /// 全网试验的适用车型和载荷。清单独立于已提交的工况，防止遗漏整款车型。
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -37,6 +43,22 @@ pub struct Visit {
     pub edge: Edge,
     pub travel_mm: [u64; 2],
     pub incoming: Option<Via>,
+}
+
+/// 首次不能在工况指定路面上求高的经过。保留原行程区间，不将路口内部边投影到邻近道路。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SurfaceIssue {
+    pub visit: usize,
+    pub edge: Edge,
+    pub travel_mm: [u64; 2],
+    /// 边在其他走廊有路面时给出该走廊。没有受检路面映射时为空。
+    pub other_corridor: Option<RoadCorridorOrdinal>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Binding {
+    pub unbound: Option<usize>,
+    pub surface: Option<SurfaceIssue>,
 }
 
 /// 只标注同一条原始轨迹上的经过次序。不能在接缝处另给一套姿态或时间律。
@@ -110,22 +132,6 @@ impl CoverageRow {
     }
 }
 
-fn allocate<T>(count: usize) -> Result<Vec<T>, Error> {
-    let mut values = Vec::new();
-    values
-        .try_reserve_exact(count)
-        .map_err(|_| Error::Allocation)?;
-    Ok(values)
-}
-
-fn check(stop: &Cancellation) -> Result<(), Error> {
-    if stop.is_cancelled() {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
 /// 按当前受检修订的规范顺序展开单个车型载荷的基本要求。也可在编制行程前单独清点。
 /// 全网分析会独立重新展开此清单，不采信外部提供的清点结果。
 ///
@@ -143,7 +149,7 @@ pub fn basic_requirements(
         count += 1;
         Ok(())
     })?;
-    let mut result = allocate(count)?;
+    let mut result = storage(count)?;
     topology(network, stop, |item| {
         result.push(item);
         Ok(())
@@ -225,21 +231,37 @@ fn bind_visit(
     t: &Trial<'_>,
     v: Visit,
     present: Coverage,
+    index: usize,
+    binding: &mut Binding,
     stop: &Cancellation,
 ) -> Result<Coverage, Error> {
     let q = &t.track;
-    let RearAxleTrace::Corridor(trace) = q.trace else {
-        return Ok(Coverage::Unbound);
-    };
     let map = network.station_mapping();
     let relations = network.traffic().relations();
-    let Some(lane) = relations.lane_edge_authoring_lane(v.edge) else {
+    let surface = || {
+        let lane = relations.lane_edge_authoring_lane(v.edge)?;
+        let corridor = relations.section_corridor(relations.authoring_section(lane)?)?;
+        if map.surface_spans(corridor).is_empty() {
+            return None;
+        }
+        Some((
+            corridor,
+            lane,
+            map.edge_stations_mm(v.edge)?,
+            map.lane_footprint(lane)?,
+        ))
+    };
+    let owner = surface();
+    let Some((_, lane, [a, b], footprint)) = owner.filter(|o| o.0 == q.corridor) else {
+        binding.surface.get_or_insert(SurfaceIssue {
+            visit: index,
+            edge: v.edge,
+            travel_mm: v.travel_mm,
+            other_corridor: owner.map(|o| o.0),
+        });
         return Ok(Coverage::Unbound);
     };
-    let Some([a, b]) = map.edge_stations_mm(v.edge) else {
-        return Ok(Coverage::Unbound);
-    };
-    let Some(footprint) = map.lane_footprint(lane) else {
+    let RearAxleTrace::Corridor(trace) = q.trace else {
         return Ok(Coverage::Unbound);
     };
     let [s, e] = trace.stations_mm;
@@ -404,8 +426,8 @@ impl Inventory<'_> {
         trial: usize,
         slot: Option<usize>,
         stop: &Cancellation,
-    ) -> Result<Option<usize>, Error> {
-        let mut unbound = None;
+    ) -> Result<Binding, Error> {
+        let mut binding = Binding::default();
         let t = &plan.trials[trial];
         let target = target_of(t);
         let owner = plan
@@ -450,14 +472,14 @@ impl Inventory<'_> {
             {
                 return Err(Error::InvalidManifest);
             }
-            let bound = bind_visit(network, t, v, present(i), stop)?;
+            let bound = bind_visit(network, t, v, present(i), i, &mut binding, stop)?;
             if matches!(bound, Coverage::Present { .. }) {
                 consecutive += 1;
             } else {
                 consecutive = 0;
             }
             if bound == Coverage::Unbound {
-                unbound.get_or_insert(i);
+                binding.unbound.get_or_insert(i);
             }
             if slot.is_some()
                 && let Some(k) = self.template[1 + v.edge.index()].position
@@ -503,13 +525,13 @@ impl Inventory<'_> {
         if path_pending.is_some() {
             return Err(Error::InvalidManifest);
         }
-        Ok(unbound)
+        Ok(binding)
     }
 }
 
 pub(crate) struct Bindings {
     pub rows: Vec<CoverageRow>,
-    pub unbound: Vec<Option<usize>>,
+    pub visits: Vec<Binding>,
 }
 
 pub(crate) fn inventory(
@@ -528,7 +550,7 @@ pub(crate) fn inventory(
     }
     reservation.public::<Target>(plan.fleet.len())?;
     reservation.public::<Option<usize>>(plan.fleet.len())?;
-    reservation.public::<Option<usize>>(plan.trials.len())?;
+    reservation.public::<Binding>(plan.trials.len())?;
     reservation.public::<Journey<'_>>(plan.journeys.len())?;
     reservation.public::<RequiredSequence<'_>>(plan.required.len())?;
     for pair in plan.fleet.windows(2) {
@@ -566,16 +588,16 @@ pub(crate) fn inventory(
         Ok(())
     })?;
     reservation.public::<Option<usize>>(plan.required.len())?;
-    let mut sequences = allocate(plan.required.len())?;
+    let mut sequences = storage(plan.required.len())?;
     let mut size = stride
         .checked_mul(targets.len())
         .ok_or(Error::Budget(crate::Resource::Rows))?;
     let mut out = Inventory {
         targets,
-        template: allocate(total)?,
+        template: storage(total)?,
         rows: Vec::new(),
-        links: allocate(edges)?,
-        first: allocate(plan.fleet.len())?,
+        links: storage(edges)?,
+        first: storage(plan.fleet.len())?,
         stride,
         sequences: Vec::new(),
     };
@@ -636,7 +658,7 @@ pub(crate) fn inventory(
         }
     }
     out.sequences = sequences;
-    out.rows = allocate(size)?;
+    out.rows = storage(size)?;
     for &target in targets {
         // 首个车型遍历模板，其余车型仅复制选中部分，保持候选的规范次序。
         if out.rows.is_empty() {
@@ -670,12 +692,12 @@ pub(crate) fn inventory(
             });
         }
     }
-    let mut unbound = allocate(plan.trials.len())?;
+    let mut visits = storage(plan.trials.len())?;
     for (i, &slot) in slots.iter().enumerate() {
-        unbound.push(out.observe(network, plan, i, slot, stop)?);
+        visits.push(out.observe(network, plan, i, slot, stop)?);
     }
     Ok(Bindings {
         rows: out.rows,
-        unbound,
+        visits,
     })
 }

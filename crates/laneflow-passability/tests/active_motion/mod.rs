@@ -320,36 +320,48 @@ fn all_three_components_can_change_in_the_same_continuous_motion() {
 }
 
 #[test]
-fn conflicting_height_bounds_need_every_branch_before_a_failure() {
+fn lift_bounds_cancel_only_for_a_shared_height_and_no_free_tilt() {
     let net = road(-1., 0., SpatialBuildOption::Omit);
-    let domain = [[0., 0.00125], [0.; 2], [0.; 2]];
-    let active = ActiveBody {
-        domain,
-        entry: domain,
-        exit: domain,
-        ..support::active()
-    };
-    let mut t = trial(&net);
-    t.strategy = Strategy::VariableBody(&active);
-    t.underside_m[1] = [-0.546; 2];
-    for w in &mut t.wheels {
-        w.droop_m = 0.000495;
+    // 车底须抬高超过 0.5 毫米，伸张行程只允许 0.495 毫米。
+    // 单独看每条约束都有可行解。即使只开放极小横坡，也须改为逐支排除。
+    for tilt in [0., 1e-9] {
+        let domain = [[0., 0.00125], [0.; 2], [0., tilt]];
+        let active = ActiveBody {
+            domain,
+            entry: domain,
+            exit: domain,
+            ..support::active()
+        };
+        let mut t = trial(&net);
+        t.strategy = Strategy::VariableBody(&active);
+        t.underside_m[1] = [-0.546; 2];
+        for w in &mut t.wheels {
+            w.droop_m = 0.000495;
+        }
+        let cases = [t];
+        let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let row = report.entries()[0];
+        assert_eq!(row.selected, Verdict::Fail, "{row:?}");
+        if tilt == 0. {
+            assert_eq!(
+                row.control.exclusions[0],
+                Some(Exclusion::Domain { knot: 0, leaves: 1 })
+            );
+            assert_eq!(row.control.branches, 0);
+        } else {
+            assert!(
+                matches!(row.control.exclusions[0], Some(Exclusion::Disconnected { leaves }) if leaves > 1)
+            );
+        }
+        assert!(row.control.review_work > 0 && row.control.review_work < row.control.work);
+        let mut limited = cases;
+        limited[0].limits.work = row.work - 1;
+        let other = analyze(&net, Request::Trials(&limited), &Cancellation::default()).unwrap();
+        assert_eq!(other.entries()[0].selected, Verdict::Unproven);
+        assert_eq!(other.entries()[0].control.exclusions[0], None);
+        assert_eq!(
+            other.entries()[0].control.review_work,
+            row.control.review_work - 1
+        );
     }
-    let cases = [t];
-    let report = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
-    let row = report.entries()[0];
-    assert_eq!(row.selected, Verdict::Fail, "{row:?}");
-    assert!(
-        matches!(row.control.exclusions[0], Some(Exclusion::Disconnected { leaves }) if leaves > 1)
-    );
-    assert!(row.control.review_work > 0 && row.control.review_work < row.control.work);
-    let mut limited = cases;
-    limited[0].limits.work = row.work - 1;
-    let other = analyze(&net, Request::Trials(&limited), &Cancellation::default()).unwrap();
-    assert_eq!(other.entries()[0].selected, Verdict::Unproven);
-    assert_eq!(other.entries()[0].control.exclusions[0], None);
-    assert_eq!(
-        other.entries()[0].control.review_work,
-        row.control.review_work - 1
-    );
 }

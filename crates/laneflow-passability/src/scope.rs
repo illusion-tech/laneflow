@@ -48,6 +48,8 @@ pub(crate) fn check(stop: &Cancellation) -> Result<(), Error> {
 
 pub(crate) fn storage<T>(count: usize) -> Result<Vec<T>, Error> {
     let mut rows = Vec::new();
+    #[cfg(test)]
+    let count = crate::allocation_tests::capacity(count);
     rows.try_reserve_exact(count)
         .map_err(|_| Error::Allocation)?;
     Ok(rows)

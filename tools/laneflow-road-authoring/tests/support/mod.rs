@@ -15,6 +15,13 @@ use laneflow_static_network::{
 
 /// 通过真实写入器生成带两端延续的三边道路，中间 40 米可作完整经过。
 pub fn source(speed: f64) -> OwnedRoadEditingSourceBuffer {
+    source_with(speed, |_| {})
+}
+
+pub fn source_with(
+    speed: f64,
+    extra: impl FnOnce(&mut RoadEditingSourceModuleBuilder<'_>),
+) -> OwnedRoadEditingSourceBuffer {
     use RoadEditingDeclaration as D;
     let profile = CompileProfile::single_network_10k_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
@@ -104,6 +111,7 @@ pub fn source(speed: f64) -> OwnedRoadEditingSourceBuffer {
     ] {
         module.add_declaration(declaration).unwrap();
     }
+    extra(&mut module);
     RoadEditingSourceWriter::new(&profile)
         .write(module.finish().unwrap())
         .unwrap()
@@ -130,7 +138,10 @@ pub fn publisher() -> PortablePublicationProvenance {
 }
 
 pub fn trial(network: &SharedNetworkRevision) -> Trial<'_> {
-    let corridor = RoadCorridorOrdinal::try_from_usize(0).unwrap();
+    on_road(network, RoadCorridorOrdinal::try_from_usize(0).unwrap())
+}
+
+pub fn on_road(network: &SharedNetworkRevision, corridor: RoadCorridorOrdinal) -> Trial<'_> {
     let relations = network.traffic().relations();
     let laneflow_static_network::CorridorElement::RoadSection(section) =
         relations.corridor_elements(corridor).unwrap()[0]

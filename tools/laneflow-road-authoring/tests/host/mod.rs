@@ -12,7 +12,7 @@ use laneflow_runtime::{
 use laneflow_static_contract::SEMANTIC_DIFF_FORMAT_VERSION;
 use laneflow_static_network::{CheckedParticipantProfileSet, SharedNetworkRevision};
 
-fn editable(publication: &Publication<'_>) -> CommittedNetworkSource {
+pub(super) fn editable(publication: &Publication<'_>) -> CommittedNetworkSource {
     let network = publication.network();
     let artifact = publication.objects().canonical_artifact().bytes();
     let module = publication.modules()[0];
@@ -41,6 +41,15 @@ fn install_with_source(
     let limits = FormatLimits::HARD;
     let data = compile_profile_set("fixture/empty", &[], limits).unwrap();
     let profiles = Arc::new(CheckedParticipantProfileSet::read(data.bytes(), limits).unwrap());
+    install_configured(network, source, profiles, WorldPolicySelection::NotRequired)
+}
+
+pub(super) fn install_configured(
+    network: &Arc<SharedNetworkRevision>,
+    source: CommittedNetworkSource,
+    profiles: Arc<CheckedParticipantProfileSet>,
+    policy_selection: WorldPolicySelection,
+) -> TrafficWorld {
     let config = WorldConfig::try_new(WorldConfigInput {
         vehicle_capacity: 4,
         route_capacity: 4,
@@ -56,7 +65,7 @@ fn install_with_source(
         source,
         execution: ExecutionConfig::new(NonZeroU32::MIN),
         world_id: WorldId::new(1),
-        policy_selection: WorldPolicySelection::NotRequired,
+        policy_selection,
     })
     .unwrap()
 }
