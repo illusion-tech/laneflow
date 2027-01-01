@@ -50,21 +50,37 @@ export const YELLOW = 1;
 
 /** 接口文件随页面脚本载入，体积大的 `.wasm` 到这里才下载。首屏与核对共用一次。 */
 let loading: ReturnType<typeof initialise> | undefined;
+/** 这次下载收到的字节数，以及等待它的各处。 */
+let received = 0;
+const waiting = new Set<OnBytes>();
+
+function report(count: number): void {
+  received = count;
+  for (const onBytes of waiting) onBytes(received);
+}
 
 export class Simulation {
   readonly scene: Scene;
   readonly tickMs: number;
   readonly #demo: CorridorDemo;
 
-  /** `onBytes` 报告下载的进展；模块已经下载过，或另一处正在下载时，不再报告。 */
+  /** 模块只下载一次。另一处已经开始下载时，`onBytes` 先报告此前收到的部分，再报告其后的进展。 */
   static async download(onBytes: OnBytes = () => undefined): Promise<void> {
-    loading ??= initialise({ module_or_path: download(wasm, onBytes) });
+    if (!loading) {
+      received = 0;
+      loading = initialise({ module_or_path: download(wasm, report) });
+    }
+    const current = loading;
+    onBytes(received);
+    waiting.add(onBytes);
     try {
-      await loading;
+      await current;
     } catch (error) {
       // 不自动重试；访客再次点击核对时重新下载。
-      loading = undefined;
+      if (loading === current) loading = undefined;
       throw error;
+    } finally {
+      waiting.delete(onBytes);
     }
   }
 

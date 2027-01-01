@@ -3,15 +3,17 @@
  * 压缩后的大小，因此完整的大小在构建时写入脚本，见 astro.config.ts。
  */
 
-/** 参数是刚刚收到的字节数。 */
-export type OnBytes = (count: number) => void;
+/** 参数是到此刻为止收到的字节数。 */
+export type OnBytes = (received: number) => void;
 
 export async function download(url: string, onBytes: OnBytes): Promise<Response> {
   const response = await fetch(url);
   if (!response.ok || !response.body) throw new Error(`${url} 下载失败：${response.status}`);
+  let received = 0;
   const counter = new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
     transform(chunk, controller) {
-      onBytes(chunk.byteLength);
+      received += chunk.byteLength;
+      onBytes(received);
       controller.enqueue(chunk);
     },
   });

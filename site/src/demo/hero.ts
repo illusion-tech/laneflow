@@ -47,8 +47,8 @@ export class Hero {
   #isFast = false;
   #isVisible = false;
   #markedTick = -MARK_TICKS;
-  /** 已经下载的字节数，以及整个加载的进度，0 到 1。 */
-  #received = 0;
+  /** 两个文件各自收到的字节数，以及整个加载的进度，0 到 1。 */
+  readonly #received = { vehicles: 0, simulation: 0 };
   #loaded = 0;
   /** 街景出现之前，访客选了这个视角。 */
   #wanted: number | undefined;
@@ -85,7 +85,10 @@ export class Hero {
     ]);
     const renderer = openCanvas(canvas);
     canvas.addEventListener('webglcontextlost', () => this.fail(new Error('WebGL 上下文丢失')));
-    const arriving = Promise.all([loadVehicleModels(this.#onBytes), Simulation.download(this.#onBytes)]);
+    const arriving = Promise.all([
+      loadVehicleModels((received) => this.#receive('vehicles', received)),
+      Simulation.download((received) => this.#receive('simulation', received)),
+    ]);
     // 街景还在准备时就下载失败的，由后面的等待报告。
     arriving.catch(() => undefined);
 
@@ -100,7 +103,7 @@ export class Hero {
     view.progress = this.#loaded;
     view.frame(0, 0);
     this.#show('open');
-    if (this.#wanted) view.go(this.#wanted);
+    if (this.#wanted !== undefined) view.go(this.#wanted);
     this.#runClock();
 
     const [models] = await arriving;
@@ -155,14 +158,15 @@ export class Hero {
     style.overflowAnchor = '';
   }
 
-  readonly #onBytes = (count: number): void => {
-    this.#received += count;
+  #receive(file: 'vehicles' | 'simulation', received: number): void {
+    this.#received[file] = received;
     this.#showProgress();
-  };
+  }
 
   /** `warmedUp` 是开始显示之前的推进已经完成的比例。 */
   #showProgress(warmedUp = 0): void {
-    const received = Math.min(1, this.#received / (SIMULATION_BYTES + VEHICLE_BYTES));
+    const { vehicles, simulation } = this.#received;
+    const received = Math.min(1, (vehicles + simulation) / (VEHICLE_BYTES + SIMULATION_BYTES));
     this.#loaded = DOWNLOAD_SHARE * received + (1 - DOWNLOAD_SHARE) * warmedUp;
     if (this.#view) this.#view.progress = this.#loaded;
     const percent = `${Math.floor(100 * this.#loaded)}`;
@@ -218,8 +222,9 @@ export class Hero {
   /** 车流出现时才可以使用的部分。 */
   #connectTraffic(toTraffic: (loaded: Loaded) => Traffic): void {
     const { vehicles } = this.#stage;
-    for (const control of [this.#play, this.#rate, vehicles]) control.disabled = false;
-    element(this.#root, '[data-part="next"]', HTMLElement).addEventListener('click', () => this.#view?.chooseNext());
+    const next = element(this.#root, '[data-part="next"]', HTMLButtonElement);
+    for (const control of [this.#play, this.#rate, vehicles, next]) control.disabled = false;
+    next.addEventListener('click', () => this.#view?.chooseNext());
     this.#play.addEventListener('click', () => this.#setPlaying(!this.#isPlaying));
     prefersStill.addEventListener('change', () => {
       if (prefersStill.matches) this.#setPlaying(false);

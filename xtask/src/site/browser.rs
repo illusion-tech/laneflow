@@ -48,6 +48,8 @@ const NUDGE: i32 = 60;
 const NUDGES: usize = 12;
 /// 录屏开头这么多字节，够浏览器读出时长，不够它显示后面的步骤。
 const CLIP_HEAD: usize = 128 * 1_024;
+/// 没有专门类型的文件，例如打包的车辆模型。
+const BINARY: &str = "application/octet-stream";
 /// 两种外观的录屏，文件名中的区别。
 const LIGHT: &str = "-light.";
 const DARK: &str = "-dark.";
@@ -90,6 +92,14 @@ const HOME_SCRIPT: &str = "Home.astro";
 /// 演示推进到的步数。旧首页写在控件旁的文字里。
 const TICK: &str = "data-tick";
 const PROGRESS: &str = "[data-part=\"progress\"]";
+/// 首屏加载的进度，以及给键盘选车的按钮。加入进度条之前发布的网站没有它，回退时不核对。
+const PROGRESS_MARK: &str = "role=\"progressbar\"";
+const PERCENT: &str = "[data-part=\"percent\"]";
+const NEXT: &str = "[data-part=\"next\"]";
+/// 打包的车辆模型，文件名的开头。它与模拟模块一起下载，只占总大小的一成。
+const VEHICLES: &str = "vehicles.";
+/// 模拟模块下载完之后，进度至少达到的百分数。
+const MOSTLY_LOADED: u64 = 50;
 /// 换主题的按钮，选择保存在浏览器中，由 `<head>` 中的脚本在显示页面之前应用。
 const THEME: &str = "[data-part=\"theme\"]";
 const CHOSEN_THEME: &str = "data-theme";
@@ -188,6 +198,11 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 return Ok(());
             }
             check_theme(&browser, port)?;
+            if fs::read_to_string(dist.join("index.html"))
+                .is_ok_and(|page| page.contains(PROGRESS_MARK))
+            {
+                check_loading(&browser, &shared, port)?;
+            }
             check_live_language(&browser, gate, port)?;
             check_missing_scripts(&browser, &shared.missing, port)?;
             if fs::read_to_string(dist.join("index.html"))
@@ -485,6 +500,42 @@ fn confirm_missing(browser: &Browser<'_>, script: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!("没有挡下名称以 `{script}` 开头的脚本: {errors}"))
+}
+
+/// 首屏与核对共用一次下载。核对的图表在屏幕上时由它先开始下载，首屏的进度也要计入它收到的部分。车流出现
+/// 之前，给键盘选车的按钮不能获得焦点。
+fn check_loading(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(), String> {
+    let hold = |file| -> Result<(), String> {
+        *shared.late.lock().map_err(|error| error.to_string())? = file;
+        Ok(())
+    };
+    hold(Some(VEHICLES))?;
+    // 图表须完整显示，核对才会运行。
+    browser.resize(WINDOW)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[0]))?;
+    let [hero, digest_check] = [browser.find(HERO)?, browser.find(DIGEST_CHECK)?];
+    let [percent, next] = [browser.find(PERCENT)?, browser.find(NEXT)?];
+    let is_checked = wait_until(|| Ok(browser.state(&digest_check)? == "match"))?;
+    let read = || {
+        browser
+            .text(&percent)
+            .map(|text| first_number(&text).unwrap_or(0))
+    };
+    let is_counted = wait_until(|| Ok(read()? >= MOSTLY_LOADED))?;
+    let (loaded, was_ready) = (read()?, browser.is_enabled(&next)?);
+    hold(None)?;
+    browser.resize(CLOCK_WINDOW)?;
+    let is_live = wait_until(|| Ok(browser.state(&hero)? == "live"))?;
+    let is_ready = browser.is_enabled(&next)?;
+    let errors = browser.errors()?;
+    if !(is_checked && is_counted && !was_ready && is_live && is_ready && errors.is_empty()) {
+        return Err(format!(
+            "由核对先下载模拟模块时：核对完成为 {is_checked}，进度为 {loaded}%（至少应为 {MOSTLY_LOADED}%），\
+             选车按钮可用为 {was_ready}；车流出现为 {is_live}，选车按钮可用为 {is_ready}\n{errors}"
+        ));
+    }
+    println!("由核对先下载模拟模块时，首屏的进度计入已经收到的部分，车流出现之后才能选车");
+    Ok(())
 }
 
 /// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。
@@ -897,6 +948,11 @@ impl Browser<'_> {
         Ok(text.as_str().unwrap_or_default().to_owned())
     }
 
+    fn is_enabled(&self, element: &str) -> Result<bool, String> {
+        let is_enabled = self.command("GET", &format!("{element}/enabled"), &json!({}))?;
+        Ok(is_enabled == true)
+    }
+
     fn is_displayed(&self, element: &str) -> Result<bool, String> {
         let shown = self.command("GET", &format!("{element}/displayed"), &json!({}))?;
         Ok(shown == true)
@@ -1039,7 +1095,7 @@ impl Browser<'_> {
 struct Shared {
     /// 被占用时，`.wasm` 与录屏的请求一直等待。
     gate: Mutex<()>,
-    /// 地址含有这段文字的录屏只送出开头的 [`CLIP_HEAD`]，其余一直等待。
+    /// 地址含有这段文字的录屏或车辆模型只送出开头的 [`CLIP_HEAD`]，其余一直等待。
     late: Mutex<Option<&'static str>>,
     /// 网页中的前一段文字换成后一段。
     edit: Mutex<Option<[String; 2]>>,
@@ -1136,7 +1192,7 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
         }
         Some("webp") => "image/webp",
         Some("woff2") => "font/woff2",
-        _ => "application/octet-stream",
+        _ => BINARY,
     };
     let edit = shared.edit.lock().map_or(None, |edit| edit.clone());
     if let (Some([from, to]), true) = (edit, path.ends_with('/')) {
@@ -1162,7 +1218,7 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
          Accept-Ranges: bytes\r\n{range}Connection: close\r\n\r\n",
         content.len()
     )?;
-    if kind != "video/mp4" {
+    if kind != "video/mp4" && kind != BINARY {
         return stream.write_all(content);
     }
     let head = CLIP_HEAD.saturating_sub(start).min(content.len());

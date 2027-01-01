@@ -62,6 +62,8 @@ export class Panes {
   /** 加载时显示进度的横条，之后变成滑块的轨道。 */
   readonly #track = { left: new Spring(0, 170, 24), right: new Spring(0, 170, 24) };
   #isPlaced = false;
+  /** 上一帧各个弹簧的位置。 */
+  #drawn = '';
   /** 滑块正被按住。 */
   #isHeld = false;
   /** 标签的玻璃是第几块；没有显示时为 `undefined`。 */
@@ -122,7 +124,7 @@ export class Panes {
     }
   }
 
-  /** 返回小透镜与按下的玻璃是否仍在移动。 */
+  /** 返回小透镜、进度条或按下的玻璃与上一帧相比是否有变化。减少动态效果时它们直接到位，也算变化。 */
   update(seconds: number, state: PaneState): boolean {
     const origin = this.#stage.stage.getBoundingClientRect();
     this.#updatePanes(seconds, state, origin);
@@ -130,9 +132,10 @@ export class Panes {
     this.#updateThumb(seconds, state, origin);
     this.#isPlaced = true;
     const springs = [this.#marker, this.#thumb, this.#track].flatMap((part) => Object.values(part));
-    return [...springs, ...this.#panes.map(({ press }) => press)].some(
-      ({ value, target, velocity }) => Math.abs(target - value) > 1e-3 || Math.abs(velocity) > 1e-2,
-    );
+    const values = [...springs, ...this.#panes.map(({ press }) => press)].map(({ value }) => value.toFixed(3));
+    const before = this.#drawn;
+    this.#drawn = values.join(' ');
+    return this.#drawn !== before;
   }
 
   #updatePanes(seconds: number, state: PaneState, origin: DOMRect): void {
