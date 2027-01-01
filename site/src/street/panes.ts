@@ -1,6 +1,9 @@
-/** 把页面上标有 `data-glass` 的元素逐帧交给玻璃着色器，并计算两片会移动的小透镜。 */
-import { Color, Vector4 } from 'three';
+/** 把页面上标有 `data-glass` 的元素逐帧交给玻璃着色器，并计算会移动的透镜。 */
+import { CanvasTexture, Color, LinearFilter, Vector4 } from 'three';
+import { isPopoverOpen } from '../demo/page';
+import { Marker } from '../optics/marker';
 import { clamp, mix } from './camera';
+import { print } from './print';
 import { type GlassLayout, MAX_PANES, type Screen } from './screen';
 import { Spring } from './spring';
 import type { Stage } from './stage';
@@ -23,6 +26,15 @@ const NIGHT_INK = new Color().setScalar(0.9);
 const THUMB = { width: 34, height: 24, grown: 1.42 } as const;
 const TRACK_INSET = 4;
 
+/** 一排选项，与标出其中当前一项的透镜。 */
+interface Mark {
+  readonly row: HTMLElement;
+  readonly marker: Marker;
+  /** 是 `lensBox` 中的第几片。 */
+  readonly place: 0 | 2;
+  readonly isShown: () => boolean;
+}
+
 interface Pane {
   readonly element: HTMLElement;
   readonly look: Look;
@@ -30,7 +42,7 @@ interface Pane {
   /** 所属的文字段落；不属于任何一段时为 `undefined`。 */
   readonly copy: number | undefined;
   readonly isTag: boolean;
-  /** 按下时略微缩小。 */
+  /** 按下时略微胀大，松手后回弹。 */
   readonly press: Spring;
 }
 
@@ -57,7 +69,13 @@ export class Panes {
   readonly #stage: Stage;
   readonly #screen: Screen;
   readonly #panes: readonly Pane[];
-  readonly #marker = { x: new Spring(0, 210, 21), width: new Spring(0, 210, 23) };
+  readonly #markers: readonly Mark[];
+  readonly #words = new CanvasTexture(document.createElement('canvas'));
+  /** 当前视角的按钮。 */
+  #current: HTMLElement | undefined;
+  /** 透镜浮起来的一排。 */
+  #lifted: HTMLElement | undefined;
+  #isNight = false;
   readonly #thumb = { x: new Spring(0, 700, 40), size: new Spring(0, 300, 17) };
   /** 加载时显示进度的横条，之后变成滑块的轨道。 */
   readonly #track = { left: new Spring(0, 170, 24), right: new Spring(0, 170, 24) };
@@ -84,20 +102,43 @@ export class Panes {
         isInk: name === 'ink',
         copy: copy < 0 ? undefined : copy,
         isTag: stage.tag.root.contains(element),
-        press: new Spring(1, 420, 20),
+        press: new Spring(1, 380, 15),
       };
     });
     for (const { element, press } of this.#panes) {
       if (!element.matches('a, button')) continue;
-      element.addEventListener('pointerdown', () => (press.target = 0.95));
+      element.addEventListener('pointerdown', () => (press.target = 1.07));
       for (const end of ['pointerup', 'pointerleave', 'pointercancel']) {
         element.addEventListener(end, () => (press.target = 1));
       }
     }
+    Object.assign(this.#words, { premultiplyAlpha: true, generateMipmaps: false, minFilter: LinearFilter });
+    this.#markers = this.#mark();
     stage.vehicles.addEventListener('pointerdown', () => (this.#isHeld = true));
     for (const end of ['pointerup', 'pointercancel', 'blur']) {
       stage.vehicles.addEventListener(end, () => (this.#isHeld = false));
     }
+  }
+
+  #mark(): Mark[] {
+    const { header, views } = this.#stage;
+    const marks: Mark[] = [];
+    const row = views[0]?.parentElement;
+    if (row) {
+      const marker = new Marker({ row, items: views, current: () => this.#current, isDraggable: true }, () => undefined);
+      marks.push({ row, marker, place: 0, isShown: () => true });
+    }
+    const nav = header.querySelector<HTMLElement>('nav');
+    if (nav) {
+      const items = [...nav.querySelectorAll<HTMLElement>('a')];
+      const current = (): HTMLElement | undefined => items.find((item) => item.ariaCurrent === 'page');
+      const marker = new Marker({ row: nav, items, current, isDraggable: false }, () => undefined);
+      // 首屏离开后，页首由 optics/glass.ts 绘制；窄屏上导航是弹出的菜单。
+      const isShown = (): boolean =>
+        document.documentElement.dataset['rail'] === undefined && nav.offsetWidth > 0 && !isPopoverOpen(nav);
+      marks.push({ row: nav, marker, place: 2, isShown });
+    }
+    return marks;
   }
 
   /** 画面大小改变后，小透镜直接到位，不从旧位置滑过来。 */
@@ -128,14 +169,15 @@ export class Panes {
   update(seconds: number, state: PaneState): boolean {
     const origin = this.#stage.stage.getBoundingClientRect();
     this.#updatePanes(seconds, state, origin);
-    this.#updateMarker(seconds, state, origin);
+    this.#isNight = state.isNight;
+    this.#updateMarkers(seconds, state, origin);
     this.#updateThumb(seconds, state, origin);
     this.#isPlaced = true;
-    const springs = [this.#marker, this.#thumb, this.#track].flatMap((part) => Object.values(part));
+    const springs = [this.#thumb, this.#track].flatMap((part) => Object.values(part));
     const values = [...springs, ...this.#panes.map(({ press }) => press)].map(({ value }) => value.toFixed(3));
     const before = this.#drawn;
     this.#drawn = values.join(' ');
-    return this.#drawn !== before;
+    return this.#drawn !== before || this.#lifted !== undefined || this.#markers.some(({ marker }) => marker.isMoving);
   }
 
   #updatePanes(seconds: number, state: PaneState, origin: DOMRect): void {
@@ -147,7 +189,9 @@ export class Panes {
       const alpha = isTag ? state.tag : copy === undefined ? 1 : (state.copies[copy] ?? 0);
       if (alpha < 0.01 || !element.offsetWidth || count >= MAX_PANES) continue;
       // 打开的菜单盖在文字上方，由浏览器绘制。
-      if (element.popover && element.matches(':popover-open')) continue;
+      if (isPopoverOpen(element)) continue;
+      // 按钮的玻璃抛出去，成为菜单（optics/menu.ts）。
+      if (element.hasAttribute('data-thrown')) continue;
       const box = layout.paneBox.value[count];
       const appearance = layout.paneLook.value[count];
       if (!box || !appearance) continue;
@@ -165,26 +209,52 @@ export class Panes {
     layout.paneCount.value = count;
   }
 
-  /** 标出当前视角的水滴，移动得越快拉得越长。 */
-  #updateMarker(seconds: number, { view, isNight }: PaneState, origin: DOMRect): void {
-    const { lensBox, lensLook } = this.#screen.layout;
-    const button = this.#stage.views[view];
-    if (!button) return;
-    const { left, top, width, height } = button.getBoundingClientRect();
-    const { x, width: wide } = this.#marker;
-    x.target = left + width / 2 - origin.left;
-    wide.target = width;
-    if (!this.#isPlaced) {
-      x.jump(x.target);
-      wide.jump(width);
+  /** 标出当前视角与当前页的两片透镜。浮起来的一片放大文字，这一排的文字因此改由玻璃绘制。 */
+  #updateMarkers(seconds: number, { view }: PaneState, origin: DOMRect): void {
+    const { wordsBox } = this.#screen.layout;
+    this.#current = this.#stage.views[view];
+    // 波浪经过时，文字另由它绘制。
+    const isTurning = this.#screen.wave.value.w > 0;
+    let lifted: HTMLElement | undefined;
+    for (const { row, marker, place, isShown } of this.#markers) {
+      const box = this.#screen.layout.lensBox.value[place];
+      const look = this.#screen.layout.lensLook.value[place];
+      if (!this.#isPlaced) marker.settle();
+      const lens = isShown() ? marker.step(seconds) : undefined;
+      look.setScalar(0);
+      if (!lens) continue;
+      this.#screen.box(box, lens.x - origin.left, lens.y - origin.top, lens.width, lens.height);
+      const { ratio } = this.#screen;
+      look.set((lens.height / 2) * ratio, lens.alpha, this.#isNight ? lens.night : lens.day, lens.lift);
+      if (lens.lift > 0.004 && !isTurning) lifted ??= row;
     }
-    const centre = x.step(seconds);
-    const stretch = Math.min(0.34, Math.abs(x.velocity) / 1_500);
-    const markerWidth = wide.step(seconds) * (1 + stretch);
-    const markerHeight = height * (1 - stretch * 0.45);
-    const markerTop = top - origin.top + (height - markerHeight) / 2;
-    this.#screen.box(lensBox.value[0], centre - markerWidth / 2, markerTop, markerWidth, markerHeight);
-    lensLook.value[0].set((markerHeight / 2) * this.#screen.ratio, 1, isNight ? 0.22 : 0.5, 0);
+    if (lifted !== this.#lifted) {
+      this.#lifted?.removeAttribute('data-lifted');
+      lifted?.setAttribute('data-lifted', '');
+      this.#lifted = lifted;
+    }
+    wordsBox.value.setScalar(0);
+    if (!lifted) return;
+    const { left, top, width, height } = lifted.getBoundingClientRect();
+    this.#screen.box(wordsBox.value, left - origin.left, top - origin.top, width, height);
+    const { x, y, z, w } = wordsBox.value;
+    wordsBox.value.set(x - z, y - w, z * 2, w * 2);
+    this.#readWords(lifted, { x: left, y: top, width, height });
+  }
+
+  #readWords(row: HTMLElement, box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }): void {
+    const { ratio } = this.#screen;
+    const { image } = this.#words;
+    const [width, height] = [Math.round(box.width * ratio), Math.round(box.height * ratio)];
+    if (image.width === width && image.height === height) image.getContext('2d')?.clearRect(0, 0, width, height);
+    else {
+      image.width = width;
+      image.height = height;
+      this.#words.dispose();
+    }
+    print(image, row, { origin: box, ratio });
+    this.#words.needsUpdate = true;
+    this.#screen.glass.uniforms.words.value = this.#words;
   }
 
   /** 滑块平时是一粒不透明的按钮，按住后放大成透明的水滴。加载时还没有滑块，轨道显示进度。 */
@@ -218,7 +288,8 @@ export class Panes {
       scale,
     );
     const solid = mix(isNight ? 0.82 : 0.94, 0, clamp((scale - 1) / 0.36));
-    lensLook.value[1].set((THUMB.height / 2) * scale * ratio, clamp(scale * 3), solid, scale);
+    const lift = clamp((scale - 1) / (THUMB.grown - 1));
+    lensLook.value[1].set((THUMB.height / 2) * scale * ratio, clamp(scale * 3), solid, lift);
     track.value.set(
       ends.left.step(seconds) * ratio,
       ends.right.step(seconds) * ratio,

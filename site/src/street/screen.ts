@@ -25,6 +25,7 @@ import bright from './shaders/bright.frag.glsl?raw';
 import develop from './shaders/develop.frag.glsl?raw';
 import encode from '../optics/shaders/encode.glsl?raw';
 import front from '../optics/shaders/front.glsl?raw';
+import glassShape from '../optics/shaders/glass.glsl?raw';
 import glow from '../optics/shaders/glow.glsl?raw';
 import pull from '../optics/shaders/pull.glsl?raw';
 import glass from './shaders/glass.frag.glsl?raw';
@@ -80,8 +81,9 @@ function glassLayout() {
     paneTint: { value: list(MAX_PANES, () => new Color()) },
     paneNextTint: { value: list(MAX_PANES, () => new Color()) },
     paneNextAmount: { value: list(MAX_PANES, () => 0) },
-    lensBox: { value: [new Vector4(), new Vector4()] as const },
-    lensLook: { value: [new Vector4(), new Vector4()] as const },
+    lensBox: { value: [new Vector4(), new Vector4(), new Vector4()] as const },
+    lensLook: { value: [new Vector4(), new Vector4(), new Vector4()] as const },
+    wordsBox: { value: new Vector4() },
     track: { value: new Vector4() },
     trackFill: { value: 0 },
   };
@@ -137,9 +139,10 @@ export class Screen {
       nights: { value: new Vector2() },
       wave: this.wave,
       beat: this.beat,
+      words: texture(),
       ...this.layout,
     },
-    glsl(front, glass),
+    glsl(front, encode, glassShape, glass),
     { PANES: String(MAX_PANES) },
   );
   readonly merge = pass(

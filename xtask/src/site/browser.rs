@@ -139,6 +139,12 @@ const MENU_MARK: &str = "popovertarget=\"menu\"";
 const MENU_LIST: &str = "#menu";
 const MENU_END: &str = "#menu a:last-child";
 const BRAND: &str = ".brand";
+/// 绘制玻璃的脚本的名称开头。加入玻璃之前发布的网站没有它，回退时不核对。
+const GLASS_SCRIPT: &str = "glass.";
+/// 玻璃由着色器绘制、引力波经过页面，以及菜单的玻璃胀开的程度（site/src/optics/）。
+const DRAWN: &str = "data-drawn";
+const WAVING: &str = "data-waving";
+const MENU_GLASS: &str = "data-live";
 /// 很矮的手机横放，菜单放不下全部链接；以及同一台平板竖放与横放，横放时导航回到页首。
 const MENU_LOW: (u32, u32) = (640, 320);
 const MENU_TALL: (u32, u32) = (768, 1024);
@@ -147,6 +153,8 @@ const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(200);
+/// 引力波没有出现时，隔这么久再换一次主题。
+const RETRY: Duration = Duration::from_secs(5);
 /// 演示一拍的时长。
 const TICK_MS: u128 = 16;
 /// 播放时，页面每推进这么多步才更新一次写出的步数；暂停时写出准确的步数。
@@ -232,6 +240,9 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 .is_ok_and(|page| page.contains(MENU_MARK))
             {
                 check_menu(&browser, port)?;
+            }
+            if has_script(dist, GLASS_SCRIPT)? {
+                check_glass(&browser, port)?;
             }
             check_controls(&browser, port)?;
             if dist.join(GALLERY_FILE).is_file() {
@@ -696,13 +707,11 @@ fn check_controls(browser: &Browser<'_>, port: u16) -> Result<(), String> {
 
 /// 窄屏的菜单：窗口很矮时也能到达最后一个链接；打开后转到宽屏，导航回到页首，不盖住标志。
 fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
-    browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
-    let [menu, list, end, brand] =
-        [MENU, MENU_LIST, MENU_END, BRAND].map(|part| browser.find(part));
-    let (menu, list, end, brand) = (menu?, list?, end?, brand?);
-
+    let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
     browser.show_in(MENU_LOW)?;
-    browser.click(&menu)?;
+    browser.open(&page)?;
+    browser.click(&browser.find(MENU)?)?;
+    let end = browser.find(MENU_END)?;
     browser.focus(&end)?;
     let rect = browser.rect(&end)?;
     if !is_inside(&rect, MENU_LOW) {
@@ -711,9 +720,13 @@ fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
         ));
     }
 
-    // 转到宽屏之前菜单是打开的，之后不再是弹出层；转回窄屏仍是收起的。
+    // 转到宽屏之前菜单是打开的，之后不再是弹出层；转回窄屏仍是收起的。窗口大小改变时菜单会收起，因此在
+    // 新的大小下重新打开页面。
     browser.show_in(MENU_TALL)?;
-    let was_open = browser.is_displayed(&list)?;
+    browser.open(&page)?;
+    let (list, brand) = (browser.find(MENU_LIST)?, browser.find(BRAND)?);
+    browser.click(&browser.find(MENU)?)?;
+    let was_open = wait_until(|| browser.is_displayed(&list))?;
     browser.show_in(MENU_WIDE)?;
     let side = |rect: &Value, size: &str| rect[size].as_f64().unwrap_or(f64::NAN);
     let is_beside = wait_until(|| {
@@ -729,6 +742,53 @@ fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     }
     println!("窄屏的菜单可以到达最后一个链接，转到宽屏后导航回到页首");
     Ok(())
+}
+
+/// 页首的玻璃由着色器绘制，换主题时有引力波，窄屏的菜单由按钮的玻璃胀开。着色器无法编译时，页面改用样式
+/// 绘制的玻璃，仍可使用，因此要单独核对。
+fn check_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
+    let has = |element: &str, name: &str| Ok(browser.attribute(element, name)?.is_some());
+    browser.show_in(WINDOW)?;
+    browser.open(&page)?;
+    let (root, list) = (browser.find("html")?, browser.find(MENU_LIST)?);
+    let is_drawn = wait_until(|| has(&list, DRAWN))?;
+    let button = browser.find(THEME)?;
+    // 引力波的脚本另外下载，下载完之前直接换主题，因此隔一段时间再按一次。
+    let mut pressed = None::<Instant>;
+    let has_wave = wait_until(|| {
+        if pressed.is_none_or(|at| at.elapsed() > RETRY) {
+            browser.press(&button)?;
+            pressed = Some(Instant::now());
+        }
+        has(&root, WAVING)
+    })?;
+    let has_ended = wait_until(|| has(&root, WAVING).map(|is_waving| !is_waving))?;
+
+    browser.show_in(PHONE)?;
+    browser.open(&page)?;
+    let (menu, list) = (browser.find(MENU)?, browser.find(MENU_LIST)?);
+    let is_ready = wait_until(|| has(&list, MENU_GLASS))?;
+    browser.click(&menu)?;
+    let is_open =
+        wait_until(|| Ok(browser.attribute(&list, MENU_GLASS)?.as_deref() == Some("open")))?;
+    let errors = browser.errors()?;
+    let steps = [is_drawn, has_wave, has_ended, is_ready, is_open];
+    if steps.contains(&false) || !errors.is_empty() {
+        return Err(format!(
+            "玻璃与引力波没有全部绘制：页首、引力波出现、引力波离开、菜单准备好、菜单胀开依次为 {steps:?}\n{errors}"
+        ));
+    }
+    println!("页首的玻璃、换主题的引力波与窄屏的菜单都由着色器绘制");
+    Ok(())
+}
+
+/// 网站的脚本中有没有名称以 `name` 开头的。
+fn has_script(dist: &Path, name: &str) -> Result<bool, String> {
+    let scripts = fs::read_dir(dist.join("_astro")).map_err(|error| error.to_string())?;
+    Ok(scripts
+        .flatten()
+        .any(|script| script.file_name().to_string_lossy().starts_with(name)))
 }
 
 /// 元素是否完整位于没有滚动的页面的可见部分中。

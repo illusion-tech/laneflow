@@ -325,6 +325,11 @@
       content: none;
     }
   }
+
+  &:not([data-rail]) .rail nav:not(:popover-open) a[aria-current] {
+    background: none;
+    box-shadow: none;
+  }
 }
 
 /* 车流已经出现。 */

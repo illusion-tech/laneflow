@@ -17,6 +17,11 @@ export function nextFrame(): Promise<number> {
 
 export const prefersStill = matchMedia('(prefers-reduced-motion: reduce)');
 
+/** 弹出层是否打开着。不支持弹出层的浏览器不认识 `:popover-open`，用它查询会报错。 */
+export function isPopoverOpen(target: HTMLElement): boolean {
+  return Boolean(target.popover) && target.matches(':popover-open');
+}
+
 /** 在一组按钮中只按下一个，返回它的数值。 */
 export function onChoice(group: HTMLElement, choose: (value: number) => void): void {
   group.addEventListener('click', (event) => {
