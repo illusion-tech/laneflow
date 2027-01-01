@@ -1116,6 +1116,31 @@ impl CorridorPopulationController {
         Ok(report)
     }
 
+    /// 不再跟踪一辆行驶中的车辆，此后也不为它所在的 logical slot 补充新车。返回该 slot 原来的下标。
+    ///
+    /// 宿主从世界移除车辆之后、下一次 [`Self::consume_world`] 之前调用。其后各个 slot 的下标
+    /// 依次前移一位，相对顺序不变。
+    ///
+    /// # Errors
+    ///
+    /// 车辆不在 Running slot 中时返回 [`CorridorPopulationError::UnknownCompletionVehicle`]，
+    /// 不修改跟踪状态。
+    pub fn withdraw(&mut self, vehicle: VehicleHandle) -> Result<usize, CorridorPopulationError> {
+        let removed = self
+            .running_slot(vehicle)
+            .ok_or(CorridorPopulationError::UnknownCompletionVehicle { vehicle })?;
+        self.slots.remove(removed);
+        self.completion_seen.remove(removed);
+        for slot_index in &mut self.pending {
+            if *slot_index > removed {
+                *slot_index -= 1;
+            }
+        }
+        self.running_count -= 1;
+        debug_assert_eq!(self.running_count + self.pending_count, self.slots.len());
+        Ok(removed)
+    }
+
     /// 消费 world 中新出现的 Completed Running 车辆并入队回流计划。
     ///
     /// # Errors
