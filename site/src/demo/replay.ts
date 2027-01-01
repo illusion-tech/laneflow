@@ -10,7 +10,7 @@ import { FrameClock } from './clock';
 import { Glide } from './glide';
 import { pacer } from './pace';
 import { element, onVisibility, prefersStill } from './page';
-import { carsAt, compare, type Comparison, Run, STRIDE } from './run';
+import { carsAt, compare, type Comparison, isRemovable, Run, STRIDE } from './run';
 import { strings } from './strings';
 
 /** 可以播放的长度，以保存的次数计，约 38 秒。 */
@@ -247,32 +247,36 @@ export class Replay {
     return this.#isBusy || !this.#now || at >= LENGTH ? undefined : at;
   }
 
-  /** 移走一辆车。时间轴停在过去时，从那一刻重新推进，原来在它之后的操作不再保留。 */
+  /** 移走一辆车。时间轴停在过去时，从那一刻重新推进，只保留到那一刻为止的操作。 */
   async #take(id: number): Promise<void> {
     const at = this.#moment;
-    if (at === undefined || !this.#now) return;
+    const now = this.#now;
+    if (at === undefined || !now || !isRemovable(now, this.#at, id)) return;
+    const car = carsAt(now, this.#at).get(id);
     this.#hasTried = true;
     this.#hover(undefined);
     this.#target = undefined;
     let isCurrent = (): boolean => true;
+    let changed: Run | undefined = now;
     try {
-      if (at < this.#now.reached) {
+      if (at < now.reached) {
         isCurrent = this.#begin();
-        const removals = this.#now.removals.filter(({ tick }) => tick < at * STRIDE);
-        const now = await this.#runTo(removals, at, isCurrent);
-        if (!now) return;
-        this.#now.dispose();
-        this.#now = now;
+        changed = await this.#runTo(now.removals.filter(({ tick }) => tick <= at * STRIDE), at, isCurrent);
+        if (!changed) return;
+      }
+      const isRemoved = changed.remove(id);
+      // 成功移走之后才换成新的运行，否则原来的操作全部保留。
+      if (changed !== now) {
+        (isRemoved ? now : changed).dispose();
+        if (isRemoved) this.#now = changed;
         this.#finish();
       }
-      const now = this.#now;
-      if (!now.samples[at]?.rows.has(id)) return;
-      const car = carsAt(now, this.#at).get(id);
-      if (!now.remove(id)) return;
+      if (!isRemoved) return;
       if (car && !prefersStill.matches) this.#leaving.push({ car, elapsed: 0 });
       this.#setPlaying(true);
       this.#label();
     } catch (error) {
+      if (changed !== now) changed?.dispose();
       if (isCurrent()) this.#fail(error);
     }
   }
@@ -280,9 +284,14 @@ export class Replay {
   async #runTo(removals: Run['removals'], to: number, isCurrent: () => boolean): Promise<Run | undefined> {
     const run = await Run.create(native.vehicles, this.#seed, removals);
     const pause = pacer();
-    while (isCurrent() && run.reached < to) {
-      run.advance();
-      await pause();
+    try {
+      while (isCurrent() && run.reached < to) {
+        run.advance();
+        await pause();
+      }
+    } catch (error) {
+      run.dispose();
+      throw error;
     }
     if (isCurrent()) return run;
     run.dispose();
@@ -453,7 +462,7 @@ export class Replay {
     const spot = this.#board.spotAt(event);
     const reach = REACH / this.#board.metre;
     let nearest: { readonly id: number; readonly distance: number } | undefined;
-    for (const [id, car] of carsAt(now, Math.min(this.#at, now.reached))) {
+    for (const [id, car] of carsAt(now, this.#at)) {
       const middle = this.#board.middleOf(car);
       const [x, z] = [spot.x - middle.x, spot.z - middle.z];
       const along = Math.max(0, Math.abs(x * car.dx + z * car.dz) - 2.5);
@@ -461,20 +470,20 @@ export class Replay {
       const distance = Math.hypot(along, across);
       if (distance < reach && distance < (nearest?.distance ?? Infinity)) nearest = { id, distance };
     }
-    return nearest?.id;
+    return nearest && isRemovable(now, this.#at, nearest.id) ? nearest.id : undefined;
   }
 
   /** 建议移走的车：画面中排在前面、后方跟车最多的一辆。选定之后不变，直到它离开。 */
   #suggest(): void {
     const now = this.#now;
     if (!now || this.#moment === undefined) return void (this.#suggested = undefined);
-    const cars = carsAt(now, Math.min(this.#at, now.reached));
-    const old = this.#suggested === undefined ? undefined : cars.get(this.#suggested);
+    const cars = carsAt(now, this.#at);
+    const old = this.#suggested !== undefined && isRemovable(now, this.#at, this.#suggested) ? cars.get(this.#suggested) : undefined;
     if (old && this.#board.isInView(old, -4)) return;
     let best = -1;
     this.#suggested = undefined;
     for (const [id, car] of cars) {
-      if (!this.#board.isInView(car, -5)) continue;
+      if (!this.#board.isInView(car, -5) || !isRemovable(now, this.#at, id)) continue;
       let score = 0;
       for (const other of cars.values()) {
         const [x, z] = [car.x - other.x, car.z - other.z];
