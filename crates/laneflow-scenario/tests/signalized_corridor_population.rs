@@ -889,6 +889,54 @@ fn lifecycle_tick(
     replaced
 }
 
+fn logical_vehicles(controller: &CorridorPopulationController) -> Vec<VehicleHandle> {
+    (0..)
+        .map_while(|slot| controller.logical_vehicle(slot))
+        .collect()
+}
+
+#[test]
+fn withdraw_keeps_waiting_slots_in_place() {
+    let (mut world, mut controller) = bound_controller(50);
+    while controller.counts().pending == 0 {
+        lifecycle_tick(&mut world, &mut controller);
+    }
+    let waiting = controller.pending_vehicles()[0];
+    let tracked = logical_vehicles(&controller);
+    let at = tracked
+        .iter()
+        .position(|vehicle| *vehicle == waiting)
+        .expect("waiting vehicle is tracked");
+    let is_unknown = |result| {
+        matches!(
+            result,
+            Err(CorridorPopulationError::UnknownCompletionVehicle { .. })
+        )
+    };
+    assert!(is_unknown(controller.withdraw(waiting)));
+    // 先撤走后面的一辆，再撤走前面的一辆，等待补充的车辆前移一位。
+    for index in [at + 1, at - 1] {
+        let vehicle = tracked[index];
+        world.despawn_vehicle(vehicle).expect("despawn");
+        assert_eq!(controller.withdraw(vehicle).expect("withdraw"), index);
+        assert!(is_unknown(controller.withdraw(vehicle)));
+    }
+    while controller.pending_vehicles().contains(&waiting) {
+        lifecycle_tick(&mut world, &mut controller);
+    }
+    let left = logical_vehicles(&controller);
+    assert_eq!(left.len(), 48);
+    assert_ne!(left[at - 1], waiting);
+    assert_eq!(left[..at - 1], tracked[..at - 1]);
+    assert_eq!(left[at..], tracked[at + 2..]);
+    for _ in 0..2_000 {
+        lifecycle_tick(&mut world, &mut controller);
+        let counts = controller.counts();
+        assert_eq!(counts.running + counts.pending, 48);
+        assert_eq!(world.live_vehicles().len(), 48);
+    }
+}
+
 fn soak_replacements(
     target: usize,
     replaced_goal: usize,
