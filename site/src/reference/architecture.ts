@@ -151,7 +151,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
       timeline: 'Progress through the step',
       finished: 'Step complete',
       board: 'A junction seen from above, with the vehicles each phase is working on.',
-      note: 'The host sets the number of threads. Vehicle positions come from a recorded simulation, with the motion of one step exaggerated. The timeline is a diagram: it shows which work runs in parallel, not measured times.',
+      note: 'The host sets the number of threads. Vehicle positions are sampled from a recorded simulation every 24 steps; the order and outcome of arbitration, the split across threads and the timeline are illustrative.',
     },
     rules: {
       heading: 'What you can rely on',
@@ -283,7 +283,7 @@ export const architecture: Readonly<Record<Language, ArchitectureCopy>> = {
       timeline: '时间步的进度',
       finished: '完成',
       board: '俯视的路口，标出各阶段正在计算的车辆。',
-      note: '线程数由应用指定。车辆位置取自实际模拟，单步位移经过放大；时间线用于说明各项工作的并行关系，不代表实测耗时。',
+      note: '线程数由应用指定。车辆位置以 24 个时间步为间隔采自实际模拟，裁决的顺序与结果、线程分工及时间线均为示意。',
     },
     rules: {
       heading: '设计保证',
