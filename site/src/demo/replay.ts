@@ -145,7 +145,8 @@ export class Replay {
       this.#tell(...this.#told);
       if (this.#result.textContent) this.#result.textContent = element(this.#verdict, 'span', HTMLElement).textContent;
     });
-    onVisibility(this.#board.root, (isVisible) => {
+    // 画面滚出屏幕之后，下方的控件仍可以操作，因此按整块演示判断。
+    onVisibility(element(this.#root, '.replay', HTMLElement), (isVisible) => {
       this.#clock.run(isVisible && this.#state !== 'failed');
       if (isVisible && this.#generation === 0) void this.#prepare();
     });
