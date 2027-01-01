@@ -1,5 +1,7 @@
 /** 把演示模块的数值数组整理成页面使用的对象。接口见 tools/laneflow-web-demo/README.md。 */
 import initialise, { CorridorDemo } from '../../../target/site/demo/laneflow_web_demo.js';
+import wasm from '../../../target/site/demo/laneflow_web_demo_bg.wasm?url';
+import { download, type OnBytes } from './download';
 
 export interface Point {
   readonly x: number;
@@ -54,8 +56,9 @@ export class Simulation {
   readonly tickMs: number;
   readonly #demo: CorridorDemo;
 
-  static async create(vehicles: number, seed: number): Promise<Simulation> {
-    loading ??= initialise();
+  /** `onBytes` 报告下载的进展；模块已经下载过，或另一处正在下载时，不再报告。 */
+  static async download(onBytes: OnBytes = () => undefined): Promise<void> {
+    loading ??= initialise({ module_or_path: download(wasm, onBytes) });
     try {
       await loading;
     } catch (error) {
@@ -63,6 +66,10 @@ export class Simulation {
       loading = undefined;
       throw error;
     }
+  }
+
+  static async create(vehicles: number, seed: number): Promise<Simulation> {
+    await Simulation.download();
     return new Simulation(new CorridorDemo(vehicles, seed));
   }
 

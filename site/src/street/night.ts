@@ -135,6 +135,12 @@ export class NightLights {
     for (const attribute of [...cars, this.#area, this.#tone]) attribute.needsUpdate = true;
   }
 
+  /** 编译汇总灯光的着色器。 */
+  async prepare(renderer: WebGLRenderer): Promise<void> {
+    renderer.setRenderTarget(this.#target);
+    await renderer.compileAsync(this.#scene, this.#camera);
+  }
+
   draw(renderer: WebGLRenderer): void {
     renderer.setRenderTarget(this.#target);
     renderer.render(this.#scene, this.#camera);

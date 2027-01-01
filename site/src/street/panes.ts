@@ -19,8 +19,9 @@ const NIGHT_TINT = new Color(0.022, 0.025, 0.031);
 const DAY_INK = new Color().setScalar(0.006);
 const NIGHT_INK = new Color().setScalar(0.9);
 
-/** 滑块的大小，与样式中的 `::-webkit-slider-thumb` 相同。 */
+/** 滑块的大小，与样式中的 `::-webkit-slider-thumb` 相同；轨道比滑动条的两端各短这么多。 */
 const THUMB = { width: 34, height: 24, grown: 1.42 } as const;
+const TRACK_INSET = 4;
 
 interface Pane {
   readonly element: HTMLElement;
@@ -42,6 +43,8 @@ export interface PaneState {
   readonly isNight: boolean;
   /** 换主题的波浪还没有经过的地方是否为夜晚。 */
   readonly wasNight: boolean;
+  /** 加载的进度，0 到 1；车流出现之后为 `undefined`。 */
+  readonly progress: number | undefined;
 }
 
 /** 换语言之前的玻璃。 */
@@ -55,8 +58,12 @@ export class Panes {
   readonly #screen: Screen;
   readonly #panes: readonly Pane[];
   readonly #marker = { x: new Spring(0, 210, 21), width: new Spring(0, 210, 23) };
-  readonly #thumb = { x: new Spring(0, 700, 40), size: new Spring(1, 300, 17) };
+  readonly #thumb = { x: new Spring(0, 700, 40), size: new Spring(0, 300, 17) };
+  /** 加载时显示进度的横条，之后变成滑块的轨道。 */
+  readonly #track = { left: new Spring(0, 170, 24), right: new Spring(0, 170, 24) };
   #isPlaced = false;
+  /** 滑块正被按住。 */
+  #isHeld = false;
   /** 标签的玻璃是第几块；没有显示时为 `undefined`。 */
   #tagIndex: number | undefined;
 
@@ -85,9 +92,9 @@ export class Panes {
         element.addEventListener(end, () => (press.target = 1));
       }
     }
-    stage.vehicles.addEventListener('pointerdown', () => (this.#thumb.size.target = THUMB.grown));
+    stage.vehicles.addEventListener('pointerdown', () => (this.#isHeld = true));
     for (const end of ['pointerup', 'pointercancel', 'blur']) {
-      stage.vehicles.addEventListener(end, () => (this.#thumb.size.target = 1));
+      stage.vehicles.addEventListener(end, () => (this.#isHeld = false));
     }
   }
 
@@ -122,7 +129,7 @@ export class Panes {
     this.#updateMarker(seconds, state, origin);
     this.#updateThumb(seconds, state, origin);
     this.#isPlaced = true;
-    const springs = [this.#marker.x, this.#marker.width, this.#thumb.x, this.#thumb.size];
+    const springs = [this.#marker, this.#thumb, this.#track].flatMap((part) => Object.values(part));
     return [...springs, ...this.#panes.map(({ press }) => press)].some(
       ({ value, target, velocity }) => Math.abs(target - value) > 1e-3 || Math.abs(velocity) > 1e-2,
     );
@@ -177,17 +184,25 @@ export class Panes {
     lensLook.value[0].set((markerHeight / 2) * this.#screen.ratio, 1, isNight ? 0.22 : 0.5, 0);
   }
 
-  /** 滑块平时是一粒不透明的按钮，按住后放大成透明的水滴。 */
-  #updateThumb(seconds: number, { isNight }: PaneState, origin: DOMRect): void {
+  /** 滑块平时是一粒不透明的按钮，按住后放大成透明的水滴。加载时还没有滑块，轨道显示进度。 */
+  #updateThumb(seconds: number, { isNight, progress }: PaneState, origin: DOMRect): void {
     const { lensBox, lensLook, track, trackFill } = this.#screen.layout;
     const { ratio, height: screenHeight } = this.#screen;
     const input = this.#stage.vehicles;
-    const { left, top, width, height } = input.getBoundingClientRect();
+    const isLoading = progress !== undefined;
+    const { left, top, width, height } = (isLoading ? this.#stage.bar : input).getBoundingClientRect();
     const [low, high] = [Number(input.min), Number(input.max)];
     const share = (Number(input.value) - low) / (high - low);
     const { x, size } = this.#thumb;
-    x.target = left - origin.left + THUMB.width / 2 + share * (width - THUMB.width);
-    if (!this.#isPlaced) x.jump(x.target);
+    const inset = isLoading ? 0 : TRACK_INSET;
+    const ends = this.#track;
+    ends.left.target = left - origin.left + inset;
+    ends.right.target = left - origin.left + width - inset;
+    x.target = left - origin.left + (isLoading ? progress * width : THUMB.width / 2 + share * (width - THUMB.width));
+    size.target = isLoading ? 0 : this.#isHeld ? THUMB.grown : 1;
+    if (!this.#isPlaced) {
+      for (const spring of [x, ends.left, ends.right]) spring.jump(spring.target);
+    }
     const centre = x.step(seconds);
     const scale = size.step(seconds);
     const middle = top - origin.top + height / 2;
@@ -200,10 +215,10 @@ export class Panes {
       scale,
     );
     const solid = mix(isNight ? 0.82 : 0.94, 0, clamp((scale - 1) / 0.36));
-    lensLook.value[1].set((THUMB.height / 2) * scale * ratio, 1, solid, scale);
+    lensLook.value[1].set((THUMB.height / 2) * scale * ratio, clamp(scale * 3), solid, scale);
     track.value.set(
-      (left - origin.left + 4) * ratio,
-      (left + width - origin.left - 4) * ratio,
+      ends.left.step(seconds) * ratio,
+      ends.right.step(seconds) * ratio,
       (screenHeight - middle) * ratio,
       1,
     );

@@ -10,6 +10,7 @@ import {
   DirectionalLight,
   DynamicDrawUsage,
   Fog,
+  Group,
   HemisphereLight,
   InstancedMesh,
   type Material,
@@ -27,14 +28,15 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { blockersOf } from './blockers';
-import { buildings, CONTACT } from './buildings';
+import { CONTACT } from './buildings';
 import { Fleet, MAX_CARS } from './fleet';
-import { posts, SignalBulbs, Trees } from './furniture';
+import { SignalBulbs, Trees } from './furniture';
 import { drawn } from './geometry';
 import { DISTRICT, MODEL, MODEL_CORNER } from './layout';
 import { CityUniforms, GroundMaterial, plain, shadowOf, surface } from './materials';
 import { NightLights } from './night';
-import { corners, kerbLines, markings, ModelSide, roadSurface } from './roads';
+import { kerbLines, ModelSide } from './roads';
+import type { Scenery } from './scenery';
 import { beforeToneMapping, DAY, NIGHT, type Palette, SIGNALS } from './themes';
 import type { CarView, NearSignal } from './traffic';
 import { Trail } from './trail';
@@ -59,6 +61,13 @@ export interface CityShape {
 export interface TrafficView {
   readonly cars: ReadonlyMap<number, CarView>;
   readonly signals: readonly NearSignal[];
+}
+
+export interface CarLook {
+  /** 车辆出现时由 0 长到 1，途中略微超过。 */
+  readonly size: number;
+  /** 在画面上够大，需要精细模型。 */
+  readonly isClose: boolean;
 }
 
 export class City {
@@ -101,8 +110,9 @@ export class City {
   readonly #stopGlow: InstancedMesh<BufferGeometry, MeshBasicMaterial>;
   readonly #carContact: InstancedMesh<BufferGeometry, MeshBasicMaterial>;
   readonly #modelShadow: Mesh<BufferGeometry, MeshBasicMaterial>;
-  readonly #fleet: Fleet;
-  readonly #vehicles: VehicleModels;
+  /** 车辆模型下载完之前没有车辆。 */
+  #fleet: Fleet | undefined;
+  #models: VehicleModels['models'] = [];
   readonly #trail: Trail;
   readonly #sky = new HemisphereLight();
   readonly #sun = new DirectionalLight();
@@ -111,8 +121,7 @@ export class City {
   #carColors: readonly Color[] = [];
   #chosenColor = new Color();
 
-  constructor(vehicles: VehicleModels) {
-    this.#vehicles = vehicles;
+  constructor({ ground: shapes, blocks, posts }: Scenery) {
     const { cityModel, cityCarLight } = this.#uniforms;
     cityModel.value.set(
       (MODEL.west + MODEL.east) / 2,
@@ -123,28 +132,25 @@ export class City {
     const ground = this.#ground;
     const materials = this.#materials;
 
-    const { pavement, plots } = corners();
-    this.#place(roadSurface(), ground.road.material, { casts: false });
-    this.#place(pavement, ground.pavement.material, { casts: false });
-    this.#place(plots, ground.plot.material, { casts: false });
-    this.#place(markings(), ground.marking.material, { casts: false });
+    this.#place(shapes.road, ground.road.material, { casts: false });
+    this.#place(shapes.pavement, ground.pavement.material, { casts: false });
+    this.#place(shapes.plots, ground.plot.material, { casts: false });
+    this.#place(shapes.markings, ground.marking.material, { casts: false });
     this.#kerbs.frustumCulled = false;
     this.scene.add(this.#side.mesh, this.#kerbs);
 
-    const { facade, core, contact } = buildings();
-    this.#place(facade, materials.facade);
-    this.#place(core, materials.core);
-    this.#buildingContact = this.#place(contact, materials.buildingContact, { casts: false, receives: false });
+    this.#place(blocks.facade, materials.facade);
+    this.#place(blocks.core, materials.core);
+    this.#buildingContact = this.#place(blocks.contact, materials.buildingContact, { casts: false, receives: false });
     this.#buildingContact.renderOrder = 1;
 
     this.#trees = new Trees(materials.tree, materials.trunk, shadowOf(this.#uniforms, 'GROWS_INSTANCED'));
     this.scene.add(...this.#trees.meshes);
 
-    const { poles, boxes, bulbs, heads } = posts();
-    this.#place(poles, materials.pole);
-    this.#place(boxes, materials.signalBox);
-    this.#place(bulbs, materials.bulb, { casts: false, receives: false });
-    this.#bulbs = new SignalBulbs(heads, new Color('#2a2d33'));
+    this.#place(posts.poles, materials.pole);
+    this.#place(posts.boxes, materials.signalBox);
+    this.#place(posts.bulbs, materials.bulb, { casts: false, receives: false });
+    this.#bulbs = new SignalBulbs(posts.heads, new Color('#2a2d33'));
     this.scene.add(this.#bulbs.mesh);
 
     this.#stopBars = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial(), MAX_NEAR_SIGNALS);
@@ -154,7 +160,6 @@ export class City {
       MAX_NEAR_SIGNALS,
     );
     this.#stopGlow.renderOrder = 2;
-    this.#fleet = new Fleet(this.scene, vehicles, this.#uniforms);
     // 车身下的阴影，沿车长方向以车长为单位，绘制时按每辆车的长度拉伸；宽度为米。
     this.#carContact = new InstancedMesh(
       onGround(1.33, 3.3).translate(-0.5, 0.02, 0),
@@ -196,6 +201,16 @@ export class City {
 
     this.#addLight();
     this.wear(false);
+  }
+
+  /** 车辆放进街景之前，由 `prepare` 编译它们的着色器，街景不因此停顿。 */
+  async addVehicles(vehicles: VehicleModels, prepare: (group: Group) => Promise<void>): Promise<void> {
+    const group = new Group();
+    const fleet = new Fleet(group, vehicles, this.#uniforms);
+    await prepare(group);
+    this.#models = vehicles.models;
+    this.#fleet = fleet;
+    this.scene.add(group);
   }
 
   /** 阴影贴图的边长。 */
@@ -284,8 +299,8 @@ export class City {
     uniforms.cityLamps.value = isNight ? Math.max(0, 1 - sink * 1.7) : 0;
   }
 
-  /** `isClose` 判断一辆车在画面上是否够大，需要精细模型。 */
-  update({ cars, signals }: TrafficView, chosen: CarView | undefined, isClose: (car: CarView) => boolean): void {
+  /** 画出此刻的车流；`lookAt` 决定每辆车的样子。 */
+  update({ cars, signals }: TrafficView, chosen: CarView | undefined, lookAt: (car: CarView) => CarLook): void {
     const isNight = this.#isNight;
     const ground = this.#uniforms.cityGround.value;
     const all = [...cars.values()];
@@ -293,18 +308,21 @@ export class City {
       .filter(({ x, z }) => Math.abs(x - ground.x) < ground.z + 5 && Math.abs(z - ground.y) < ground.w + 5)
       .slice(0, MAX_CARS);
     const [place, position, turn, scale] = [new Matrix4(), new Vector3(), new Quaternion(), new Vector3()];
-    this.#fleet.clear();
+    this.#fleet?.clear();
     this.night.clear();
     visible.forEach((car, index) => {
       position.set(car.x, 0, car.z);
       turn.setFromAxisAngle(UP, Math.atan2(-car.dz, car.dx));
-      this.#carContact.setMatrixAt(index, place.compose(position, turn, scale.set(this.#lengthOf(car), 1, 1)));
-      place.compose(position, turn, scale.setScalar(1));
+      const { size, isClose } = lookAt(car);
+      scale.set(this.#lengthOf(car) * size, 1, size);
+      this.#carContact.setMatrixAt(index, place.compose(position, turn, scale));
+      place.compose(position, turn, scale.setScalar(size));
       const color = this.#carColors[Math.floor(car.tint * this.#carColors.length)] ?? this.#chosenColor;
-      this.#fleet.add(car, place, car === chosen ? this.#chosenColor : color, isClose(car));
-      if (isNight && Math.abs(car.x) < 140) this.#lightCar(car, all);
+      this.#fleet?.add(car, place, car === chosen ? this.#chosenColor : color, isClose);
+      // 车辆还在出现时，车灯没有打开。
+      if (isNight && size >= 1 && Math.abs(car.x) < 140) this.#lightCar(car, all);
     });
-    this.#fleet.upload();
+    this.#fleet?.upload();
     this.#carContact.count = visible.length;
     this.#carContact.instanceMatrix.needsUpdate = true;
     this.#showSignals(signals);
@@ -317,7 +335,7 @@ export class City {
   }
 
   #lightCar(car: CarView, all: readonly CarView[]): void {
-    const model = this.#vehicles.models[car.model];
+    const model = this.#models[car.model];
     if (!model) return;
     this.night.addCar(
       car,
@@ -328,7 +346,7 @@ export class City {
   }
 
   #lengthOf({ model }: CarView): number {
-    return this.#vehicles.models[model]?.length ?? 0;
+    return this.#models[model]?.length ?? 0;
   }
 
   #showSignals(signals: readonly NearSignal[]): void {
