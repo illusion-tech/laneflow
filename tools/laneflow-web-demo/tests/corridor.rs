@@ -167,3 +167,52 @@ fn replacement_vehicles_get_new_ids() {
     assert_eq!(last_seen.len(), highest as usize + 1, "编号应连续分配");
     assert_eq!(signals_seen, HashSet::from([0, 1, 2]));
 }
+
+#[test]
+fn removing_a_vehicle_is_an_input_that_replays_exactly() {
+    let run = |removals: &[(u32, u32)]| {
+        let mut demo = demo(100, 1);
+        for &(ticks, id) in removals {
+            demo.advance(ticks).unwrap();
+            demo.remove_vehicle(id).unwrap();
+        }
+        demo.advance(3_000).unwrap();
+        demo
+    };
+    let untouched = run(&[]);
+    let first = run(&[(400, 17), (200, 42)]);
+    let second = run(&[(400, 17), (200, 42)]);
+    assert_eq!(first.trajectory_digest(), second.trajectory_digest());
+    assert_eq!(first.frame(), second.frame());
+    assert_ne!(first.trajectory_digest(), untouched.trajectory_digest());
+    for id in [17, 42] {
+        assert!(!first.frame().vehicle_ids.contains(&id));
+    }
+}
+
+#[test]
+fn a_vehicle_can_be_removed_only_once() {
+    let mut demo = demo(100, 1);
+    demo.advance(10).unwrap();
+    demo.remove_vehicle(3).unwrap();
+    demo.advance(1).unwrap();
+    assert!(!demo.frame().vehicle_ids.contains(&3));
+    for id in [3, 99_999] {
+        assert!(
+            matches!(demo.remove_vehicle(id), Err(DemoError::UnknownVehicle(unknown)) if unknown == id)
+        );
+    }
+    demo.advance(6_000).unwrap();
+}
+
+#[test]
+fn every_vehicle_can_be_removed() {
+    let mut demo = demo(50, 2);
+    demo.advance(5).unwrap();
+    while let Some(&id) = demo.frame().vehicle_ids.first() {
+        demo.remove_vehicle(id).unwrap();
+        demo.advance(7).unwrap();
+    }
+    demo.advance(500).unwrap();
+    assert!(demo.frame().vehicle_ids.is_empty());
+}

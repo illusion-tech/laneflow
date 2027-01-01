@@ -32,6 +32,16 @@ impl WebCorridorDemo {
         Ok(self.0.advance(whole_number("拍数", ticks)?)?)
     }
 
+    /// 移走一辆行驶中的车，此后也不为它补充新车；从下一拍起输出中不再有它。
+    ///
+    /// # Errors
+    ///
+    /// 编号不是 32 位无符号整数，或路上没有这辆车时抛出错误，模拟不受影响。
+    #[wasm_bindgen(js_name = removeVehicle)]
+    pub fn remove_vehicle(&mut self, id: f64) -> Result<(), JsError> {
+        Ok(self.0.remove_vehicle(whole_number("车辆编号", id)?)?)
+    }
+
     /// 固定步长（毫秒）。
     #[wasm_bindgen(getter, js_name = tickMs)]
     #[must_use]

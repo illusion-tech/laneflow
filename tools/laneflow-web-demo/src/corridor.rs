@@ -60,6 +60,9 @@ pub enum DemoError {
         /// 原因。
         detail: String,
     },
+    /// 路上没有这个编号的车辆。
+    #[error("路上没有编号为 {0} 的车辆")]
+    UnknownVehicle(u32),
     /// 先前的推进已经失败，本实例不再推进。
     #[error("演示已在先前的错误后停止，须重新创建")]
     Halted,
@@ -222,6 +225,42 @@ impl CorridorDemo {
                 return Err(self.failure(detail));
             }
         }
+        Ok(())
+    }
+
+    /// 移走编号为 `id` 的行驶中车辆，此后也不为它补充新车。从下一拍起，输出中不再有这辆车，
+    /// 其余车辆按空出的道路行驶。
+    ///
+    /// # Errors
+    ///
+    /// 路上没有这辆车时返回 [`DemoError::UnknownVehicle`]，状态不变；移除失败时返回
+    /// [`DemoError::Advance`]，此后本实例不再推进。
+    pub fn remove_vehicle(&mut self, id: u32) -> Result<(), DemoError> {
+        if self.halted {
+            return Err(DemoError::Halted);
+        }
+        if !self.frame.vehicle_ids.contains(&id) {
+            return Err(DemoError::UnknownVehicle(id));
+        }
+        let Some(&(vehicle, _)) = self.vehicles.iter().find(|(_, number)| *number == id) else {
+            return Err(DemoError::UnknownVehicle(id));
+        };
+        if let Err(detail) = self.withdraw(vehicle) {
+            self.halted = true;
+            return Err(self.failure(detail));
+        }
+        Ok(())
+    }
+
+    fn withdraw(&mut self, vehicle: VehicleHandle) -> Result<(), String> {
+        self.world
+            .despawn_vehicle(vehicle)
+            .map_err(|error| error.to_string())?;
+        let slot = self
+            .population
+            .withdraw(vehicle)
+            .map_err(|error| error.to_string())?;
+        self.vehicles.remove(slot);
         Ok(())
     }
 
