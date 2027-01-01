@@ -241,6 +241,11 @@ const PARALLEL = [true, true, false, true, false];
       letter-spacing: 0;
     }
 
+    /* 英文的名称更长。 */
+    [data-live] .phases button:lang(en) {
+      font-size: min(14px, 3.6vw);
+    }
+
     [data-live] .phases [data-current] button {
       color: var(--ink);
     }
