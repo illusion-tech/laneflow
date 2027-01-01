@@ -23,3 +23,5 @@ mod scene_loader;
 mod street;
 #[path = "cutover_tests.rs"]
 mod tests;
+#[path = "vehicle_body.rs"]
+mod vehicle_body;

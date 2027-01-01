@@ -8,6 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use bevy_math::{IVec2, Vec3};
 
 use super::{
+    super::vehicle_body::VehicleBody,
     city::{Gate, Landmark},
     line,
     plan::{Arm, Bay, Junction, Lane, Mouth, Plan, Turn},
@@ -34,6 +35,13 @@ const MEDIAN_MARGIN: f32 = 0.25;
 const SOLID: f32 = 26.0;
 /// 拐角的路缘比转弯车道的边线再让出一些，车身内侧才不会压上去。
 const CORNER_ROOM: f32 = 0.45;
+/// 按这样大小的车检查拐角够不够宽：车长与车身半宽，不含后视镜（米）。示例里的车都是这个长度。
+const CAR: f32 = 4.5;
+const CAR_HALF: f32 = 0.91;
+/// 车身与路缘之间至少留这么宽（米）。
+const KERB_GAP: f32 = 0.06;
+/// 驶出拐角后车身还要摆正，路段的路缘在这么长的距离内收回原位（米）。
+const FLARE: f32 = 3.0;
 /// 相邻的路面互相压住一点，避免露出缝隙。
 const OVERLAP: f32 = 0.02;
 /// 停车位外侧到路缘的距离、后面留下的人行道宽，以及两端斜着收回的长度（米）。
@@ -621,9 +629,11 @@ impl Roads {
             }
             if junction.arms.len() > 1 {
                 let next = &junction.arms[(index + 1) % junction.arms.len()];
-                let line = corner(junction, arm, next, half);
+                let (line, moved) = corner(junction, arm, next, half);
                 outline.extend(&line);
-                let outer = corner_walk(&line, arm, next);
+                let outer = corner_walk(&line, moved, arm, next);
+                self.flare(line[0], arm.right * moved[0]);
+                self.flare(line[line.len() - 1], next.right * -moved[1]);
                 self.kerbs.push(Kerb {
                     line,
                     outer,
@@ -648,6 +658,40 @@ impl Roads {
             let ahead = line::heading(line, line.len() - 1);
             self.bar(line[line.len() - 1] - ahead * 0.2, ahead, half - 0.1, 0.2);
         }
+    }
+
+    /// 拐角的路缘在路口边上向外让出 `moved`，让到了 `to`：相接的路段跟着让出，再逐渐收回原位。
+    fn flare(&mut self, to: Vec3, moved: Vec3) {
+        if moved == Vec3::ZERO {
+            return;
+        }
+        let from = to - moved;
+        let touching = |kerb: &&mut Kerb| {
+            let ends = [kerb.line[0], kerb.line[kerb.line.len() - 1]];
+            !kerb.is_corner && ends.iter().any(|end| end.distance(from) < 0.05)
+        };
+        let Some(kerb) = self.kerbs.iter_mut().find(touching) else {
+            return;
+        };
+        let is_end = kerb.line[0].distance(from) >= 0.05;
+        if is_end {
+            kerb.line.reverse();
+            kerb.outer.reverse();
+        }
+        let reach = FLARE.min(kerb.line[0].distance(kerb.line[1]) * 0.9);
+        let share = reach / kerb.line[0].distance(kerb.line[1]);
+        let [back, outer] = [&kerb.line, &kerb.outer].map(|line| line[0].lerp(line[1], share));
+        kerb.line[0] = to;
+        kerb.line.insert(1, back);
+        kerb.outer.insert(1, outer);
+        if is_end {
+            kerb.line.reverse();
+            kerb.outer.reverse();
+        }
+        let inside = moved.normalize() * -OVERLAP;
+        let outline = [from + inside, back + inside, back, to];
+        self.asphalt
+            .polygon(&outline.map(|corner| corner + Vec3::Y * ROAD_Y), Vec3::Y);
     }
 
     /// 横在车道上的一条线。
@@ -732,18 +776,22 @@ impl Roads {
     }
 }
 
-/// 从一条臂的右侧路边接到下一条臂的左侧路边。
-fn corner(junction: &Junction, arm: &Arm, next: &Arm, half: f32) -> Vec<Vec3> {
+/// 从一条臂的右侧路边接到下一条臂的左侧路边；另给出两端各向外让出了多少。
+fn corner(junction: &Junction, arm: &Arm, next: &Arm, half: f32) -> (Vec<Vec3>, [f32; 2]) {
     let (from, to) = (arm.corners(half)[1], next.corners(half)[0]);
     let (last, first) = (&arm.mouths[arm.mouths.len() - 1], &next.mouths[0]);
     let hugging = junction.crossings.iter().find(|crossing| {
         [(last.lane, first.lane), (first.lane, last.lane)].contains(&(crossing.from, crossing.to))
     });
-    let mut line = vec![from];
+    let mut inner = Vec::new();
+    let mut moved = [0.0; 2];
     if let Some(crossing) = hugging {
+        let is_inbound = crossing.from == first.lane;
+        let mut swept = swept(&crossing.line, if is_inbound { 1.0 } else { -1.0 });
         let mut path = crossing.line.clone();
-        if crossing.from == first.lane {
+        if is_inbound {
             path.reverse();
+            swept.reverse();
         }
         let count = path.len();
         let bend = 1.0
@@ -752,24 +800,99 @@ fn corner(junction: &Junction, arm: &Arm, next: &Arm, half: f32) -> Vec<Vec3> {
                 .max(0.0);
         let total = line::length(&path);
         let mut travelled = 0.0;
-        for index in 1..count - 1 {
-            travelled += path[index].distance(path[index - 1]);
-            let ends = (travelled.min(total - travelled) / 8.0).min(1.0);
+        let mut marks = Vec::with_capacity(count);
+        let mut is_tight = false;
+        for index in 0..count {
+            travelled += path[index].distance(path[index.saturating_sub(1)]);
+            let ends = (travelled.min(total - travelled) / 8.0).clamp(0.0, 1.0);
             let away = half + CORNER_ROOM * bend * ends * ends * (3.0 - 2.0 * ends);
-            line.push(path[index] + line::right_of(line::heading(&path, index)) * away * -1.0);
+            let need = swept[index] + KERB_GAP;
+            is_tight |= need > away;
+            marks.push((travelled, away.max(need)));
         }
+        if is_tight {
+            marks = eased(&marks);
+        }
+        for index in 1..count - 1 {
+            let aside = line::right_of(line::heading(&path, index)) * marks[index].1;
+            inner.push(path[index] - aside);
+        }
+        moved = [0, count - 1].map(|end| marks[end].1 - half);
     } else if let Some(meet) = meeting(from, arm.out, to, next.out) {
         // 没有贴边的转弯路径：两条路边延长线的交点处取圆角。
         let (a, b) = ((from - meet).dot(arm.out), (to - meet).dot(next.out));
         let reach = 12.0_f32.min(a).min(b).max(0.0);
         let (start, end) = (meet + arm.out * reach, meet + next.out * reach);
-        line.extend((0..=10).map(|step| {
+        inner.extend((0..=10).map(|step| {
             let t = step as f32 / 10.0;
             start.lerp(meet, t).lerp(meet.lerp(end, t), t)
         }));
     }
-    line.push(to);
-    line::tidy(line)
+    let ends = [from + arm.right * moved[0], to - next.right * moved[1]];
+    let line = ends[..1].iter().copied().chain(inner).chain([ends[1]]);
+    (line::tidy(line.collect()), moved)
+}
+
+/// 去掉宽度里的细小起伏，又处处不比原来窄：先取前后一段内的最大值，再在同样长的一段内求平均。
+/// 每一项是沿路径的位置和宽度。
+fn eased(marks: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    /// 前后各看多远（米）。
+    const REACH: f32 = 0.6;
+    let near = |marks: &[(f32, f32)], at: f32| -> Vec<f32> {
+        let is_near = |mark: &&(f32, f32)| (mark.0 - at).abs() <= REACH;
+        marks.iter().filter(is_near).map(|mark| mark.1).collect()
+    };
+    let widest: Vec<(f32, f32)> = marks
+        .iter()
+        .map(|&(at, _)| (at, near(marks, at).into_iter().fold(0.0, f32::max)))
+        .collect();
+    let mean = |widths: Vec<f32>| widths.iter().sum::<f32>() / widths.len() as f32;
+    marks
+        .iter()
+        .map(|&(at, _)| (at, mean(near(&widest, at))))
+        .collect()
+}
+
+/// 一辆车沿 `path` 驶过拐角时，车身靠拐角的一侧离车道中心线最远多少，与 `path` 逐点对应。
+/// `side` 为 1 时拐角在右侧，为 -1 时在左侧。后轮走在内侧，所以驶出后的一段也要算上：
+/// 车头已经在路段上，车尾还在弯里。
+fn swept(path: &[Vec3], side: f32) -> Vec<f32> {
+    /// 每走多远看一次车身，车身每隔多远看一处（米）。
+    const STEP: f32 = 0.5;
+    const PARTS: u8 = 9;
+    let last = path.len() - 1;
+    // 中心线上的一点、行进方向，和归这一点管的前后范围。
+    let marks: Vec<(Vec3, Vec3, f32)> = (0..=last)
+        .map(|index| {
+            let beside = [index.saturating_sub(1), last.min(index + 1)];
+            let gaps = beside.map(|other| path[index].distance(path[other]));
+            (
+                path[index],
+                line::heading(path, index),
+                gaps[0].max(gaps[1]).max(STEP),
+            )
+        })
+        .collect();
+    let mut way = path.to_vec();
+    way.push(path[last] + marks[last].1 * CAR * 2.0);
+    let way = line::resample(&way, STEP);
+    let mut body = VehicleBody::new(CAR);
+    let mut most = vec![0.0_f32; path.len()];
+    for (index, &front) in way.iter().enumerate() {
+        let ahead = body.follow(front, line::heading(&way, index));
+        let edge = front + line::right_of(ahead) * side * CAR_HALF;
+        for part in 0..=PARTS {
+            let point = edge - ahead * (CAR * f32::from(part) / f32::from(PARTS));
+            for (most, &(at, along, reach)) in most.iter_mut().zip(&marks) {
+                let gap = point - at;
+                if gap.dot(along).abs() <= reach {
+                    // 右侧的横向距离，与 `line::right_of` 同向。
+                    *most = most.max((gap.z * along.x - gap.x * along.z) * side);
+                }
+            }
+        }
+    }
+    most
 }
 
 /// 两条直线在水平面内的交点。
@@ -780,11 +903,12 @@ fn meeting(a: Vec3, along: Vec3, b: Vec3, other: Vec3) -> Option<Vec3> {
 }
 
 /// 拐角人行道的外侧边线，两头与路段的人行道对齐。
-fn corner_walk(line: &[Vec3], arm: &Arm, next: &Arm) -> Vec<Vec3> {
+/// 路缘两端让出了 `moved`，外侧边线不动，只是人行道变窄。
+fn corner_walk(line: &[Vec3], moved: [f32; 2], arm: &Arm, next: &Arm) -> Vec<Vec3> {
     let last = line.len() - 1;
     let mut outer = line::offset(line, -WALK);
-    outer[0] = line[0] + arm.right * WALK;
-    outer[last] = line[last] - next.right * WALK;
+    outer[0] = line[0] + arm.right * (WALK - moved[0]);
+    outer[last] = line[last] - next.right * (WALK - moved[1]);
     let Some(meet) = meeting(outer[0], arm.out, outer[last], next.out) else {
         return outer;
     };

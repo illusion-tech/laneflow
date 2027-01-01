@@ -17,3 +17,5 @@ mod random;
 mod street;
 #[path = "corridor_tests.rs"]
 mod tests;
+#[path = "vehicle_body.rs"]
+mod vehicle_body;

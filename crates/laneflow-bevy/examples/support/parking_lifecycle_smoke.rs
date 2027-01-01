@@ -23,3 +23,5 @@ mod scene_loader;
 mod street;
 #[path = "parking_tests.rs"]
 mod tests;
+#[path = "vehicle_body.rs"]
+mod vehicle_body;

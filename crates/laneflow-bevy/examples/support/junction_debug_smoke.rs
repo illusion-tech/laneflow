@@ -21,6 +21,8 @@ mod pose;
 mod random;
 #[path = "street/mod.rs"]
 mod street;
+#[path = "vehicle_body.rs"]
+mod vehicle_body;
 
 use std::{collections::BTreeSet, time::Duration};
 

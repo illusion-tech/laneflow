@@ -172,28 +172,11 @@ fn vehicles_always_drive_on_asphalt_and_never_over_kerbs_or_islands() {
 /// 上一项只沿车道取点；转弯时后轮走内侧，整个车身扫过的地方更宽。
 /// 这里让一辆 4.5 米的车开过每条机动路径，朝向与画面上的车用同一套推算，每走 1 米查一次车身
 /// （不含后视镜，三款模型的半宽都不到 0.91 米）。
-/// 信号走廊的右转半径只有 5.25 米，车身内侧会越过路缘，不到 0.25 米；这一容差只用在这些弯上。
+/// 信号走廊的右转半径只有 5.25 米，拐角的路缘须为车身让出位置。
 #[test]
 fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
     const LENGTH: f32 = 4.5;
     const HALF: f32 = 0.91;
-    // 半径不到 6 米的弯，以及出弯后车身还没摆正的 6 米。
-    let tight = |way: &[Vec3]| -> Vec<bool> {
-        let mut left = 0.0;
-        let mut marks = vec![false];
-        for index in 1..way.len() {
-            let to = (index..way.len()).find(|&to| way[to].distance(way[index]) >= 1.0);
-            let turned = to.map_or(1.0, |to| {
-                line::heading(way, index).dot(line::heading(way, to))
-            });
-            left -= way[index].distance(way[index - 1]);
-            if libm::acosf(turned.clamp(-1.0, 1.0)) > 1.0 / 6.0 {
-                left = 6.0;
-            }
-            marks.push(left > 0.0);
-        }
-        marks
-    };
     for drawn in &*DRAWN {
         let asphalt = Cover::new(&[&drawn.street.roads.asphalt]);
         let raised = Cover::new(&[&drawn.street.roads.walks, &drawn.street.roads.islands]);
@@ -206,7 +189,6 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
                 .collect();
             way.dedup_by(|a, b| a.distance(*b) < 1.0e-3);
             let way = line::resample(&way, 0.25);
-            let tight = tight(&way);
             let mut body = VehicleBody::new(LENGTH);
             for (index, &front) in way.iter().enumerate() {
                 let ahead = body.follow(front, line::heading(&way, index));
@@ -214,9 +196,7 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
                 if index % 4 != 0 || index < 20 {
                     continue;
                 }
-                let is_over = drawn.name == "corridor" && tight[index];
-                let over = if is_over { 0.25 } else { 0.0 };
-                let side = line::right_of(ahead) * (HALF - over);
+                let side = line::right_of(ahead) * HALF;
                 for step in 0..=9 {
                     let middle = front - ahead * (0.02 + (LENGTH - 0.02) * step as f32 / 9.0);
                     for point in [middle - side, middle, middle + side] {
