@@ -1,0 +1,84 @@
+---
+// 俯视的路口：底图由首页的街景拍成，车辆、灯色与标注画在上面的画布上（board.ts）。
+import dark from '../assets/board/ground-dark.webp';
+import light from '../assets/board/ground-light.webp';
+
+interface Props {
+  label: string;
+  class?: string;
+}
+
+const { label, class: className } = Astro.props;
+---
+
+<div class:list={['board', className]}>
+  <div class="ground">
+    <img class="on-light" src={light.src} width={light.width} height={light.height} alt="" loading="lazy" decoding="async" />
+    <img class="on-dark" src={dark.src} width={dark.width} height={dark.height} alt="" loading="lazy" decoding="async" />
+  </div>
+  <canvas role="img" aria-label={label}></canvas>
+  <slot />
+</div>
+
+<style>
+  /* 俯视的路口（board/Board.astro）。`--metre` 是每米的长度；宽的窗口看到整段路，手机上只看路口附近。 */
+  .board {
+    position: relative;
+    container-type: inline-size;
+    aspect-ratio: 156 / 70;
+    overflow: clip;
+    background: light-dark(#eef0f2, #15171b);
+  }
+
+  /* 底图的中心在路口以北 4 米。 */
+  .ground {
+    --metre: calc(100cqw / 156);
+
+    position: absolute;
+    top: calc(50% - 46 * var(--metre));
+    left: calc(50% - 78 * var(--metre));
+    width: calc(156 * var(--metre));
+    height: calc(84 * var(--metre));
+  }
+
+  .ground img {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  :global(:root[data-theme='light']) .ground .on-dark,
+  :global(:root[data-theme='dark']) .ground .on-light {
+    display: none;
+  }
+
+  @media (prefers-color-scheme: light) {
+    :global(:root:not([data-theme='dark'])) .ground .on-dark {
+      display: none;
+    }
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :global(:root:not([data-theme='light'])) .ground .on-light {
+      display: none;
+    }
+  }
+
+  .board > canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (max-width: 760px) {
+    .board {
+      aspect-ratio: 5 / 6;
+    }
+
+    .ground {
+      --metre: calc(100cqw / 52);
+    }
+  }
+</style>

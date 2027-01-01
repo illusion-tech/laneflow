@@ -1,0 +1,21 @@
+---
+// 插图，深浅两种主题各一张，只载入当前主题的一张。插图由首页的街景拍成（src/studio/）；文字已经写在旁边，不再重复。
+import type { ImageMetadata } from 'astro';
+
+interface Props {
+  name: string;
+  class?: string;
+}
+
+const { name, class: className } = Astro.props;
+const files = import.meta.glob<{ default: ImageMetadata }>('../assets/art/*.webp', { eager: true });
+const find = (theme: 'light' | 'dark'): ImageMetadata => {
+  const file = files[`../assets/art/${name}-${theme}.webp`];
+  if (!file) throw new Error(`没有插图 ${name}-${theme}.webp`);
+  return file.default;
+};
+const [light, dark] = [find('light'), find('dark')];
+---
+
+<img class:list={['on-light', className]} src={light.src} width={light.width} height={light.height} alt="" loading="lazy" decoding="async" />
+<img class:list={['on-dark', className]} src={dark.src} width={dark.width} height={dark.height} alt="" loading="lazy" decoding="async" />
