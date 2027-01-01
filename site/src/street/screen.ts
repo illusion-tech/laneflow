@@ -23,7 +23,10 @@ import bend from './shaders/bend.frag.glsl?raw';
 import blur from './shaders/blur.frag.glsl?raw';
 import bright from './shaders/bright.frag.glsl?raw';
 import develop from './shaders/develop.frag.glsl?raw';
-import front from './shaders/front.glsl?raw';
+import encode from '../optics/shaders/encode.glsl?raw';
+import front from '../optics/shaders/front.glsl?raw';
+import glow from '../optics/shaders/glow.glsl?raw';
+import pull from '../optics/shaders/pull.glsl?raw';
 import glass from './shaders/glass.frag.glsl?raw';
 import merge from './shaders/merge.frag.glsl?raw';
 import quad from './shaders/quad.vert.glsl?raw';
@@ -107,7 +110,7 @@ export class Screen {
 
   readonly #size = { value: new Vector2(1, 1) };
   /** 波前的圆心、半径与宽度；宽度为 0 时没有波浪。 */
-  readonly wave = { value: new Vector4() };
+  readonly wave = { value: new Vector4(0, 0, 0, 0) };
   readonly beat = { value: 0 };
   /** 玻璃此刻的排版，每一帧由 panes.ts 写入。 */
   readonly layout = glassLayout();
@@ -149,7 +152,7 @@ export class Screen {
       dusk: { value: 1 },
       isClear: { value: 0 },
     },
-    glsl(front, merge),
+    glsl(front, glow, merge),
   );
   readonly bend = pass(
     {
@@ -165,7 +168,7 @@ export class Screen {
       pull: { value: 0 },
       reach: { value: 1 },
     },
-    glsl(front, bend),
+    glsl(front, encode, bend, pull),
   );
   readonly #bright = pass({ source: texture(this.#scene), pixel: { value: new Vector2() } }, glsl(bright));
   readonly #blur = pass({ source: texture(), pixel: { value: new Vector2() } }, glsl(blur));

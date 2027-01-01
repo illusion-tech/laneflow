@@ -20,7 +20,7 @@ const { text, digest } = Astro.props;
   <div class="deck">
     <div class="run" data-part="controls" hidden>
       <PlayButton />
-      <div class="scrub" data-part="track">
+      <div class="scrub" data-part="track" data-backdrop>
         <i></i>
         <input type="range" min="0" value="0" step="any" aria-label={text.timeline} data-part="scrub" />
         <div class="grip" data-glass="bar" aria-hidden="true"></div>

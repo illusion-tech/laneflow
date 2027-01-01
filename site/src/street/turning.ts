@@ -1,14 +1,11 @@
 /** 换主题或语言的波浪：从按钮扩散开来，经过之处街景、玻璃与文字都被它的引力弯折。 */
 import { CanvasTexture, LinearFilter } from 'three';
-import { mix, smooth } from './camera';
+import { DURATION, frontAt, HURRIED, type Span } from '../optics/front';
 import { LIVE_LABELS } from './stage';
 import { print, type PrintOptions } from './print';
 import type { Screen } from './screen';
 import type { Stage } from './stage';
 
-/** 整个过程的时长，单位为秒；期间滚动页面会加快结束。 */
-const DURATION = 1.9;
-const HURRIED = 5;
 /** 文字用到的颜色，用来由新主题的颜色找回旧主题的颜色。 */
 const TONES = ['--ink', '--soft', '--accent'] as const;
 /** 页面在此期间由画面代替，见 styles/home.css。 */
@@ -46,26 +43,18 @@ export class PageTurn {
   /** 换语言时，两张标签在换之前的样子，留在页面上原来的位置，看不见。 */
   readonly #replicas: ReadonlyMap<Element, HTMLElement>;
   readonly #ratio: number;
-  readonly #x: number;
-  readonly #y: number;
+  readonly #span: Span;
   readonly #startedAt: number;
-  /** 圆心到最远一角的距离，与波浪的宽度。 */
-  readonly #farthest: number;
-  readonly #band: number;
   #progress = 0;
   #labelText = '';
 
   constructor(stage: Stage, screen: Screen, { x, y, toDark, stage: startedAt, apply }: TurnOptions) {
     this.#stage = stage;
     this.#screen = screen;
-    this.#x = x;
-    this.#y = y;
+    this.#span = { x, y, width: screen.width, height: screen.height };
     this.toDark = toDark;
     this.#startedAt = startedAt;
-    const { width, height } = screen;
     this.#ratio = Math.max(screen.ratio, Math.min(devicePixelRatio, 2));
-    this.#farthest = Math.hypot(Math.max(x, width - x), Math.max(y, height - y));
-    this.#band = Math.max(260, height * 0.62);
 
     // 先把文字画一遍，换主题或语言，再画一遍；此后页面上的文字由画面代替。
     document.documentElement.setAttribute(TURNING, '');
@@ -97,16 +86,12 @@ export class PageTurn {
     const share = this.#progress;
     if (share >= 1) return true;
 
-    const { ratio, width, height, wave, beat, bend } = this.#screen;
-    const eased = share < 0.5 ? 2 * share * share : 1 - 2 * (1 - share) ** 2;
-    const radius = mix(share, eased, 0.6) * (this.#farthest + this.#band * 1.2);
-    wave.value.set(this.#x * ratio, (height - this.#y) * ratio, radius * ratio, this.#band * ratio);
-    beat.value = share * 5;
-    // 引力开始时迅速聚起，之后随波浪远去一直减弱，中途不回弹。
-    const strongest = Math.min(116, 0.075 * Math.hypot(width, height));
-    const strength = smooth(0, 0.2, share) * (1 - smooth(0.45, 1, share));
-    bend.uniforms.pull.value = strongest * strength * ratio;
-    bend.uniforms.reach.value = Math.max(120, height * 0.2) * ratio;
+    const { ratio, height, wave, beat, bend } = this.#screen;
+    const front = frontAt(share, this.#span);
+    wave.value.set(this.#span.x, height - this.#span.y, front.radius, front.band).multiplyScalar(ratio);
+    beat.value = front.beat;
+    bend.uniforms.pull.value = front.pull * ratio;
+    bend.uniforms.reach.value = front.reach * ratio;
     this.#printLabel(label);
     return false;
   }

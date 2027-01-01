@@ -10,18 +10,24 @@ export function isChinese(): boolean {
   return root.lang.startsWith('zh');
 }
 
-/** 页面在当前地址换了语言时通知。 */
+const listeners = new Set<() => void>();
+
+/** 页面在当前地址换了语言时通知。过渡随后就画下新的页面，因此要立即更新文字。 */
 export function onLanguageChange(notify: () => void): void {
-  let shown = root.lang;
-  new MutationObserver(() => {
-    if (root.lang === shown) return;
-    shown = root.lang;
-    notify();
-  }).observe(root, { attributeFilter: ['lang'] });
+  listeners.add(notify);
 }
 
-/** `run` 执行 `apply`，可以加上过渡；返回假表示现在不能就地换，按普通链接打开。 */
-export function connectLanguageLink(link: HTMLAnchorElement, run: (apply: () => void) => boolean): void {
+/** 换语言的方式：执行 `apply`，可以加上过渡；返回假表示现在不能这样换。 */
+type Transition = (link: HTMLElement, apply: () => void) => boolean;
+/** 首屏的街景在画面中时由它过渡，其余时候由整页的引力波过渡。 */
+const transitions: { street?: Transition; page?: Transition } = {};
+
+export function setLanguageTransition(place: keyof typeof transitions, run: Transition): void {
+  transitions[place] = run;
+}
+
+/** 两处过渡都不可用时，按普通链接打开另一种语言的页面。 */
+export function connectLanguageLink(link: HTMLAnchorElement): void {
   const pages = new Map<string, Promise<Document>>();
   const page = (path: string): Promise<Document> => {
     const known = pages.get(path) ?? open(path);
@@ -47,14 +53,19 @@ export function connectLanguageLink(link: HTMLAnchorElement, run: (apply: () => 
     event.preventDefault();
     if (link.ariaBusy) return;
     const { href } = link;
+    const { street, page: whole } = transitions;
     link.ariaBusy = 'true';
     prepare()
-      .then(([from, to]) =>
-        run(() => {
+      .then(([from, to]) => {
+        const apply = (): void => {
           carry(root, from.documentElement, to.documentElement);
           history.replaceState(null, '', href);
-        }),
-      )
+          for (const notify of listeners) notify();
+        };
+        // 波浪画下的是按钮平时的样子。
+        link.ariaBusy = null;
+        return Boolean(street?.(link, apply) || whole?.(link, apply));
+      })
       .catch((error: unknown) => {
         console.warn(error);
         return false;

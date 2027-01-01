@@ -421,6 +421,25 @@ button {
   box-shadow: none;
 }
 
+/* 引力波经过时盖在页面上的画面（optics/wave.ts）。期间关闭过渡，画下来的才是换好之后的样子。 */
+.wave {
+  position: fixed;
+  z-index: 100;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+:root[data-waving] * {
+  &,
+  &::before,
+  &::after {
+    transition: none !important;
+  }
+}
+
 /* 共用的部件 */
 .button {
   display: inline-grid;

@@ -1,7 +1,7 @@
 /** 俯视的路口。底图是图片，这里把车辆、灯色与标注画在上面的画布上，坐标以路口中心为原点，单位为米。 */
 import darkCars from '../assets/board/cars-dark.webp';
 import lightCars from '../assets/board/cars-light.webp';
-import { isDark, onThemeChange } from '../scripts/theme';
+import { beforeThemeChange, isDark, onThemeChange } from '../scripts/theme';
 import { hash } from '../street/hash';
 
 /** 底图画出的范围（米），与拍摄时相同。 */
@@ -79,6 +79,11 @@ export class Board {
     onThemeChange(() => {
       this.#colours.clear();
       redraw();
+    });
+    beforeThemeChange((toDark) => {
+      const { top, bottom } = root.getBoundingClientRect();
+      if (bottom < -200 || top > innerHeight + 200) return undefined;
+      return this.#load(toDark ? 'dark' : 'light').decode().catch(() => undefined);
     });
     this.#measure();
   }
@@ -238,16 +243,20 @@ export class Board {
 
   /** 车辆的图片。当前主题的一张在第一次画车时才下载，下载完后重画，其间沿用另一张。 */
   get #picture(): HTMLImageElement | undefined {
-    const theme = this.#theme;
-    if (!this.#cars[theme]) {
-      const image = new Image();
-      image.decoding = 'async';
-      image.addEventListener('load', this.#redraw, { once: true });
-      image.src = (theme === 'dark' ? darkCars : lightCars).src;
-      this.#cars[theme] = image;
-    }
+    const image = this.#load(this.#theme);
     const { light, dark } = this.#cars;
-    return (theme === 'dark' ? [dark, light] : [light, dark]).find((image) => image?.complete && image.naturalWidth);
+    return [image, light, dark].find((known) => known?.complete && known.naturalWidth);
+  }
+
+  #load(theme: 'light' | 'dark'): HTMLImageElement {
+    const known = this.#cars[theme];
+    if (known) return known;
+    const image = new Image();
+    image.decoding = 'async';
+    image.addEventListener('load', this.#redraw, { once: true });
+    image.src = (theme === 'dark' ? darkCars : lightCars).src;
+    this.#cars[theme] = image;
+    return image;
   }
 
   get #theme(): 'light' | 'dark' {
