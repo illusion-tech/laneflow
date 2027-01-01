@@ -205,6 +205,18 @@ fn a_vehicle_can_be_removed_only_once() {
     demo.advance(6_000).unwrap();
 }
 
+/// 第 2,876 步恰有最后一辆车驶出路网。
+#[test]
+fn a_vehicle_can_be_removed_right_after_another_leaves() {
+    let mut demo = demo(50, 2);
+    demo.advance(2_875).unwrap();
+    assert!(demo.frame().vehicle_ids.contains(&49));
+    demo.advance(1).unwrap();
+    assert!(!demo.frame().vehicle_ids.contains(&49));
+    demo.remove_vehicle(0).unwrap();
+    demo.advance(6_000).unwrap();
+}
+
 #[test]
 fn every_vehicle_can_be_removed() {
     let mut demo = demo(50, 2);

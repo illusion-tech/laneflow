@@ -937,6 +937,51 @@ fn withdraw_keeps_waiting_slots_in_place() {
     }
 }
 
+/// 某个 slot 的车辆刚刚完成行程时，撤走它前面的一辆。此后这个 slot 前移一位，仍能补充新车，新车也能再次
+/// 完成行程。
+#[test]
+fn withdraw_right_after_a_completion_keeps_the_slot_usable() {
+    for is_last in [false, true] {
+        let (mut world, mut controller) = bound_controller(50);
+        let slot = loop {
+            let waiting = controller.pending_vehicles();
+            lifecycle_tick(&mut world, &mut controller);
+            let tracked = logical_vehicles(&controller);
+            let completed = controller
+                .pending_vehicles()
+                .into_iter()
+                .filter(|vehicle| !waiting.contains(vehicle))
+                .filter_map(|vehicle| tracked.iter().position(|other| *other == vehicle))
+                .find(|slot| *slot > 0 && (*slot == 49) == is_last);
+            if let Some(slot) = completed {
+                break slot;
+            }
+        };
+        let waiting = controller.pending_vehicles();
+        let (index, vehicle) = logical_vehicles(&controller)[..slot]
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(_, vehicle)| !waiting.contains(vehicle))
+            .expect("running vehicle before the slot");
+        world.despawn_vehicle(vehicle).expect("despawn");
+        assert_eq!(controller.withdraw(vehicle).expect("withdraw"), index);
+
+        let mut replaced = 0;
+        let mut current = controller.logical_vehicle(slot - 1);
+        for _ in 0..40_000 {
+            lifecycle_tick(&mut world, &mut controller);
+            let vehicle = controller.logical_vehicle(slot - 1);
+            replaced += usize::from(vehicle != current);
+            current = vehicle;
+            if replaced == 2 {
+                break;
+            }
+        }
+        assert_eq!(replaced, 2);
+    }
+}
+
 fn soak_replacements(
     target: usize,
     replaced_goal: usize,
