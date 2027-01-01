@@ -45,21 +45,27 @@ export class Run {
 
   /** 推进到下一次保存；`isKept` 为假时不保存，只用于核对很长的过程。 */
   advance(isKept = true): void {
+    this.#apply();
+    this.simulation.advance(STRIDE);
+    if (isKept) this.#save();
+  }
+
+  /** 执行到这一步为止记录的操作。 */
+  #apply(): void {
     const { simulation, removals } = this;
     for (let next = removals[this.#applied]; next && next.tick <= simulation.tick; next = removals[this.#applied]) {
       simulation.remove(next.id);
       this.#applied += 1;
     }
-    simulation.advance(STRIDE);
-    if (isKept) this.#save();
   }
 
   /**
-   * 访客移走一辆车，此后不再执行原来记录的操作。已经移走的车到下一步才从状态中消失，其间再次移走它时不做任何事，
-   * 返回 `false`。
+   * 访客移走一辆车，在这一步之后记录的操作不再执行。已经移走的车到下一步才从状态中消失，其间再次移走它时不做
+   * 任何事，返回 `false`。
    */
   remove(id: number): boolean {
     const { simulation, removals } = this;
+    this.#apply();
     if (removals.slice(0, this.#applied).some((removal) => removal.id === id)) return false;
     removals.length = this.#applied;
     simulation.remove(id);
@@ -148,6 +154,13 @@ export function carsAt(run: Run, at: number): Map<number, BoardCar> {
     cars.set(id, carOf(from, to, id, row, next, share));
   }
   return cars;
+}
+
+/** 此刻能否移走一辆车。操作记录在下一次保存，到那时已经离开或已有移走记录的车还画在画面上，但不能再移走。 */
+export function isRemovable(run: Run, at: number, id: number): boolean {
+  const next = Math.ceil(at);
+  const isPresent = run.samples[next]?.rows.has(id) ?? false;
+  return isPresent && !run.removals.some((removal) => removal.id === id && removal.tick <= next * STRIDE);
 }
 
 function carOf(from: Sample, to: Sample, id: number, row: number, next: number, share: number): BoardCar {
