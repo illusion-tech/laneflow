@@ -147,10 +147,10 @@
     height: var(--journey);
   }
 
-  /* 窗口比首屏还矮时，滚动后停在首屏的下半部分，底部的控件仍可使用。 */
+  /* 窗口矮于控件所需的高度时，滚动后停在下半部分，底部的控件仍可使用。 */
   .stage {
     position: sticky;
-    top: min(0px, 100lvh - var(--stage));
+    top: min(0px, 100dvh - var(--shown));
     height: var(--stage);
     overflow: clip;
   }
