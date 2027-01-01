@@ -533,8 +533,12 @@ footer a:hover {
     inset: 72px 12px auto;
     display: grid;
     height: auto;
+    /* 手机横放时放不下全部链接，在菜单内滚动。 */
+    max-height: calc(100dvh - 84px);
     padding: 10px;
     border-radius: 28px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
     background: color-mix(in srgb, var(--page) 84%, transparent);
     backdrop-filter: blur(24px) saturate(1.5);
     font-size: 17px;
