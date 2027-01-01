@@ -136,6 +136,8 @@ export class Panes {
       const scale = press.step(seconds);
       const alpha = isTag ? state.tag : copy === undefined ? 1 : (state.copies[copy] ?? 0);
       if (alpha < 0.01 || !element.offsetWidth || count >= MAX_PANES) continue;
+      // 打开的菜单盖在文字上方，由浏览器绘制。
+      if (element.popover && element.matches(':popover-open')) continue;
       const box = layout.paneBox.value[count];
       const appearance = layout.paneLook.value[count];
       if (!box || !appearance) continue;

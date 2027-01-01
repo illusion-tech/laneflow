@@ -168,11 +168,18 @@ button {
   height: 26px;
 }
 
+/* 菜单按钮打开的是同一组链接（popover）。宽屏上它一直显示，因此撤去弹出层自带的样式。 */
 .top nav {
+  position: static;
   display: flex;
   align-items: center;
+  width: auto;
   height: 44px;
-  padding-inline: 8px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  color: inherit;
+  overflow: visible;
   font-size: 14px;
   font-weight: 500;
 }
@@ -183,11 +190,15 @@ button {
   text-decoration: none;
 }
 
-.top :is(nav a, .theme, .language) {
+.top nav .repository {
+  display: none;
+}
+
+.top :is(nav a, .side > *) {
   transition: color 0.2s;
 }
 
-.top :is(nav a, .theme, .language):hover,
+.top :is(nav a, .side > *):hover,
 .top nav a[aria-current] {
   color: var(--ink);
 }
@@ -198,8 +209,7 @@ button {
   gap: 8px;
 }
 
-.theme,
-.language {
+.side > * {
   height: 44px;
   padding: 0;
   border: 0;
@@ -221,10 +231,28 @@ button {
   opacity: 0.45;
 }
 
-.theme {
+.side :is(.menu, .repository, .theme) {
   display: grid;
   place-items: center;
   width: 44px;
+}
+
+.side .menu {
+  display: none;
+}
+
+.repository svg {
+  width: 20px;
+  height: 20px;
+}
+
+.menu svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
 }
 
 /* 没有脚本时按钮不起作用。 */
@@ -490,19 +518,66 @@ footer a:hover {
   }
 }
 
+/* 一行放不下导航时，收进菜单。 */
+@media (max-width: 960px) {
+  .top {
+    grid-template-columns: 1fr auto;
+  }
+
+  .top nav:not(:popover-open) {
+    display: none;
+  }
+
+  .top nav:popover-open {
+    position: fixed;
+    inset: 72px 12px auto;
+    display: grid;
+    height: auto;
+    padding: 10px;
+    border-radius: 28px;
+    background: color-mix(in srgb, var(--page) 84%, transparent);
+    backdrop-filter: blur(24px) saturate(1.5);
+    font-size: 17px;
+  }
+
+  .top nav :is(a, .repository) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 50px;
+    padding: 0 18px;
+  }
+
+  .top nav a + a {
+    border-top: 1px solid var(--line);
+  }
+
+  .side .repository {
+    display: none;
+  }
+
+  .side .menu {
+    display: grid;
+  }
+}
+
+/* 浏览器不支持弹出层时，导航中的链接仍可在页尾找到。 */
+@supports not selector(:popover-open) {
+  @media (max-width: 960px) {
+    .top nav,
+    .side .menu {
+      display: none;
+    }
+  }
+}
+
 @media (max-width: 760px) {
   :root {
     --side: 20px;
   }
 
   .top {
-    grid-template-columns: 1fr auto;
     height: 64px;
-  }
-
-  /* 导航中的链接在页尾也有。 */
-  .top nav {
-    display: none;
   }
 
   .code {
@@ -512,6 +587,22 @@ footer a:hover {
 
   .commands .button {
     margin: 0 20px 20px;
+  }
+}
+
+/* 最窄的手机上收紧页首，标志与按钮才不会重叠。 */
+@media (max-width: 359.98px) {
+  .brand {
+    gap: 7px;
+    font-size: 17px;
+  }
+
+  .side {
+    gap: 4px;
+  }
+
+  .language {
+    padding-inline: 12px;
   }
 }
 

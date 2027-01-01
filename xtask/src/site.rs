@@ -133,6 +133,7 @@ pub(crate) fn check(args: &[String]) -> Result<(), String> {
         components.push(notices::npm(&site, package)?);
         components.extend(notices::fragments(&root, package, &registry, &distributed)?);
     }
+    components.extend(notices::copied(&root, &registry, &distributed)?);
     components.extend(notices::crates(&root, &distributed)?);
     components.extend(notices::standard_library(&root, &registry)?);
     for font in &registry.fonts {
