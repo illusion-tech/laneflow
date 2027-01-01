@@ -8,15 +8,14 @@ const TIME = 0.48;
  * 指针。
  */
 export class Glide {
-  /** 终点。拖动时直接改写。 */
+  /** 终点。拖动时直接改写；中途折返时，位置仍在起点与新的终点之间。 */
   target = 0;
-  /** 开始时与终点的距离。 */
-  #lag = 0;
+  #from = 0;
   #elapsed = TIME;
 
   start(from: number, target: number): void {
     this.target = target;
-    this.#lag = from - target;
+    this.#from = from;
     this.#elapsed = prefersStill.matches ? TIME : 0;
   }
 
@@ -31,6 +30,6 @@ export class Glide {
   step(seconds: number): number {
     this.#elapsed = Math.min(TIME, this.#elapsed + seconds);
     const share = this.#elapsed / TIME;
-    return this.target + this.#lag * (1 - share * share * (3 - 2 * share));
+    return this.#from + (this.target - this.#from) * share * share * (3 - 2 * share);
   }
 }
