@@ -15,6 +15,9 @@ pub(super) mod surface;
 use bevy_math::Vec2;
 use laneflow_static_network::SharedNetworkRevision;
 
+/// 远看时车画大一些，才看得见：最多大出这个比例。
+const GROWTH: f32 = 0.35;
+
 /// 路网里没有、由示例决定的陪衬。
 pub(super) struct Setting<'a> {
     /// 地面比路网四周多铺多宽（米）；路的外侧才有地方盖楼。
@@ -52,6 +55,11 @@ pub(super) struct Street {
 }
 
 impl Street {
+    /// 远看时车最多画大多少。有的拐角只够原尺寸的车驶过，那样的路网里不画大。
+    pub fn car_growth(&self) -> f32 {
+        if self.roads.is_tight { 0.0 } else { GROWTH }
+    }
+
     pub fn read(revision: &SharedNetworkRevision, lane_width: f32) -> Result<Self, String> {
         Self::read_with(revision, lane_width, &Setting::default())
     }

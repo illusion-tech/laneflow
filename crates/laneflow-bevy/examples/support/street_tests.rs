@@ -171,7 +171,7 @@ fn vehicles_always_drive_on_asphalt_and_never_over_kerbs_or_islands() {
 
 /// 上一项只沿车道取点；转弯时后轮走内侧，整个车身扫过的地方更宽。
 /// 这里让一辆 4.5 米的车开过每条机动路径，朝向与画面上的车用同一套推算，每走 1 米查一次车身
-/// （不含后视镜，三款模型的半宽都不到 0.91 米）。
+/// （不含后视镜，三款模型的半宽都不到 0.91 米）。远看时车以前保险杠为准画大，按最大的尺寸再查一遍。
 /// 信号走廊的右转半径只有 5.25 米，拐角的路缘须为车身让出位置。
 #[test]
 fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
@@ -180,6 +180,7 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
     for drawn in &*DRAWN {
         let asphalt = Cover::new(&[&drawn.street.roads.asphalt]);
         let raised = Cover::new(&[&drawn.street.roads.walks, &drawn.street.roads.islands]);
+        let largest = 1.0 + drawn.street.car_growth();
         let maneuvers = drawn.revision.traffic().maneuvers();
         for raw in 0..maneuvers.maneuver_path_count() {
             let path = maneuvers.maneuver_path(ManeuverPathOrdinal::from_raw(raw));
@@ -192,19 +193,25 @@ fn a_turning_car_keeps_its_whole_body_off_the_kerbs() {
             let mut body = VehicleBody::new(LENGTH);
             for (index, &front) in way.iter().enumerate() {
                 let ahead = body.follow(front, line::heading(&way, index));
-                // 起点那一段，车尾还在路网外面。
-                if index % 4 != 0 || index < 20 {
+                if index % 4 != 0 {
                     continue;
                 }
-                let side = line::right_of(ahead) * HALF;
-                for step in 0..=9 {
-                    let middle = front - ahead * (0.02 + (LENGTH - 0.02) * step as f32 / 9.0);
-                    for point in [middle - side, middle, middle + side] {
-                        assert!(
-                            asphalt.covers(point) && !raised.covers(point),
-                            "{} 路径 {raw} 压上路缘：{point}",
-                            drawn.name
-                        );
+                for scale in [1.0, largest] {
+                    let long = LENGTH * scale;
+                    // 起点那一段，车尾还在路网外面。
+                    if (index as f32) * 0.25 < long + 0.5 {
+                        continue;
+                    }
+                    let side = line::right_of(ahead) * HALF * scale;
+                    for step in 0..=9 {
+                        let middle = front - ahead * (0.02 + (long - 0.02) * step as f32 / 9.0);
+                        for point in [middle - side, middle, middle + side] {
+                            assert!(
+                                asphalt.covers(point) && !raised.covers(point),
+                                "{} 路径 {raw} 画成 {scale} 倍的车压上路缘：{point}",
+                                drawn.name
+                            );
+                        }
                     }
                 }
             }

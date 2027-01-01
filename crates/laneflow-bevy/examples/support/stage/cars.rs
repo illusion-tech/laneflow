@@ -19,6 +19,10 @@ use super::{
 const FAR: f32 = 460.0;
 const PAINTS: usize = 8;
 
+/// 远看时车最多画大多少，随街景给出。
+#[derive(Resource)]
+pub(super) struct Growth(pub f32);
+
 /// 车身，是车辆实体的子实体。
 #[derive(Component)]
 pub(super) struct Car(VehicleBody);
@@ -175,10 +179,10 @@ pub(super) fn steer(
     vehicles: Query<&Transform, Without<Car>>,
     mut cars: Query<(&mut Car, &mut Transform, &ChildOf)>,
     cameras: Query<&Orbit>,
+    growth: Res<Growth>,
 ) {
-    // 远看时车画大一些，才看得见。
     let distance = cameras.iter().map(|orbit| orbit.shown.distance).sum();
-    let scale = Vec3::splat(1.0 + 0.35 * haze(distance));
+    let scale = Vec3::splat(1.0 + growth.0 * haze(distance));
     for (mut car, mut transform, parent) in &mut cars {
         let Ok(pose) = vehicles.get(parent.parent()) else {
             continue;
