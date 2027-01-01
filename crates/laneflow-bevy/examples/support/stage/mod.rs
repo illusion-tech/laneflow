@@ -17,7 +17,7 @@ pub(super) mod scenery;
 
 use bevy::{
     asset::AssetEventSystems, camera::visibility::VisibilitySystems, prelude::*,
-    transform::TransformSystems, ui::UiSystems, window::WindowResolution,
+    render::RenderPlugin, transform::TransformSystems, ui::UiSystems, window::WindowResolution,
 };
 
 use super::{options::Options, orbit::Orbit, street::Street};
@@ -54,14 +54,23 @@ pub(super) fn window(title: &str, options: &Options) -> App {
         resolution = record::resolution();
     }
     let mut app = App::new();
-    app.add_plugins(DefaultPlugins.set(WindowPlugin {
-        primary_window: Some(Window {
-            title: format!("LaneFlow | {title}"),
-            resolution,
-            ..default()
-        }),
-        ..default()
-    }))
+    app.add_plugins(
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: format!("LaneFlow | {title}"),
+                    resolution,
+                    ..default()
+                }),
+                ..default()
+            })
+            .set(RenderPlugin {
+                // 存图时等管线编译完再画：否则第一次进入画面的东西会缺几帧，先有影子、后有车。
+                synchronous_pipeline_compilation: options.capture.is_some()
+                    || options.record.is_some(),
+                ..default()
+            }),
+    )
     .insert_resource(if options.is_dark {
         Look::Dark
     } else {
