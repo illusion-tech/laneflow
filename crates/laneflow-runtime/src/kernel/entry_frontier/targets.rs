@@ -139,12 +139,8 @@ fn prepare(out: &mut Vec<Address>, total: usize) -> Result<(), StepError> {
     }
     #[cfg(test)]
     required(out.len(), total, out.capacity())?;
-    if grow(out, total) {
-        return Ok(());
-    }
-    // 地址为非零大小的小记录，只有摊还请求可能超过实际总长才有必要重试。
-    if total < out.capacity().saturating_mul(2).max(4) {
-        exact(out, total)
+    if crate::kernel::output_batch::grow_batch(out, total, grow, |out, n| exact(out, n).is_ok()) {
+        Ok(())
     } else {
         Err(FULL)
     }
@@ -271,24 +267,16 @@ fn single(
     // 每个交付只消费一次。即使有错也取走尾段状态，复用时无须再预清全表。
     let mut sum = 0usize;
     let mut retry = false;
-    let mut stop = None;
-    for (index, part) in parts.iter_mut().enumerate() {
-        let state = std::mem::take(&mut part.delivery);
-        if stop.is_some() {
-            continue;
-        }
-        match state {
+    let mut invalid = false;
+    for part in parts.iter_mut() {
+        match std::mem::take(&mut part.delivery) {
             Delivery::Complete => sum = sum.saturating_add(part.targets.len()),
             Delivery::Full => retry = true,
-            Delivery::Invariant | Delivery::Missing => stop = Some(index * span),
+            Delivery::Invariant | Delivery::Missing => invalid = true,
         }
     }
-    if let Some(end) = stop {
-        if retry {
-            for i in 0..end {
-                source.visit(i, &mut |_| Ok::<_, ConflictInvariant>(()))?;
-            }
-        }
+    // 更早的 visit 也只能映射到 INVALID，已知失效后重扫前缀不会改变结果。
+    if invalid {
         return Err(INVALID);
     }
     if retry {

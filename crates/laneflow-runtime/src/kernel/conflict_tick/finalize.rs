@@ -1061,6 +1061,8 @@ impl crate::kernel::phase::StepWorkspace<'_> {
                 updates: &*updates,
             };
             let view = &view;
+            // for_each_part 同步遍历每个互斥切片。回调在所有出口覆盖旧摘要，
+            // 私有空间不足写 None，正常完成或遇到行错误写 Some，无须逐拍预清。
             resources.for_each_part(&mut guard[..wanted], 1, |part, output| {
                 let part_output = &mut output[0];
                 let start = part * span;

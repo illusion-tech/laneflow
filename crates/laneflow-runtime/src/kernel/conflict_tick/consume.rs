@@ -484,7 +484,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let slot = &mut slots[index];
             let report = match slot {
                 DispatchSlot::Done(report) => report,
-
                 DispatchSlot::Pending | DispatchSlot::Skipped => {
                     *slot = DispatchSlot::Skipped;
                     return Err(StepError::ConflictInvariantViolation);
@@ -524,7 +523,6 @@ impl crate::kernel::phase::StepWorkspace<'_> {
             let (vehicle, sequence, cache_index, state) = self.workspace.conflict_inputs[index];
             let report = match slot {
                 crate::kernel::execution::DispatchSlot::Done(report) => report,
-
                 crate::kernel::execution::DispatchSlot::Pending
                 | crate::kernel::execution::DispatchSlot::Skipped => {
                     // 完成前沿不变量违例：缺失/跳过/旧 attempt 回报不得视为

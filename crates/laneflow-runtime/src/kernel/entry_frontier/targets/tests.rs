@@ -241,7 +241,24 @@ fn private_failure_recounts_and_missing_parts_cannot_reuse_old_delivery() {
         drop_part: Some(1),
         ..Probe::default()
     });
-    assert_eq!(single(POOL, &bad, 3, 1, &mut parts, &mut out), Err(INVALID));
+    let earlier = Rows::new(&[&[2, ERROR], &[], &[3]]);
+    assert_eq!(
+        single(POOL, &earlier, 3, 1, &mut parts, &mut out),
+        Err(INVALID)
+    );
+    assert_eq!(earlier.visits.load(Relaxed), 2);
+
+    PROBE.set(Probe {
+        full_part: Some(0),
+        ..Probe::default()
+    });
+    let later = Rows::new(&[&[2], &[], &[ERROR]]);
+    assert_eq!(
+        single(POOL, &later, 3, 1, &mut parts, &mut out),
+        Err(INVALID)
+    );
+    assert_eq!(later.visits.load(Relaxed), 3);
+    assert!(out.is_empty());
     assert_eq!(PROBE.get().requests, 0);
 }
 

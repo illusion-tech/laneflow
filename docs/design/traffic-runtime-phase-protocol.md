@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-traffic-runtime-phase-protocol"
 kind = "design"
 status = "active"
-revised_date = "2026-12-31"
+revised_date = "2027-01-01"
 summary = "定义串行阶段协议、状态分区与借用边界。"
 scope = "laneflow-runtime 的道路机动车固定步进、内部状态所有权与后续等价重构"
 applicability = "#applicability"
@@ -19,7 +19,10 @@ related = ["adr-0003", "adr-0020", "adr-0021", "adr-0025"]
 本文定义五分区、嵌套聚合拆分与串行阶段借用边界。
 
 [#1925][issue-1925] 补充 P2 与 P3 的求值顺序、P5 停车到达的增长时机和错误转换
-边界。下文按选定实现说明交付顺序，整拍性能待验收。
+边界。选定实现按序消费局部错误、每份预览求值一次，首条停车到达内联。
+[#1946][pr-1946] 在本机观察到密集多门首拍和集中首次授权的局部收益。
+普通万车未见稳定整拍加速，未覆盖 #707 城市认证。#1925 继续跟踪等待计划
+最慢段耗时和评审改动后的整拍复测。
 
 设计入口： [#580][issue-580]
 关联决策： [ADR 0003][adr-0003]、
@@ -559,8 +562,9 @@ fresh replay 比较相同命令流产生的成功结果；经 snapshot 恢复的
   保留入口决定，只重算非入口批次。交付缺失先在原段入口报等待不变量。成功后
   统一排序，再生成转移事件。运动缓存的覆盖范围不触发这两处回退。
 - 步进占用收集、前沿目标、资源行规划、非入口决定和转移事件整批回退时，只能在本次计算
-  首次共享预留或写入前切换。收齐任务后可以检查交付状态选择路径。仍在最早失效的
-  必需段入口报告交付错误，先执行更早的检查。资源行的段统计不可信时，从冻结输入
+  首次共享预留或写入前切换。收齐任务后可以检查交付状态选择路径。通常在最早
+  失效的必需段入口报告交付错误，先执行更早的检查。前沿目标整批失效时，较早的
+  遍历也只能报告同一冲突错误，不重扫前缀。资源行的段统计不可信时，从冻结输入
   重算全量预约需求，行前预留仍先于段入口检查。已写入的前缀只消费一次。
 - 运动行接纳分别证明顺序、统计和需要填充的稀疏输出。没有资源行和特殊行要写时
   跳过填充。有效位随块复制，不另行分发。串行核验也保留此前的真实义务。
@@ -640,6 +644,7 @@ downstream 索引容量，Waiting 首尾数组在安装/切换准备时独立分
 [timed-clearance]: borrowed-turn-timed-clearance.md#grant
 [issue-580]: https://github.com/illusion-tech/laneflow/issues/580
 [issue-1925]: https://github.com/illusion-tech/laneflow/issues/1925
+[pr-1946]: https://github.com/illusion-tech/laneflow/pull/1946
 [adr-0003]: ../adr/0003-runtime-tick-and-determinism.md
 [adr-0020]: ../adr/0020-compiler-owned-static-network-and-static-image.md
 [adr-0021]: ../adr/0021-traffic-infrastructure-and-host-boundary.md

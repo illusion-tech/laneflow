@@ -1,4 +1,4 @@
-//! 非入口决定与转移事件只在首次增长被拒后按真实条数补写。
+//! 已知整批大小时共用增长策略。非入口决定与转移事件也支持未知长度的流式补写。
 use crate::StepError;
 
 /// 已知总数的并行输出只准备一次。当摊还申请可能超出实际需求时才精确重试。
@@ -7,6 +7,19 @@ pub(super) fn prepare<T>(out: &mut Vec<T>, additional: usize) -> bool {
     if additional <= out.capacity() - out.len() {
         return true;
     }
+    grow_batch(out, additional, grow, exact)
+}
+
+/// 调用方已确认余量不足。当前各表的元素为 2..=1024 字节，按现有 Vec 的
+/// 最小四项、随后翻倍估算精确申请能否更小。该启发式只决定是否重试，
+/// 不依赖分配后的实际容量，也不要求标准库承诺增长倍数。
+#[inline]
+pub(super) fn grow_batch<T>(
+    out: &mut Vec<T>,
+    additional: usize,
+    grow: impl FnOnce(&mut Vec<T>, usize) -> bool,
+    exact: impl FnOnce(&mut Vec<T>, usize) -> bool,
+) -> bool {
     grow(out, additional)
         || (out
             .len()
@@ -125,6 +138,26 @@ mod tests {
             assert_eq!(result, expected);
             assert_eq!((p.grows, p.exact, p.last), (1, 1, (512, 500)));
             assert_eq!(out.len(), 512);
+        }
+    }
+
+    #[test]
+    fn exact_retry_requires_a_smaller_representable_request() {
+        for (len, additional, attempts) in [
+            (0, 3, 1),
+            (0, 4, 0),
+            (8, 7, 1),
+            (8, 8, 0),
+            (8, usize::MAX, 0),
+        ] {
+            let mut rows = vec![0_u64; len];
+            LIMIT.set(Limit {
+                maximum: Some(0),
+                ..Limit::default()
+            });
+            assert!(!prepare(&mut rows, additional));
+            let p = LIMIT.take();
+            assert_eq!((p.grows, p.exact, p.last), (1, attempts, (len, additional)));
         }
     }
 
