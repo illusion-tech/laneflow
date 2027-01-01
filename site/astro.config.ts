@@ -1,14 +1,11 @@
-import { statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import starlight from '@astrojs/starlight';
 import { defineConfig, passthroughImageService } from 'astro/config';
 import { ownPreload } from './build/preload';
 import { provenance } from './build/provenance';
 import { pruneUnused } from './build/prune';
+import { fileSizes } from './build/sizes';
 import { trimThree } from './build/three';
-
-/** 首屏按收到的字节数显示加载进度；文件的完整大小在构建时写入脚本，见 src/demo/download.ts。 */
-const sizeOf = (path: string): string => String(statSync(new URL(path, import.meta.url)).size);
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
@@ -41,11 +38,7 @@ export default defineConfig({
     provenance(),
   ],
   vite: {
-    plugins: [ownPreload(), trimThree()],
-    define: {
-      SIMULATION_BYTES: sizeOf('../target/site/demo/laneflow_web_demo_bg.wasm'),
-      VEHICLE_BYTES: sizeOf('./src/assets/vehicles.bin'),
-    },
+    plugins: [ownPreload(), trimThree(), fileSizes()],
     build: { assetsInlineLimit: 0 },
     // 演示模块与品牌标记在 site/ 之外。
     server: { fs: { allow: [repository] } },
