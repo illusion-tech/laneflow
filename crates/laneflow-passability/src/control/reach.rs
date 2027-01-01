@@ -546,7 +546,7 @@ fn at_point(
                 return Ok(true);
             }
             if domain[0][0] < domain[0][1] && domain[1..] == [[0.; 2]; 2] {
-                opposing.include(m.constraint, [leaf.centre_lower[j], m.metres[1]]);
+                opposing.tighten(m.constraint, [leaf.centre_lower[j], m.metres[1]]);
             }
         }
     }

@@ -40,5 +40,5 @@ extern crate self as laneflow_passability;
 #[cfg(test)]
 mod allocation_tests;
 #[cfg(test)]
-#[path = "../tests/support/mod.rs"]
+#[path = "tests/support/mod.rs"]
 mod fixture;

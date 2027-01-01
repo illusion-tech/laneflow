@@ -19,7 +19,7 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
-    pub(super) fn include(&mut self, constraint: Constraint, metres: [f64; 2]) {
+    pub(super) fn tighten(&mut self, constraint: Constraint, metres: [f64; 2]) {
         let (slot, strict) = match constraint {
             Constraint::Ground(_) => (&mut self.rising, true),
             Constraint::Compression(_) => (&mut self.rising, false),

@@ -89,7 +89,7 @@ pub struct Minimum {
 }
 
 impl Minimum {
-    pub(crate) fn include(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         if other.metres[0] < self.metres[0] {
             self.metres[0] = other.metres[0];
             self.lower_at = other.lower_at;

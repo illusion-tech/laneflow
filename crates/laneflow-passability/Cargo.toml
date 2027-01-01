@@ -8,6 +8,11 @@ license.workspace = true
 description = "对受检共享静态路网执行车辆准静态通过性分析。"
 publish = false
 
+# 与分配失败单测共享包内试件，集成测试仍只通过公开接口调用分析包。
+[[test]]
+name = "checked_network"
+path = "src/tests/checked_network.rs"
+
 [dependencies]
 laneflow-static-contract = { version = "0.0.0", path = "../laneflow-static-contract" }
 laneflow-static-network = { version = "0.0.0", path = "../laneflow-static-network" }

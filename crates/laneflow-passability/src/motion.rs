@@ -307,7 +307,7 @@ impl<'n> Check<'n, '_> {
                     m.lower_at = m.upper_at;
                 }
                 match dst {
-                    Some(old) => old.include(m),
+                    Some(old) => old.merge(m),
                     None => *dst = Some(m),
                 }
             }

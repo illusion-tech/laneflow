@@ -189,12 +189,12 @@ cargo test --locked -p xtask passability_is_opt_in
 完整约束和后续验收范围见[车辆准静态通过性分析][design]。
 
 [authoring]: ../../tools/laneflow-road-authoring/README.md
-[fixture]: tests/support/mod.rs
-[queries]: tests/checked_network.rs
-[coverage]: tests/network_coverage/mod.rs
-[motion]: tests/active_motion/mod.rs
-[windows]: tests/windows/mod.rs
-[revisions]: tests/revisions/mod.rs
+[fixture]: src/tests/support/mod.rs
+[queries]: src/tests/checked_network.rs
+[coverage]: src/tests/network_coverage/mod.rs
+[motion]: src/tests/active_motion/mod.rs
+[windows]: src/tests/windows/mod.rs
+[revisions]: src/tests/revisions/mod.rs
 [allocation]: src/allocation_tests.rs
-[resources]: tests/resources/mod.rs
+[resources]: src/tests/resources/mod.rs
 [design]: ../../docs/design/vehicle-quasi-static-passability.md
