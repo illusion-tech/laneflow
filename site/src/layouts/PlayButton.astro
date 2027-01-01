@@ -1,0 +1,40 @@
+---
+// 播放与暂停的圆形按钮。读屏软件读出的名称随状态改变，由脚本写入。
+---
+
+<button type="button" class="runner" data-part="play" data-glass="bar" aria-pressed="false">
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path class="pause" d="M8.5 6v12M15.5 6v12"></path>
+    <path class="resume" d="M8 5.2v13.6L19 12z"></path>
+  </svg>
+</button>
+
+<style>
+  .runner {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    border: 0;
+  }
+
+  .runner svg {
+    width: 20px;
+    height: 20px;
+    fill: currentColor;
+  }
+
+  .runner .pause {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 3;
+    stroke-linecap: round;
+  }
+
+  .runner[aria-pressed='true'] .resume,
+  .runner[aria-pressed='false'] .pause {
+    display: none;
+  }
+</style>

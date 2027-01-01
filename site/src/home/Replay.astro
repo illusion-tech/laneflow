@@ -1,0 +1,387 @@
+---
+// 重放：轮廓是上一次运行，车辆是这一次运行（demo/replay.ts）。没有脚本时只有路口的底图与原生程序的哈希。
+import Board from '../board/Board.astro';
+import PlayButton from '../layouts/PlayButton.astro';
+import type { HomeCopy } from './copy';
+
+interface Props {
+  text: HomeCopy['same'];
+  digest: string | undefined;
+}
+
+const { text, digest } = Astro.props;
+---
+
+<div class="plate replay">
+  <Board label={text.board}>
+    <div class="verdict" data-part="verdict" data-glass="bar" aria-hidden="true" hidden><i></i><span>{text.idle}</span></div>
+    <div class="tip" data-part="tip" aria-hidden="true"><span>{text.tip}</span></div>
+  </Board>
+  <div class="deck">
+    <div class="run" data-part="controls" hidden>
+      <PlayButton />
+      <div class="scrub" data-part="track">
+        <i></i>
+        <input type="range" min="0" value="0" step="any" aria-label={text.timeline} data-part="scrub" />
+        <div class="grip" data-glass="bar" aria-hidden="true"></div>
+      </div>
+    </div>
+    <output data-part="count"></output>
+    <ul class="key">
+      <li><i class="ring"></i>{text.last}</li>
+      <li><i class="body"></i>{text.now}</li>
+    </ul>
+    <div class="actions" data-part="controls" hidden>
+      <button type="button" data-part="remove" data-glass="ink">{text.remove}</button>
+      <button type="button" data-part="again" data-glass="bar" disabled>{text.again}</button>
+      <button type="button" data-part="shuffle" data-glass="bar">{text.shuffle}</button>
+    </div>
+    <dl class="hashes">
+      <dt>{text.hash}<b data-part="outcome"></b></dt>
+      <div>
+        <dt>{text.browser}</dt>
+        <dd data-part="browser">{text.idle}</dd>
+      </div>
+      <div>
+        <dt>{text.native}</dt>
+        <dd data-part="native">{digest}</dd>
+      </div>
+    </dl>
+  </div>
+  <p class="unseen" role="status" data-part="result"></p>
+</div>
+
+<style>
+  .replay :global(.board) {
+    border-radius: 28px 28px 0 0;
+  }
+
+  /* 画面与下面的控件一起放得进窗口；窗口矮时上下少看一些。 */
+  @media (min-width: 761px) {
+    .replay :global(.board) {
+      aspect-ratio: auto;
+      height: clamp(260px, 100svh - 356px, min(574px, (100vw - 2 * var(--side)) * 70 / 156));
+    }
+  }
+
+  .verdict {
+    position: absolute;
+    bottom: clamp(16px, 2.4vw, 28px);
+    left: 50%;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 56px;
+    padding: 0 26px 0 22px;
+    font-size: 17px;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    translate: -50% 0;
+  }
+
+  .verdict i {
+    width: 11px;
+    height: 11px;
+    border-radius: 99px;
+    background: var(--trace);
+    transition: background 0.3s;
+  }
+
+  .verdict[data-verdict='busy'] i {
+    background: var(--soft);
+  }
+
+  .verdict:is([data-verdict='moved'], [data-verdict='removed']) i {
+    background: var(--accent);
+  }
+
+  /* 提示点按哪一辆车。圆环围着车，文字在它的上方。 */
+  .tip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    opacity: 0;
+    transition: opacity 0.4s;
+    pointer-events: none;
+  }
+
+  .tip[data-shown] {
+    opacity: 1;
+  }
+
+  .tip::before {
+    content: '';
+    position: absolute;
+    width: 64px;
+    height: 64px;
+    margin: -32px;
+    border: 2px solid var(--ink);
+    border-radius: 99px;
+    animation: beckon 1.6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
+  }
+
+  .tip span {
+    position: absolute;
+    bottom: 40px;
+    left: 0;
+    padding: 7px 14px;
+    border-radius: 99px;
+    background: var(--ink);
+    color: var(--page);
+    font-size: 14px;
+    font-weight: 600;
+    white-space: nowrap;
+    translate: -50% 0;
+  }
+
+  @keyframes beckon {
+    from {
+      opacity: 0.9;
+      scale: 0.5;
+    }
+
+    to {
+      opacity: 0;
+      scale: 1.25;
+    }
+  }
+
+  .deck {
+    display: grid;
+    grid-template: 'run run count' 'key actions actions' 'hashes hashes hashes' / auto 1fr auto;
+    align-items: center;
+    gap: 18px 20px;
+    padding: clamp(18px, 2.2vw, 28px) clamp(18px, 2.4vw, 34px) clamp(22px, 2.6vw, 34px);
+  }
+
+  .deck .run {
+    grid-area: run;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+  }
+
+  .deck output {
+    grid-area: count;
+    min-width: 6.5em;
+    color: var(--soft);
+    font-size: 15px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .deck button {
+    border: 0;
+    font-size: 15px;
+    font-weight: 600;
+    transition: opacity 0.3s;
+  }
+
+  .deck button:disabled {
+    opacity: 0.42;
+    cursor: default;
+  }
+
+  /* 时间轴。滑块是一块玻璃，按住时成为透镜；键盘与读屏软件使用盖在上面的原生滑块。 */
+  .scrub {
+    --done: 0%;
+
+    position: relative;
+    flex: 1;
+    height: 48px;
+    margin-inline: 21px;
+    touch-action: none;
+  }
+
+  .scrub > i {
+    position: absolute;
+    inset: 21px -21px;
+    border-radius: 99px;
+    background: linear-gradient(var(--ink) 0 0) 0 / calc(21px + (100% - 42px) * var(--share, 0)) no-repeat, light-dark(#0000001c, #ffffff38);
+  }
+
+  .scrub input {
+    position: absolute;
+    inset: 0 -21px;
+    width: calc(100% + 42px);
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: grab;
+    touch-action: none;
+  }
+
+  .scrub input:active {
+    cursor: grabbing;
+  }
+
+  .scrub input::-webkit-slider-thumb {
+    width: 42px;
+    height: 48px;
+  }
+
+  .grip {
+    position: absolute;
+    top: 50%;
+    left: calc(100% * var(--share, 0));
+    width: 42px;
+    height: 28px;
+    translate: -50% -50%;
+    pointer-events: none;
+  }
+
+  .scrub input:focus-visible + .grip {
+    outline: 2px solid var(--link);
+    outline-offset: 3px;
+  }
+
+  .deck .key {
+    grid-area: key;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 26px;
+    margin: 0;
+    padding: 0;
+    color: var(--soft);
+    font-size: 15px;
+    list-style: none;
+  }
+
+  .deck .key li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .deck .key i {
+    width: 30px;
+    height: 15px;
+    border-radius: 6px;
+  }
+
+  .deck .key .ring {
+    border: 2px solid var(--trace);
+  }
+
+  .deck .key .body {
+    background: linear-gradient(90deg, var(--ink) 0 18%, color-mix(in srgb, var(--ink) 55%, transparent) 18% 30%, var(--ink) 30% 62%, color-mix(in srgb, var(--ink) 55%, transparent) 62% 74%, var(--ink) 74%);
+  }
+
+  .deck .actions {
+    grid-area: actions;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 12px;
+  }
+
+  .deck .actions button {
+    height: 50px;
+    padding-inline: 24px;
+  }
+
+  /* 两个哈希并排，逐位可比。 */
+  .deck .hashes {
+    grid-area: hashes;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px clamp(20px, 3vw, 44px);
+    margin: 4px 0 0;
+    padding-top: 20px;
+    border-top: 1px solid var(--line);
+    color: var(--soft);
+    font-size: 15px;
+  }
+
+  .deck .hashes > dt {
+    margin-right: auto;
+  }
+
+  .deck .hashes b {
+    margin-left: 0.8em;
+    font-weight: 600;
+  }
+
+  .deck .hashes > div {
+    display: flex;
+    gap: 12px;
+  }
+
+  .deck .hashes dd {
+    margin: 0;
+    color: var(--ink);
+    font: 600 16px / 1.6 var(--code);
+    overflow-wrap: anywhere;
+    transition: color 0.4s;
+  }
+
+  :global([data-state='match']) .deck .hashes :is(b, dd) {
+    color: var(--trace);
+  }
+
+  :global([data-state='mismatch']) .deck .hashes :is(b, dd) {
+    color: var(--stop);
+  }
+
+  @media (max-width: 760px) {
+    .verdict {
+      height: 48px;
+      padding: 0 20px 0 17px;
+      font-size: 15px;
+    }
+
+    .deck {
+      grid-template: 'run run' 'key count' 'actions actions' 'hashes hashes' / 1fr auto;
+    }
+
+    .deck .key {
+      gap: 6px 12px;
+    }
+
+    .deck .key,
+    .deck output {
+      font-size: 13px;
+    }
+
+    .deck .key li {
+      gap: 7px;
+    }
+
+    .deck .key i {
+      width: 24px;
+      height: 13px;
+    }
+
+    .deck output {
+      min-width: 0;
+    }
+
+    .deck .actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      width: 100%;
+    }
+
+    .deck .actions button {
+      padding-inline: 12px;
+    }
+
+    .deck .actions [data-part='again'] {
+      grid-row: 2;
+      grid-column: 1 / -1;
+    }
+
+    .deck .hashes > dt {
+      width: 100%;
+    }
+
+    .deck .hashes > div {
+      width: 100%;
+      justify-content: space-between;
+    }
+  }
+</style>

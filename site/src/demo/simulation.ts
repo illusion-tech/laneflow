@@ -87,7 +87,7 @@ export class Simulation {
     try {
       await current;
     } catch (error) {
-      // 不自动重试；访客再次点击核对时重新下载。
+      // 不自动重试；下一次需要它时重新下载。
       if (loading === current) loading = undefined;
       throw error;
     } finally {

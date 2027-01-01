@@ -50,16 +50,23 @@ export interface HomeCopy {
   readonly same: {
     readonly heading: Heading;
     readonly text: string;
-    readonly seed: string;
-    readonly run: string;
-    readonly plot: string;
-    readonly plotNote: string;
+    readonly board: string;
+    readonly last: string;
+    readonly now: string;
+    readonly tip: string;
+    readonly timeline: string;
+    readonly remove: string;
+    readonly again: string;
+    readonly shuffle: string;
+    readonly hash: string;
     readonly browser: string;
     readonly native: string;
     readonly idle: string;
     readonly limits: string;
   };
   readonly roles: {
+    /** 分隔线的名称，供读屏软件使用。 */
+    readonly slider: string;
     readonly heading: Heading;
     readonly text: string;
     readonly ours: List;
@@ -132,12 +139,16 @@ const en: HomeCopy = {
   },
   same: {
     heading: ['Same inputs,', 'same traffic'],
-    text: 'Given the same build, environment, initial state and inputs, a run is repeatable step for step, so any defect can be replayed. Pick a seed, run 6,000 steps in your browser, and compare the trajectory hash with the native build.',
-    seed: 'Seed',
-    run: 'Run again',
-    plot: 'Time-space diagram of one eastbound lane. Each line is a vehicle, and lines go flat at red lights.',
-    plotNote:
-      'Time-space diagram of one eastbound lane. Each line is a vehicle; a flat section is a stop at a red light. A line that ends at a junction is a vehicle changing lanes.',
+    text: 'Given the same build, environment, initial state and inputs, every step comes out the same, so any defect can be replayed. Take a vehicle off the road and the traffic behind it departs from the last run. Replay the same action and every vehicle returns to its outline.',
+    board: 'A junction seen from above. Outlines show where each vehicle was in the last run.',
+    last: 'Last run',
+    now: 'This run',
+    tip: 'Tap to remove this vehicle',
+    timeline: 'Timeline',
+    remove: 'Remove a vehicle',
+    again: 'Replay the same actions',
+    shuffle: 'New traffic',
+    hash: 'Trajectory hash at step 6,000',
     browser: 'Your browser',
     native: 'Native build',
     idle: 'Not run yet',
@@ -146,6 +157,7 @@ const en: HomeCopy = {
   },
   roles: {
     heading: ['A clear boundary', 'with the host'],
+    slider: 'Drag to compare LaneFlow’s output with the rendered scene',
     text: 'The host decides when to step, which vehicles depart and which routes they take. LaneFlow solves the traffic and returns the result of each step.',
     ours: {
       title: 'LaneFlow',
@@ -250,20 +262,25 @@ const zh: HomeCopy = {
   },
   same: {
     heading: ['相同的输入，', '相同的车流'],
-    text: '版本、运行环境、初始状态与输入相同时，交通过程可以逐步复现，问题也就可以重放定位。选择一个种子，在浏览器中推进 6000 步，再与原生程序的轨迹哈希比对。',
-    seed: '种子',
-    run: '重新验证',
-    plot: '一条东向车道的时空图。每条线是一辆车，遇红灯停车时线条变平。',
-    plotNote:
-      '一条东向车道的时空图。每条线是一辆车，水平段是在等红灯；在路口中断的线，是车辆变换了车道。',
+    text: '版本、运行环境、初始状态与输入相同时，每一步的计算结果都相同，出现过的问题因此可以完整重放。移走一辆车，后方的车流随即偏离上一次的轨迹；重放相同的操作，所有车辆又会与轮廓重合。',
+    board: '俯视的路口，轮廓标出每辆车在上一次运行中的位置。',
+    last: '上一次运行',
+    now: '这一次运行',
+    tip: '点按移走这辆车',
+    timeline: '时间轴',
+    remove: '移走一辆车',
+    again: '重放相同的操作',
+    shuffle: '更换车流',
+    hash: '第 6,000 步的轨迹哈希',
     browser: '你的浏览器',
     native: '原生程序',
-    idle: '尚未验证',
+    idle: '尚未运行',
     limits:
       '哈希涵盖每一步所有车辆与信号灯的状态。原生程序的哈希由同一份源码在构建本站时算出。这里只验证了一个场景与一种浏览器，不代表所有平台都一致。',
   },
   roles: {
     heading: ['与你的引擎', '分工明确'],
+    slider: '拖动分隔线，对比 LaneFlow 的输出与引擎渲染的画面',
     text: '你的引擎决定推进时机、车辆的出发时间和行驶路线，LaneFlow 负责交通计算并返回每一步的结果。',
     ours: {
       title: 'LaneFlow',

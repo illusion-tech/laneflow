@@ -1,0 +1,210 @@
+---
+// 同一时刻的同一个路口：分隔线左侧是 LaneFlow 的输出，右侧是引擎画出的画面。没有脚本时分隔线停在中间。
+import Picture from '../layouts/Picture.astro';
+import type { HomeCopy } from './copy';
+
+interface Props {
+  text: HomeCopy['roles'];
+}
+
+const { text } = Astro.props;
+---
+
+<div class="split" data-part="split">
+  <div class="frame">
+    <div class="view"><Picture name="split-scene" /></div>
+    <div class="view ours"><Picture name="split-state" /></div>
+    <i class="seam" aria-hidden="true"></i>
+    <div class="sides" aria-hidden="true">
+      <span>{text.ours.title}</span>
+      <span>{text.yours.title}</span>
+    </div>
+    <input type="range" min="0" max="100" value="50" step="any" aria-label={text.slider} hidden />
+    <div class="grip" data-glass="bar" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"></path></svg>
+    </div>
+  </div>
+</div>
+<div class="roles">
+  {
+    [text.ours, text.yours].map((role) => (
+      <div>
+        <h3>{role.title}</h3>
+        <ul>
+          {role.items.map((item) => (
+            <li>{item}</li>
+          ))}
+        </ul>
+      </div>
+    ))
+  }
+</div>
+<script>
+  import './split';
+</script>
+
+<style>
+  /* 分工：同一个路口，分隔线左侧是 LaneFlow 的输出，右侧是引擎的画面。 */
+  @property --split {
+    syntax: '<percentage>';
+    inherits: true;
+    initial-value: 50%;
+  }
+
+  .split {
+    --split: 50%;
+
+    position: relative;
+    margin: clamp(8px, 2vw, 28px) calc(-1 * var(--side)) 0;
+    transition: --split 1.9s cubic-bezier(0.3, 0.9, 0.25, 1);
+  }
+
+  .split[data-waiting] {
+    --split: 100%;
+  }
+
+  .split[data-held] {
+    transition: none;
+  }
+
+  .frame {
+    position: relative;
+    height: clamp(340px, min(54vw, 100svh - 330px), 860px);
+    overflow: clip;
+    cursor: ew-resize;
+    touch-action: pan-y;
+    user-select: none;
+  }
+
+  .view {
+    position: absolute;
+    inset: 0;
+    mask: linear-gradient(transparent, #000 26%, #000 82%, transparent);
+  }
+
+  .view :global(img) {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 100%;
+    pointer-events: none;
+  }
+
+  .view {
+    clip-path: inset(0 0 0 var(--split));
+  }
+
+  .view.ours {
+    clip-path: inset(0 calc(100% - var(--split)) 0 0);
+  }
+
+  .seam {
+    position: absolute;
+    inset: 0 auto 0 var(--split);
+    width: 2px;
+    margin-left: -1px;
+    background: linear-gradient(transparent 12%, light-dark(#fff, #ffffffc0) 34% 72%, transparent 92%);
+    box-shadow: 0 0 14px light-dark(#0000002e, #ffffff3d);
+    mask: linear-gradient(transparent 12%, #000 34% 72%, transparent 92%);
+  }
+
+  .grip {
+    position: absolute;
+    top: 52%;
+    left: clamp(40px, var(--split), 100% - 40px);
+    display: grid;
+    place-items: center;
+    width: 68px;
+    height: 46px;
+    translate: -50% -50%;
+  }
+
+  .grip svg {
+    width: 24px;
+    height: 24px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  :global(:root:not([data-scripted])) .grip {
+    display: none;
+  }
+
+  /* 键盘使用的滑块。画面由指针直接拖动。 */
+  .frame input {
+    position: absolute;
+    top: 52%;
+    left: 50%;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .frame input:focus-visible + .grip {
+    outline: 2px solid var(--link);
+    outline-offset: 3px;
+  }
+
+  /* 窄屏上两份说明上下排列，不再与画面的左右两侧对齐，因此在画面中标出名称，跟着分隔线移动。 */
+  .sides {
+    display: none;
+  }
+
+  .sides span {
+    position: absolute;
+    top: 11%;
+    left: var(--split);
+    padding-inline: 18px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  .sides span:first-child {
+    translate: -100% 0;
+  }
+
+  /* 分工的说明在画面下方，与分隔线居中时的左右两侧对齐。 */
+  .roles {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 32px clamp(32px, 6vw, 88px);
+  }
+
+  .roles h3 {
+    font-size: clamp(22px, 2vw, 28px);
+    letter-spacing: -0.02em;
+  }
+
+  .roles ul {
+    display: grid;
+    gap: 8px;
+    margin: 14px 0 0;
+    padding: 0;
+    color: var(--soft);
+    line-height: 1.5;
+    list-style: none;
+  }
+
+  @media (max-width: 760px) {
+    .frame {
+      height: min(66svh, 132vw);
+    }
+
+    .view :global(img) {
+      object-position: 46% 100%;
+    }
+
+    .sides {
+      display: block;
+    }
+
+    .roles {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

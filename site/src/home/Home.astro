@@ -5,12 +5,17 @@ import { frameCode, windowed } from '../commands';
 import Code from '../layouts/Code.astro';
 import Commands from '../layouts/Commands.astro';
 import Page from '../layouts/Page.astro';
+import Picture from '../layouts/Picture.astro';
 import type { Language } from '../links';
 import '../styles/home.css';
+import '../styles/sections.css';
+import Build from './Build.astro';
 import { copy } from './copy';
 import Journey from './Journey.astro';
 import Lead from './Lead.astro';
 import Phrases from './Phrases.astro';
+import Replay from './Replay.astro';
+import Split from './Split.astro';
 
 interface Props {
   language: Language;
@@ -19,7 +24,6 @@ interface Props {
 const { language } = Astro.props;
 const text = copy[language];
 const spaced = language === 'en';
-const seeds = native.runs.map((run) => run.seed);
 ---
 
 <Page language={language} title={text.title} description={text.description} path="/" image={social}>
@@ -30,59 +34,16 @@ const seeds = native.runs.map((run) => run.seed);
       <h2><Phrases phrases={text.same.heading} spaced={spaced} /></h2>
       <Lead language={language} text={text.same.text} />
     </div>
-    <div class="panel">
-      <div class="seeds" data-part="controls" hidden>
-        <div class="choice" role="group" aria-labelledby="check-seed-label" data-part="seeds">
-          <span id="check-seed-label">{text.same.seed}</span>
-          {
-            seeds.map((seed, index) => (
-              <button type="button" data-value={seed} aria-pressed={index === 0}>
-                {seed}
-              </button>
-            ))
-          }
-        </div>
-        <button type="button" class="button" data-part="again">{text.same.run}</button>
-      </div>
-      <div class="plot">
-        <canvas role="img" aria-label={text.same.plot}></canvas>
-        <div class="tooltip" data-part="tooltip" hidden></div>
-      </div>
-      <p class="note">{text.same.plotNote}</p>
-      <dl class="hashes">
-        <div>
-          <dt>{text.same.browser}</dt>
-          <dd data-part="browser">{text.same.idle}</dd>
-        </div>
-        <div>
-          <dt>{text.same.native}</dt>
-          <dd data-part="native">{native.runs[0]?.digest.slice(0, 16)}</dd>
-        </div>
-      </dl>
-      <p class="result" role="status" data-part="result"></p>
-    </div>
+    <Replay text={text.same} digest={native.runs[0]?.digest.slice(0, 16)} />
     <p class="note">{text.same.limits}</p>
   </section>
 
-  <section id="roles" class="band">
+  <section id="roles" class="band wide">
     <div class="intro">
       <h2><Phrases phrases={text.roles.heading} spaced={spaced} /></h2>
       <Lead language={language} text={text.roles.text} />
     </div>
-    <div class="columns">
-      {
-        [text.roles.ours, text.roles.yours].map((role) => (
-          <div>
-            <h3>{role.title}</h3>
-            <ul class="lines">
-              {role.items.map((item) => (
-                <li>{item}</li>
-              ))}
-            </ul>
-          </div>
-        ))
-      }
-    </div>
+    <Split text={text.roles} />
   </section>
 
   <section id="parts" class="band">
@@ -90,16 +51,7 @@ const seeds = native.runs.map((run) => run.seed);
       <h2><Phrases phrases={text.parts.heading} spaced={spaced} /></h2>
       <Lead language={language} text={text.parts.text} />
     </div>
-    <ol class="flow">
-      <li class="step"><h3>{text.parts.roads.title}</h3><p>{text.parts.roads.text}</p></li>
-      <li class="step"><h3>{text.parts.artifact.title}</h3><p>{text.parts.artifact.text}</p></li>
-      <li class="step"><h3>{text.parts.revision.title}</h3><p>{text.parts.revision.text}</p></li>
-      <li class="split">
-        <div class="step"><h3>{text.parts.world.title}</h3><p>{text.parts.world.text}</p></div>
-        <div class="step optional"><h3>{text.parts.spatial.title}</h3><p>{text.parts.spatial.text}</p></div>
-      </li>
-      <li class="step"><h3>{text.parts.host.title}</h3><p>{text.parts.host.text}</p></li>
-    </ol>
+    <Build text={text.parts} />
     <div class="example">
       <div>
         <h3 id="frame">{text.parts.frame}</h3>
@@ -113,15 +65,17 @@ const seeds = native.runs.map((run) => run.seed);
   <section id="status" class="band">
     <div class="intro">
       <h2><Phrases phrases={text.status.heading} spaced={spaced} /></h2>
-      <Lead language={language} text={text.status.text} />
-      <p class="more"><a href={text.status.more.href}>{text.status.more.text}</a></p>
+      <div>
+        <Lead language={language} text={text.status.text} />
+        <p class="more"><a href={text.status.more.href}>{text.status.more.text}</a></p>
+      </div>
     </div>
     <div class="columns">
       {
-        [text.status.now, text.status.notYet].map((column) => (
-          <div>
+        [text.status.now, text.status.notYet].map((column, index) => (
+          <div class:list={['plate', index ? 'hollow' : 'solid']}>
             <h3>{column.title}</h3>
-            <ul class="lines">
+            <ul class="marks">
               {column.items.map((item) => (
                 <li>{item}</li>
               ))}
@@ -133,6 +87,7 @@ const seeds = native.runs.map((run) => run.seed);
   </section>
 
   <section id="start" class="band start">
+    <div class="scene" aria-hidden="true"><Picture name="split-scene" /></div>
     <div class="intro">
       <h2><Phrases phrases={text.start.heading} spaced={spaced} /></h2>
       <Lead language={language} text={text.start.text} />
@@ -142,5 +97,6 @@ const seeds = native.runs.map((run) => run.seed);
   </section>
   <script>
     import '../demo/home';
+    import './rail';
   </script>
 </Page>
