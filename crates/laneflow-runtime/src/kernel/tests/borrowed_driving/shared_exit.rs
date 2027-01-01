@@ -121,6 +121,10 @@ fn exit_spacing_tracks_the_follower_rear_not_the_leader_history() {
                     continue;
                 }
                 let leader = result.unwrap_or_else(|err| panic!("{offset} {from} {gap}: {err:?}"));
+                if from == 2 {
+                    // 前车只剩出口边。普通后车差 1 mm 清尾时仍要看到它。
+                    shared_entry::assert_gap_work(&w, if offset < 0 { (2, 1) } else { (0, 0) });
+                }
                 let saved = w.capture_snapshot().unwrap();
                 let mut cold = matrix::resume_with(&t, &saved, shared_entry::zero_gap());
                 if offset < 0 && gap == 3 {

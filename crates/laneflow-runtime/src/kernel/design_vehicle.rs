@@ -15,6 +15,8 @@ mod following;
 mod motion;
 mod preference;
 mod steering;
+#[cfg(test)]
+pub(crate) use following::take_gap_work;
 pub use preference::RouteDisplayPreference;
 pub use steering::BorrowedSteeringViolation;
 

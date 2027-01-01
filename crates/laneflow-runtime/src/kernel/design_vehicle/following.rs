@@ -8,6 +8,17 @@ use crate::kernel::tables::{for_each_occupancy_interval, occupancy_front_gap};
 use crate::kernel::tick::{follower_feasible, follower_safe_room_um};
 use crate::{ConflictPassageRange, VehicleState, VehicleStatus};
 
+#[cfg(test)]
+thread_local! {
+    // 后车筛选之后访问的在册行数、实际检查的有序车对数。
+    static GAP_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_gap_work() -> (usize, usize) {
+    GAP_WORK.take()
+}
+
 /// 以共同边为原点沿后车路线量取。两车的路线可以有不同的起点。
 pub(super) struct LocalGap {
     pub(super) target: VehicleDesignTarget,
@@ -16,6 +27,63 @@ pub(super) struct LocalGap {
 }
 
 impl StepReadView<'_> {
+    fn needs_shared_gap(
+        self,
+        follower: &VehicleState,
+        to_entry_mm: i64,
+    ) -> Result<bool, VehicleDesignError> {
+        let profile = self
+            .binding
+            .profiles
+            .get(follower.profile)
+            .ok_or(Unresolved)?;
+        Ok(to_entry_mm <= 0
+            || !follower_feasible(
+                follower.speed_mm_s,
+                profile.emergency_decel(),
+                follower_safe_room_um(to_entry_mm, 0, follower.carry_um),
+            ))
+    }
+
+    /// 无自身借道约束时，只有共用进口或出口仍可能要求净距。只用已编译的
+    /// 路线和车头位置，不依赖候选世界的占用索引，也不由前车的来路筛选。
+    fn may_share_gap(self, follower: &VehicleState) -> Result<bool, VehicleDesignError> {
+        let a = self.body_of(follower).ok_or(Unresolved)?;
+        let reaches = |index| {
+            let entry = a.route.mileage_mm(index, 0).ok_or(Unresolved)?;
+            self.needs_shared_gap(follower, entry - a.front_mm)
+        };
+        let moves = self.binding.revision.traffic().maneuvers();
+        let cursor = follower.route_edge_index;
+        for path in self.binding.borrowed_paths() {
+            let edges = moves.maneuver_path(path).ok_or(Unresolved)?.edges();
+            // 与 shared_entry_gap 一致，前车尾恰在门线上也算。后车的路线
+            // 可以只到进口，不要求它自己登记了穿过这道门的机动。
+            let entry = *edges.first().ok_or(Unresolved)?;
+            if let Some(at) = a.route.first_edge_occurrence_at_or_after(entry, cursor)
+                && reaches(at)?
+            {
+                return Ok(true);
+            }
+            let exit = *edges.last().ok_or(Unresolved)?;
+            let Some(first) = a.route.first_edge_occurrence_at_or_after(exit, cursor) else {
+                continue;
+            };
+            // 回环中首次出现可能已经整车清尾，后续汇入仍要按各自的进口判断。
+            for m in &a.route.maneuvers {
+                let at = m.exit_route_edge_index;
+                if at >= first
+                    && a.route.edges[at as usize] == exit
+                    && (at > cursor || a.progress_mm < a.length_mm)
+                    && reaches(m.entry_route_edge_index)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(super) fn longitudinal_gap(self, a: Body<'_>, b: Body<'_>) -> Option<i64> {
         occupancy_front_gap(
             self.binding.revision.traffic().lane_lengths_millimetres(),
@@ -241,21 +309,10 @@ impl WorldState {
         let a = read.body_of(&follower).ok_or(Unresolved)?;
         let b = read.body_of(&leader).ok_or(Unresolved)?;
         let ordinary = read.longitudinal_gap(a, b);
-        if let Some(shared) = read.shared_gap(a, b, ordinary)? {
-            let profile = self
-                .binding
-                .profiles
-                .get(follower.profile)
-                .ok_or(Unresolved)?;
-            if shared.to_entry_mm <= 0
-                || !follower_feasible(
-                    follower.speed_mm_s,
-                    profile.emergency_decel(),
-                    follower_safe_room_um(shared.to_entry_mm, 0, follower.carry_um),
-                )
-            {
-                self.require_gap(follower, shared.target, leader, shared.gap_mm)?;
-            }
+        if let Some(shared) = read.shared_gap(a, b, ordinary)?
+            && read.needs_shared_gap(&follower, shared.to_entry_mm)?
+        {
+            self.require_gap(follower, shared.target, leader, shared.gap_mm)?;
         }
         let Some(target) = own else {
             return Ok(());
@@ -335,12 +392,19 @@ impl WorldState {
                 .conflict_reservation(handle)
                 .map(|r| r.maneuver_occurrence_index());
             let target = self.borrowed_follower(follower, held)?;
+            if target.is_none() && !self.read_view().may_share_gap(&follower)? {
+                continue;
+            }
             for &other in self.live_vehicles() {
+                #[cfg(test)]
+                GAP_WORK.set((GAP_WORK.get().0 + 1, GAP_WORK.get().1));
                 if other == handle {
                     continue;
                 }
                 let leader = self.vehicle_state(other).ok_or(Unresolved)?;
                 if leader.status == VehicleStatus::Active {
+                    #[cfg(test)]
+                    GAP_WORK.set((GAP_WORK.get().0, GAP_WORK.get().1 + 1));
                     self.check_borrowed_pair(follower, target, leader)?;
                 }
             }
