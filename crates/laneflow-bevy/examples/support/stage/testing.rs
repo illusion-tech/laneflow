@@ -72,6 +72,28 @@ pub(crate) fn assert_captioned(install: impl Fn(&mut App), wanted: impl Fn(&Worl
     assert!(is_visible.get());
 }
 
+/// 镜头拉到远处时，画面上的车是原尺寸的多少倍。
+pub(crate) fn scale_from_afar(install: impl Fn(&mut App)) -> f32 {
+    /// 到这么远，车已经放大到头（米）。
+    const AWAY: f32 = 1_000.0;
+    let mut app = app(install);
+    app.update();
+    let mut orbits = app.world_mut().query::<&mut Orbit>();
+    orbits.single_mut(app.world_mut()).unwrap().shown.distance = AWAY;
+    app.update();
+    let mut cars = app
+        .world_mut()
+        .query_filtered::<&Transform, With<cars::Car>>();
+    let scales: Vec<_> = cars.iter(app.world()).map(|car| car.scale).collect();
+    assert!(!scales.is_empty());
+    assert!(
+        scales
+            .iter()
+            .all(|scale| *scale == Vec3::splat(scales[0].x))
+    );
+    scales[0].x
+}
+
 fn empty_stage(app: &mut App) {
     let shot = Shot::near(Vec3::ZERO);
     prepare(app, Orbit::new(shot, Vec2::ZERO, Vec2::ONE), "");
