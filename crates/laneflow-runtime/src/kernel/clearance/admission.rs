@@ -20,9 +20,12 @@ use laneflow_static_network::{
     CanonicalNetworkOrigin, PolicyView, ResolvedVehicleProfiles, SharedNetworkRevision,
 };
 
-/// 与最终制品和编制来源绑定的几何依据，可附专项验证用的时间声明。
+/// 与最终制品和编制来源绑定的借道几何依据。
 ///
-/// 宿主从已核对的路网创建世界输入，不从快照或自填字段取得依据。
+/// 发布资产与可编辑来源均经 [`crate::WorldInstallInput::with_borrowed_network`]
+/// 绑定。公开入口不接收时间声明，快照也不补充声明。编制侧的配时算术检查
+/// 不证明运行时的最低行驶进度。仅隔离测试可附加声明来验证时间上界。
+/// 适用窗口与超时观测见 [`crate::TrafficWorld::verify_clearance_timing`]。
 #[derive(Debug)]
 pub struct BorrowedTurnEvidence {
     geometry: Geometry,
@@ -127,6 +130,8 @@ struct Continuation {
 impl crate::WorldInstallInput {
     /// 为当前来源、路权策略和步长配套交付几何。安装、恢复和换根仍按实际世界重验。
     /// 只读取已核对的几何，不附加任何按期清空的声明。
+    /// 有适用信号窗口和可进入车型时，[`crate::TrafficWorld::verify_clearance_timing`]
+    /// 将报告缺少声明，世界仍可按实际车尾位置释放冲突区。
     ///
     /// # Errors
     /// 来源、资产键、差异基线、文档或路网不对应，或者没有选择路权策略时拒绝。
