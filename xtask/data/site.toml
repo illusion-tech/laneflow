@@ -80,7 +80,7 @@ name = "mark-github (Octicons 19.44.0)"
 license = "MIT"
 # 取自同一个包的 LICENSE。
 text = "xtask/data/licenses/octicons-LICENSE.txt"
-sources = ["https://github.com/primer/octicons/blob/v19.44.0/icons/mark-github-24.svg"]
+sources = ["https://github.com/primer/octicons/blob/@primer/octicons@19.44.0/icons/mark-github-24.svg"]
 
 # 随网站分发的字体子集。OFL-1.1 只允许用于字体，不加入 deny.toml。生成方法见 site/README.md。
 [[fonts]]
