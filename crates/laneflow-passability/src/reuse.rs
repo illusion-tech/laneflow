@@ -24,12 +24,22 @@ pub enum Fallback {
     NoBaseline,
     /// 旧报告未覆盖整份原始清单。
     IncompleteBaseline,
-    /// 任一侧缺少可靠空间外包。
-    MissingBounds,
+    /// 首个缺少可靠外包的走廊，或该走廊上缺少运动外包的原始工况。
+    MissingBounds {
+        side: BoundsSide,
+        road: RoadCorridorId,
+        input_index: Option<usize>,
+    },
     /// 旧报告使用不同的核对规则。
     RuleChanged,
     /// 对照两侧所需的临时空间超过公共额度。
     ComparisonLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundsSide {
+    Previous,
+    Current,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,20 +91,32 @@ pub(crate) enum Source<'a> {
     Update(Option<Baseline<'a>>),
 }
 
-fn incomplete(report: &Report<'_>, stop: &Cancellation) -> Result<bool, Error> {
+fn missing_bounds(
+    report: &Report<'_>,
+    side: BoundsSide,
+    stop: &Cancellation,
+) -> Result<Option<Fallback>, Error> {
     for road in &report.catalog.roads {
         check(stop)?;
         if road.region.is_none() {
-            return Ok(true);
+            return Ok(Some(Fallback::MissingBounds {
+                side,
+                road: road.id,
+                input_index: None,
+            }));
         }
     }
     for row in &report.execution {
         check(stop)?;
         if row.envelope.is_none() {
-            return Ok(true);
+            return Ok(Some(Fallback::MissingBounds {
+                side,
+                road: row.road,
+                input_index: Some(row.input_index),
+            }));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 struct Changes {
@@ -231,8 +253,12 @@ pub(crate) fn prepare<'a>(
         report.update = Update::Full(Fallback::RuleChanged);
         return Ok(None);
     }
-    if incomplete(old, stop)? || incomplete(report, stop)? {
-        report.update = Update::Full(Fallback::MissingBounds);
+    let missing = match missing_bounds(old, BoundsSide::Previous, stop)? {
+        Some(reason) => Some(reason),
+        None => missing_bounds(report, BoundsSide::Current, stop)?,
+    };
+    if let Some(reason) = missing {
+        report.update = Update::Full(reason);
         return Ok(None);
     }
     // 比较仅在执行前使用临时空间。它不能挤占交付后逐项确认排除所用的额度。
@@ -313,6 +339,8 @@ pub(crate) fn copy_motion<'n>(
         gaps: m.gaps,
         stopped: m.stopped,
         surroundings_checked: m.surroundings_checked,
+        volume_gap: m.volume_gap,
+        volume_splits: m.volume_splits,
         protection_checked: m.protection_checked,
         work: m.work,
     })

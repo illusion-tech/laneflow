@@ -211,6 +211,11 @@ fn lifting_over_a_crest_must_not_invent_overhead_clearance() {
         assert!(m[0].surroundings_checked);
         assert!(m[1].minima[11].unwrap().metres[0] > 0.);
         assert_eq!(m[1].surroundings_checked, expected == Verdict::Pass);
+        assert!(m[0].volume_gap.is_none());
+        assert_eq!(
+            m[1].volume_gap.map(|gap| gap.axis),
+            (expected == Verdict::Unproven).then_some(Axis::Y)
+        );
         assert_eq!(row.selected, expected, "{roof} {row:?}");
     }
 }

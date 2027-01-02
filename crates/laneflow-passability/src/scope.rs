@@ -4,7 +4,8 @@ use crate::{
     budget::Reservation,
 };
 use laneflow_static_contract::{
-    CanonicalFrameId, LaneEdgeOrdinal, RoadCorridorId, RoadCorridorKind, RoadCorridorOrdinal,
+    CanonicalFrameId, LaneEdgeOrdinal, ManeuverPathOrdinal, RoadCorridorId, RoadCorridorKind,
+    RoadCorridorOrdinal,
 };
 use laneflow_static_network::{
     SharedNetworkRevision,
@@ -58,13 +59,14 @@ pub(crate) fn storage<T>(count: usize) -> Result<Vec<T>, Error> {
 pub(crate) struct Road {
     pub id: RoadCorridorId,
     pub region: Option<RoadRegion>,
-    solid: bool,
+    solids: std::ops::Range<usize>,
 }
 
 #[derive(Default)]
 pub(crate) struct Catalog {
     pub roads: Vec<Road>,
     solids: Vec<usize>,
+    rails: Vec<Option<vehicle::HorizontalRegion>>,
 }
 
 impl Catalog {
@@ -91,35 +93,62 @@ impl Catalog {
             roads.push(Road {
                 id,
                 region,
-                solid: false,
+                solids: 0..0,
             });
         }
+        // 按走廊分组。全走廊已分离时，每个工况无需再逐段访问护栏。
+        let extents = net.station_mapping().boundary_extents();
         let mut count = 0;
-        for extent in net.station_mapping().boundary_extents() {
+        let mut owners = 0;
+        for extent in extents {
             check(stop)?;
-            if extent.kind == 2 && !roads[extent.corridor.index()].solid {
-                roads[extent.corridor.index()].solid = true;
+            if extent.kind == 2 {
+                let road = &mut roads[extent.corridor.index()];
+                owners += usize::from(road.solids.is_empty());
+                road.solids.end += 1;
                 count += 1;
             }
         }
-        res.public::<usize>(count)?;
-        let mut solids = storage(count)?;
-        for (i, road) in roads.iter().enumerate() {
+        res.public::<usize>(owners)?;
+        res.public::<Option<vehicle::HorizontalRegion>>(count)?;
+        let mut solids = storage(owners)?;
+        let mut rails = storage(count)?;
+        for (i, road) in roads.iter_mut().enumerate() {
             check(stop)?;
-            if road.solid {
+            if !road.solids.is_empty() {
                 solids.push(i);
+                let start = rails.len();
+                for _ in 0..road.solids.end {
+                    check(stop)?;
+                    rails.push(None);
+                }
+                road.solids = start..start;
             }
         }
-        Ok(Self { roads, solids })
+        for (index, extent) in extents.iter().enumerate() {
+            check(stop)?;
+            if extent.kind == 2 {
+                let road = &mut roads[extent.corridor.index()];
+                rails[road.solids.end] = vehicle::guardrail_region(net, index, stop);
+                road.solids.end += 1;
+            }
+        }
+        Ok(Self {
+            roads,
+            solids,
+            rails,
+        })
     }
 
     /// 其他走廊上的物理实体不能靠同层求高或空查询排除。只有证明分离才不影响通过。
     pub fn foreign(
         &self,
+        net: &SharedNetworkRevision,
         t: &Trial<'_>,
         area: Option<Envelope>,
         stop: &Cancellation,
     ) -> Result<Option<RoadCorridorId>, Error> {
+        let mut travel = None;
         for &i in &self.solids {
             check(stop)?;
             if i == t.track.corridor.index() {
@@ -132,14 +161,27 @@ impl Catalog {
             {
                 continue;
             }
-            return Ok(Some(r.id));
+            // 只有完整外包相交时才做局部分离证明。筛选和变更传播仍用原全走廊范围。
+            if area.is_none() || r.region.is_none() {
+                return Ok(Some(r.id));
+            }
+            for &rail in &self.rails[r.solids.clone()] {
+                check(stop)?;
+                let Some(rail) = rail else {
+                    return Ok(Some(r.id));
+                };
+                let bound = travel.get_or_insert_with(|| {
+                    vehicle::travel_region(net, &t.track, Self::radius(t), stop)
+                });
+                if !bound.is_some_and(|vehicle| vehicle.separate(rail)) {
+                    return Ok(Some(r.id));
+                }
+            }
         }
         Ok(None)
     }
 
-    pub fn envelope(&self, t: &Trial<'_>) -> Option<Envelope> {
-        let r = self.roads[t.track.corridor.index()].region?;
-        let mut bounds = r.bounds_m;
+    fn radius(t: &Trial<'_>) -> f64 {
         let sum = |x: f64, y: f64| (x + y).next_up();
         let max_abs = |[a, b]: [f64; 2]| a.abs().max(b.abs());
         // 任一旋转下各局部轴向量的分量都不超过 1。按整盒取界，不依赖已找到的姿态。
@@ -163,7 +205,15 @@ impl Catalog {
             .into_iter()
             .map(|w| sum(w.zero_m[1], w.compression_m.max(w.droop_m)))
             .fold(0., f64::max);
-        let mut margin = sum(size, sum(stroke, t.track.axles.reference_height_m));
+        sum(size, sum(stroke, t.track.axles.reference_height_m))
+    }
+
+    pub fn envelope(&self, t: &Trial<'_>) -> Option<Envelope> {
+        let r = self.roads[t.track.corridor.index()].region?;
+        let mut bounds = r.bounds_m;
+        let sum = |x: f64, y: f64| (x + y).next_up();
+        let max_abs = |[a, b]: [f64; 2]| a.abs().max(b.abs());
+        let mut margin = Self::radius(t);
         match t.track.trace {
             RearAxleTrace::Corridor(c) => {
                 let lateral = max_abs(c.from_m).max(max_abs(c.to_m));
@@ -189,13 +239,26 @@ impl Catalog {
     }
 }
 
-impl Selection<'_> {
-    pub(crate) fn validate(
-        &self,
+/// 直接归属与机动经过分开记录。共享一条内部边不会使另一条路径也被选中。
+#[derive(Clone, Copy)]
+enum Membership {
+    Road(bool),
+    Internal(Option<bool>),
+}
+
+pub(crate) struct Filter<'a> {
+    pub selection: &'a Selection<'a>,
+    edges: Vec<Membership>,
+    paths: Vec<bool>,
+}
+
+impl<'a> Selection<'a> {
+    pub(crate) fn compile(
+        &'a self,
         net: &SharedNetworkRevision,
         stop: &Cancellation,
         res: &mut Reservation,
-    ) -> Result<(), Error> {
+    ) -> Result<Filter<'a>, Error> {
         res.public::<RoadCorridorId>(self.roads.len())?;
         res.public::<Target>(self.targets.len())?;
         if self.roads.is_empty() || self.targets.is_empty() {
@@ -213,56 +276,90 @@ impl Selection<'_> {
                 return Err(Error::InvalidSelection);
             }
         }
-        Ok(())
-    }
-
-    fn edge(&self, net: &SharedNetworkRevision, e: LaneEdgeOrdinal) -> bool {
-        let rel = net.traffic().relations();
-        rel.lane_edge_authoring_lane(e)
-            .and_then(|l| rel.authoring_section(l))
-            .and_then(|s| rel.section_corridor(s))
-            .and_then(|c| net.identity().stable_id(c))
-            .is_none_or(|id| self.roads.binary_search(&id).is_ok())
-    }
-
-    fn link(
-        &self,
-        net: &SharedNetworkRevision,
-        l: Link,
-        stop: &Cancellation,
-    ) -> Result<bool, Error> {
-        if let Via::Maneuver { path, .. } = l.via {
-            for &e in net
-                .traffic()
-                .maneuvers()
+        let traffic = net.traffic();
+        let rel = traffic.relations();
+        let paths = traffic.maneuvers();
+        let n = traffic.lane_edge_count() as usize;
+        let m = paths.maneuver_path_count() as usize;
+        res.public::<Membership>(n)?;
+        res.public::<bool>(m)?;
+        let mut edges = storage(n)?;
+        let mut chosen = storage(m)?;
+        for i in 0..n {
+            check(stop)?;
+            let e = LaneEdgeOrdinal::try_from_usize(i).map_err(|_| Error::InvalidManifest)?;
+            let id = rel
+                .lane_edge_authoring_lane(e)
+                .and_then(|l| rel.authoring_section(l))
+                .and_then(|s| rel.section_corridor(s))
+                .and_then(|c| net.identity().stable_id(c));
+            edges.push(match id {
+                Some(id) => Membership::Road(self.roads.binary_search(&id).is_ok()),
+                None => Membership::Internal(None),
+            });
+        }
+        for i in 0..m {
+            check(stop)?;
+            let path =
+                ManeuverPathOrdinal::try_from_usize(i).map_err(|_| Error::InvalidManifest)?;
+            let chain = paths
                 .maneuver_path(path)
                 .ok_or(Error::InvalidManifest)?
-                .edges()
-            {
+                .edges();
+            let mut related = None;
+            for &edge in chain {
                 check(stop)?;
-                if self.edge(net, e) {
-                    return Ok(true);
+                if let Membership::Road(hit) = edges[edge.index()] {
+                    related = Some(related.unwrap_or(false) || hit);
                 }
             }
-            return Ok(false);
+            // 整条路径无走廊映射时无法排除相关性。
+            let hit = related.unwrap_or(true);
+            chosen.push(hit);
+            for &edge in chain {
+                check(stop)?;
+                if let Membership::Internal(seen) = &mut edges[edge.index()] {
+                    *seen = Some(seen.unwrap_or(false) || hit);
+                }
+            }
         }
-        Ok(self.edge(net, l.from) || self.edge(net, l.to))
+        Ok(Filter {
+            selection: self,
+            edges,
+            paths: chosen,
+        })
+    }
+}
+
+impl Filter<'_> {
+    fn edge(&self, e: LaneEdgeOrdinal) -> Result<bool, Error> {
+        match self.edges.get(e.index()).ok_or(Error::InvalidManifest)? {
+            Membership::Road(hit) => Ok(*hit),
+            // 没有任何机动经过的无归属边仍须保留。
+            Membership::Internal(hit) => Ok(hit.unwrap_or(true)),
+        }
     }
 
-    pub(crate) fn required(
-        &self,
-        net: &SharedNetworkRevision,
-        r: Requirement,
-        stop: &Cancellation,
-    ) -> Result<bool, Error> {
+    fn link(&self, l: Link) -> Result<bool, Error> {
+        match l.via {
+            Via::Maneuver { path, .. } => self
+                .paths
+                .get(path.index())
+                .copied()
+                .ok_or(Error::InvalidManifest),
+            Via::Direct => Ok(self.edge(l.from)? || self.edge(l.to)?),
+        }
+    }
+
+    pub(crate) fn required(&self, r: Requirement, stop: &Cancellation) -> Result<bool, Error> {
         match r {
             Requirement::Vehicle => Ok(true),
-            Requirement::Edge(e) => Ok(self.edge(net, e)),
-            Requirement::Connection(l) => self.link(net, l, stop),
+            Requirement::Edge(e) => self.edge(e),
+            Requirement::Connection(l) => self.link(l),
             Requirement::Sequence(i) => {
-                for &l in self.plan.required[i].links {
+                for &l in self.selection.plan.required[i].links {
                     check(stop)?;
-                    if self.link(net, l, stop)? {
+                    if self.link(l)? {
                         return Ok(true);
                     }
                 }
@@ -278,8 +375,9 @@ impl Selection<'_> {
         i: usize,
         stop: &Cancellation,
     ) -> Result<bool, Error> {
-        let t = &self.plan.trials[i];
+        let t = &self.selection.plan.trials[i];
         if self
+            .selection
             .targets
             .binary_search(&crate::coverage::target_of(t))
             .is_err()
@@ -287,6 +385,7 @@ impl Selection<'_> {
             return Ok(false);
         }
         let visits = self
+            .selection
             .plan
             .journeys
             .get(i)
@@ -294,20 +393,16 @@ impl Selection<'_> {
             .visits;
         for (k, v) in visits.iter().enumerate() {
             check(stop)?;
-            if self.edge(net, v.edge) {
+            if self.edge(v.edge)? {
                 return Ok(true);
             }
             if k > 0
                 && let Some(via) = v.incoming
-                && self.link(
-                    net,
-                    Link {
-                        from: visits[k - 1].edge,
-                        to: v.edge,
-                        via,
-                    },
-                    stop,
-                )?
+                && self.link(Link {
+                    from: visits[k - 1].edge,
+                    to: v.edge,
+                    via,
+                })?
             {
                 return Ok(true);
             }
@@ -315,7 +410,7 @@ impl Selection<'_> {
         let Some(area) = roads.envelope(t) else {
             return Ok(true);
         };
-        for &id in self.roads {
+        for &id in self.selection.roads {
             check(stop)?;
             let c = net.identity().ordinal(id).ok_or(Error::InvalidSelection)?;
             if c == t.track.corridor

@@ -221,8 +221,8 @@ impl fmt::Debug for Report<'_> {
 }
 
 impl<'a> Report<'a> {
-    /// 车型依据须在范围筛选和复用前核实，旧版证据须重算。
-    pub const RULE_VERSION: u32 = 7;
+    /// 筛选、外包或连续核对规则变更时，旧版证据须重算。
+    pub const RULE_VERSION: u32 = 8;
 
     /// 预留的逻辑上界。暂存为全部同时执行的组共用的上界，不等于进程驻留内存。
     #[must_use]
@@ -695,9 +695,10 @@ pub fn prepare<'a, 's>(
         return Err(Error::InvalidManifest);
     }
     let mut reservation = Reservation::new(limits, trials.len())?;
-    if let Some(filter) = selected {
-        filter.validate(network, stop, &mut reservation)?;
-    }
+    let selected = selected
+        .map(|s| s.compile(network, stop, &mut reservation))
+        .transpose()?;
+    let selected = selected.as_ref();
     report.catalog = Catalog::build(network, stop, &mut reservation)?;
     reservation.public::<Option<usize>>(trials.len())?;
     reservation.public::<Execution>(trials.len())?;
@@ -737,7 +738,7 @@ pub fn prepare<'a, 's>(
         }
         reservation.reserve(trial.limits, lanes)?;
         let envelope = report.catalog.envelope(trial);
-        let foreign_obstacle = report.catalog.foreign(trial, envelope, stop)?;
+        let foreign_obstacle = report.catalog.foreign(network, trial, envelope, stop)?;
         slots.push(Some(report.execution.len()));
         report.execution.push(Execution {
             input_index: index,

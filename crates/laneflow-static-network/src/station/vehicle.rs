@@ -16,7 +16,10 @@ use surface::{Projection, Surface};
 #[cfg(feature = "attestation-fixtures")]
 mod centerline;
 mod dependencies;
-pub use dependencies::{RoadMatch, RoadRegion, compare_road, road_region};
+pub use dependencies::{
+    HorizontalRegion, RoadMatch, RoadRegion, compare_road, guardrail_region, road_region,
+    travel_region,
+};
 mod footprint;
 mod handoff;
 mod interval;

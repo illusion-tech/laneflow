@@ -537,7 +537,7 @@ pub(crate) struct Bindings {
 pub(crate) fn inventory(
     network: &SharedNetworkRevision,
     plan: &FullNetwork<'_>,
-    selected: Option<&crate::Selection<'_>>,
+    selected: Option<&crate::scope::Filter<'_>>,
     slots: &[Option<usize>],
     stop: &Cancellation,
     reservation: &mut Reservation,
@@ -568,9 +568,9 @@ pub(crate) fn inventory(
         reservation.public::<Link>(seq.links.len())?;
     }
 
-    let targets = selected.map_or(plan.fleet, |s| s.targets);
+    let targets = selected.map_or(plan.fleet, |s| s.selection.targets);
     let chosen = |r| match selected {
-        Some(filter) => filter.required(network, r, stop),
+        Some(filter) => filter.required(r, stop),
         None => Ok(true),
     };
     let mut total = 0;

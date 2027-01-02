@@ -14,6 +14,17 @@ use std::sync::Arc;
 
 /// 两条受试道路和一条可移入、移出的带双车道道路，完全走生产编译和受检建网。
 fn city(x: f64, y: f64, rail: bool) -> Arc<SharedNetworkRevision> {
+    parallel_roads(x, y, if rail { &[20.] } else { &[] }, 0., 60., false)
+}
+
+fn parallel_roads(
+    x: f64,
+    y: f64,
+    rail_starts: &[f64],
+    angle: f64,
+    length: f64,
+    incomplete: bool,
+) -> Arc<SharedNetworkRevision> {
     let profile = CompileProfile::single_network_1m_stable_entities();
     let header = RoadEditingModuleHeader::try_new(
         NetworkVehicleDesign::PASSENGER,
@@ -37,10 +48,18 @@ fn city(x: f64, y: f64, rail: bool) -> Arc<SharedNetworkRevision> {
         ))
         .unwrap();
     for (road, lateral, height) in [("a", 0., 0.), ("b", 100., 0.), ("c", x, y)] {
-        let p = |z| RoadEditingPoint3::try_new(lateral, height, z).unwrap();
-        let curve =
-            RoadEditingCurveProgram::try_new(p(-30.), vec![RoadEditingCurveSegment::line(p(30.))])
-                .unwrap();
+        let (sin, cos) = libm::sincos(angle.to_radians());
+        let p = |z: f64| {
+            RoadEditingPoint3::try_new(lateral * cos + z * sin, height, z * cos - lateral * sin)
+                .unwrap()
+        };
+        let missing = incomplete && road == "c";
+        let support = (!missing).then_some(true);
+        let curve = RoadEditingCurveProgram::try_new(
+            p(-30.),
+            vec![RoadEditingCurveSegment::line(p(length - 30.))],
+        )
+        .unwrap();
         module
             .add_alignment(
                 RoadAlignmentInput::try_new(
@@ -75,17 +94,17 @@ fn city(x: f64, y: f64, rail: bool) -> Arc<SharedNetworkRevision> {
                         section.clone(),
                     )
                     .unwrap()
-                    .with_wheel_support(Some(true)),
+                    .with_wheel_support(support),
                 ))
                 .unwrap();
-            if rail {
+            for (i, &start) in rail_starts.iter().enumerate() {
                 extents.push(BoundaryExtentInput {
                     left: BoundaryMemberInput::AuthoringLane(lane("through")),
                     right: BoundaryMemberInput::AuthoringLane(lane("beside")),
                     kind: BoundaryExtentKind::Obstacle,
-                    local_key: "rail".into(),
-                    low: BoundaryStation::Fixed(20.),
-                    high: BoundaryStation::Fixed(22.),
+                    local_key: if i == 0 { "rail" } else { "other" }.into(),
+                    low: BoundaryStation::Fixed(start),
+                    high: BoundaryStation::Fixed(start + 2.),
                     payload: Some(BoundaryPayloadInput::Guardrail {
                         anchor_role: 2,
                         lateral_offset_meters: 0.,
@@ -109,7 +128,14 @@ fn city(x: f64, y: f64, rail: bool) -> Arc<SharedNetworkRevision> {
             vec![RoadEditingCorridorElement::RoadSection(section.clone())],
         )
         .unwrap()
-        .with_cross_section(CrossSectionCoverage::Complete, vec![]);
+        .with_cross_section(
+            if missing {
+                CrossSectionCoverage::None
+            } else {
+                CrossSectionCoverage::Complete
+            },
+            vec![],
+        );
         module.add_declaration(D::RoadCorridor(corridor)).unwrap();
         module
             .add_declaration(D::RoadSection(
@@ -151,7 +177,7 @@ fn city(x: f64, y: f64, rail: bool) -> Arc<SharedNetworkRevision> {
                 .unwrap()
                 .with_edge_chain(chain, vec![10., 50.])
                 .unwrap()
-                .with_wheel_support(Some(true)),
+                .with_wheel_support(support),
             ))
             .unwrap();
     }
@@ -169,7 +195,12 @@ fn city(x: f64, y: f64, rail: bool) -> Arc<SharedNetworkRevision> {
 fn road_at(net: &SharedNetworkRevision, x: f32) -> RoadCorridorOrdinal {
     (0..3)
         .map(|i| RoadCorridorOrdinal::try_from_usize(i).unwrap())
-        .find(|&c| net.station_mapping().surface_spans(c)[0].jets[0][0] == x)
+        .find(|&c| {
+            net.station_mapping()
+                .surface_spans(c)
+                .first()
+                .is_some_and(|span| span.jets[0][0] == x)
+        })
         .unwrap()
 }
 fn road_id(net: &SharedNetworkRevision, x: f32) -> RoadCorridorId {
@@ -302,6 +333,74 @@ fn compare(a: &Cases<'_>, b: &Cases<'_>) -> (Update, Vec<Execution>, Vec<Verdict
         warm.execution().to_vec(),
         warm.entries().iter().map(|x| x.selected).collect(),
     )
+}
+
+#[test]
+fn short_travel_is_separate_from_a_foreign_guardrail_in_all_three_orientations() {
+    let reference = city(30., 0., true);
+    let id = road_id(&reference, 0.);
+    for (length, distance) in [(60., 30.), (200., 30.), (200., 60.), (60., 4.)] {
+        for angle in [0., 15., 45.] {
+            let net = parallel_roads(distance, 0., &[20.], angle, length, false);
+            let mut t = support::on_corridor(&net, net.identity().ordinal(id).unwrap());
+            t.track.trace = RearAxleTrace::Corridor(CorridorTrace {
+                stations_mm: [15_000, 25_000],
+                from_m: [0.; 2],
+                to_m: [0.; 2],
+            });
+            t.surroundings.as_mut().unwrap().interior_m = [[-1000., 1000.]; 3];
+            let inputs = [t];
+            let report = analyze(&net, Request::Trials(&inputs), &Cancellation::default()).unwrap();
+            let near = distance == 4.;
+            assert_eq!(
+                report.execution()[0].foreign_obstacle.is_some(),
+                near,
+                "{length} {distance} {angle}"
+            );
+            assert_eq!(
+                report.entries()[0].selected,
+                if near {
+                    Verdict::Unproven
+                } else {
+                    Verdict::Pass
+                },
+                "{length} {distance} {angle}"
+            );
+        }
+    }
+}
+
+#[test]
+fn adding_a_second_guardrail_cannot_hide_a_nearby_segment() {
+    let far = parallel_roads(4., 0., &[120.], 0., 200., false);
+    let both = parallel_roads(4., 0., &[20., 120.], 0., 200., false);
+    let old = Cases::new(&far, &[0.]);
+    let new = Cases::new(&both, &[0.]);
+    for (a, b, expected) in [(&old, &new, Verdict::Unproven), (&new, &old, Verdict::Pass)] {
+        let (_, execution, verdicts) = compare(a, b);
+        assert_eq!(verdicts, [expected]);
+        assert_eq!(
+            execution[0].foreign_obstacle.is_some(),
+            expected == Verdict::Unproven
+        );
+        assert!(!matches!(execution[0].action, Action::Reused { .. }));
+    }
+    // 反向直线不用走廊轨迹，源坐标仍须包含整段。
+    for (net, expected) in [(&far, Verdict::Pass), (&both, Verdict::Unproven)] {
+        let mut t = support::on_corridor(net, road_at(net, 0.));
+        t.track.trace = RearAxleTrace::Line(laneflow_static_network::vehicle::RearAxleLine {
+            start_xz_m: [0., -4.],
+            heading_xz: [0., -1.],
+            length_mm: 10_000,
+        });
+        let inputs = [t];
+        let r = analyze(net, Request::Trials(&inputs), &Cancellation::default()).unwrap();
+        assert_eq!(
+            r.execution()[0].foreign_obstacle.is_some(),
+            expected == Verdict::Unproven
+        );
+        assert_eq!(r.entries()[0].selected, expected);
+    }
 }
 
 #[test]
@@ -923,6 +1022,31 @@ fn unrelated_trials_do_not_reserve_selected_work_or_let_invalid_input_slip_throu
 }
 
 #[test]
+fn incomplete_cross_section_identifies_the_missing_road_on_either_side() {
+    let full = city(500., 0., false);
+    let partial = parallel_roads(500., 0., &[], 0., 60., true);
+    let a = Cases::new(&full, &[0.]);
+    let b = Cases::new(&partial, &[0.]);
+    for (old, new, side) in [
+        (&a, &b, BoundsSide::Current),
+        (&b, &a, BoundsSide::Previous),
+        (&b, &b, BoundsSide::Previous),
+    ] {
+        let (update, items, rows) = compare(old, new);
+        assert_eq!(
+            update,
+            Update::Full(Fallback::MissingBounds {
+                side,
+                road: road_id(&full, 500.),
+                input_index: None,
+            })
+        );
+        assert_eq!(items[0].action, Action::Cold);
+        assert_eq!(rows, [Verdict::Pass]);
+    }
+}
+
+#[test]
 fn unbounded_motion_requires_a_full_recheck_even_when_its_own_budget_is_zero() {
     let net = city(200., 2., false);
     let mut input = Cases::new(&net, &[0., 100.]).trials;
@@ -931,7 +1055,14 @@ fn unbounded_motion_requires_a_full_recheck_even_when_its_own_budget_is_zero() {
     input[1].body.front_from_rear_m = f64::MAX;
     let cases = Cases::from_trials(&net, input);
     let (u, items, rows) = compare(&cases, &cases);
-    assert_eq!(u, Update::Full(Fallback::MissingBounds));
+    assert_eq!(
+        u,
+        Update::Full(Fallback::MissingBounds {
+            side: BoundsSide::Previous,
+            road: road_id(&net, 100.),
+            input_index: Some(1)
+        })
+    );
     assert_eq!(items[0].action, Action::Cold);
     assert!(items[0].executed_work > 0);
     assert_eq!(rows, [Verdict::Pass, Verdict::Unproven]);

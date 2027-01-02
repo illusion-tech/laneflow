@@ -329,11 +329,25 @@ impl ReferenceSection<'_> {
     /// # Errors
     /// 车型尺寸无效或变换结果非有限时拒绝给出范围。
     pub fn body_bounds(&self, body: BodyEnvelope) -> Result<[[f64; 2]; 3], Failure> {
+        self.body_at(&self.pose, body)
+    }
+
+    /// 同一段行程中点（奇数纳米向下取整）的整车外包，含本段已核对的姿态调整。
+    /// 单点不能证明整段净空。
+    ///
+    /// # Errors
+    /// 车型尺寸无效或变换结果非有限时拒绝给出范围。
+    pub fn centre_body_bounds(&self, body: BodyEnvelope) -> Result<[[f64; 2]; 3], Failure> {
+        let pose = self.centre.as_ref().map_or(&self.pose, |(p, _, _)| p);
+        self.body_at(pose, body)
+    }
+
+    fn body_at(&self, pose: &Pose, body: BodyEnvelope) -> Result<[[f64; 2]; 3], Failure> {
         if !body.valid(self.candidate.query.axles.wheelbase_m) {
             return Err(Failure::InvalidInput);
         }
         let [a, b, c] = body.ranges();
-        let position = self.pose.point(a, b, c);
+        let position = pose.point(a, b, c);
         if !position.into_iter().all(I::finite) {
             return Err(Failure::Pose);
         }

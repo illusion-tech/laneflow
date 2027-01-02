@@ -76,6 +76,119 @@ fn verify_costs(t: &Trial<'_>, m: &MotionReport<'_>) {
 }
 
 #[test]
+fn a_tight_clear_volume_on_an_arc_requires_continuous_refinement() {
+    let net = arc(100., 40., 10., false);
+    let mut t = along(&net, [10_000, 50_000], 6.);
+    // 弯内侧前角的横向坐标在此段单调增大。按解析圆弧给端点多留 10 毫米。
+    let theta = 0.5_f64;
+    let end = 100. - (100. - t.body.half_width_m) * libm::cos(theta)
+        + t.body.front_from_rear_m * libm::sin(theta);
+    for (extra, expected) in [(0.010, Verdict::Pass), (-0.10, Verdict::Unproven)] {
+        let x = end + extra;
+        t.surroundings.as_mut().unwrap().interior_m[0] = [-x, x];
+        let cases = [t];
+        let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let m = &r.motions(0).unwrap()[0];
+        println!("arc x={x:.6} work={} verdict={:?}", m.work, m.verdict);
+        assert_eq!(m.verdict, expected, "{x:.6} {}", m.work);
+        assert!(m.stopped.is_none());
+        assert!(m.volume_splits > 0 && m.volume_splits <= 64);
+        if expected == Verdict::Pass {
+            assert!(m.surroundings_checked && m.volume_gap.is_none());
+            let mut limited = t;
+            limited.limits.work = m.work - 1;
+            let short = [limited];
+            let r = analyze(&net, Request::Trials(&short), &Cancellation::default()).unwrap();
+            assert_eq!(r.entries()[0].selected, Verdict::Unproven);
+            assert_eq!(r.entries()[0].work, limited.limits.work);
+        } else {
+            let gap = m.volume_gap.unwrap();
+            assert_eq!(gap.axis, Axis::X);
+            assert_eq!(gap.interior_m, [-x, x]);
+            assert!(gap.body_m[0] < -x || gap.body_m[1] > x);
+            assert!(gap.travel_nm[0] > 0 && gap.travel_nm[1] <= 40_000_000_000);
+        }
+    }
+}
+
+#[test]
+fn an_insufficient_roof_stops_at_the_middle_of_a_straight_section() {
+    let net = road(0., 0., SpatialBuildOption::Omit);
+    let mut t = along(&net, [10_000, 50_000], 6.);
+    t.surroundings.as_mut().unwrap().interior_m[1][1] = 1.5;
+    let cases = [t];
+    let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+    let m = &r.motions(0).unwrap()[0];
+    assert_eq!(m.verdict, Verdict::Unproven);
+    let gap = m.volume_gap.unwrap();
+    assert_eq!(gap.axis, Axis::Y);
+    assert_eq!(gap.travel_nm, [20_000_000_000; 2]);
+    assert_eq!(m.volume_splits, 0);
+    assert!(m.stopped.is_none() && m.work < 1_024, "{}", m.work);
+    println!("roof work={} splits={}", m.work, m.volume_splits);
+}
+
+#[test]
+fn published_curve_limits_keep_geometric_reasons() {
+    let point = |x, y, z| RoadEditingPoint3::try_new(x, y, z).unwrap();
+    let graded = |g: f64, d: f64| {
+        RoadEditingCurveProgram::try_new(
+            point(0., 0., 0.),
+            vec![
+                RoadEditingCurveSegment::line(point(0., d * g, d)),
+                RoadEditingCurveSegment::clothoid(40. - d, 0., 1. / 300., g).unwrap(),
+                RoadEditingCurveSegment::circular_arc(40., 300., g).unwrap(),
+            ],
+        )
+        .unwrap()
+    };
+    let crest = |d: f64| {
+        RoadEditingCurveProgram::try_new(
+            point(0., 0., 0.),
+            vec![RoadEditingCurveSegment::cubic_bezier(
+                point(0., 0.03 * d, d),
+                point(0., 0.03 * d, 80. - d),
+                point(0., 0., 80.),
+            )],
+        )
+        .unwrap()
+    };
+    let bend = RoadEditingCurveProgram::try_new(
+        point(0., 0., 0.),
+        vec![RoadEditingCurveSegment::cubic_bezier(
+            point(0., 0., 80. / 3.),
+            point(3.55, 0., 160. / 3.),
+            point(10.67, 0., 80.),
+        )],
+    )
+    .unwrap();
+    // 同样的坡度和半径，直线与缓和段各自的长度不同，接缝证据也可能不同。
+    for (curve, reason) in [
+        (graded(0., 10.), None),
+        (graded(0.03, 10.), Some(Failure::SteeringSeam)),
+        (graded(0.03, 20.), None),
+        (bend, Some(Failure::SteeringSeam)),
+        (crest(80. / 3.), None),
+        (crest(20.), Some(Failure::Projection)),
+    ] {
+        let net = support::curve_road(curve, SpatialBuildOption::Omit, &[], false, false);
+        let t = along(&net, [15_000, 65_000], 2.8);
+        let cases = [t];
+        let r = analyze(&net, Request::Trials(&cases), &Cancellation::default()).unwrap();
+        let m = &r.motions(0).unwrap()[0];
+        assert_eq!(m.gaps[0].map(|gap| gap.reason), reason);
+        assert_eq!(
+            m.verdict,
+            if reason.is_some() {
+                Verdict::Unproven
+            } else {
+                Verdict::Pass
+            }
+        );
+    }
+}
+
+#[test]
 fn every_main_window_and_overlap_has_its_own_proof_in_original_coordinates() {
     let net = arc(100., 79., 10., false);
     for (stations, axle, nose, front, rear) in [

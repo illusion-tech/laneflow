@@ -3284,6 +3284,7 @@ dependencies = [
  "laneflow-format",
  "laneflow-static-contract",
  "laneflow-static-network",
+ "libm",
 ]
 
 [[package]]

@@ -25,13 +25,13 @@ pub use input::{
 };
 pub use laneflow_static_network::vehicle::Cancellation;
 pub use margin::{Constraint, Location, Minimum, Part, Verdict};
-pub use motion::{Gap, MotionReport};
+pub use motion::{Axis, Gap, MotionReport, VolumeGap};
 pub use request::{
     Condition, Confirmation, ConfirmationReason, Decision, Error, GapExclusion, Prepared,
     ReducedScope, Report, ReportLimit, Request, Search, TrialReport, analyze, analyze_affected,
     prepare,
 };
-pub use reuse::{Action, Baseline, Execution, Fallback, Update};
+pub use reuse::{Action, Baseline, BoundsSide, Execution, Fallback, Update};
 pub use scope::{Envelope, Selection};
 pub use windows::{WindowKind, WindowMode, WindowReport, WindowStep};
 

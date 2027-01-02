@@ -1,5 +1,9 @@
 //! 编制分析沿原路面域保守取界。按同一走廊的完整读取范围比较，不依赖命中点或摘要。
-use super::{Cancellation, interval::Interval as I, surface::Patch};
+use super::{
+    Cancellation, Path, RearAxleTrace, TrackQuery,
+    interval::Interval as I,
+    surface::{Horizontal, Patch, shifted},
+};
 use crate::{
     BoundaryExtent, BoundaryOwner, BoundaryPayload, CorridorElement, SharedNetworkRevision,
     SharedStationMapping,
@@ -161,6 +165,219 @@ pub fn road_region(
         frame,
         bounds_m: bounds.map(I::bounds),
         obstacles_m,
+    })
+}
+
+/// 同框架内的水平闭盒及向任意方向扩展的半径。仅用于排除相交。
+#[derive(Clone, Copy, Debug)]
+pub struct HorizontalRegion {
+    frame: CanonicalFrameId,
+    center: Horizontal,
+    radius: I,
+}
+
+impl HorizontalRegion {
+    /// 两盒最短距离的下界须严格超过两侧半径之和。未能排除不表示确实接触。
+    #[must_use]
+    pub fn separate(self, other: Self) -> bool {
+        let [x, z] = std::array::from_fn(|i| self.center[i] - other.center[i]);
+        let distance = (x.square() + z.square()).sqrt();
+        let radii = self.radius + other.radius;
+        self.frame == other.frame && distance.finite() && radii.finite() && distance.lo > radii.hi
+    }
+}
+
+// 用与扫过查询相同的路面多项式和锚点误差，跨行时包含两侧的接缝。
+fn section_bounds(
+    net: &SharedNetworkRevision,
+    road: Road,
+    [lo, hi]: [u64; 2],
+    stop: &Cancellation,
+) -> Option<Horizontal> {
+    let rows = net.station_mapping().surface_spans(road);
+    if lo > hi || lo < rows.first()?.stations_nm()[0].0 || hi > rows.last()?.stations_nm()[1].0 {
+        return None;
+    }
+    let frame = rows.first()?.frame;
+    let first = rows.partition_point(|r| r.stations_nm()[1].0 < lo);
+    let mut bounds: Option<Horizontal> = None;
+    let mut end = lo;
+    for row in &rows[first..] {
+        if stop.is_cancelled() || row.frame != frame {
+            return None;
+        }
+        let [(a, _), (b, _)] = row.stations_nm();
+        if a > hi {
+            break;
+        }
+        if a > end {
+            return None;
+        }
+        let patch = Patch::new(row);
+        let span = patch.parameter(lo.max(a)).hull(patch.parameter(hi.min(b)));
+        let [x, _, z] = patch.derivative(span, 0);
+        bounds = Some(match bounds {
+            None => [x, z],
+            Some([u, v]) => [u.hull(x), v.hull(z)],
+        });
+        end = b;
+    }
+    bounds.filter(|p| end >= hi && p.iter().all(|v| v.finite()))
+}
+
+/// 求整条后轴轨迹在水平面内的外包。额外半径由调用方给出，须包含全部允许姿态和保护范围。
+/// 取消、绑定错误或求界不足时不提供分离依据。
+#[must_use]
+pub fn travel_region(
+    net: &SharedNetworkRevision,
+    query: &TrackQuery<'_>,
+    radius_m: f64,
+    stop: &Cancellation,
+) -> Option<HorizontalRegion> {
+    if stop.is_cancelled()
+        || query.revision != net.network_revision()
+        || !radius_m.is_finite()
+        || radius_m < 0.
+    {
+        return None;
+    }
+    let first = net
+        .station_mapping()
+        .surface_spans(query.corridor)
+        .first()?;
+    if first.frame != query.frame {
+        return None;
+    }
+    let frame = net.identity().stable_id(first.frame)?;
+    let mut radius = I::point(radius_m);
+    let center = match query.trace {
+        RearAxleTrace::Corridor(t) => {
+            let [a, b] = t.stations_mm;
+            // 两条线性偏移由 [0,1] 内的权重混合，任意位置都被四个端值包住。
+            let mut lateral = 0_f64;
+            for d in t.from_m.into_iter().chain(t.to_m) {
+                if !d.is_finite() {
+                    return None;
+                }
+                lateral = lateral.max(d.abs());
+            }
+            radius = radius + I::point(lateral);
+            section_bounds(
+                net,
+                query.corridor,
+                [
+                    a.min(b).checked_mul(super::NM_PER_MM)?,
+                    a.max(b).checked_mul(super::NM_PER_MM)?,
+                ],
+                stop,
+            )?
+        }
+        RearAxleTrace::Line(line) => {
+            let Path::Line { origin, heading } = Path::bind(query.trace, [0, 0]).ok()? else {
+                return None;
+            };
+            shifted(
+                origin,
+                heading,
+                I::ZERO.hull(I::meters(line.length_mm.checked_mul(super::NM_PER_MM)?)),
+            )
+        }
+    };
+    Some(HorizontalRegion {
+        frame,
+        center,
+        radius,
+    })
+}
+
+// 与扫过查询相同，共边用左成员右缘，显式间隔用两缘中线。
+// 两种情形均被相邻边缘最大绝对偏移（含各自误差）包住。
+fn seam_radius_mm(net: &SharedNetworkRevision, e: &BoundaryExtent) -> Option<u64> {
+    let rel = net.traffic().relations();
+    let map = net.station_mapping();
+    let i = e.left_index as usize;
+    let lane_radius = |lane, side: usize| {
+        let f = map.lane_footprint(lane)?;
+        Some(
+            u64::from(
+                f.ends_mm
+                    .map(|v| v[side].unsigned_abs())
+                    .into_iter()
+                    .max()?,
+            ) + u64::from(f.error_mm),
+        )
+    };
+    match e.owner {
+        BoundaryOwner::Section(s) => {
+            let lanes = rel.section_lanes(s)?;
+            Some(lane_radius(*lanes.get(i)?, 1)?.max(lane_radius(*lanes.get(i + 1)?, 0)?))
+        }
+        BoundaryOwner::Corridor(road) => {
+            let elements = rel.corridor_elements(road)?;
+            match *elements.get(i)? {
+                CorridorElement::RoadSection(s) => {
+                    let left = lane_radius(*rel.section_lanes(s)?.last()?, 1)?;
+                    match *elements.get(i + 1)? {
+                        CorridorElement::RoadSection(next) => {
+                            Some(left.max(lane_radius(*rel.section_lanes(next)?.first()?, 0)?))
+                        }
+                        CorridorElement::FacilityBand(_) => Some(left),
+                    }
+                }
+                CorridorElement::FacilityBand(b) => {
+                    let pos = map.bands.binary_search_by_key(&b, |v| v.ordinal).ok()?;
+                    let band = &map.bands[pos];
+                    Some(
+                        u64::from(band.right_mm.map(i32::unsigned_abs).into_iter().max()?)
+                            + u64::from(band.error_mm),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// 按本修订边界区间表的下标求单条护栏的水平外包。段长和端帽向任意朝向扩张。
+/// 非护栏、缺面或锚点范围不完整时不提供分离依据。
+#[must_use]
+pub fn guardrail_region(
+    net: &SharedNetworkRevision,
+    index: usize,
+    stop: &Cancellation,
+) -> Option<HorizontalRegion> {
+    let e = net.station_mapping().boundary_extents().get(index)?;
+    let first = net.station_mapping().surface_spans(e.corridor).first()?;
+    let frame = net.identity().stable_id(first.frame)?;
+    let BoundaryPayload::Guardrail {
+        anchor_role,
+        lateral_mm,
+        length_mm,
+        radius_mm,
+        error_mm,
+        ..
+    } = e.payload?
+    else {
+        return None;
+    };
+    let side = usize::from(anchor_role == 2);
+    let anchor = e.stations_nm()[side];
+    let error = e.errors_nm()[side];
+    let center = section_bounds(
+        net,
+        e.corridor,
+        [anchor.checked_sub(error)?, anchor.checked_add(error)?],
+        stop,
+    )?;
+    let reach = seam_radius_mm(net, e)?
+        + u64::from(lateral_mm.unsigned_abs())
+        + u64::from(length_mm)
+        + u64::from(radius_mm)
+        + 3 * u64::from(error_mm);
+    let radius = I::point(reach as f64) / I::point(1000.);
+    Some(HorizontalRegion {
+        frame,
+        center,
+        radius,
     })
 }
 

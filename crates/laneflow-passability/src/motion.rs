@@ -25,6 +25,41 @@ pub struct Gap {
     pub reason: Failure,
 }
 
+/// 声明的无障碍范围未能包含整车外包的首处位置。不能据此判定发生碰撞。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VolumeGap {
+    pub travel_nm: [u64; 2],
+    pub axis: Axis,
+    pub body_m: [f64; 2],
+    pub interior_m: [f64; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    X,
+    Y,
+    Z,
+}
+
+fn volume_gap(
+    travel_nm: [u64; 2],
+    body: [[f64; 2]; 3],
+    interior: [[f64; 2]; 3],
+) -> Option<VolumeGap> {
+    [Axis::X, Axis::Y, Axis::Z]
+        .into_iter()
+        .zip(body)
+        .zip(interior)
+        .find_map(|((axis, body_m), interior_m)| {
+            (body_m[0] < interior_m[0] || body_m[1] > interior_m[1]).then_some(VolumeGap {
+                travel_nm,
+                axis,
+                body_m,
+                interior_m,
+            })
+        })
+}
+
 /// 一条整程刚体运动的核对结果。各部位共用一条连续的姿态见证。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotionReport<'n> {
@@ -43,11 +78,16 @@ pub struct MotionReport<'n> {
     /// 工作停止处。该部位剩余区间及其后的部位都未查完。
     pub stopped: Option<Location>,
     pub surroundings_checked: bool,
+    /// 未声明范围或因几何、额度中断时可能为空，仍须看 surroundings_checked。
+    pub volume_gap: Option<VolumeGap>,
+    /// 仅因无障碍范围而额外执行的行程二分次数，所有主体窗和跨缝窗共用。
+    pub volume_splits: u32,
     pub protection_checked: bool,
     pub work: u32,
 }
 
 const MAX_DEPTH: usize = 32;
+const MAX_VOLUME_SPLITS: u32 = 64;
 type Pending = [(Location, usize); MAX_DEPTH + 1];
 pub(crate) const SCRATCH_BYTES: usize = size_of::<Pending>() + size_of::<MeasurementBudget<'_>>();
 
@@ -263,16 +303,16 @@ impl<'n> Check<'n, '_> {
             };
             section.controlled(span, self.trial.steering, budget)?
         };
-        let mut space_ok = true;
+        let mut gap = None;
         if at.patch_m.is_none()
             && let Some(space) = self.trial.surroundings
         {
             budget.charge()?;
-            let bounds = section.body_bounds(self.trial.body)?;
-            space_ok = bounds
-                .into_iter()
-                .zip(space.interior_m)
-                .all(|([lo, hi], [a, b])| a <= lo && hi <= b);
+            gap = volume_gap(
+                at.travel_nm,
+                section.body_bounds(self.trial.body)?,
+                space.interior_m,
+            );
         }
         let leaf = Leaf::measure(&section, self.trial, part, at, budget)?;
         let mut needs_split = false;
@@ -289,13 +329,38 @@ impl<'n> Check<'n, '_> {
                     || centre - lo > hi - centre;
             }
         }
-        let split = if refine && needs_split {
+        let mut split = if refine && needs_split {
             at.refine(leaf.variation)
         } else {
             None
         };
-        if split.is_none() {
-            report.surroundings_checked &= space_ok;
+        // 先复用余量本来就需要的切分。仅为净空追加的二分有独立次数上限，
+        // 仍消耗同一工作额度。中点只用于停止细分，不产生整段通过证据。
+        if split.is_none()
+            && refine
+            && gap.is_some()
+            && report.volume_gap.is_none()
+            && report.volume_splits < MAX_VOLUME_SPLITS
+            && let Some(pair) = at.split(0, None)
+            && let Some(space) = self.trial.surroundings
+        {
+            budget.charge()?;
+            let mid = pair[0].travel_nm[1];
+            gap = volume_gap(
+                [mid; 2],
+                section.centre_body_bounds(self.trial.body)?,
+                space.interior_m,
+            );
+            if gap.is_none() {
+                report.volume_splits += 1;
+                split = Some(pair);
+            }
+        }
+        if split.is_none()
+            && let Some(gap) = gap
+        {
+            report.volume_gap.get_or_insert(gap);
+            report.surroundings_checked = false;
         }
         for (i, (dst, src)) in report.minima.iter_mut().zip(leaf.values).enumerate() {
             if let Some(mut m) = src {
@@ -464,6 +529,8 @@ pub(crate) fn verify<'n>(
         gaps: [None; 4],
         stopped: None,
         surroundings_checked: trial.surroundings.is_some(),
+        volume_gap: None,
+        volume_splits: 0,
         protection_checked: witness.is_reference()
             || protection.is_some_and(|b| contains(b, shape)),
         work: 0,

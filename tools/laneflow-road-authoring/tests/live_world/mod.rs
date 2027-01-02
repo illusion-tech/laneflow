@@ -340,6 +340,124 @@ fn missing_interior_surface_cannot_borrow_an_approach_or_change_a_live_world() {
 }
 
 #[test]
+fn selecting_one_road_keeps_only_related_maneuvers_and_their_whole_journeys() {
+    use laneflow_passability::{Link, RequiredSequence, Requirement};
+    use laneflow_static_contract::RoadCorridorOrdinal;
+    let input = source_with(10., crossing::add);
+    let inputs = modules(input.as_bytes());
+    let compiler = PortableEmissionProvenance::try_new("authoring").unwrap();
+    let mut tool = Authoring::default();
+    let candidate = tool.prepare(&inputs, options(&compiler)).unwrap();
+    let net = candidate.network();
+    let rel = net.traffic().relations();
+    let straight = (0..5)
+        .map(|i| RoadCorridorOrdinal::try_from_usize(i).unwrap())
+        .find(|&r| net.station_mapping().surface_spans(r)[0].jets[0][0] == 0.)
+        .unwrap();
+    let path = net
+        .conflict()
+        .participant_stream(ParticipantStreamOrdinal::from_raw(0))
+        .unwrap()
+        .maneuver_path();
+    let edges = net
+        .traffic()
+        .maneuvers()
+        .maneuver_path(path)
+        .unwrap()
+        .edges();
+    let approach = rel
+        .section_corridor(
+            rel.authoring_section(rel.lane_edge_authoring_lane(edges[0]).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+    let local = on_road(net, straight);
+    let mut remote = on_road(net, approach);
+    remote.key.journey = 2;
+    let cases = Plan::new(net, vec![local]);
+    let trials = [local, remote];
+    let links = [0, 1].map(|i| Link {
+        from: edges[i],
+        to: edges[i + 1],
+        via: Via::Maneuver {
+            path,
+            step: i as u32,
+        },
+    });
+    let visits = [0, 1, 2].map(|i| Visit {
+        edge: edges[i],
+        travel_mm: [[0, 13_000], [13_000, 26_000], [26_000, 40_000]][i],
+        incoming: i.checked_sub(1).map(|n| links[n].via),
+    });
+    let journeys = [
+        cases.journeys()[0],
+        Journey {
+            key: remote.key,
+            visits: &visits,
+        },
+    ];
+    let fleet = &cases.fleet;
+    let plan = FullNetwork {
+        revision: net.network_revision(),
+        trials: &trials,
+        journeys: &journeys,
+        fleet,
+        required: &[RequiredSequence {
+            target: fleet[0],
+            links: &links,
+        }],
+    };
+    for (road, index, expected) in [
+        (straight, 0, Decision::Continue),
+        (approach, 1, Decision::Block),
+    ] {
+        let selection = Selection {
+            plan: &plan,
+            targets: fleet,
+            roads: &[net.identity().stable_id(road).unwrap()],
+        };
+        let review = tool
+            .start(
+                &candidate,
+                Validation {
+                    scope: Scope::Selected(&selection),
+                    condition: Condition::RequirePass,
+                },
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+        let report = review.report();
+        assert_eq!(report.entries().len(), 1);
+        assert_eq!(report.execution()[0].input_index, index);
+        let contains = |r| report.coverage().iter().any(|row| row.requirement == r);
+        assert_eq!(contains(Requirement::Edge(edges[1])), index == 1);
+        assert_eq!(contains(Requirement::Sequence(0)), index == 1);
+        for link in links {
+            assert_eq!(contains(Requirement::Connection(link)), index == 1);
+        }
+        let hops = report
+            .coverage()
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.requirement,
+                    Requirement::Connection(Link {
+                        via: Via::Maneuver { .. },
+                        ..
+                    })
+                )
+            })
+            .count();
+        assert_eq!(hops, 2 * index);
+        if index == 1 {
+            assert_eq!(report.entries()[0].search, Search::SurfaceUnavailable);
+        }
+        assert_eq!(tool.assess(&review, &exclusions(report)).unwrap(), expected);
+    }
+}
+
+#[test]
 fn repeating_an_edge_cannot_fill_it_with_two_partial_visits() {
     use laneflow_passability::{Coverage, Requirement, basic_requirements};
     let input = source_with(10., crossing::loop_roads);
