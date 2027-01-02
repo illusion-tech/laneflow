@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-compiler-foundation"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2027-01-02"
 summary = "定义编译器中间表示、前端接入与编译基础合同。"
 scope = "laneflow-static-contract、laneflow-compiler、有类型抽象语法树（Typed Abstract Syntax Tree， Typed AST）→高层中间表示（High-level Intermediate Representation，HIR）→中层 中间表示（Mid-level Intermediate Representation，MIR）→已验证规范低层中间表示 （Validated Canonical Low-level Intermediate Representation，Canonical LIR）、 合成领域专用语言前端（Synthetic Domain-specific Language Frontend，Synthetic DSL Frontend）、标识 v1（Identity v1）首次实现、确定性（Determinism）编译、诊断 （Diagnostic）与正本来源投影"
 applicability = "#applicability"
@@ -890,9 +890,10 @@ Identity 原像顺序与 StableId 顺序不同的固定向量，核对查找、�
 规范路网容量必然通过”，“规范路网容量全部通过则任意操作组合必然在操作资源预算内”。
 
 `LF-COMP-SINGLE-NETWORK-10K-STABLE-ENTITIES` 的配置档校验、可成功规模、两侧统计一致、诊断保留、差异场景与账本一致性
-在常规 CI 中运行，不得只放在 `#[ignore]` 测试中。`LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES` 在常规 CI
-中执行配置档校验，可成功规模由百万档端到端证据入口承担。资格验证失败时只能调整来源处理
-限额、规范路网容量或操作资源预算。`CanonicalRelationCount` 按 role 1–32 的口径取值，不直接
+须由合入前自动运行的必过检查执行，任一项失败即阻断合入；不得只放在没有自动执行入口的
+测试中，也不得只由定时任务或手动触发执行。`LF-COMP-SINGLE-NETWORK-1M-STABLE-ENTITIES` 的
+配置档校验按同一要求执行，可成功规模由百万档端到端证据入口承担。资格验证失败时
+只能调整来源处理限额、规范路网容量或操作资源预算。`CanonicalRelationCount` 按 role 1–32 的口径取值，不直接
 复制来源侧 `RelationOccurrenceCount`，也不沿用现有关系元组数量。落地顺序为：建立统计定义
 与两侧统计实现 → 由最终规范统计与支持的工作负载给出经批准的初始值 → 两端执行 → 完整资格
 验证及必要的再校准。
