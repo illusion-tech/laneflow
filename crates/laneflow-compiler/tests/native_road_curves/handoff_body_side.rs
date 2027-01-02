@@ -602,6 +602,67 @@ fn handoff_footprint_projects_the_front_and_witnessed_body_to_independently_cut_
     }
 }
 
+fn check_reserved_source(n: &SharedNetworkRevision, q: &HandoffQuery, w: HandoffWindow) {
+    let prepare = |limit| n.prepare_handoff_sweep(q, w, BODY, limit);
+    let (full, plan) = prepare(SWEEP_WORK_LIMIT);
+    let plan = plan.unwrap();
+    assert_eq!(prepare(full.work).0, full);
+    let (short, missing) = prepare(full.work - 1);
+    assert_eq!(short.sides, Err(Failure::WorkLimit));
+    assert!(missing.is_none());
+    let [start, end] = q.rear_stations_mm;
+    let sign = if start < end { 1. } else { -1. };
+    let at = |step| {
+        if start < end {
+            start + step
+        } else {
+            start - step
+        }
+    };
+    let mut previous = full.sides.unwrap()[0].clone();
+    let mut removed = false;
+    for step in 0..=120 {
+        let advance = f64::from(step) / 4.;
+        let a = at(step as u64 * 250);
+        let b = at((step as u64 * 250 + 1).min(30 * M));
+        let rear = rear_range([a.min(b), a.max(b)]);
+        let remaining = plan.remaining(n, rear, SWEEP_WORK_LIMIT);
+        assert_eq!(plan.remaining(n, rear, remaining.work), remaining);
+        assert_eq!(
+            plan.remaining(n, rear, remaining.work - 1).sides,
+            Err(Failure::WorkLimit)
+        );
+        let [source, _] = remaining.sides.unwrap();
+        if let Some(current) = &source {
+            let prior = previous.as_ref().unwrap();
+            for address in current.addresses() {
+                assert!(prior.addresses().any(|p| p.edge == address.edge
+                    && p.progress_mm[0] <= address.progress_mm[0]
+                    && p.progress_mm[1] >= address.progress_mm[1]));
+            }
+            removed |= current.addresses().count() < prior.addresses().count();
+        }
+        // 平面刚体解析投影独立核实当前两端，后缀嵌套同时约束较早各拍。
+        let [movement, _] = plan.movement(n, rear, SWEEP_WORK_LIMIT).sides.unwrap();
+        for x in [advance, (advance + 0.001).min(30.)] {
+            if let Some(span) = flat_footprint(start as f64 / M as f64, sign, x).1[0] {
+                for side in [&source, &movement] {
+                    let bounds = side
+                        .as_ref()
+                        .unwrap()
+                        .stations_mm()
+                        .map(|v| v as f64 / M as f64);
+                    for point in span {
+                        enclosed(bounds, point);
+                    }
+                }
+            }
+        }
+        previous = source;
+    }
+    assert!(removed);
+}
+
 #[test]
 fn continuous_handoff_sweep_covers_intermediate_motion_across_independent_cuts() {
     for heading in [[0., 1.], [std::f64::consts::FRAC_1_SQRT_2; 2]] {
@@ -640,6 +701,7 @@ fn continuous_handoff_sweep_covers_intermediate_motion_across_independent_cuts()
                     hits.addresses().next().unwrap().edge
                 });
                 let w = HandoffWindow { edges, ..w };
+                check_reserved_source(&n, &q, w);
                 let sweep = |a: f64, b: f64, budget| {
                     let lo = at(a).min(at(b));
                     let hi = at(a).max(at(b));

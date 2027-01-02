@@ -321,21 +321,24 @@ fn handoff_pose_lookup_orders_new_and_existing_plans_and_checks_generation() {
     for record in &sample.world.state.committed.handoffs {
         let vehicle = sample.world.vehicle(record.vehicle).unwrap();
         let route = vehicle.route();
-        assert!(PreparedRouteHandoff::cached(plans, record, route).is_some());
-        let mut stale = record.clone();
-        stale.vehicle = VehicleHandle::new(record.vehicle.index(), record.vehicle.generation() + 1);
-        assert!(PreparedRouteHandoff::cached(plans, &stale, route).is_none());
-        assert!(
-            PreparedRouteHandoff::cached(
-                plans,
-                record,
-                RouteHandle::new(route.index(), route.generation() + 1)
-            )
-            .is_none()
-        );
-        stale = record.clone();
-        stale.acquired_tick += 1;
-        assert!(PreparedRouteHandoff::cached(plans, &stale, route).is_none());
+        assert!(PreparedRouteHandoff::cached(plans, record, &vehicle).is_some());
+        let mut other = vehicle;
+        other.route = RouteHandle::new(route.index(), route.generation() + 1);
+        assert!(PreparedRouteHandoff::cached(plans, record, &other).is_none());
+        let reject = |change: fn(&mut crate::kernel::handoff::execution::ActiveRouteHandoff)| {
+            let mut stale = record.clone();
+            change(&mut stale);
+            assert!(PreparedRouteHandoff::cached(plans, &stale, &vehicle).is_none());
+        };
+        reject(|r| r.vehicle = VehicleHandle::new(r.vehicle.index(), r.vehicle.generation() + 1));
+        reject(|r| r.acquired_tick += 1);
+        reject(|r| r.source_index += 1);
+        reject(|r| r.trajectory_version += 1);
+        reject(|r| r.station_window_mm[1] += 1);
+        reject(|r| r.rear_stations_mm[0] += 1);
+        reject(|r| r.admitted_speed_bits ^= 1);
+        reject(|r| r.tracks -= 1);
+        reject(|r| r.sweep -= 1);
         let geometry = sample
             .world
             .committed_handoff_geometry(record.vehicle)

@@ -2,7 +2,7 @@
 //! 每拍比对捕获和直接摘要，避免清尾后恢复正常掩盖中间的非法提交。
 use super::*;
 
-fn checked(w: &TrafficWorld) -> crate::CapturedSnapshot {
+pub(super) fn checked(w: &TrafficWorld) -> crate::CapturedSnapshot {
     w.state.check_borrowed_gaps().unwrap();
     let snapshot = w.capture_snapshot().unwrap();
     assert_eq!(
@@ -129,6 +129,72 @@ impl Arrival {
             panic!("队尾移走后未走完路线，初速 {}，车尾 {rear}", self.speed);
         }
     }
+}
+
+#[test]
+fn a_new_source_tail_cannot_enter_a_temporary_dip_in_the_remaining_sweep() {
+    let t = compile(&network());
+    let (fleet, slow) = queued_fleet(4.5);
+    let mut w = install(&t, fleet, 1);
+    let route = queue_route(&mut w, &t, true);
+    let a = crossing(&mut w, &t, false, 1 - slow, (29_000, 4_000, 20_000, 5.));
+    let h = a.vehicle;
+    w.step_with_route_handoffs(TickInput::new(STEP), &[a])
+        .unwrap();
+    let mut previous = None;
+    let mut inserted = false;
+    for tick in 1..=65 {
+        let before = checked(&w);
+        let source = w
+            .state
+            .committed
+            .handoffs
+            .first()
+            .and_then(|active| active.protections.iter().find(|p| p.role == 1))
+            .map(|p| (p.start_mm, p.end_mm));
+        if let Some((start, end)) = source {
+            if let Some((lo, hi)) = previous {
+                assert!(
+                    lo <= start && end <= hi,
+                    "{tick}: {lo}..{hi} -> {start}..{end}"
+                );
+            } else {
+                assert_eq!(tick, 1);
+            }
+            if tick == 7 {
+                // 独立细分给出 40,961 mm，车尾 41,100 mm 放入后第九拍不能存档。
+                let tail = |rear| {
+                    VehicleSpawnInput::new(
+                        VehicleProfileOrdinal::from_raw(slow),
+                        route,
+                        0,
+                        rear + 4_500,
+                        0,
+                    )
+                    .with_open_entrance()
+                };
+                assert!(end > 41_100);
+                for rear in [41_100, end - 1] {
+                    assert_eq!(
+                        w.spawn_vehicle(tail(rear)),
+                        Err(crate::SpawnError::StopConstraintUnsatisfiable)
+                    );
+                    assert_eq!(
+                        crate::encode_lfrs(&checked(&w)),
+                        crate::encode_lfrs(&before)
+                    );
+                }
+                w.spawn_vehicle(tail(end)).unwrap();
+                checked(&w);
+                inserted = true;
+            }
+        }
+        previous = source;
+        w.step(TickInput::new(STEP)).unwrap();
+    }
+    checked(&w);
+    assert!(inserted);
+    assert!(w.vehicle_route_handoffs(h).next().is_none());
 }
 
 #[test]

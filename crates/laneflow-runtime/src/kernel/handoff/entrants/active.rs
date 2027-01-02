@@ -5,7 +5,7 @@ use crate::kernel::{
         LocatedTrajectory,
         execution::{
             ActiveRouteHandoff, PreparedRouteHandoff, SelectedPath, committed_position,
-            matches_entry, position_on, remaining_sweep, swept,
+            matches_entry, position_on,
         },
         sample::LocatedSample,
     },
@@ -14,7 +14,7 @@ use crate::kernel::{
 };
 use laneflow_static_network::{
     BoundedDistance, SharedNetworkRevision, StationAddress, StationCandidates,
-    vehicle::GeometryWorkLimits,
+    vehicle::{GeometryWorkLimits, HandoffSweepPlan},
 };
 
 /// 本车当前车身、已获准的剩余扫过，以及恢复普通行驶的目标前杠。
@@ -22,6 +22,7 @@ use laneflow_static_network::{
 pub(super) struct ActiveApproach<'a> {
     path: LocatedTrajectory<'a>,
     current: LocatedSample,
+    sweep: std::sync::Arc<HandoffSweepPlan>,
     remaining_sweep: [Option<StationCandidates>; 2],
     travel_um: u64,
     remaining_mm: u64,
@@ -101,8 +102,11 @@ impl<'a> ActiveApproach<'a> {
             return Err(work.invariant());
         }
         work.charge(1)?;
-        let remaining_sweep =
-            remaining_sweep(&path, current.rear, limits.sweep).ok_or_else(|| work.invariant())?;
+        let remaining_sweep = selected_path
+            .sweep
+            .remaining(path.revision, current.rear, limits.sweep)
+            .sides
+            .map_err(|_| work.invariant())?;
         let remaining_mm = selected_path.remaining_mm;
         let terminal_front = if horizon_mm.is_none_or(|stop| stop > remaining_mm) {
             work.charge(1)?;
@@ -113,6 +117,7 @@ impl<'a> ActiveApproach<'a> {
         Ok(Self {
             path,
             current,
+            sweep: selected_path.sweep,
             remaining_sweep,
             travel_um: record.rear_travel_um,
             remaining_mm,
@@ -150,12 +155,12 @@ impl<'a> ActiveApproach<'a> {
             .bounds;
         let Ok(bounds) = bounds else { return Ok(false) };
         work.charge(1)?;
-        let sides = swept(
-            &self.path,
+        let sides = self.sweep.movement(
+            self.path.revision,
             self.current.rear.hull(bounds.rear),
             self.limits.sweep,
         );
-        Ok(sides.is_some_and(|s| !self.swept_touches(&s, address)))
+        Ok(sides.sides.is_ok_and(|s| !self.swept_touches(&s, address)))
     }
 
     fn swept_touches(
