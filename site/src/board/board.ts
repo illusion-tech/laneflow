@@ -253,7 +253,15 @@ export class Board {
     if (known) return known;
     const image = new Image();
     image.decoding = 'async';
-    image.addEventListener('load', this.#redraw, { once: true });
+    image.addEventListener(
+      'load',
+      () => {
+        this.#redraw();
+        // 让画面上的玻璃也跟着重画（optics/css.ts 中的 `onPicture`）。
+        this.canvas.dispatchEvent(new Event('load'));
+      },
+      { once: true },
+    );
     image.src = (theme === 'dark' ? darkCars : lightCars).src;
     this.#cars[theme] = image;
     return image;

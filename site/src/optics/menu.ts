@@ -6,6 +6,7 @@ import { finishWave } from './wave';
 import { hasSystemColors, onSystemColors, prefersStill } from '../demo/page';
 import { onThemeChange } from '../scripts/theme';
 import { Spring } from '../street/spring';
+import { onPicture } from './css';
 import { type Box, Surface } from './surface';
 
 /** 菜单的圆角。 */
@@ -74,6 +75,12 @@ export class GlassMenu {
     });
     addEventListener('scroll', this.#follow, { passive: true });
     addEventListener('resize', () => menu.hidePopover());
+    onPicture(() => {
+      // 显存被收回后，文字也已经丢失，不能只补画背后的页面。
+      if (this.#seenAt === undefined || this.#surface.isBlank) return;
+      this.#try(() => this.#look());
+      this.#wake();
+    });
     onThemeChange(() => this.#release());
     onSystemColors(() => this.#release());
   }

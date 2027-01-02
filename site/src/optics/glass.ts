@@ -104,7 +104,9 @@ export class Glass {
     for (const element of [host, ...elements, ...(reach ? [document.body] : [])]) sizes.observe(element);
     onThemeChange(() => this.refresh());
     onSystemColors(() => this.refresh());
-    onPicture(() => this.refresh());
+    onPicture((element) => {
+      if (!element || this.#isBehind(element)) this.refresh();
+    });
     onPaintGlass((hasChanged) => {
       if (!this.#isVisible || this.#hasFailed || (!hasChanged && !this.#isStale)) return;
       this.#isStale = true;
@@ -117,7 +119,7 @@ export class Glass {
       host.addEventListener('animationend', () => this.refresh());
     }
     if (backdrop) {
-      for (const type of ['transitionrun', 'transitionend', 'play', 'seeked', 'load'] as const) {
+      for (const type of ['transitionrun', 'transitionend', 'play', 'seeked'] as const) {
         backdrop.addEventListener(type, () => this.refresh(), { capture: true, passive: true });
       }
       new MutationObserver(() => this.refresh()).observe(backdrop, { attributeFilter: ['style', 'data-state', 'data-moving'] });
@@ -133,6 +135,14 @@ export class Glass {
   refresh(): void {
     this.#isStale = true;
     this.#wake();
+  }
+
+  /** 是否在玻璃后面，包括为滚动多画的部分。 */
+  #isBehind(element: Element): boolean {
+    const { host, backdrop, reach = 0 } = this.#options;
+    if (backdrop) return backdrop.contains(element);
+    const [glass, picture] = [host.getBoundingClientRect(), element.getBoundingClientRect()];
+    return picture.bottom > glass.top - reach - MARGIN && picture.top < glass.bottom + reach + MARGIN;
   }
 
   /** 现在由这里绘制，而不是由街景或样式。 */

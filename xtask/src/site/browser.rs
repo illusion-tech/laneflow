@@ -158,6 +158,8 @@ const LIFTED: &str = "data-lifted";
 /// 首屏的街景准备到哪一步。没有加载到时由静态画面代替，向下滚动这么多，画面就在页首后面。
 const STREET: &str = "data-street";
 const PICTURE_BEHIND: i32 = 360;
+/// 静态画面的文件名的开头，浅色与深色各一张。
+const STILL: &str = "street-";
 /// 窄屏上不显示的按钮，它所在的窗口，以及它隐去后的窗口。
 const WIDE_ONLY: &str = ".side .repository";
 const WIDE_ONLY_WINDOW: (u32, u32) = (1060, 610);
@@ -1024,20 +1026,50 @@ fn check_fallback(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(
         ));
     }
 
-    wait_until(|| browser.has(&list, DRAWN))?;
+    // 样式绘制的磨砂玻璃也透出画面，截图之后都要确认玻璃仍由着色器绘制。
+    let is_drawn = wait_until(|| browser.has(&list, DRAWN))?;
     thread::sleep(GLASS_RESTS);
     let plain = browser.detail(&list)?;
     browser.scroll(PICTURE_BEHIND)?;
     thread::sleep(GLASS_RESTS);
     let filled = browser.detail(&list)?;
-    if filled * 4 < plain * 5 {
+    if !is_drawn || !browser.has(&list, DRAWN)? || filled * 4 < plain * 5 {
         return Err(format!(
-            "首屏停在静态画面上，画面滚到页首后面时应透过玻璃看到，导航的截图只由 {plain} 字节变为 {filled} 字节"
+            "首屏停在静态画面上，画面滚到页首后面时应透过着色器绘制的玻璃看到：滚动前由它绘制为 {is_drawn}，\
+             导航的截图由 {plain} 字节变为 {filled} 字节"
         ));
     }
+    check_late_picture(browser, shared, &list)?;
     // 没有加载到的报错在意料之中，不留给后面的核对。
     browser.errors()?;
     println!("首屏的街景没有加载到时，导航的文字恢复显示，静态画面透过页首的玻璃");
+    Ok(())
+}
+
+/// 换主题后，新的静态画面在引力波离开之后才到：不必等访客滚动，页首的玻璃就透出它，随后不再重画。
+fn check_late_picture(browser: &Browser<'_>, shared: &Shared, list: &str) -> Result<(), String> {
+    let hold = |file| -> Result<(), String> {
+        *shared.late.lock().map_err(|error| error.to_string())? = file;
+        Ok(())
+    };
+    let root = browser.find("html")?;
+    hold(Some(STILL))?;
+    browser.tap(&browser.find(THEME)?, 0.0, 1)?;
+    let has_wave = wait_until(|| browser.has(&root, WAVING))?;
+    let has_ended = wait_until(|| Ok(!browser.has(&root, WAVING)?))?;
+    thread::sleep(GLASS_RESTS);
+    let empty = browser.detail(list)?;
+    hold(None)?;
+    let is_filled = wait_until(|| Ok(browser.detail(list)? * 10 >= empty * 11))?;
+    if !(has_wave && has_ended && is_filled && browser.has(list, DRAWN)?) {
+        return Err(format!(
+            "换主题后，晚到的静态画面应透过着色器绘制的玻璃看到：引力波出现为 {has_wave}，离开为 {has_ended}，\
+             导航的截图由 {empty} 字节变为 {} 字节",
+            browser.detail(list)?
+        ));
+    }
+    confirm_idle_glass(browser, "晚到的静态画面画进玻璃后")?;
+    println!("换主题后，晚到的静态画面不必滚动就透过页首的玻璃");
     Ok(())
 }
 
@@ -1635,7 +1667,7 @@ impl Browser<'_> {
 struct Shared {
     /// 被占用时，`.wasm` 与录屏的请求一直等待。
     gate: Mutex<()>,
-    /// 地址含有这段文字的录屏或车辆模型只送出开头的 [`CLIP_HEAD`]，其余一直等待。
+    /// 地址含有这段文字的录屏与车辆模型只送出开头的 [`CLIP_HEAD`]，图片完全不送出，其余一直等待。
     late: Mutex<Option<&'static str>>,
     /// 网页中的前一段文字换成后一段。
     edit: Mutex<Option<[String; 2]>>,
@@ -1759,10 +1791,11 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
          Accept-Ranges: bytes\r\n{range}Connection: close\r\n\r\n",
         content.len()
     )?;
-    if kind != "video/mp4" && kind != BINARY {
-        return stream.write_all(content);
-    }
-    let head = CLIP_HEAD.saturating_sub(start).min(content.len());
+    let head = match kind {
+        "video/mp4" | BINARY => CLIP_HEAD.saturating_sub(start).min(content.len()),
+        "image/webp" => 0,
+        _ => return stream.write_all(content),
+    };
     stream.write_all(&content[..head])?;
     while shared
         .late
