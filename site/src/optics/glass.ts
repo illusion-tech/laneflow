@@ -55,8 +55,8 @@ export class Glass {
   /** 背后的页面已经改变，要重画。 */
   #isStale = true;
   #wasLive = false;
-  /** 这一排由这里绘制时才有透镜。窄屏上打开的菜单不是，它的文字仍由浏览器显示。 */
-  #hasLens = false;
+  /** 上一次画出来的玻璃。 */
+  #shown: readonly HTMLElement[] = [];
   #isLifted = false;
   #hasFailed = false;
   #scrolled = scrollY;
@@ -73,6 +73,7 @@ export class Glass {
     const { host, elements, backdrop, reach, marker, handle } = options;
     if (marker) this.#marker = new Marker(marker, () => this.#wake());
     this.#surface.canvas.className = 'glass';
+    this.#surface.canvas.hidden = true;
     // 放在末尾，原有的内容次序不变，才能逐一换语言（scripts/language.ts）。
     host.append(this.#surface.canvas);
     this.#surface.canvas.addEventListener('contextrestored', () => this.refresh());
@@ -122,7 +123,7 @@ export class Glass {
     // 菜单抛出按钮的玻璃时，这里不再画它；选中的一项改变时，透镜移过去。
     const changes = new MutationObserver(() => this.#wake());
     for (const element of elements) {
-      changes.observe(element, { attributeFilter: ['data-thrown', 'data-glass', 'aria-pressed', 'aria-current', 'hidden'], subtree: true });
+      changes.observe(element, { attributeFilter: ['data-thrown', 'data-glass', 'data-shown', 'aria-pressed', 'aria-current', 'hidden'], subtree: true });
     }
   }
 
@@ -130,6 +131,17 @@ export class Glass {
   refresh(): void {
     this.#isStale = true;
     this.#wake();
+  }
+
+  /** 现在由这里绘制，而不是由街景或样式。 */
+  get #isOwn(): boolean {
+    return !hasSystemColors() && (this.#options.isShown?.() ?? true);
+  }
+
+  /** 这一排由这里绘制时才有透镜。窄屏上打开的菜单不是，它的文字仍由浏览器显示。 */
+  get #hasLens(): boolean {
+    const row = this.#options.marker?.row;
+    return row !== undefined && this.#shown.includes(row);
   }
 
   /** 背后的画面由脚本推动，或者有过渡。 */
@@ -158,7 +170,7 @@ export class Glass {
   };
 
   #wake(): void {
-    if (this.#frame || !this.#isVisible || this.#hasFailed) return;
+    if (this.#frame || !this.#isVisible || this.#hasFailed || (!this.#isOwn && !this.#shown.length)) return;
     this.#last = performance.now();
     this.#frame = requestAnimationFrame(this.#step);
   }
@@ -175,12 +187,13 @@ export class Glass {
     if (isLive || this.#wasLive) this.#isStale = true;
     this.#wasLive = isLive;
     this.#draw(seconds);
-    if (this.#hasFailed) return;
+    // 换由这里绘制，或者隐去的玻璃重新出现时，都会收到通知，不必一直等着。
+    if (this.#hasFailed || !this.#isVisible || !this.#isOwn) return;
     const isMoving =
       isShifting ||
       (this.#hasLens && this.#marker?.isMoving) ||
       [...this.#press.values()].some(({ value, target, velocity }) => Math.abs(target - value) > 1e-3 || Math.abs(velocity) > 1e-2);
-    if (!this.#isVisible || (!isMoving && !isLive)) return;
+    if (!isMoving && !(isLive && this.#shown.length)) return;
     const pause = isMoving ? 0 : (performance.now() - start) / LIVE_SHARE;
     // 不到两帧时每帧都画，不必计时。
     if (pause < 20) this.#frame = requestAnimationFrame(this.#step);
@@ -206,11 +219,17 @@ export class Glass {
   }
 
   #render(seconds: number): void {
-    const { host, elements, isShown, handle, marker } = this.#options;
-    const isOwn = !hasSystemColors() && (isShown?.() ?? true);
-    const shown = isOwn ? elements.filter(isDrawn) : [];
+    const { host, elements, handle, marker } = this.#options;
+    const shown = this.#isOwn ? elements.filter(isDrawn) : [];
+    this.#shown = shown;
     this.#surface.canvas.hidden = !shown.length;
-    for (const element of elements) element.toggleAttribute('data-drawn', shown.includes(element));
+    for (const element of elements) {
+      const isHere = shown.includes(element);
+      element.toggleAttribute('data-drawn', isHere);
+      // 隐去的直接到位，否则停在半途，页面静止时仍要一直重画。
+      const press = this.#press.get(element);
+      if (!isHere) press?.jump(press.target);
+    }
     if (!shown.length) {
       if (this.#isLifted) marker?.row.removeAttribute('data-lifted');
       this.#isLifted = false;
@@ -241,7 +260,6 @@ export class Glass {
     this.#place(around(panes), origin);
     if (this.#isStale || this.#surface.isBlank) this.#look(origin);
     if (prefersStill.matches) this.#marker?.settle();
-    this.#hasLens = Boolean(marker && shown.includes(marker.row));
     const lens = this.#hasLens ? this.#marker?.step(seconds) : undefined;
     const isLifted = Boolean(lens && lens.lift > 0.004);
     if (isLifted !== this.#isLifted) marker?.row.toggleAttribute('data-lifted', isLifted);
