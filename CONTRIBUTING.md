@@ -205,6 +205,15 @@ cargo test --profile debugging      # 也可加 -p <crate> / --test <name> 收�
 
 注意 `[profile.dev.package."*"]` 的覆盖会被 `inherits` 一并继承（实测：双 crate 最小工程下，自有 crate 拿到 `-C debuginfo=2`，依赖 crate 仍无调试信息）。因此 `debugging` 档恢复的是**工作区 crate** 的变量级调试；单步进入依赖内部时仍看不到依赖的局部变量。确实需要依赖调试信息时，临时加 `[profile.debugging.package."*"] debug = true`（代价是 `debugging` 档体积回到改造前量级）。
 
+反复修改代码并重跑测试时，可以只在当前终端开启增量编译，缩短改动后的重新构建：
+
+```powershell
+$env:CARGO_INCREMENTAL = '1'
+cargo nextest run --profile quick --locked -p laneflow-runtime
+```
+
+首次开启，或首次换用另一组 `-p` 包时，编译设置或依赖的特性组合不同，须先重新构建一次；之后再修改代码，重新构建才会明显变快。代价是 `target/` 增大：构建 12 个核心包的全部测试并多次改动后约 14 GB（耗时对比见 #1956）。仓库默认仍关闭增量编译；不再需要时执行 `Remove-Item Env:CARGO_INCREMENTAL`，或关闭该终端。`quick` 的适用范围见 `docs/governance/github-workflow.md` §8.1。
+
 `target/` 不会自动回收：Cargo 稳定版没有 build-dir GC。体积长期增长时用 `cargo clean` 清理，或按保留天数清扫（工具与实测数据见 #802）。
 
 ## 9. AI Agent 开发

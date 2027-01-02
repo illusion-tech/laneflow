@@ -23,3 +23,82 @@ priority = 90
 [[profile.default.overrides]]
 filter = "package(=laneflow-compiler) & binary(=regular_profile_workloads) & test(publishes_candidates)"
 priority = 80
+
+# 开发中的快速测试：`cargo nextest run --profile quick --locked -p <包名>`。
+# 只用于本地反馈，不能代替提交 PR 前的验证；CI 与 `xtask run-workspace-tests` 不使用。
+# 名单登记 12 个核心包一起执行时耗时 10 秒以上的用例（#1956），其余用例与 default 相同。
+# 用例改名后未同步名单时，它会重新进入快速测试，只会变慢，不会漏测。
+[profile.quick]
+# 名单之外的用例超过 10 秒时标为 SLOW，不会失败。
+slow-timeout = "10s"
+default-filter = '''
+not (
+  (binary_id(=laneflow-bevy::corridor_traffic_smoke) &
+    (test(=tests::c08_twelve_thousand_real_app_ticks_match_across_all_frame_chunks))) |
+  (binary_id(=laneflow-bevy::culling_extraction_smoke) &
+    (test(=tests::e01_default_traffic_fits_both_sizes))) |
+  (binary_id(=laneflow-bevy::street_drawing) &
+    (test(=street_tests::a_turning_car_keeps_its_whole_body_off_the_kerbs) |
+     test(=street_tests::a_waiting_area_has_its_own_lamp_apart_from_the_one_at_the_entry) |
+     test(=street_tests::background_keeps_clear_of_roads_and_repeats_exactly) |
+     test(=street_tests::every_junction_in_the_data_gets_one_closed_outline) |
+     test(=street_tests::every_kerb_has_a_walk_behind_it) |
+     test(=street_tests::every_stop_line_has_the_lamps_that_control_it) |
+     test(=street_tests::paint_stays_on_the_asphalt) |
+     test(=street_tests::surfaces_are_finite_and_flat_parts_face_up) |
+     test(=street_tests::vehicles_always_drive_on_asphalt_and_never_over_kerbs_or_islands))) |
+  (binary_id(=laneflow-compiler) &
+    (test(=regular_profile_tests::candidate_admission_dimensions_accept_exact_boundary_and_reject_one_less) |
+     test(=regular_profile_tests::candidate_source_admission_and_stage_counts_match_workload_envelope) |
+     test(=regular_profile_tests::combined_policy_diff_fits_256_mib_and_budget_failure_allows_reuse) |
+     test(=regular_profile_tests::policy_work_boundary_is_independent_of_source_relations_and_allows_reuse))) |
+  (binary_id(=laneflow-compiler::native_road_curves) &
+    (test(=vehicle::handoff_body_side::continuous_handoff_sweep_covers_intermediate_motion_across_independent_cuts))) |
+  (binary_id(=laneflow-compiler::regular_profile_allocations) &
+    (test(=in_memory_emission_has_no_unaccounted_full_object_buffer_and_releases_storage))) |
+  (binary_id(=laneflow-compiler::regular_profile_workloads) &
+    (test(=all::publishes_candidates) |
+     test(=combined::publishes_candidates) |
+     test(=curved::publishes_candidates) |
+     test(=geometry_dense::publishes_candidates) |
+     test(=joint::publishes_candidates) |
+     test(=long_documents::publishes_candidates) |
+     test(=partitioned::publishes_candidates) |
+     test(=policy::publishes_candidates) |
+     test(=regular_profile_source_metadata_preserves_canonical_usage_and_revision) |
+     test(=signal_dense::publishes_candidates) |
+     test(=sources::publishes_candidates))) |
+  (binary_id(=laneflow-runtime) &
+    (test(=kernel::held_approach::tests::borrowed_driving::commands::long_exit::isolation::an_active_external_handoff_cannot_reach_the_protected_queue) |
+     test(=kernel::held_approach::tests::borrowed_driving::commands::merge::both_orders_clear_each_gate_before_the_other_crosses) |
+     test(=kernel::held_approach::tests::borrowed_driving::commands::rejoin::both_orders_use_the_actual_split_and_their_own_release_point) |
+     test(=kernel::held_approach::tests::borrowed_driving::commands::terminal_stop::the_same_roads_with_a_proven_budget_clear_every_queue_size) |
+     test(=kernel::held_approach::tests::borrowed_driving::connected::choices::ordinary_choice_is_local_to_the_requested_visit_and_exact_exit) |
+     test(=kernel::held_approach::tests::borrowed_driving::connected::combined::both_crossings_after_graded_corridor_rebind) |
+     test(=kernel::held_approach::tests::borrowed_driving::connected::combined::both_crossings_on_crest_and_sag) |
+     test(=kernel::held_approach::tests::borrowed_driving::connected::combined::bus_crosses_twice_after_rebind) |
+     test(=kernel::held_approach::tests::borrowed_driving::connected::combined::bus_crosses_twice_on_level_crest_and_sag) |
+     test(=kernel::held_approach::tests::borrowed_driving::demand::loop_one_in_eight_seed_11) |
+     test(=kernel::held_approach::tests::borrowed_driving::demand::loop_one_in_eight_seed_23) |
+     test(=kernel::held_approach::tests::borrowed_driving::demand::loop_one_in_eight_seed_7) |
+     test(=kernel::held_approach::tests::borrowed_driving::demand::loop_one_in_two_seed_11) |
+     test(=kernel::held_approach::tests::borrowed_driving::demand::loop_one_in_two_seed_23) |
+     test(=kernel::held_approach::tests::borrowed_driving::demand::loop_one_in_two_seed_7) |
+     test(=kernel::held_approach::tests::borrowed_driving::revisions::a_real_handoff_blocks_cutover_and_a_registered_window_needs_sources) |
+     test(=kernel::held_approach::tests::borrowed_driving::shared_exit::ordinary_alternative_requires_the_entire_target_handoff_protection) |
+     test(=kernel::held_approach::tests::borrowed_driving::slow_long_turn_clears_before_a_fast_straight_vehicle_can_enter) |
+     test(=kernel::held_approach::tests::borrowed_driving::windows::a_registered_window_survives_two_revisions_cold_restore_and_another_crossing) |
+     test(=kernel::held_approach::tests::diverging::granted::random_arrivals_and_placements_never_strand_a_vehicle) |
+     test(=kernel::lf_synth_contract::lane_change_retry::continuation::commit_phase_does_not_allocate_while_handoffs_start_continue_and_finish) |
+     test(=kernel::lf_synth_contract::w1_w2_population_and_parking_are_stable_for_full_window) |
+     test(=kernel::lf_synth_contract::w3_arrival_barrier_lifecycle_and_retry_match_fresh_replay) |
+     test(=kernel::lf_synth_contract::w4_causal_boundaries_and_retry_match_fresh_replay) |
+     test(=kernel::motion_backend_equivalence::waiting_world_matches_across_backends_workers_retry_and_restore) |
+     test(=kernel::tick::columnar_motion::tests::physical_columns_match_exact_vehicle_primitive_with_holes_storage_round_trips_and_cache_prefixes) |
+     test(=kernel::tick::phase_equivalence::parallel_worker_matrix_trace_matches_fixed_fixture))) |
+  (binary_id(=laneflow-runtime::compiled_networks) &
+    (test(=route_handoff::road_safety::parking::parking_at_the_certified_terminal_front_releases_then_parks) |
+     test(=route_handoff::road_safety::restore_overlap::a_slow_source_leader_stays_outside_the_remaining_sweep_on_both_sides) |
+     test(=route_handoff::source_end::the_front_transfer_of_the_leader_does_not_change_whether_a_car_is_granted)))
+)
+'''
