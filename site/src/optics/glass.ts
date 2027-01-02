@@ -18,6 +18,9 @@ const REST = 140;
 /** 重画背后的页面用时低于这么多毫秒时，滚动中也重画。 */
 const CHEAP = 7;
 
+/** 背后有录屏播放时，绘制一处玻璃最多占用这么大比例的时间。设备画得慢时，玻璃里的画面更新得慢一些。 */
+const LIVE_SHARE = 0.15;
+
 /** 页面在页首下面逐渐淡出（styles/site.css 中的 `.rail::before`），玻璃里看到的也淡到这个程度，文字不会变成污块。 */
 const FADE = 0.62;
 
@@ -51,6 +54,7 @@ export class Glass {
   #isVisible = false;
   /** 背后的页面已经改变，要重画。 */
   #isStale = true;
+  #wasLive = false;
   /** 这一排由这里绘制时才有透镜。窄屏上打开的菜单不是，它的文字仍由浏览器显示。 */
   #hasLens = false;
   #isLifted = false;
@@ -60,6 +64,7 @@ export class Glass {
   #drift = 0;
   #cost = Number.POSITIVE_INFINITY;
   #rest = 0;
+  #pause = 0;
   #frame = 0;
   #last = 0;
 
@@ -127,12 +132,17 @@ export class Glass {
     this.#wake();
   }
 
-  /** 背后有正在播放的录屏或过渡时，每帧重画。 */
-  get #isLive(): boolean {
+  /** 背后的画面由脚本推动，或者有过渡。 */
+  get #isShifting(): boolean {
     const { backdrop } = this.#options;
     if (!backdrop) return false;
-    const isPlaying = [...backdrop.querySelectorAll('video')].some((video) => !video.paused && !video.ended);
-    return isPlaying || backdrop.hasAttribute('data-moving') || backdrop.getAnimations({ subtree: true }).some((animation) => animation.playState === 'running');
+    return backdrop.hasAttribute('data-moving') || backdrop.getAnimations({ subtree: true }).some(({ playState }) => playState === 'running');
+  }
+
+  /** 背后有正在播放的录屏。 */
+  get #isPlaying(): boolean {
+    const videos = this.#options.backdrop?.querySelectorAll('video') ?? [];
+    return [...videos].some((video) => !video.paused && !video.ended);
   }
 
   readonly #scroll = (): void => {
@@ -155,16 +165,26 @@ export class Glass {
 
   readonly #step = (now: number): void => {
     this.#frame = 0;
+    clearTimeout(this.#pause);
     const seconds = Math.max(0, now - this.#last) / 1_000;
     this.#last = now;
-    const isLive = this.#isLive;
-    if (isLive) this.#isStale = true;
+    const isShifting = this.#isShifting;
+    const isLive = isShifting || this.#isPlaying;
+    const start = performance.now();
+    // 停下之后再画一次，留下的是最后的画面。
+    if (isLive || this.#wasLive) this.#isStale = true;
+    this.#wasLive = isLive;
     this.#draw(seconds);
     if (this.#hasFailed) return;
     const isMoving =
+      isShifting ||
       (this.#hasLens && this.#marker?.isMoving) ||
       [...this.#press.values()].some(({ value, target, velocity }) => Math.abs(target - value) > 1e-3 || Math.abs(velocity) > 1e-2);
-    if (this.#isVisible && (isMoving || isLive)) this.#frame = requestAnimationFrame(this.#step);
+    if (!this.#isVisible || (!isMoving && !isLive)) return;
+    const pause = isMoving ? 0 : (performance.now() - start) / LIVE_SHARE;
+    // 不到两帧时每帧都画，不必计时。
+    if (pause < 20) this.#frame = requestAnimationFrame(this.#step);
+    else this.#pause = window.setTimeout(() => this.#wake(), pause);
   };
 
   #draw(seconds: number): void {

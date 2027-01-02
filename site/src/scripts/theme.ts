@@ -50,7 +50,19 @@ export function loadTheme(toDark: boolean): (Promise<unknown> | undefined)[] {
   return loads.map((load) => load(toDark));
 }
 
+/** 按钮最后一次按下时要换成的深浅，换好之后清空。换之前可能要等图片。 */
+let wanted: boolean | undefined;
+
+/** 等待期间可能又按过按钮：`toDark` 是否仍是要换成的一种。 */
+export function isWanted(toDark: boolean): boolean {
+  if (toDark !== wanted) return false;
+  // 又按回了现在的样子，不必换。
+  if (toDark === isDark()) wanted = undefined;
+  return wanted !== undefined;
+}
+
 function choose(toDark: boolean): void {
+  wanted = undefined;
   const theme = toDark ? 'dark' : 'light';
   const isSystem = toDark === isSystemDark;
   if (isSystem) delete root.dataset['theme'];
@@ -65,7 +77,8 @@ function choose(toDark: boolean): void {
 
 export function connectThemeButton(button: HTMLElement): void {
   button.addEventListener('click', () => {
-    const toDark = !isDark();
+    const toDark = !(wanted ?? isDark());
+    wanted = toDark;
     const apply = (): void => choose(toDark);
     const { street, page } = transitions;
     if (!street?.(toDark, button, apply) && !page?.(toDark, button, apply)) apply();

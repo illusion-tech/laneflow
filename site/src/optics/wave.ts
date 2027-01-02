@@ -2,7 +2,7 @@
  * 引力波：整页换成另一幅画面时，从按钮扩散开来，经过之处页面被弯向波前。首屏的街景在画面中时，由街景自己的
  * 波浪代替（street/turning.ts），车流在波浪中继续行驶。
  */
-import { loadTheme } from '../scripts/theme';
+import { isWanted, loadTheme } from '../scripts/theme';
 import { loadBackdrops } from './css';
 import { DURATION, frontAt, HURRIED, type Span } from './front';
 import { Pass } from './gl';
@@ -17,6 +17,9 @@ import turn from './shaders/turn.frag.glsl?raw';
 const WAVING = 'data-waving';
 /** 等待图片的时长上限，单位为毫秒。没有及时取来的不画，波浪离开后由浏览器显示。 */
 const IMAGE_WAIT = 1_200;
+
+/** 一帧最多让波浪前进这么多秒。 */
+const LONGEST_FRAME = 0.2;
 
 let current: Wave | undefined;
 
@@ -74,6 +77,8 @@ export class Wave {
 
   /** 页面换好之后波浪出发，后面露出新的样子。返回的承诺在波浪离开窗口后完成。 */
   release(toDark?: boolean): Promise<void> {
+    // 等待底图期间已经被另一次波浪接替。
+    if (current !== this) return Promise.resolve();
     const after = document.createElement('canvas');
     paintGlass(true);
     paint(after, this.#view);
@@ -99,8 +104,8 @@ export class Wave {
   };
 
   readonly #step = (now: number): void => {
-    // 画页面占用的时间不计入，否则波浪会跳过开头。
-    const seconds = Math.min(0.05, (now - this.#last) / 1_000);
+    // 画页面与偶尔停顿的时间不全部计入，否则波浪会跳过一段；一直画得慢时仍按时结束。
+    const seconds = Math.min(LONGEST_FRAME, (now - this.#last) / 1_000);
     this.#last = now;
     if (this.#share !== undefined) {
       const hasMoved = Math.hypot(scrollX - this.#startedAt.x, scrollY - this.#startedAt.y) > 2;
@@ -140,6 +145,7 @@ export async function waveChange(button: HTMLElement, change: () => void, toDark
   let wave: Wave | undefined;
   try {
     await inTime([toDark === undefined ? undefined : prepareImages(toDark), loadBackdrops(document.body)]);
+    if (toDark !== undefined && !isWanted(toDark)) return;
     const { left, top, width, height } = button.getBoundingClientRect();
     wave = new Wave(left + width / 2, top + height / 2);
   } catch (error) {
@@ -170,5 +176,5 @@ export async function prepareImages(toDark: boolean): Promise<void> {
 }
 
 async function inTime(loading: readonly (Promise<unknown> | undefined)[]): Promise<void> {
-  await Promise.race([Promise.all(loading), new Promise((resolve) => setTimeout(resolve, IMAGE_WAIT))]);
+  await Promise.race([Promise.allSettled(loading), new Promise((resolve) => setTimeout(resolve, IMAGE_WAIT))]);
 }
