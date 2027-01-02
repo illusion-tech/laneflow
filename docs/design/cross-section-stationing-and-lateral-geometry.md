@@ -7,7 +7,7 @@ revised_date = "2027-01-02"
 decision_date = "2026-11-24"
 summary = "定义走廊共享里程、段级边界与整车扫过空间的几何合同。"
 scope = "共享里程、横断面与车道间隔支撑、路线交接与目标枚举、轮迹路幅和整车净空"
-issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637", "https://github.com/illusion-tech/laneflow/issues/1645", "https://github.com/illusion-tech/laneflow/issues/1669", "https://github.com/illusion-tech/laneflow/issues/1859"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/273", "https://github.com/illusion-tech/laneflow/issues/1523", "https://github.com/illusion-tech/laneflow/issues/1524", "https://github.com/illusion-tech/laneflow/issues/1525", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1527", "https://github.com/illusion-tech/laneflow/issues/1637", "https://github.com/illusion-tech/laneflow/issues/1645", "https://github.com/illusion-tech/laneflow/issues/1669", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1955"]
 applicability = "#applicability"
 related = ["adr-0013", "adr-0015", "adr-0017", "adr-0018", "adr-0022", "design-borrowed-lane-turns", "design-core-runtime-performance-baseline", "design-cross-section-access", "design-lane-change-minimal-contract", "design-portable-canonical-artifact", "design-road-editing-source-and-geometry-frontend", "design-route-system", "design-shared-static-network", "design-spatial-geometry", "design-vehicle-following"]
 +++
@@ -572,17 +572,22 @@ LuST 转换器须在裁剪后核对原始中心线、外缘与前后机动的接
 
 **已选轨迹的连续反查。** 授予前必须用整段三维行程的同一次积分证明任意拍的累计行程都能在原预算内反查，包括后来插入队尾引起的减速和跨过积分分段点的情形。积分按行驶方向的站位差递增。叶段细分只由几何、前缀积分界和容差决定，与待查行程无关。普通单点试算仍可针对目标收紧，不能用它的成功代替整段证明。
 
-以纳米计，叶段宽为 `h`，端点的累计行程区间向外取整到纳米，以区间的整数中点作折线 `C`，两端取相同的取整规则。令 `r` 为两端中较大的中点误差半径，`[a,b]` 为此段三维速率界（行程对站位差的导数）。任意比例 `t ∈ [0,1]` 上，真实行程与真实端点线性插值的差等于 `h t(1−t)` 乘以两侧平均速率之差。故全段有
+以纳米计，叶段宽为 `h`，端点的累计行程区间向外取整到纳米，以区间的整数中点作折线 `C`，两端取相同的取整规则。令 `r` 为两端中较大的中点误差半径，`[a,b]` 为此段三维速率界（行程对站位差的导数）。任意比例 `t ∈ [0,1]` 上，真实行程与真实端点线性插值的差等于 `h t(1−t)` 乘以两侧平均速率之差。按行驶方向给叶段编号，以 `ΔCᵢ > 0` 表示段内折线增量，`Aᵢ` 表示本段允许的误差直径。下列第一行为各段误差界，第二行定义允许直径，授予须证明后两行：
 
 ```text
-|真实行程 − C| ≤ R = r + ceil(h (b−a) / 4)
-m = min(各叶段 ΔC / h) > 0
-2 max R ≤ m (站位容差 − 2 纳米)
+|真实行程 − C| ≤ Rᵢ = rᵢ + ceil(hᵢ (bᵢ−aᵢ) / 4)
+Aᵢ = floor((站位容差 − 2 纳米) ΔCᵢ / hᵢ)
+Rᵢ ≤ 站位容差
+Rᵢ + Rⱼ ≤ min(Aᵢ … Aⱼ)，对可能同时含解的任意两段 i ≤ j
 ```
 
 可进一步收紧**两侧平均速率之差**的上界。设水平速度为 `v`，竖直速度为 `w`，均对站位差求导。以区间运算取 `M ≥ max |v · v′|` 和覆盖 `w²` 的区间宽度 `W`。对左段一点 `u` 和右段一点 `s`，三维速率平方之差的绝对值至多为 `2M(s−u) + W`。除以两点速率之和（至少 `2a > 0`）并在两段上分别取平均，因 `s−u` 的平均为 `h/2`，可在半径公式中以 `min(b−a, (Mh+W)/(2a))` 代替 `b−a`。竖直项保留整段外包，不要求坡面在接缝有二阶导数。只使用本段已求得的速度与水平加速度界，不新增几何采样。
 
-各段共享端点，所以跨任意多段，折线增量也至少为站位增量的 `m` 倍。对行程 `d`，逐段反解 `d−R ≤ C ≤ d+R`，保留与叶段相交的全部解并取包络。真实解必在其中。任意两解的站位差至多为 `2 max R / m`，两端分别向外取整共至多增加 2 纳米。全长区间与目标相交时还须包含终点，它同样满足末段误差界。超过全长上界时只取终点，清尾余程仍扣除全长上界。沿站位递减的候选最后按方向映回绝对站位。
+各段共享端点，折线连续递增。对行程 `d`，区间 `[d−Rᵢ, d+Rᵢ]` 与叶段 `i` 的折线值域相交时，该段可能含解。逐段反解并取包络，真实解必在其中。设首个和末个可能含解的叶段为 `i`、`j`，两端解的折线值至多相差 `Rᵢ+Rⱼ`，其间斜率不低于 `i` 至 `j` 各段的最小值，故站位差不超过容差减 2 纳米。两端分别向外取整共至多增加 2 纳米。全长区间与目标相交时还须包含终点，它同样满足末段误差界。超过全长上界时只取终点，清尾余程仍扣除全长上界。沿站位递减的候选最后按方向映回绝对站位。
+
+遍历时只保留最近一组连续叶段的最大 `R`、最小 `A` 和 `max(C+R)`，`C` 取叶段末端值。新叶段须自身满足 `2R ≤ A`，其 `R` 与组内最大 `R` 之和也不得超过组内最小 `A` 与自身 `A` 中的较小者。接受末端为 `Cⱼ` 的叶段后，若原组的 `max(C+R)` 加站位容差仍小于 `Cⱼ`，则原组不会与任何后续叶段同时含解，只留新叶段；否则并入原组。
+
+上述分组判定尚未实施。[#1955][issue-1955] 实施前，运行时仍以全部已访问叶段的最大 `R` 和最小 `A` 核对 `2R ≤ A`。
 
 用向外舍入求半径，用整数交叉乘积或向下取整的斜率预算核对不等式。授予、首拍、续行、停止线前视和冷恢复共用相同的已选轨迹分段。查找只使用整段遍历中的叶段，不能因查询值而再细分或重试。整段证明失败、工作耗尽或数值越界时不授予，恢复时也不得接受这份预约。单次上限仍为 4,096，调用方更小的预算照用。提交态站位容差仍为 1 毫米。姿态、各侧车身、实体扫过和其他准入条件各自核对，不能由行程反查代替。
 
@@ -941,6 +946,7 @@ dP/ds_r = (1 − bκ)·T + aκ·B
 [issue-273]: https://github.com/illusion-tech/laneflow/issues/273
 [issue-1637]: https://github.com/illusion-tech/laneflow/issues/1637
 [issue-1645]: https://github.com/illusion-tech/laneflow/issues/1645
+[issue-1955]: https://github.com/illusion-tech/laneflow/issues/1955
 [static-route-steps]: shared-static-network.md#static-route-steps
 [g1-decision]: https://github.com/illusion-tech/laneflow/pull/1522
 [graded-test]: https://github.com/illusion-tech/laneflow/blob/a51a77c607abf3d91e0a2078973297f30324da03/crates/laneflow-compiler/tests/native_road_curves.rs#L444
