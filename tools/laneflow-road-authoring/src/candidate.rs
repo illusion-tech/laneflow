@@ -36,7 +36,7 @@ impl Candidate<'_> {
     }
 }
 
-impl Authoring<'_> {
+impl Authoring {
     /// 从全部 LFRE 模块建立新候选。开始编辑即作废旧候选，即使新编辑编译失败。
     /// 后续差异始终相对最后一次成功提交的 LFCA 生成。
     ///

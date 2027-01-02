@@ -71,7 +71,7 @@ fn missing_interior_surface_cannot_borrow_an_approach_or_change_a_live_world() {
     let publication = tool
         .publish(&disabled, Consent::default(), &publisher())
         .unwrap();
-    let net = publication.network();
+    let net = publication.publication().network();
     let policy = RightOfWayPolicySetId::from_untyped(
         derive_canonical_stable_id_v1(EntityKind::RightOfWayPolicySet, "city", "policy").unwrap(),
     );
@@ -85,7 +85,7 @@ fn missing_interior_surface_cannot_borrow_an_approach_or_change_a_live_world() {
     let enter = || {
         let mut world = host::install_configured(
             net,
-            host::editable(publication),
+            host::editable(&publication),
             profiles(),
             WorldPolicySelection::Pinned(PolicyPin { policy }),
         );
@@ -307,9 +307,10 @@ fn missing_interior_surface_cannot_borrow_an_approach_or_change_a_live_world() {
         Err(Error::Blocked)
     ));
     assert!(std::ptr::eq(
-        tool.published().unwrap().report(),
-        disabled.report()
+        tool.published().unwrap(),
+        publication.publication()
     ));
+    assert!(std::ptr::eq(publication.report(), disabled.report()));
     unchanged();
 
     // 两个世界从同一入口状态继续运行，逐步核对到车尾离开、原预约释放。

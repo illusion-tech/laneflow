@@ -15,8 +15,8 @@
 //!     let mut tool = Authoring::default();
 //!     let candidate = tool.prepare(inputs, options)?;
 //!     let review = tool.start(&candidate, Validation::default())?.run()?;
-//!     let publication = tool.publish(&review, Consent::default(), publisher)?;
-//!     assert_eq!(publication.objects().network_revision(), candidate.network().network_revision());
+//!     let receipt = tool.publish(&review, Consent::default(), publisher)?;
+//!     assert_eq!(receipt.publication().objects().network_revision(), candidate.network().network_revision());
 //!     Ok(())
 //! }
 //! ```
@@ -34,7 +34,7 @@ use laneflow_passability::{
     RequestLimits, Selection, prepare,
 };
 use laneflow_static_network::{BuildError, SharedNetworkRevision};
-pub use publication::{Consent, Publication};
+pub use publication::{Consent, Publication, Receipt};
 
 #[derive(Debug)]
 pub enum Error {
@@ -70,25 +70,29 @@ impl std::error::Error for Error {}
 
 /// 编制只接受带有基本覆盖清单的请求。独立行程试算留在分析包。
 #[derive(Clone, Copy, Debug, Default)]
-pub enum Scope<'a> {
+pub enum Scope<'a, 'base> {
     #[default]
     Disabled,
     Full(&'a FullNetwork<'a>),
     Selected(&'a Selection<'a>),
-    Affected(&'a FullNetwork<'a>),
+    /// 只借用上次发布的回执至本次求证结束。未保留回执时全量重算。
+    Affected {
+        plan: &'a FullNetwork<'a>,
+        previous: Option<&'base Receipt<'base>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Validation<'a> {
-    pub scope: Scope<'a>,
+pub struct Validation<'a, 'base> {
+    pub scope: Scope<'a, 'base>,
     pub condition: Condition,
 }
 
-/// 一个发布位置。调用方保留当前发布借用的来源、候选、清单、报告及明确确认。
+/// 一个发布位置。只持有当前制品和受检修订，不延长编辑输入及确认的借用。
 /// 每次提交同时撤销待处理工作，故同一候选只可能对应编制时的那一份发布基线。
 #[derive(Default)]
-pub struct Authoring<'published> {
-    published: Option<Publication<'published>>,
+pub struct Authoring {
+    published: Option<Arc<Publication>>,
     candidate: Option<Arc<SharedNetworkRevision>>,
     pending: Option<Arc<Cancellation>>,
     condition: Condition,
@@ -97,8 +101,7 @@ pub struct Authoring<'published> {
 /// 可交给后台执行的单次查询。只在受影响范围下借用既有报告。
 pub struct Job<'a, 'base> {
     candidate: &'a Candidate<'a>,
-    scope: Scope<'a>,
-    baseline: Option<Baseline<'base>>,
+    scope: Scope<'a, 'base>,
     stop: Arc<Cancellation>,
 }
 
@@ -142,13 +145,17 @@ impl<'a> Job<'a, '_> {
     ) -> Result<Review<'a>, Error> {
         let request = match self.scope {
             Scope::Disabled => Request::Disabled,
-            Scope::Full(plan) | Scope::Affected(plan) => Request::Full(plan),
+            Scope::Full(plan) | Scope::Affected { plan, .. } => Request::Full(plan),
             Scope::Selected(selection) => Request::Selected(selection),
         };
         let prepared = prepare(self.candidate.network(), request, limits, &self.stop)
             .map_err(Error::Analysis)?;
-        let report = if matches!(self.scope, Scope::Affected(_)) {
-            prepared.run_affected(self.baseline, workers)
+        let report = if let Scope::Affected { previous, .. } = self.scope {
+            let baseline = previous.map(|receipt| Baseline {
+                network: receipt.publication().network(),
+                report: receipt.report(),
+            });
+            prepared.run_affected(baseline, workers)
         } else {
             prepared.run(workers)
         }
@@ -161,10 +168,10 @@ impl<'a> Job<'a, '_> {
     }
 }
 
-impl<'published> Authoring<'published> {
+impl Authoring {
     #[must_use]
-    pub fn published(&self) -> Option<&Publication<'published>> {
-        self.published.as_ref()
+    pub fn published(&self) -> Option<&Publication> {
+        self.published.as_deref()
     }
 
     fn cancel_pending(&mut self) {
@@ -182,12 +189,12 @@ impl<'published> Authoring<'published> {
     /// 对当前受检候选发起一次查询。即使清单或修订号相同，旧查询也随之失效。
     ///
     /// # Errors
-    /// 拒绝其他编制位置、过期候选和关闭验证时的阻止条件。
-    pub fn start<'a>(
+    /// 拒绝其他编制位置、过期候选、错配的发布回执和关闭验证时的阻止条件。
+    pub fn start<'a, 'base>(
         &mut self,
         candidate: &'a Candidate<'a>,
-        validation: Validation<'a>,
-    ) -> Result<Job<'a, 'published>, Error> {
+        validation: Validation<'a, 'base>,
+    ) -> Result<Job<'a, 'base>, Error> {
         self.check_candidate(candidate)?;
         self.cancel_pending();
         if matches!(validation.scope, Scope::Disabled)
@@ -195,21 +202,22 @@ impl<'published> Authoring<'published> {
         {
             return Err(Error::Analysis(AnalysisError::DisabledCondition));
         }
-        let baseline = if matches!(validation.scope, Scope::Affected(_)) {
-            self.published.as_ref().map(|previous| Baseline {
-                network: previous.network(),
-                report: previous.report(),
-            })
-        } else {
-            None
-        };
+        if let Scope::Affected {
+            previous: Some(receipt),
+            ..
+        } = validation.scope
+            && !self
+                .published()
+                .is_some_and(|p| std::ptr::eq(p, receipt.publication()))
+        {
+            return Err(Error::Analysis(AnalysisError::WrongBaseline));
+        }
         let stop = Arc::new(Cancellation::default());
         self.pending = Some(Arc::clone(&stop));
         self.condition = validation.condition;
         Ok(Job {
             candidate,
             scope: validation.scope,
-            baseline,
             stop,
         })
     }

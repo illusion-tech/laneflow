@@ -18,8 +18,10 @@
 4. `assess` 预览判断。需要时单独确认覆盖排除或继续条件。仅更改结果处理可用 `set_condition`
    重判原报告。更改验证策略、目标、额度或范围时重新 `start`。
 5. 向 `publish` 提交原 `Review`、`Consent` 与发布者来源。工具复核条件，通过编译器从同一套
-   制品构造 LFCP，再检查取消信号。成功后可用 `published()` 取回原来源、修订、LFCA、LFSM、
-   LFSD、LFCP、报告及判断依据。工具借用来源、候选、清单、报告和确认，调用方须保留这些输入。
+   制品构造 LFCP，再检查取消信号。成功时，`published()` 返回的
+   `Publication` 持有受检修订、LFCA、LFSM、LFSD、LFCP 和提交判断。`publish` 同时返回
+   `Receipt`，用 `publication()` 访问同一份发布，用 `modules()`、`report()` 和 `consent()`
+   取回原来源、报告和确认。保留回执期间，调用方须保留本次候选、来源、清单、报告及确认。
 
 例如，已经有 `candidate`、该候选的全量清单 `plan` 和发布者来源 `publisher` 时，
 以下调用只允许所有目标均已证通过、覆盖完整的候选提交。
@@ -33,7 +35,8 @@ let validation = Validation {
     condition: Condition::RequirePass,
 };
 let review = tool.start(&candidate, validation)?.run()?;
-let publication = tool.publish(&review, Consent::default(), &publisher)?;
+let receipt = tool.publish(&review, Consent::default(), &publisher)?;
+let publication = receipt.publication();
 ```
 
 ## 选择范围和条件
@@ -43,8 +46,10 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
 - `Scope::Full` 从候选重列基本覆盖。每一组车型和载荷可以独立选择固定参考姿态或可变车体姿态。
 - `Scope::Selected` 按走廊稳定身份和车型载荷选择完整行程。独立试算缺少基本覆盖清单，
   只能交给分析包查询。
-- `Scope::Affected` 仍需完整新清单。工具只对照当前发布的受检路网和原报告。无发布或旧范围
-  不完整时退回全量并说明原因。重新清点覆盖，复用的失败和未证项仍参与判断。
+- `Scope::Affected { plan: &plan, previous: Some(&receipt) }` 要求完整新清单和该位置最后一次
+  成功发布的回执。另一位置或更早的回执会被拒绝，即使路网修订相同。没有保留回执时传
+  `previous: None`，照常使用已发布的 LFCA 生成差异，验证退回全量。旧报告范围不完整也会
+  退回全量并说明原因。重新清点覆盖，复用的失败和未证项仍参与判断。
 
 三种启用范围都要求 `Trial::basis` 为 `VehicleBasis::Declared`。假设车型只能单独试算，
 不能通过缩小选择范围或复用旧报告进入发布清单。
@@ -63,6 +68,11 @@ let publication = tool.publish(&review, Consent::default(), &publisher)?;
   预览与发布使用同一清单。排除只收窄声明范围，不能删除工况或抵消失败。
 
 ## 编辑、取消和宿主边界
+
+同一个 `Authoring` 可以在循环内连续编制和发布。无需复用验证时，各次编辑的局部变量可在
+循环末尾释放。要复用时，只需把上一份回执及其借用的输入保留到本次求证结束。新 `Review`
+不再借用旧回执，旧的确认和排除也不会迁移。宿主如需在编辑失败后查看上次完整依据，应保留
+回执至新发布成功或自行持久化。见[编辑循环与回执测试][tests]。
 
 重新 `prepare` 或 `discard` 即作废旧候选。重新 `start` 即作废旧查询，即使修订号和请求内容相同。
 可在运行前取得 `Job::cancellation()`，并在提交前调用 `cancel()`。

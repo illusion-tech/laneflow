@@ -19,6 +19,162 @@ use laneflow_static_network::{
 use support::*;
 
 #[test]
+fn one_authoring_slot_can_publish_loop_local_edits_and_keep_the_diff_base() {
+    let compiler = PortableEmissionProvenance::try_new("authoring").unwrap();
+    let mut tool = Authoring::default();
+    let mut previous = None;
+    for speed in [10., 11., 12.] {
+        let input = source(speed);
+        let inputs = modules(input.as_bytes());
+        let candidate = tool.prepare(&inputs, options(&compiler)).unwrap();
+        let review = tool
+            .start(&candidate, Validation::default())
+            .unwrap()
+            .run()
+            .unwrap();
+        let publication = tool
+            .publish(&review, Consent::default(), &publisher())
+            .unwrap();
+        if let Some(id) = previous {
+            assert!(
+                matches!(publication.publication().objects().expected_semantic_diff_base(),
+                ExpectedSemanticDiffBase::Artifact {network_revision, ..} if network_revision == id)
+            );
+        }
+        previous = Some(publication.publication().network().network_revision());
+    }
+    assert_eq!(
+        previous,
+        Some(tool.published().unwrap().network().network_revision())
+    );
+}
+
+#[test]
+fn an_affected_review_outlives_the_previous_sources_and_receipt() {
+    let compiler = PortableEmissionProvenance::try_new("authoring").unwrap();
+    let mut tool = Authoring::default();
+    let input = source(11.);
+    let inputs = modules(input.as_bytes());
+    let candidate;
+    let cases;
+    let journeys;
+    let plan;
+    let review = {
+        let old = source(10.);
+        let old_inputs = modules(old.as_bytes());
+        let base = tool.prepare(&old_inputs, options(&compiler)).unwrap();
+        let previous = Plan::new(base.network(), vec![trial(base.network())]);
+        let visits = previous.journeys();
+        let full = previous.full(&visits);
+        let r = tool
+            .start(
+                &base,
+                Validation {
+                    scope: Scope::Full(&full),
+                    condition: Condition::ReportOnly,
+                },
+            )
+            .unwrap()
+            .run()
+            .unwrap();
+        let gaps = exclusions(r.report());
+        let receipt = tool
+            .publish(
+                &r,
+                Consent {
+                    exclusions: &gaps,
+                    ..Consent::default()
+                },
+                &publisher(),
+            )
+            .unwrap();
+
+        candidate = tool.prepare(&inputs, options(&compiler)).unwrap();
+        cases = Plan::new(candidate.network(), vec![trial(candidate.network())]);
+        journeys = cases.journeys();
+        plan = cases.full(&journeys);
+        tool.start(
+            &candidate,
+            Validation {
+                scope: Scope::Affected {
+                    plan: &plan,
+                    previous: Some(&receipt),
+                },
+                condition: Condition::ReportOnly,
+            },
+        )
+        .unwrap()
+        .run()
+        .unwrap()
+    };
+    assert_eq!(
+        review.report().execution()[0].action,
+        Action::Reused { previous: 0 }
+    );
+    let receipt = tool
+        .publish(&review, Consent::default(), &publisher())
+        .unwrap();
+    assert!(receipt.consent().exclusions.is_empty());
+    assert_eq!(receipt.modules()[0].source_bytes(), input.as_bytes());
+}
+
+#[test]
+fn affected_requires_the_exact_publication_even_after_an_identical_rebuild() {
+    let input = source(10.);
+    let inputs = modules(input.as_bytes());
+    let compiler = PortableEmissionProvenance::try_new("authoring").unwrap();
+    let mut tool = Authoring::default();
+    let first = tool.prepare(&inputs, options(&compiler)).unwrap();
+    let r1 = tool
+        .start(&first, Validation::default())
+        .unwrap()
+        .run()
+        .unwrap();
+    let previous = tool.publish(&r1, Consent::default(), &publisher()).unwrap();
+    let second = tool.prepare(&inputs, options(&compiler)).unwrap();
+    let r2 = tool
+        .start(&second, Validation::default())
+        .unwrap()
+        .run()
+        .unwrap();
+    let current = tool.publish(&r2, Consent::default(), &publisher()).unwrap();
+    let next = tool.prepare(&inputs, options(&compiler)).unwrap();
+    let cases = Plan::new(next.network(), vec![trial(next.network())]);
+    let journeys = cases.journeys();
+    let plan = cases.full(&journeys);
+    let affected = |previous| Validation {
+        scope: Scope::Affected {
+            plan: &plan,
+            previous,
+        },
+        condition: Condition::ReportOnly,
+    };
+    assert_eq!(
+        previous.publication().network().network_revision(),
+        plan.revision
+    );
+    assert!(matches!(
+        tool.start(&next, affected(Some(&previous))),
+        Err(Error::Analysis(AnalysisError::WrongBaseline))
+    ));
+    let review = tool.start(&next, affected(None)).unwrap().run().unwrap();
+    assert_eq!(review.report().update(), Update::Full(Fallback::NoBaseline));
+    let review = tool
+        .start(&next, affected(Some(&current)))
+        .unwrap()
+        .run()
+        .unwrap();
+    assert_eq!(
+        review.report().update(),
+        Update::Full(Fallback::IncompleteBaseline)
+    );
+    assert!(std::ptr::eq(
+        tool.published().unwrap(),
+        current.publication()
+    ));
+}
+
+#[test]
 fn disabled_and_mixed_strategies_publish_identical_objects_and_install_the_checked_network() {
     let input = source(10.);
     let inputs = modules(input.as_bytes());
@@ -38,19 +194,22 @@ fn disabled_and_mixed_strategies_publish_identical_objects_and_install_the_check
         .publish(&disabled, Consent::default(), &publisher())
         .unwrap();
     assert_eq!(
-        first.objects().expected_semantic_diff_base(),
+        first.publication().objects().expected_semantic_diff_base(),
         ExpectedSemanticDiffBase::Genesis
     );
-    assert!(std::ptr::eq(first.network().as_ref(), candidate.network()));
+    assert!(std::ptr::eq(
+        first.publication().network().as_ref(),
+        candidate.network()
+    ));
     preflight_object_values(
-        first.descriptor().bytes(),
+        first.publication().descriptor().bytes(),
         PortableObjectKind::CanonicalPublicationDescriptor,
         FormatLimits::HARD,
     )
     .unwrap();
-    install(first);
-    let original = first.objects().clone();
-    let descriptor = first.descriptor().clone();
+    install(&first);
+    let original = first.publication().objects().clone();
+    let descriptor = first.publication().descriptor().clone();
 
     for (fixed, variable) in [(true, false), (false, true), (true, true)] {
         let mut tool = Authoring::default();
@@ -100,16 +259,16 @@ fn disabled_and_mixed_strategies_publish_identical_objects_and_install_the_check
             ..Consent::default()
         };
         let checked = tool.publish(&review, consent, &publisher()).unwrap();
-        assert_eq!(checked.condition(), Condition::RequirePass);
-        assert_eq!(checked.decision(), Decision::Continue);
+        assert_eq!(checked.publication().condition(), Condition::RequirePass);
+        assert_eq!(checked.publication().decision(), Decision::Continue);
         assert_eq!(checked.consent().exclusions.len(), excluded.len());
         assert_eq!(
-            checked.network().network_revision(),
+            checked.publication().network().network_revision(),
             original.network_revision()
         );
-        assert_eq!(checked.objects(), &original);
-        assert_eq!(checked.descriptor(), &descriptor);
-        install(checked);
+        assert_eq!(checked.publication().objects(), &original);
+        assert_eq!(checked.publication().descriptor(), &descriptor);
+        install(&checked);
     }
 }
 
@@ -125,10 +284,10 @@ fn rejection_cancellation_or_bad_lfre_never_advances_the_published_baseline() {
         .unwrap()
         .run()
         .unwrap();
-    let mut world = install(
-        tool.publish(&baseline, Consent::default(), &publisher())
-            .unwrap(),
-    );
+    let receipt = tool
+        .publish(&baseline, Consent::default(), &publisher())
+        .unwrap();
+    let mut world = install(&receipt);
     let old_binding = world.world_binding();
 
     let second = source(11.);
@@ -142,7 +301,10 @@ fn rejection_cancellation_or_bad_lfre_never_advances_the_published_baseline() {
     let journeys = cases.journeys();
     let plan = cases.full(&journeys);
     let rules = Validation {
-        scope: Scope::Affected(&plan),
+        scope: Scope::Affected {
+            plan: &plan,
+            previous: Some(&receipt),
+        },
         condition: Condition::BlockOnFailure,
     };
     let short = laneflow_passability::RequestLimits {
@@ -160,8 +322,8 @@ fn rejection_cancellation_or_bad_lfre_never_advances_the_published_baseline() {
         )))
     ));
     assert!(std::ptr::eq(
-        tool.published().unwrap().report(),
-        baseline.report()
+        tool.published().unwrap(),
+        receipt.publication()
     ));
 
     let blocked = tool.start(&candidate, rules).unwrap().run().unwrap();
@@ -213,9 +375,9 @@ fn rejection_cancellation_or_bad_lfre_never_advances_the_published_baseline() {
     ));
 
     let still = tool.published().unwrap();
-    assert!(std::ptr::eq(still.report(), baseline.report()));
+    assert!(std::ptr::eq(still, receipt.publication()));
     assert!(std::ptr::eq(still.network().as_ref(), old.network()));
-    assert_eq!(still.modules()[0].source_bytes(), first.as_bytes());
+    assert_eq!(receipt.modules()[0].source_bytes(), first.as_bytes());
     assert_eq!(world.world_binding(), old_binding);
     let mut settings = options(&compiler);
     let config = laneflow_format::FormatLimitConfig {
@@ -243,16 +405,18 @@ fn rejection_cancellation_or_bad_lfre_never_advances_the_published_baseline() {
         Err(Error::Publication(_))
     ));
     assert!(std::ptr::eq(
-        tool.published().unwrap().report(),
-        baseline.report()
+        tool.published().unwrap(),
+        receipt.publication()
     ));
     let committed = tool
         .publish(&fresh, Consent::default(), &publisher())
         .unwrap();
     assert_eq!(world.world_binding(), old_binding);
-    host::cutover(&mut world, committed);
-    assert!(matches!(committed.objects().expected_semantic_diff_base(),
-        ExpectedSemanticDiffBase::Artifact { network_revision, .. } if network_revision == old.network().network_revision()));
+    host::cutover(&mut world, &committed);
+    assert!(
+        matches!(committed.publication().objects().expected_semantic_diff_base(),
+        ExpectedSemanticDiffBase::Artifact { network_revision, .. } if network_revision == old.network().network_revision())
+    );
     assert!(matches!(
         tool.publish(&fresh, Consent::default(), &publisher()),
         Err(Error::Stale)
@@ -293,15 +457,16 @@ fn affected_rebuild_keeps_even_zero_work_failures_and_uncertainty_in_the_decisio
             .run()
             .unwrap();
         let old_gaps = exclusions(first.report());
-        tool.publish(
-            &first,
-            Consent {
-                exclusions: &old_gaps,
-                ..Consent::default()
-            },
-            &publisher(),
-        )
-        .unwrap();
+        let receipt = tool
+            .publish(
+                &first,
+                Consent {
+                    exclusions: &old_gaps,
+                    ..Consent::default()
+                },
+                &publisher(),
+            )
+            .unwrap();
 
         let current = tool.prepare(&edited, options(&compiler)).unwrap();
         assert_ne!(
@@ -312,7 +477,10 @@ fn affected_rebuild_keeps_even_zero_work_failures_and_uncertainty_in_the_decisio
         let journeys = cases.journeys();
         let plan = cases.full(&journeys);
         let validation = Validation {
-            scope: Scope::Affected(&plan),
+            scope: Scope::Affected {
+                plan: &plan,
+                previous: Some(&receipt),
+            },
             condition: Condition::BlockOnFailure,
         };
         let review = tool.start(&current, validation).unwrap().run().unwrap();
@@ -354,13 +522,16 @@ fn affected_rebuild_keeps_even_zero_work_failures_and_uncertainty_in_the_decisio
             Err(Error::Blocked)
         ));
         assert!(std::ptr::eq(
-            tool.published().unwrap().report(),
-            first.report()
+            tool.published().unwrap(),
+            receipt.publication()
         ));
         tool.set_condition(&review, Condition::ReportOnly).unwrap();
         let committed = tool.publish(&review, consent, &publisher()).unwrap();
         assert!(std::ptr::eq(committed.report(), report));
-        assert_eq!(committed.network().network_revision(), plan.revision);
+        assert_eq!(
+            committed.publication().network().network_revision(),
+            plan.revision
+        );
     }
 }
 

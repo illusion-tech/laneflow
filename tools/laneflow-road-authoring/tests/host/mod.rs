@@ -2,7 +2,7 @@ use std::{num::NonZeroU32, sync::Arc};
 
 use laneflow_compiler::profile_set::compile_profile_set;
 use laneflow_format::{FormatLimits, check_post_emission_bundle};
-use laneflow_road_authoring::Publication;
+use laneflow_road_authoring::Receipt;
 use laneflow_runtime::{
     CommittedNetworkSource, CutoverPreflightLimits, CutoverTransactionLimits, EditableDiffBase,
     ExecutionConfig, LfcaOriginBinding, MigrationPolicyKind, NetworkRevisionCutoverDescriptor,
@@ -12,9 +12,13 @@ use laneflow_runtime::{
 use laneflow_static_contract::SEMANTIC_DIFF_FORMAT_VERSION;
 use laneflow_static_network::{CheckedParticipantProfileSet, SharedNetworkRevision};
 
-pub(super) fn editable(publication: &Publication<'_>) -> CommittedNetworkSource {
-    let network = publication.network();
-    let artifact = publication.objects().canonical_artifact().bytes();
+pub(super) fn editable(publication: &Receipt<'_>) -> CommittedNetworkSource {
+    let network = publication.publication().network();
+    let artifact = publication
+        .publication()
+        .objects()
+        .canonical_artifact()
+        .bytes();
     let module = publication.modules()[0];
     let state = RoadEditingState::try_new(vec![RoadEditingStateModule::new(
         module.expected_source_document_key().into(),
@@ -26,9 +30,9 @@ pub(super) fn editable(publication: &Publication<'_>) -> CommittedNetworkSource 
     CommittedNetworkSource::Editable { state, diff_base }
 }
 
-pub fn install(publication: &Publication<'_>) -> TrafficWorld {
-    let objects = publication.objects();
-    let network = publication.network();
+pub fn install(publication: &Receipt<'_>) -> TrafficWorld {
+    let objects = publication.publication().objects();
+    let network = publication.publication().network();
     let world = install_with_source(network, editable(publication));
     check_corrupted_object(objects, network);
     world
@@ -91,13 +95,15 @@ fn check_corrupted_object(
     );
 }
 
-pub fn cutover(world: &mut TrafficWorld, target: &Publication<'_>) {
+pub fn cutover(world: &mut TrafficWorld, target: &Receipt<'_>) {
     let old = world.revision();
     let old_source = world.committed_source().clone();
-    let diff = target.objects().semantic_diff();
+    let diff = target.publication().objects().semantic_diff();
     let descriptor = NetworkRevisionCutoverDescriptor::new(
         LfcaOriginBinding::from_canonical_origin(*old.canonical_origin()),
-        LfcaOriginBinding::from_canonical_origin(*target.network().canonical_origin()),
+        LfcaOriginBinding::from_canonical_origin(
+            *target.publication().network().canonical_origin(),
+        ),
         Some(SemanticDiffOriginBinding::new(
             SEMANTIC_DIFF_FORMAT_VERSION,
             diff.digest(),
@@ -112,7 +118,7 @@ pub fn cutover(world: &mut TrafficWorld, target: &Publication<'_>) {
     // 工具交付不能跳过宿主准入。先错交旧来源，再对同一世界使用正确的目标。
     assert!(matches!(
         world.prepare_cross_revision_cutover(
-            Arc::clone(target.network()),
+            Arc::clone(target.publication().network()),
             old_source.clone(),
             &descriptor,
             diff.bytes(),
@@ -126,7 +132,7 @@ pub fn cutover(world: &mut TrafficWorld, target: &Publication<'_>) {
     let source = editable(target);
     let prepared = world
         .prepare_cross_revision_cutover(
-            Arc::clone(target.network()),
+            Arc::clone(target.publication().network()),
             source.clone(),
             &descriptor,
             diff.bytes(),
@@ -137,7 +143,10 @@ pub fn cutover(world: &mut TrafficWorld, target: &Publication<'_>) {
     assert!(Arc::ptr_eq(&world.revision(), &old));
     let commit = prepared.commit(world).unwrap();
     assert_eq!(commit.world_generation, world.world_generation());
-    assert!(Arc::ptr_eq(&world.revision(), target.network()));
+    assert!(Arc::ptr_eq(
+        &world.revision(),
+        target.publication().network()
+    ));
     assert_eq!(world.committed_source(), &source);
 }
 

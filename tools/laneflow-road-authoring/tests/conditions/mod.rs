@@ -77,7 +77,10 @@ fn every_enabled_decision_is_enforced_for_full_selected_and_affected_requests() 
                 let scope = [
                     Scope::Full(&plan),
                     Scope::Selected(&selection),
-                    Scope::Affected(&plan),
+                    Scope::Affected {
+                        plan: &plan,
+                        previous: None,
+                    },
                 ][mode];
                 let review = tool
                     .start(&candidate, Validation { scope, condition })
@@ -86,7 +89,7 @@ fn every_enabled_decision_is_enforced_for_full_selected_and_affected_requests() 
                     .unwrap();
                 let report = review.report();
                 assert_eq!(report.entries()[0].selected, verdict, "{case:?} {mode}");
-                if matches!(scope, Scope::Affected(_)) {
+                if matches!(scope, Scope::Affected { .. }) {
                     assert_eq!(report.update(), Update::Full(Fallback::NoBaseline));
                 }
                 let exclusions = if matches!(case, Gap) {
@@ -128,7 +131,7 @@ fn every_enabled_decision_is_enforced_for_full_selected_and_affected_requests() 
                     }
                 }
                 let published = tool.publish(&review, consent, &publisher()).unwrap();
-                assert_eq!(published.decision(), expected);
+                assert_eq!(published.publication().decision(), expected);
                 assert_eq!(published.report().entries()[0].selected, verdict);
                 assert_eq!(
                     published.consent().confirmations.len(),
@@ -261,7 +264,7 @@ fn approvals_bind_every_original_row_and_reason_even_on_an_identical_restart() {
     tool.set_condition(&current, Condition::BlockOnFailure)
         .unwrap();
     let published = tool.publish(&current, consent, &publisher()).unwrap();
-    assert_eq!(published.decision(), Decision::Confirm);
+    assert_eq!(published.publication().decision(), Decision::Confirm);
     assert!(std::ptr::eq(
         published.consent().confirmations[0].row,
         &published.report().entries()[0]
@@ -321,6 +324,6 @@ fn an_unproven_row_needing_consent_cannot_hide_a_failure_or_be_erased_by_exclusi
         report.coverage().iter().filter(|r| r.is_gap()).count(),
         gaps.len()
     );
-    assert_eq!(published.objects(), &direct);
-    install(published);
+    assert_eq!(published.publication().objects(), &direct);
+    install(&published);
 }
