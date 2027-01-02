@@ -79,6 +79,9 @@ const AGAIN_MARK: &str = "data-part=\"again\"";
 const SCRUB: &str = "[data-part=\"scrub\"]";
 const COUNT: &str = "[data-part=\"count\"]";
 const TIP: &str = "[data-part=\"tip\"]";
+/// 重放演示的画面，以及画面滚出去之后下方的控件仍然可见的矮窗口。
+const BOARD: &str = ".board";
+const CONTROLS_ONLY: (u32, u32) = (1100, 420);
 /// 在时间轴上点按的位置，以离中点的距离占全长的比例计：先后移走两辆车的时刻，以及比较结论的时刻。
 const EARLY: f64 = -0.33;
 const MIDWAY: f64 = -0.16;
@@ -224,21 +227,19 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 return Ok(());
             }
             check_theme(&browser, port)?;
-            if fs::read_to_string(dist.join("index.html"))
-                .is_ok_and(|page| page.contains(PROGRESS_MARK))
-            {
+            let home = fs::read_to_string(dist.join("index.html")).unwrap_or_default();
+            if home.contains(PROGRESS_MARK) {
                 check_loading(&browser, &shared, port)?;
             }
-            if fs::read_to_string(dist.join("index.html"))
-                .is_ok_and(|page| page.contains(AGAIN_MARK))
-            {
+            if home.contains(AGAIN_MARK) {
                 check_operations(&browser, port)?;
             }
             check_live_language(&browser, gate, port)?;
             check_missing_scripts(&browser, &shared.missing, port)?;
-            if fs::read_to_string(dist.join("index.html"))
-                .is_ok_and(|page| page.contains(MENU_MARK))
-            {
+            if home.contains(AGAIN_MARK) {
+                check_low_window(&browser, port)?;
+            }
+            if home.contains(MENU_MARK) {
                 check_menu(&browser, port)?;
             }
             if has_script(dist, GLASS_SCRIPT)? {
@@ -668,6 +669,56 @@ fn check_operations(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// 画面滚出窗口、下方的控件仍然可见时，重放照常推进；整块演示都离开窗口之后才停下。
+fn check_low_window(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.show_in(CONTROLS_ONLY)?;
+    // 上一项核对留下的是 `/`，只差锚点时不会重新载入，因此打开另一种语言的页面。
+    browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[1]))?;
+    let find = |part: &str| browser.find(&format!("{DIGEST_CHECK} {part}"));
+    let [board, remove, again, count] = [find(BOARD)?, find(REMOVE)?, find(AGAIN)?, find(COUNT)?];
+    let can_remove = || {
+        browser
+            .attribute(&remove, "aria-disabled")
+            .map(|value| value.as_deref() == Some("false"))
+    };
+    let is_moving = || {
+        let shown = browser.text(&count)?;
+        thread::sleep(SETTLED);
+        Ok::<_, String>(browser.text(&count)? != shown)
+    };
+
+    // 矮窗口中，按锚点打开时演示还在窗口下方，焦点移到按钮上才滚动到它。
+    let is_shown = wait_until(|| browser.is_displayed(&remove))?;
+    browser.focus(&remove)?;
+    if !is_shown || !wait_until(can_remove)? {
+        return Err("矮窗口中重放演示没有开始，不能移走车辆".to_owned());
+    }
+    browser.press(&remove)?;
+    // 滚动到画面与按钮之间。`press` 会把按钮滚动到窗口中间，画面随之露出，因此先移过焦点，滚动之后只按
+    // 回车键。
+    browser.focus(&again)?;
+    let picture = browser.rect(&board)?;
+    let bottom = side(&picture, "y") + side(&picture, "height");
+    let top = side(&browser.rect(&again)?, "y");
+    browser.scroll(-WHOLE_PAGE)?;
+    browser.scroll(f64::midpoint(bottom, top) as i32)?;
+    browser.strike()?;
+    let is_back = wait_until(can_remove)?;
+    let is_replaying = is_moving()?;
+    browser.scroll(WHOLE_PAGE)?;
+    thread::sleep(SETTLED);
+    let is_still = !is_moving()?;
+    let is_below = bottom < top;
+    if !is_below || !is_back || !is_replaying || !is_still {
+        return Err(format!(
+            "页面可见部分为 {CONTROLS_ONLY:?} 时，重放按钮（{top}）应在画面（到 {bottom}）下方；画面滚出窗口后，\
+             重放应回到起点（{is_back}）并继续推进（{is_replaying}）；整块演示离开窗口后应停下（{is_still}）"
+        ));
+    }
+    println!("重放演示的画面滚出窗口后，用下方的控件仍可以重放");
+    Ok(())
+}
+
 /// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。
 fn check_controls(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     browser.open(&format!("http://127.0.0.1:{port}/"))?;
@@ -728,7 +779,6 @@ fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     browser.click(&browser.find(MENU)?)?;
     let was_open = wait_until(|| browser.is_displayed(&list))?;
     browser.show_in(MENU_WIDE)?;
-    let side = |rect: &Value, size: &str| rect[size].as_f64().unwrap_or(f64::NAN);
     let is_beside = wait_until(|| {
         let [brand, list] = [browser.rect(&brand)?, browser.rect(&list)?];
         Ok(side(&brand, "x") + side(&brand, "width") <= side(&list, "x"))
@@ -791,11 +841,14 @@ fn has_script(dist: &Path, name: &str) -> Result<bool, String> {
         .any(|script| script.file_name().to_string_lossy().starts_with(name)))
 }
 
+/// 元素的位置或大小，以页面左上角为起点。读不到数值时，任何比较的结果都为假。
+fn side(rect: &Value, name: &str) -> f64 {
+    rect[name].as_f64().unwrap_or(f64::NAN)
+}
+
 /// 元素是否完整位于没有滚动的页面的可见部分中。
 fn is_inside(rect: &Value, (width, height): (u32, u32)) -> bool {
-    // 读不到数值时，比较的结果为假。
-    let [x, y, w, h] =
-        ["x", "y", "width", "height"].map(|side| rect[side].as_f64().unwrap_or(f64::NAN));
+    let [x, y, w, h] = ["x", "y", "width", "height"].map(|name| side(rect, name));
     w > 0.0
         && h > 0.0
         && x >= 0.0
