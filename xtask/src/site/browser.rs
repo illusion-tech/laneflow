@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
-use std::mem;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -80,6 +79,9 @@ const AGAIN_MARK: &str = "data-part=\"again\"";
 const SCRUB: &str = "[data-part=\"scrub\"]";
 const COUNT: &str = "[data-part=\"count\"]";
 const TIP: &str = "[data-part=\"tip\"]";
+const TRACK: &str = "[data-part=\"track\"]";
+/// 画面正在改变时带有的属性。
+const MOVING: &str = "data-moving";
 /// 重放演示的画面，以及画面滚出去之后下方的控件仍然可见的矮窗口。
 const BOARD: &str = ".board";
 const CONTROLS_ONLY: (u32, u32) = (1100, 420);
@@ -89,8 +91,8 @@ const MIDWAY: f64 = -0.16;
 const LATE: f64 = -0.08;
 /// 在时间轴上逐个像素向右寻找车辆消失之后的位置，最多试这么多次。
 const TRIES: i32 = 12;
-/// 暂停时，步数在这么久之内不变，画面已经停在点按的时刻。
-const SETTLED: Duration = Duration::from_millis(400);
+/// 两次读取步数的间隔，由此判断演示是否在推进。
+const BETWEEN_READS: Duration = Duration::from_millis(400);
 const PLAY: &str = "[data-part=\"play\"]";
 /// 首屏底部的控件：三个视角、播放、车辆数与倍速。
 const CONTROLS: [&str; 6] = [
@@ -634,7 +636,7 @@ fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result
     let find = |part: &str| browser.find(&format!("{DIGEST_CHECK} {part}"));
     let [verdict, remove, again] = [find(VERDICT)?, find(REMOVE)?, find(AGAIN)?];
     let [play, scrub, count] = [find(PLAY)?, find(SCRUB)?, find(COUNT)?];
-    let tip = find(TIP)?;
+    let [tip, track] = [find(TIP)?, find(TRACK)?];
     let can = |button: &str| {
         browser
             .attribute(button, "aria-disabled")
@@ -656,15 +658,16 @@ fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result
     // 每次点按时间轴上相同的位置，停在相同的一步。返回显示的步数。
     let seek = |share: f64, right: f64| -> Result<String, String> {
         tap(&scrub, width * share + right)?;
-        let mut shown = String::new();
+        // 滑块立即到位，画面随后才追上，追上之前时间轴带有 `data-moving`。绘制停顿时步数也会暂时不变，不能
+        // 由它判断。
         let is_settled = wait_until(|| {
-            thread::sleep(SETTLED);
-            let last = mem::replace(&mut shown, browser.text(&count)?);
-            Ok(last == shown)
+            let is_paused = browser.attribute(&play, "aria-pressed")?.as_deref() == Some("false");
+            Ok(is_paused && !browser.has(&track, MOVING)?)
         })?;
-        is_settled
-            .then_some(shown)
-            .ok_or_else(|| "重放演示暂停后仍在推进".to_owned())
+        if !is_settled {
+            return Err("重放演示暂停后，画面没有停在时间轴上点按的时刻".to_owned());
+        }
+        browser.text(&count)
     };
     // 移走车辆之后会继续播放，因此再暂停。
     let take = || tap(&remove, 0.0).and_then(|()| tap(&play, 0.0));
@@ -789,7 +792,7 @@ fn check_low_window(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     };
     let is_moving = || {
         let shown = browser.text(&count)?;
-        thread::sleep(SETTLED);
+        thread::sleep(BETWEEN_READS);
         Ok::<_, String>(browser.text(&count)? != shown)
     };
 
@@ -810,9 +813,9 @@ fn check_low_window(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     browser.scroll(f64::midpoint(bottom, top) as i32)?;
     browser.strike()?;
     let is_back = wait_until(can_remove)?;
-    let is_replaying = is_moving()?;
+    let is_replaying = wait_until(is_moving)?;
     browser.scroll(WHOLE_PAGE)?;
-    thread::sleep(SETTLED);
+    thread::sleep(BETWEEN_READS);
     let is_still = !is_moving()?;
     let is_below = bottom < top;
     if !is_below || !is_back || !is_replaying || !is_still {
