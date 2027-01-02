@@ -3,6 +3,7 @@
  * 一步、刚按下哪个键，点某一步从那里放起；画面不在屏幕上时，先滚回来再放。
  */
 import { element, prefersStill } from '../demo/page';
+import { onLanguageChange } from '../scripts/language';
 import { isDark, onThemeChange } from '../scripts/theme';
 
 interface Press {
@@ -51,18 +52,28 @@ function connect(player: HTMLElement): void {
   /** 访客要它放着。画面还没有载入，或正在滚回屏幕时，也以它为准。 */
   let isWanted = false;
   let isVisible = false;
+  let hasFailed = false;
   let frame = 0;
 
   /** 控件此刻操作的一段：换外观时，新的一段有画面之前仍是原来的。 */
   const active = (): HTMLVideoElement | undefined => shown ?? coming;
   const position = (): number => shown?.currentTime ?? chosen;
 
+  /** 模板里的文字随页面换语言，由脚本选用的要重新写入。 */
+  const write = (): void => {
+    const label = LABELS[player.dataset['state'] as State];
+    if (label) toggle.ariaLabel = toggle.dataset[label] ?? '';
+    if (!hasFailed) return;
+    for (const clip of clips) {
+      element(clip, '[data-part="label"]', HTMLElement).textContent = clip.dataset['failed'] ?? '';
+    }
+  };
+
   const show = (state: State): void => {
     player.dataset['state'] = state;
-    const label = LABELS[state];
-    toggle.hidden = !label;
-    if (!label) return;
-    toggle.ariaLabel = toggle.dataset[label] ?? '';
+    write();
+    toggle.hidden = !LABELS[state];
+    if (toggle.hidden) return;
     // 刚按下的链接随即隐藏，键盘的焦点交给接替它的按钮。
     if (clips.some((clip) => clip === document.activeElement)) toggle.focus({ preventScroll: true });
   };
@@ -99,9 +110,7 @@ function connect(player: HTMLElement): void {
     drop(shown);
     drop(coming);
     shown = coming = undefined;
-    for (const clip of clips) {
-      element(clip, '[data-part="label"]', HTMLElement).textContent = clip.dataset['failed'] ?? '';
-    }
+    hasFailed = true;
     show('failed');
   };
 
@@ -205,6 +214,7 @@ function connect(player: HTMLElement): void {
   onThemeChange(() => {
     if (active()) load();
   });
+  onLanguageChange(write);
   new IntersectionObserver((changes) => {
     // 页面忙时一次收到几个变化，以最后一个为准。
     isVisible = changes.at(-1)?.isIntersecting ?? false;
