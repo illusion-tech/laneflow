@@ -85,6 +85,11 @@ const MOTION_BYTES: u32 = 4_096;
 const STATUS_BYTES: u32 = 512;
 const _: () = assert!(size_of::<MotionReport<'_>>() <= MOTION_BYTES as usize);
 const _: () = assert!(size_of::<TrialReport>() <= STATUS_BYTES as usize);
+// 即使需要两条运动，每条也至少能容纳一个主体窗。
+const _: () = assert!(2 * (MOTION_ROWS + 1) < Limits::MAX.rows);
+const _: () = assert!(
+    STATUS_BYTES + 2 * (MOTION_BYTES + size_of::<WindowStep<'_>>() as u32) <= Limits::MAX.bytes
+);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Reservation {
@@ -166,12 +171,25 @@ impl Reservation {
     }
 }
 
+fn motion_count(t: &Trial<'_>) -> u32 {
+    1 + u32::from(matches!(t.strategy, crate::Strategy::VariableBody(_)))
+}
+
+/// 每条运动须同时写下 n 个主体窗和 n - 1 个切口。按产品上限统一规划，
+/// 调低调用额度只能使交付受限，不能改变运动或切口位置。
+pub(crate) fn main_window_capacity(t: &Trial<'_>) -> u64 {
+    let motions = motion_count(t);
+    let rows = Limits::MAX.rows - 1 - motions * MOTION_ROWS;
+    let bytes = Limits::MAX.bytes - STATUS_BYTES - motions * MOTION_BYTES;
+    let steps = rows.min(bytes / size_of::<WindowStep<'_>>() as u32) / motions;
+    u64::from(steps.div_ceil(2))
+}
+
 pub(crate) fn motion_capacity(t: &Trial<'_>) -> usize {
     if t.limits.scratch_bytes < t.strategy.scratch_bytes() {
         return 0;
     }
-    let attempts = 1 + u32::from(matches!(t.strategy, crate::Strategy::VariableBody(_)));
-    attempts
+    motion_count(t)
         .min((t.limits.rows - 1) / MOTION_ROWS)
         .min((t.limits.bytes - STATUS_BYTES) / MOTION_BYTES) as usize
 }

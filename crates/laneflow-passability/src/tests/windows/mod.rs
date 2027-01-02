@@ -75,6 +75,177 @@ fn verify_costs(t: &Trial<'_>, m: &MotionReport<'_>) {
     );
 }
 
+fn slanted(angle: f64, metres: u64) -> Arc<SharedNetworkRevision> {
+    let (sin, cos) = libm::sincos(angle.to_radians());
+    let end = metres as f64 + 20.;
+    let curve = RoadEditingCurveProgram::try_new(
+        point(0.),
+        vec![RoadEditingCurveSegment::line(
+            RoadEditingPoint3::try_new(end * sin, 0., end * cos).unwrap(),
+        )],
+    )
+    .unwrap();
+    support::curve_road(curve, SpatialBuildOption::Omit, &[], false, false)
+}
+
+fn long_trial(net: &SharedNetworkRevision, metres: u64) -> Trial<'_> {
+    let mut t = along(net, [10_000, 10_000 + metres * 1_000], 2.8);
+    t.surroundings.as_mut().unwrap().interior_m = [[-2000., 2000.]; 3];
+    t
+}
+
+fn check_long_windows(t: &Trial<'_>, motions: &[MotionReport<'_>]) {
+    let count = motions.len() as u64;
+    let length = t.track.trace.length_mm();
+    let mut steps = 0_u64;
+    for m in motions {
+        let Some(w) = &m.windows else { continue };
+        verify_costs(t, m);
+        let span = w.main_span_mm;
+        let n = length.div_ceil(span);
+        assert!(span >= 5_000);
+        assert_eq!(w.expected, 2 * n - 1);
+        steps += w.expected;
+        let mut covered = 0;
+        for (i, s) in w.steps.iter().enumerate() {
+            if i % 2 == 0 {
+                let end = (covered + span).min(length);
+                assert_eq!(s.kind, WindowKind::Main);
+                assert_eq!(s.window.travel_mm, [covered, end]);
+                covered = end;
+            } else {
+                let radius = if w.mode == WindowMode::Projection {
+                    1_000
+                } else {
+                    1
+                };
+                assert_eq!(s.kind, WindowKind::Seam(covered));
+                assert_eq!(
+                    s.window.travel_mm,
+                    [covered - radius, (covered + radius).min(length)]
+                );
+            }
+        }
+        assert_eq!(covered, length);
+        if span > 5_000 {
+            // 独立按报告的固定部分、两种容量和每个切口计费。再多一个主体窗就会超限。
+            assert_eq!(span, length.div_ceil(n));
+            let more = count * (2 * n + 1);
+            assert!(
+                1 + count * 16 + more > u64::from(Limits::MAX.rows)
+                    || 512 + count * 4096 + more * size_of::<WindowStep<'_>>() as u64
+                        > u64::from(Limits::MAX.bytes)
+            );
+        }
+    }
+    assert!(count * 16 + steps < u64::from(t.limits.rows));
+    assert!(
+        512 + count * 4096 + steps * size_of::<WindowStep<'_>>() as u64
+            <= u64::from(t.limits.bytes)
+    );
+}
+
+#[test]
+fn long_straights_and_arcs_keep_every_cut_within_the_report() {
+    let stop = Cancellation::default();
+    let active = ActiveBody {
+        entry: [[0.; 2]; 3],
+        exit: [[0.005; 2], [0.; 2], [0.; 2]],
+        ..support::active()
+    };
+    for angle in [0, 5, 15, 45] {
+        for metres in [90, 91, 100, 150, 195, 196, 200, 250, 400, 1_000] {
+            if angle != 45 && metres < 195 {
+                continue;
+            }
+            let net = slanted(f64::from(angle), metres);
+            let mut t = long_trial(&net, metres);
+            for strategy in [Strategy::FixedReference, Strategy::VariableBody(&active)] {
+                if angle != 45 && matches!(strategy, Strategy::VariableBody(_)) {
+                    continue;
+                }
+                t.strategy = strategy;
+                let cases = [t];
+                let r = analyze(&net, Request::Trials(&cases), &stop).unwrap();
+                let row = &r.entries()[0];
+                assert_eq!(row.selected, Verdict::Pass, "{angle}° {metres} m {row:?}");
+                assert_eq!(row.report_limit, None);
+                let motions = r.motions(0).unwrap();
+                assert_eq!(
+                    motions.len(),
+                    1 + usize::from(matches!(strategy, Strategy::VariableBody(_)))
+                );
+                if angle == 45 && metres >= 150 {
+                    assert!(motions.iter().all(|m| m.windows.is_some()));
+                }
+                check_long_windows(&t, motions);
+            }
+        }
+    }
+    for metres in [195, 196, 200, 250, 400] {
+        let net = arc(1_000., metres as f64, 10., false);
+        let cases = [long_trial(&net, metres)];
+        let r = analyze(&net, Request::Trials(&cases), &stop).unwrap();
+        assert_eq!(r.entries()[0].selected, Verdict::Pass, "{metres} m");
+        check_long_windows(&cases[0], r.motions(0).unwrap());
+    }
+}
+
+#[test]
+fn a_long_reverse_journey_keeps_the_plan_when_the_caller_lowers_limits() {
+    let net = slanted(45., 400);
+    let stop = Cancellation::default();
+    let active = ActiveBody {
+        entry: [[0.; 2]; 3],
+        exit: [[0.005; 2], [0.; 2], [0.; 2]],
+        ..support::active()
+    };
+    for strategy in [Strategy::FixedReference, Strategy::VariableBody(&active)] {
+        let mut t = long_trial(&net, 400);
+        let RearAxleTrace::Corridor(mut trace) = t.track.trace else {
+            unreachable!()
+        };
+        trace.stations_mm.reverse();
+        t.track.trace = RearAxleTrace::Corridor(trace);
+        t.strategy = strategy;
+        let cases = [t];
+        let baseline = analyze(&net, Request::Trials(&cases), &stop).unwrap();
+        let motions = baseline.motions(0).unwrap();
+        assert_eq!(baseline.entries()[0].selected, Verdict::Pass);
+        check_long_windows(&t, motions);
+        let mut steps = 0;
+        for m in motions {
+            let w = m.windows.as_ref().unwrap();
+            assert_eq!(w.decreasing, Some(true));
+            steps += w.steps.len() as u32;
+        }
+        let rows = 1 + motions.len() as u32 * 16 + steps;
+        let bytes = 512 + motions.len() as u32 * 4096 + steps * size_of::<WindowStep<'_>>() as u32;
+        for (rows, bytes, limit) in [
+            (rows, bytes, None),
+            (rows - 1, bytes, Some(ReportLimit::Rows)),
+            (rows, bytes - 1, Some(ReportLimit::Bytes)),
+        ] {
+            let inputs = [Trial {
+                limits: Limits {
+                    rows,
+                    bytes,
+                    ..Limits::MAX
+                },
+                ..t
+            }];
+            let r = analyze(&net, Request::Trials(&inputs), &stop).unwrap();
+            assert_eq!(r.entries()[0].report_limit, limit);
+            if limit.is_none() {
+                assert_eq!(r.motions(0).unwrap(), motions);
+            } else {
+                assert_eq!(r.entries()[0].selected, Verdict::Unproven);
+                assert!(r.motions(0).unwrap().is_empty());
+            }
+        }
+    }
+}
+
 #[test]
 fn a_tight_clear_volume_on_an_arc_requires_continuous_refinement() {
     let net = arc(100., 40., 10., false);

@@ -5,7 +5,7 @@ use laneflow_static_network::vehicle::{
     SweepOutcome, TrackOutcome,
 };
 
-pub(crate) const LENGTH: u64 = 5_000;
+pub(crate) const BASE_LENGTH_MM: u64 = 5_000;
 const MARGIN: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub struct WindowReport<'n> {
     /// 按后、前顺序给出，不含余量。无安全上界时沿用原范围。
     pub extents_mm: Option<[u64; 2]>,
     pub margin_mm: u64,
+    /// 本轮采用的主体窗长，末窗按行程余量裁短。单位毫米。
+    pub main_span_mm: u64,
     pub expected: u64,
     pub steps: Vec<WindowStep<'n>>,
 }
@@ -100,6 +102,7 @@ fn extents(t: &Trial<'_>) -> Option<[u64; 2]> {
 pub(crate) struct Plan {
     mode: WindowMode,
     length: u64,
+    main_span_mm: u64,
     domain: [u64; 2],
     stations: Option<[u64; 2]>,
     extents: Option<[u64; 2]>,
@@ -116,18 +119,21 @@ impl Plan {
         let plan = Self {
             mode,
             length,
+            main_span_mm: length
+                .div_ceil(crate::budget::main_window_capacity(t))
+                .max(BASE_LENGTH_MM),
             domain: t.track.station_window_mm,
             stations,
             extents: extents(t),
         };
-        if length <= LENGTH && plan.projection([0, length]) == plan.domain {
+        if length <= plan.main_span_mm && plan.projection([0, length]) == plan.domain {
             return None;
         }
         Some(plan)
     }
 
     pub fn count(self) -> u64 {
-        self.length.div_ceil(LENGTH).max(1) * 2 - 1
+        self.length.div_ceil(self.main_span_mm).max(1) * 2 - 1
     }
 
     pub fn report(self, initial: GeometryReport<'_>) -> WindowReport<'_> {
@@ -142,6 +148,7 @@ impl Plan {
             } else {
                 0
             },
+            main_span_mm: self.main_span_mm,
             expected: self.count(),
             steps: Vec::new(),
         }
@@ -149,15 +156,19 @@ impl Plan {
 
     /// 姿态可达性计算复用相同的主体窗。共端默认落在后一窗，末点仍在最后一窗。
     pub fn main_at(self, at_mm: u64) -> GeometryWindow {
-        self.step(((at_mm / LENGTH) * 2).min(self.count() - 1)).1
+        self.step(((at_mm / self.main_span_mm) * 2).min(self.count() - 1))
+            .1
     }
 
     pub fn step(self, index: u64) -> (WindowKind, GeometryWindow) {
-        let start = index / 2 * LENGTH;
+        let start = index / 2 * self.main_span_mm;
         let (kind, travel_mm) = if index.is_multiple_of(2) {
-            (WindowKind::Main, [start, self.length.min(start + LENGTH)])
+            (
+                WindowKind::Main,
+                [start, self.length.min(start + self.main_span_mm)],
+            )
         } else {
-            let at = start + LENGTH;
+            let at = start + self.main_span_mm;
             let radius = if self.mode == WindowMode::WorkLimit {
                 1
             } else {

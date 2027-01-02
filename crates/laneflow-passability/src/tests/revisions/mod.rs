@@ -102,7 +102,11 @@ fn parallel_roads(
                     left: BoundaryMemberInput::AuthoringLane(lane("through")),
                     right: BoundaryMemberInput::AuthoringLane(lane("beside")),
                     kind: BoundaryExtentKind::Obstacle,
-                    local_key: if i == 0 { "rail" } else { "other" }.into(),
+                    local_key: if i == 0 {
+                        "rail".into()
+                    } else {
+                        format!("other{i}").into()
+                    },
                     low: BoundaryStation::Fixed(start),
                     high: BoundaryStation::Fixed(start + 2.),
                     payload: Some(BoundaryPayloadInput::Guardrail {
@@ -498,7 +502,8 @@ fn guardrail_windows_share_the_trial_budget_and_reuse_the_whole_result() {
     let r = analyze(&far, Request::Trials(&inputs), &stop).unwrap();
     let total = r.entries()[0].work;
     let separation = total - r.motions(0).unwrap()[0].work;
-    assert!(separation > 34);
+    // 逐段核对 34 个窗，每窗至少一次行程求界和一次分离判断。
+    assert!(separation > 1 && separation < 34 * 2, "{separation}");
     println!("guardrail 170 m: separation={separation} total={total}");
     for work in [0, separation - 1, separation, total - 1, total] {
         let mut limited = trial;
@@ -546,6 +551,27 @@ fn guardrail_windows_share_the_trial_budget_and_reuse_the_whole_result() {
         let (_, items, verdicts) = compare(before, after);
         assert_eq!(verdicts, [expected]);
         assert_eq!(matches!(items[0].action, Action::Reused { .. }), reuse);
+    }
+}
+
+#[test]
+fn dense_guardrails_on_an_adjacent_road_can_be_excluded_in_groups() {
+    let id = road_id(&city(30., 0., true), 0.);
+    let starts: Vec<_> = (0..120).map(|i| 10. + 4. * f64::from(i)).collect();
+    for (distance, expected) in [(30., Verdict::Pass), (4., Verdict::Unproven)] {
+        let net = parallel_roads(distance, 0., &starts, 45., 500., false);
+        let inputs = [guardrail_trial(&net, id, [15_000, 485_000])];
+        let r = analyze(&net, Request::Trials(&inputs), &Cancellation::default()).unwrap();
+        let row = r.entries()[0];
+        let separation = row.work - r.motions(0).unwrap()[0].work;
+        println!(
+            "dense {distance} m separation={separation} total={}",
+            row.work
+        );
+        // 即使按每对只计一次比较，逐条逐段检查也需要 120 × 94 项。
+        assert!(separation < 120 * 94, "{separation}");
+        assert_eq!(row.selected, expected);
+        assert_eq!(r.execution()[0].foreign_obstacle.is_some(), distance == 4.);
     }
 }
 

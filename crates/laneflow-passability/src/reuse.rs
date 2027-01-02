@@ -326,6 +326,7 @@ pub(crate) fn copy_motion<'n>(
             decreasing: w.decreasing,
             extents_mm: w.extents_mm,
             margin_mm: w.margin_mm,
+            main_span_mm: w.main_span_mm,
             expected: w.expected,
             steps,
         })

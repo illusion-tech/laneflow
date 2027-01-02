@@ -69,6 +69,54 @@ pub(crate) struct Catalog {
     rails: Vec<Option<vehicle::HorizontalRegion>>,
 }
 
+// 每次只保存尚未访问的右段终点。按 5 米闭段的个数对半分，深度至多为 u64 的位数。
+// 分离检查先于车身求证，两者不同时使用暂存。
+const RIGHT_ENDS: usize = u64::BITS as usize;
+const _: () = assert!(size_of::<[u64; RIGHT_ENDS]>() <= crate::motion::SCRATCH_BYTES);
+
+fn separated(
+    net: &SharedNetworkRevision,
+    query: &vehicle::TrackQuery<'_>,
+    radius: f64,
+    mut area: vehicle::HorizontalRegion,
+    rail: vehicle::HorizontalRegion,
+    budget: &mut MeasurementBudget<'_>,
+    stop: &Cancellation,
+) -> Result<bool, Error> {
+    let mut pending = [0; RIGHT_ENDS];
+    let mut depth = 0;
+    let mut start = 0;
+    let mut end = query.trace.length_mm();
+    loop {
+        check(stop)?;
+        if budget.charge().is_err() {
+            return Ok(false);
+        }
+        if area.separate(rail) {
+            if depth == 0 {
+                return Ok(true);
+            }
+            depth -= 1;
+            start = end;
+            end = pending[depth];
+        } else {
+            // 包括静止点和不足一段的尾窗。只有严格分离才能跳过整组闭段。
+            let step = crate::windows::BASE_LENGTH_MM;
+            let cells = (end - start).div_ceil(step);
+            if cells <= 1 {
+                return Ok(false);
+            }
+            pending[depth] = end;
+            depth += 1;
+            end = start + cells / 2 * step;
+        }
+        let Some(part) = vehicle::travel_region(net, query, [start, end], radius, budget) else {
+            return Ok(false);
+        };
+        area = part;
+    }
+}
+
 impl Catalog {
     pub fn build(
         net: &SharedNetworkRevision,
@@ -176,9 +224,6 @@ impl Catalog {
         let mut travel = None;
         let length = t.track.trace.length_mm();
         let radius = Self::radius(t);
-        let region = |range, budget: &mut MeasurementBudget<'_>| {
-            vehicle::travel_region(net, &t.track, range, radius, budget)
-        };
         for &i in &self.solids {
             check(stop)?;
             if i == t.track.corridor.index() {
@@ -200,32 +245,13 @@ impl Catalog {
                 let Some(rail) = rail else {
                     return Ok(Some(r.id));
                 };
-                let Some(whole) = travel.get_or_insert_with(|| region([0, length], budget)) else {
+                let Some(whole) = travel.get_or_insert_with(|| {
+                    vehicle::travel_region(net, &t.track, [0, length], radius, budget)
+                }) else {
                     return Ok(Some(r.id));
                 };
-                if budget.charge().is_err() {
+                if !separated(net, &t.track, radius, *whole, rail, budget, stop)? {
                     return Ok(Some(r.id));
-                }
-                if whole.separate(rail) {
-                    continue;
-                }
-                // 整程盒会斜跨相邻道路。逐段核对同一条护栏，任一闭段无法排除就保留。
-                // 零长姿态和一个窗内的短行程已经核对过，不能靠空循环放行。
-                let step = crate::windows::LENGTH;
-                if length <= step {
-                    return Ok(Some(r.id));
-                }
-                let mut start = 0;
-                while start < length {
-                    check(stop)?;
-                    let end = length.min(start + step);
-                    let Some(part) = region([start, end], budget) else {
-                        return Ok(Some(r.id));
-                    };
-                    if budget.charge().is_err() || !part.separate(rail) {
-                        return Ok(Some(r.id));
-                    }
-                    start = end;
                 }
             }
         }

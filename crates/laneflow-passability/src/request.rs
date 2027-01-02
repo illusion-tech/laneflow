@@ -223,7 +223,7 @@ impl fmt::Debug for Report<'_> {
 
 impl<'a> Report<'a> {
     /// 筛选、外包或连续核对规则变更时，旧版证据须重算。
-    pub const RULE_VERSION: u32 = 9;
+    pub const RULE_VERSION: u32 = 10;
 
     /// 预留的逻辑上界。暂存为全部同时执行的组共用的上界，不等于进程驻留内存。
     #[must_use]
