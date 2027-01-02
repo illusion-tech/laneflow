@@ -3,6 +3,7 @@ import { hasSystemColors, isPopoverOpen, onSystemColors, onVisibility, prefersSt
 import { onThemeChange } from '../scripts/theme';
 import { Spring } from '../street/spring';
 import { onPicture } from './css';
+import { isBehind, isLiveBehind, LIVE_SHARE } from './live';
 import { Marker } from './marker';
 import { onPaintGlass } from './paint';
 import { type Box, isLook, type Pane, Surface } from './surface';
@@ -18,9 +19,6 @@ const LIFTED = 1.34;
 const REST = 140;
 /** 重画背后的页面用时低于这么多毫秒时，滚动中也重画。 */
 const CHEAP = 7;
-
-/** 背后有录屏播放时，绘制一处玻璃最多占用这么大比例的时间。设备画得慢时，玻璃里的画面更新得慢一些。 */
-const LIVE_SHARE = 0.15;
 
 /** 页面在页首下面逐渐淡出（styles/site.css 中的 `.rail::before`），玻璃里看到的也淡到这个程度，文字不会变成污块。 */
 const FADE = 0.62;
@@ -65,6 +63,9 @@ export class Glass {
   #drift = 0;
   #cost = Number.POSITIVE_INFINITY;
   #rest = 0;
+  #isScrolling = false;
+  /** 上一次只画了玻璃附近，没有画为滚动准备的部分。 */
+  #isNarrow = false;
   #pause = 0;
   #frame = 0;
   #last = 0;
@@ -119,10 +120,12 @@ export class Glass {
       host.addEventListener('animationend', () => this.refresh());
     }
     if (backdrop) {
-      for (const type of ['transitionrun', 'transitionend', 'play', 'seeked'] as const) {
+      for (const type of ['transitionrun', 'transitionend'] as const) {
         backdrop.addEventListener(type, () => this.refresh(), { capture: true, passive: true });
       }
       new MutationObserver(() => this.refresh()).observe(backdrop, { attributeFilter: ['style', 'data-state', 'data-moving'] });
+    } else {
+      new MutationObserver(() => this.#wake()).observe(document.body, { attributeFilter: ['data-moving'], subtree: true });
     }
     // 菜单抛出按钮的玻璃时，这里不再画它；选中的一项改变时，透镜移过去。
     const changes = new MutationObserver(() => this.#wake());
@@ -140,9 +143,7 @@ export class Glass {
   /** 是否在玻璃后面，包括为滚动多画的部分。 */
   #isBehind(element: Element): boolean {
     const { host, backdrop, reach = 0 } = this.#options;
-    if (backdrop) return backdrop.contains(element);
-    const [glass, picture] = [host.getBoundingClientRect(), element.getBoundingClientRect()];
-    return picture.bottom > glass.top - reach - MARGIN && picture.top < glass.bottom + reach + MARGIN;
+    return backdrop ? backdrop.contains(element) : isBehind(element, host, reach);
   }
 
   /** 现在由这里绘制，而不是由街景或样式。 */
@@ -166,10 +167,10 @@ export class Glass {
       .some(({ playState, effect }) => playState === 'running' && effect?.getTiming().iterations !== Infinity);
   }
 
-  /** 背后有正在播放的录屏。 */
+  /** 背后有正在播放的录屏；背后是整个页面时，还包括由脚本推动的画面。 */
   get #isPlaying(): boolean {
-    const videos = this.#options.backdrop?.querySelectorAll('video') ?? [];
-    return [...videos].some((video) => !video.paused && !video.ended);
+    const { elements, backdrop } = this.#options;
+    return isLiveBehind(elements.filter(isDrawn), backdrop);
   }
 
   readonly #scroll = (): void => {
@@ -178,10 +179,14 @@ export class Glass {
     this.#scrolled = scrollY;
     this.#drift += moved;
     const { reach = 0 } = this.#options;
-    if (Math.abs(this.#drift) > reach / 2 && this.#cost < CHEAP) this.#isStale = true;
+    if (this.#isNarrow || (Math.abs(this.#drift) > reach / 2 && this.#cost < CHEAP)) this.#isStale = true;
+    this.#isScrolling = true;
     this.#wake();
     clearTimeout(this.#rest);
-    this.#rest = window.setTimeout(() => this.refresh(), REST);
+    this.#rest = window.setTimeout(() => {
+      this.#isScrolling = false;
+      this.refresh();
+    }, REST);
   };
 
   #wake(): void {
@@ -198,8 +203,8 @@ export class Glass {
     const isShifting = this.#isShifting;
     const isLive = isShifting || this.#isPlaying;
     const start = performance.now();
-    // 停下之后再画一次，留下的是最后的画面。
-    if (isLive || this.#wasLive) this.#isStale = true;
+    // 停下之后再画一次，留下的是最后的画面。滚动中不为背后的变化重画，以免拖慢滚动。
+    if ((isLive || this.#wasLive) && !this.#isScrolling) this.#isStale = true;
     this.#wasLive = isLive;
     this.#draw(seconds);
     // 换由这里绘制，或者隐去的玻璃重新出现时，都会收到通知，不必一直等着。
@@ -237,7 +242,8 @@ export class Glass {
     const { host, elements, handle, marker } = this.#options;
     const shown = this.#isOwn ? elements.filter(isDrawn) : [];
     this.#shown = shown;
-    this.#surface.canvas.hidden = !shown.length;
+    // 画布就在监听着 `hidden` 的元素里，写入相同的值也会收到通知，从而每一帧都再来一次。
+    if (this.#surface.canvas.hidden === shown.length > 0) this.#surface.canvas.hidden = !shown.length;
     for (const element of elements) {
       const isHere = shown.includes(element);
       element.toggleAttribute('data-drawn', isHere);
@@ -312,9 +318,12 @@ export class Glass {
     const { x, y, width, height } = this.#surface.area;
     const start = performance.now();
     this.#isStale = false;
+    // 背后正在变化时要反复重画，只画玻璃附近，开始滚动时再画其余部分。
+    this.#isNarrow = reach > 0 && this.#wasLive && !this.#isScrolling;
+    const more = this.#isNarrow ? 0 : reach;
     this.#scrolled = scrollY;
     this.#drift = 0;
-    this.#surface.look({ x, y: y - reach, width, height: height + reach * 2 }, (element) => element === host, {
+    this.#surface.look({ x, y: y - more, width, height: height + more * 2 }, (element) => element === host, {
       x: origin.x,
       y: origin.y,
       // 磨砂之后看不出分辨率，大片的背景画得粗一些。

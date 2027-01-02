@@ -93,7 +93,8 @@ npm run preview
 `?painted`，按 P 键盖上重画的页面，再按一次撤去。浅色与深色各比较一次，两者应当看不出区别。
 
 给元素加上 `data-glass`，它就由玻璃绘制。画布是该元素的最后一个子节点，因此脚本修改其中的文字时，只改文字节点，不设置
-`textContent`。玻璃背后的画面会变化时，标上 `data-backdrop`，变化期间再加上 `data-moving`，玻璃才会逐帧重画。
+`textContent`。玻璃背后的画面会变化时，标上 `data-backdrop`，变化期间再加上 `data-moving`，玻璃才会逐帧重画。页首与
+打开的菜单盖在这样的画面或播放中的录屏上时也会更新，占用的时间有上限（`src/optics/live.ts`）。
 
 ## 更新插图
 

@@ -49,12 +49,12 @@ const pictures = new Map<string, HTMLImageElement>();
 const viewers = new Set<() => void>();
 
 /**
- * 还没有到的图片与录屏先空着，到了之后调用 `redraw`。`element` 是显示它的元素；样式中的底图可能用在多处，没有
- * `element`。
+ * 还没有到的图片与录屏先空着，到了之后调用 `redraw`；录屏开始播放、跳到别处时也调用。`element` 是显示它的元素；
+ * 样式中的底图可能用在多处，没有 `element`。
  */
 export function onPicture(redraw: (element?: Element) => void): void {
   viewers.add(() => redraw());
-  for (const type of ['load', 'loadeddata'] as const) {
+  for (const type of ['load', 'loadeddata', 'play', 'seeked'] as const) {
     const arrive = ({ target }: Event): void => {
       if (target instanceof Element) redraw(target);
     };

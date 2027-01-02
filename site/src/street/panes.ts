@@ -225,8 +225,10 @@ export class Panes {
     for (const { row, marker, place, isShown } of this.#markers) {
       const box = this.#screen.layout.lensBox.value[place];
       const look = this.#screen.layout.lensLook.value[place];
-      if (!this.#isPlaced) marker.settle();
-      const lens = isShown() ? marker.step(seconds) : undefined;
+      // 隐去的一排不再移动，重新出现时直接到位。
+      const isHere = isShown();
+      if (!isHere || !this.#isPlaced) marker.settle();
+      const lens = isHere ? marker.step(seconds) : undefined;
       look.setScalar(0);
       if (!lens) continue;
       this.#screen.box(box, lens.x - origin.left, lens.y - origin.top, lens.width, lens.height);

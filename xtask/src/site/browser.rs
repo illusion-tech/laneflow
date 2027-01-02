@@ -41,6 +41,7 @@ const PLAYER: &str = "[data-part=\"player\"]";
 const CLIP: &str = "[data-part=\"clip\"]";
 /// 播放按钮，以及已经放进页面的各段录屏。
 const TOGGLE: &str = "[data-part=\"toggle\"]";
+const STAGE: &str = "[data-part=\"stage\"]";
 const VIDEOS: &str = "[data-part=\"stage\"] video";
 /// 示例页在手机上的可见部分：步骤排在画面下方，画面滚出屏幕后仍能点到。
 const PHONE: (u32, u32) = (390, 720);
@@ -142,11 +143,16 @@ const MENU: &str = "button[popovertarget=\"menu\"]";
 const MENU_MARK: &str = "popovertarget=\"menu\"";
 const MENU_LIST: &str = "#menu";
 const MENU_END: &str = "#menu a:last-child";
-/// 导航中间的一个链接，不是当前页。
+/// 导航中的两个链接，后一个在示例页上盖着录屏。
+const MENU_START: &str = "#menu a:first-child";
 const MENU_MIDDLE: &str = "#menu a:nth-child(3)";
 const BRAND: &str = ".brand";
 /// 绘制玻璃的脚本的名称开头。加入玻璃之前发布的网站没有它，回退时不核对。
 const GLASS_SCRIPT: &str = "glass.";
+/// 绘制首屏街景的脚本，以及其中每帧调用的函数与只重画玻璃的函数。
+const STREET_SCRIPT: &str = "view.";
+const STREET_FRAME: &str = "frame";
+const STREET_GLASS: &str = "redrawGlass";
 /// 玻璃由着色器绘制、引力波经过页面，以及菜单的玻璃胀开的程度（site/src/optics/）。
 const DRAWN: &str = "data-drawn";
 const WAVING: &str = "data-waving";
@@ -267,6 +273,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 check_glass(&browser, port)?;
                 check_menu_glass(&browser, port)?;
                 check_idle_glass(&browser, port)?;
+                check_idle_street(&browser, port)?;
                 check_lens(&browser, port)?;
                 check_fallback(&browser, &shared, port)?;
                 check_player_language(&browser, port)?;
@@ -275,6 +282,9 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             if dist.join(GALLERY_FILE).is_file() {
                 check_player(&browser, gate, port)?;
                 check_handover(&browser, &shared, port)?;
+                if has_glass {
+                    check_live_glass(&browser, port)?;
+                }
             }
             Ok(())
         });
@@ -967,6 +977,77 @@ fn check_idle_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// 首屏暂停时，导航上的透镜还在移动，窗口就缩窄、导航隐去：静止的首屏不再重画玻璃。
+fn check_idle_street(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.show_in(WIDE_ONLY_WINDOW)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[0]))?;
+    let hero = browser.find(HERO)?;
+    let is_live = wait_until(|| Ok(browser.state(&hero)? == "live"))?;
+    browser.press(&browser.find(PLAY)?)?;
+    // 按下之前浏览器会把按钮滚动到窗口中，首屏因此离开，要再回到顶部。
+    browser.scroll(-WHOLE_PAGE)?;
+    let links = [browser.find(MENU_START)?, browser.find(MENU_MIDDLE)?];
+    let mut pointed = links.iter().cycle();
+    let mut point = || {
+        pointed
+            .next()
+            .map_or(Ok(()), |link| browser.tap(link, 0.0, 0))
+    };
+    // 车流完全停下之前，每一帧都连同街景一起画。
+    let is_moving = wait_until(|| Ok(browser.calls(STREET_SCRIPT, STREET_GLASS, &mut point)? > 0))?;
+    point()?;
+    browser.show_in(NARROW_WINDOW)?;
+    let is_hidden = !browser.is_displayed(&links[0])?;
+    let is_idle = wait_until(|| {
+        let calls = |function| browser.calls(STREET_SCRIPT, function, || Ok(()));
+        Ok(calls(STREET_FRAME)? > 0 && calls(STREET_GLASS)? == 0)
+    })?;
+    if !(is_live && is_moving && is_hidden && is_idle) {
+        return Err(format!(
+            "首屏暂停时，透镜移动期间应重画玻璃，导航隐去后应停下：车流出现为 {is_live}，移动时重画为 {is_moving}，\
+             导航隐去为 {is_hidden}，此后停下为 {is_idle}"
+        ));
+    }
+    println!("导航随窗口缩窄而隐去后，暂停的首屏不再重画玻璃");
+    Ok(())
+}
+
+/// 录屏滚到页首后面仍在播放时，导航的玻璃里也是此刻的画面；播放之前和暂停之后不再重画。
+fn check_live_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.show_in(WINDOW)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", GALLERY[0].0))?;
+    let list = browser.find(MENU_LIST)?;
+    let is_drawn = wait_until(|| browser.has(&list, DRAWN))?;
+    let [player, stage] = [browser.find(PLAYER)?, browser.find(STAGE)?];
+    let link = browser.find(MENU_MIDDLE)?;
+    let put_behind = || {
+        browser.scroll(-WHOLE_PAGE)?;
+        browser.scroll(side(&browser.rect(&stage)?, "y") as i32 + NUDGE)
+    };
+    put_behind()?;
+    // 画面上的按键提示此时没有显示，它的玻璃也不应空转。
+    confirm_idle_glass(browser, "录屏还没有播放时")?;
+    browser.press(&browser.find(&format!("{PLAYER} li button"))?)?;
+    let is_playing = wait_until(|| Ok(browser.state(&player)? == "playing"))?;
+    put_behind()?;
+    thread::sleep(GLASS_RESTS);
+    let before = browser.image(&link)?;
+    let is_followed = wait_until(|| Ok(browser.image(&link)? != before))?;
+    if browser.state(&player)? == "playing" {
+        browser.press(&browser.find(TOGGLE)?)?;
+    }
+    let has_stopped = wait_until(|| Ok(browser.state(&player)? != "playing"))?;
+    if !(is_drawn && is_playing && is_followed && has_stopped) {
+        return Err(format!(
+            "录屏在页首后面播放时，玻璃里的画面应跟着更新：由着色器绘制为 {is_drawn}，录屏播放为 {is_playing}，\
+             画面更新为 {is_followed}，录屏停下为 {has_stopped}"
+        ));
+    }
+    confirm_idle_glass(browser, "页首后面的录屏停下后")?;
+    println!("录屏在页首后面播放时，玻璃里的画面跟着更新，停下后不再重画");
+    Ok(())
+}
+
 /// 按住导航中的链接再拖走，浏览器改为拖动链接；透镜仍须收回，否则这一排的文字一直由它绘制。
 fn check_lens(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     browser.show_in(WINDOW)?;
@@ -1521,23 +1602,36 @@ impl Browser<'_> {
 
     /// 一秒里调用绘制玻璃的函数多少次。
     fn glass_calls(&self) -> Result<u64, String> {
+        self.calls(GLASS_SCRIPT, "", || Ok(()))
+    }
+
+    /// 从 `act` 开始的一秒里调用脚本中的函数多少次。`script` 是脚本名称的开头；`function` 为空时计入其中全部
+    /// 函数。
+    fn calls(
+        &self,
+        script: &str,
+        function: &str,
+        act: impl FnOnce() -> Result<(), String>,
+    ) -> Result<u64, String> {
         self.profile("enable", &json!({}))?;
         self.profile("startPreciseCoverage", &json!({ "callCount": true }))?;
+        act()?;
         thread::sleep(Duration::from_secs(1));
         let coverage = self.profile("takePreciseCoverage", &json!({}))?;
         self.profile("stopPreciseCoverage", &json!({}))?;
         self.profile("disable", &json!({}))?;
         let scripts = coverage["result"].as_array().ok_or("没有读到调用次数")?;
-        let functions = scripts.iter().filter(|script| {
-            let url = script["url"].as_str().unwrap_or_default();
+        let wanted = scripts.iter().filter(|found| {
+            let url = found["url"].as_str().unwrap_or_default();
             url.rsplit('/')
                 .next()
-                .is_some_and(|name| name.starts_with(GLASS_SCRIPT))
+                .is_some_and(|name| name.starts_with(script))
         });
-        Ok(functions
-            .filter_map(|script| script["functions"].as_array())
+        Ok(wanted
+            .filter_map(|found| found["functions"].as_array())
             .flatten()
-            .filter_map(|function| function["ranges"][0]["count"].as_u64())
+            .filter(|found| function.is_empty() || found["functionName"] == function)
+            .filter_map(|found| found["ranges"][0]["count"].as_u64())
             .sum())
     }
 
@@ -1580,8 +1674,11 @@ impl Browser<'_> {
 
     /// 元素截图的大小。画面越空白，截图越小。
     fn detail(&self, element: &str) -> Result<usize, String> {
-        let image = self.command("GET", &format!("{element}/screenshot"), &json!({}))?;
-        Ok(image.as_str().map_or(0, str::len))
+        Ok(self.image(element)?.as_str().map_or(0, str::len))
+    }
+
+    fn image(&self, element: &str) -> Result<Value, String> {
+        self.command("GET", &format!("{element}/screenshot"), &json!({}))
     }
 
     /// 向已有焦点的元素发送回车键。`press` 要先确认按钮可以按下，与页面往返几十次，画面播放时每次都要
