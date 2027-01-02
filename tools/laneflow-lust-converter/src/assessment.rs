@@ -2332,6 +2332,27 @@ mod tests {
         );
     }
 
+    /// 读一道门的结果。制品按参与者类别各给出一条门规则，转换器对各类别编制相同的控制，
+    /// 所以逐类别读取并核对结果相同，每道门只计一次。
+    fn gate_result<T: PartialEq + std::fmt::Debug>(
+        revision: &laneflow_static_network::SharedNetworkRevision,
+        policy: laneflow_static_network::PolicyView<'_>,
+        gate: laneflow_static_contract::ManeuverGateOrdinal,
+        read: impl Fn(laneflow_static_network::ResolvedGatePolicy) -> T,
+    ) -> T {
+        let rules = policy.gate_classes(gate);
+        let classes = revision
+            .identity()
+            .entity_count(laneflow_static_contract::EntityKind::ParticipantClass);
+        assert_eq!(rules.len(), classes as usize, "{gate:?}");
+        let mut results = rules.iter().map(|&rule| (rule.class(), read(rule)));
+        let (_, first) = results.next().expect("a rule for every class");
+        for (class, result) in results {
+            assert_eq!(result, first, "{gate:?}, {class:?}");
+        }
+        first
+    }
+
     /// 固定来源的 `-19544`：请求 3、4 在首个相位是 `G`，让同相为 `g` 的请求 7，也让在路口内等候的
     /// 请求 1。制品里这两道门是许可，报告只列这两处改编，其余的门保持来源的等级。
     #[test]
@@ -2408,8 +2429,10 @@ mod tests {
             .entity_counts()
             .count(EntityKind::ManeuverGate);
         let interpretations: Vec<_> = (0..gates)
-            .flat_map(|raw| policy.gate_classes(ManeuverGateOrdinal::from_raw(raw)))
-            .map(|rule| rule.interpretation())
+            .map(|raw| {
+                let gate = ManeuverGateOrdinal::from_raw(raw);
+                gate_result(&revision, policy, gate, |rule| rule.interpretation())
+            })
             .collect();
         let count = |kind| {
             interpretations
@@ -2614,17 +2637,18 @@ mod tests {
         for ordinal in
             (0..counts.count(EntityKind::ManeuverGate)).map(ManeuverGateOrdinal::from_raw)
         {
-            for rule in policy.gate_classes(ordinal) {
-                if rule.interpretation() != PhasedGroup {
-                    continue;
-                }
-                let gate = relations.maneuver_gate(ordinal).unwrap();
+            let protected = gate_result(&revision, policy, ordinal, |rule| {
                 // 各控制器至多 14 个相位。黄灯沿用前一绿灯的等级，也在其内。
-                let protected = (0..14)
-                    .filter(|&phase| {
-                        policy.gate_interpretation_at(*rule, phase) == Some(ProtectedGroup)
-                    })
-                    .collect();
+                (rule.interpretation() == PhasedGroup).then(|| {
+                    (0..14)
+                        .filter(|&phase| {
+                            policy.gate_interpretation_at(rule, phase) == Some(ProtectedGroup)
+                        })
+                        .collect()
+                })
+            });
+            if let Some(protected) = protected {
+                let gate = relations.maneuver_gate(ordinal).unwrap();
                 levels
                     .phased
                     .entry(owners[&gate.path()])
