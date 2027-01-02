@@ -50,13 +50,14 @@ export class GlassMenu {
     this.#sheet.ariaHidden = 'true';
     this.#sheet.append(this.#surface.canvas);
     button.parentElement?.append(this.#sheet);
-    menu.dataset['live'] = '';
+    // 下载完成时菜单可能已经打开，这一次仍由样式绘制。
+    if (!this.#isShown) menu.dataset['live'] = '';
     button.addEventListener('pointerdown', () => {
-      if (!this.#isOpen && this.#isUsable) this.#try(() => this.#look());
+      if (!this.#isShown && this.#isUsable) this.#try(() => this.#look());
     });
     // 玻璃先于菜单打开，菜单的文字才会显示在它上面。
     button.addEventListener('click', () => {
-      if (!this.#isOpen && this.#isUsable && !this.#sheet.matches(':popover-open')) this.#sheet.showPopover();
+      if (!this.#isShown && this.#isUsable && !this.#sheet.matches(':popover-open')) this.#sheet.showPopover();
     });
     menu.addEventListener('beforetoggle', ({ newState }) => (newState === 'open' ? this.#open() : this.#close()));
     menu.addEventListener('scroll', () => this.#wake(), { passive: true });
@@ -72,6 +73,10 @@ export class GlassMenu {
     addEventListener('scroll', this.#follow, { passive: true });
     addEventListener('resize', () => menu.hidePopover());
     onThemeChange(() => (this.#seenAt = undefined));
+  }
+
+  get #isShown(): boolean {
+    return this.#menu.matches(':popover-open');
   }
 
   get #isUsable(): boolean {
@@ -146,7 +151,10 @@ export class GlassMenu {
   }
 
   #close(): void {
-    if (!this.#isOpen) return;
+    if (!this.#isOpen) {
+      if (!this.#hasFailed) this.#menu.dataset['live'] = '';
+      return;
+    }
     this.#isOpen = false;
     this.#menu.dataset['live'] = '';
     this.#each((spring, side) => {

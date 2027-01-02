@@ -63,7 +63,8 @@ export async function loadBackdrops(root: Element): Promise<void> {
     const picture = new Image();
     picture.src = address;
     pictures.set(address, picture);
-    return picture.decode().catch(() => undefined);
+    // 没有取到的下次再取。
+    return picture.decode().catch(() => pictures.delete(address));
   });
   await Promise.all(loading);
 }
