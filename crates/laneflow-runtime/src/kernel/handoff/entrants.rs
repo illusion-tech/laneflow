@@ -328,7 +328,7 @@ pub(in crate::kernel) struct SelectedMotionDistances {
     pub(in crate::kernel) parking: Option<(crate::ParkingReservation, BoundedDistance)>,
     pub(in crate::kernel) parking_brake: Option<BoundedDistance>,
     pub(in crate::kernel) protection: Option<u32>,
-    pub(in crate::kernel) borrowed_leader: Option<(i64, u32)>,
+    pub(in crate::kernel) borrowed_leader: Option<crate::kernel::design_vehicle::HandoffLeader>,
 }
 
 /// 沿已选轨迹计算到终点、停车入口、借道跟车前车和他车保护的距离。

@@ -2,6 +2,9 @@
 //! 只在 B 的进口横移，借道路线绕行后从 B 直行离开。
 use super::*;
 
+#[path = "later_queue.rs"]
+mod later_queue;
+
 fn crossing(
     w: &mut TrafficWorld,
     t: &Trial,

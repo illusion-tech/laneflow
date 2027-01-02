@@ -423,11 +423,11 @@ fn terminal_parking_arrival_is_emitted_once_when_an_earlier_vehicle_completes() 
 #[test]
 fn parking_departure_leaves_the_minimum_stopping_gap_before_a_handoff() {
     for (exit_mm, gap_mm, profile_key, can_leave) in [
-        (79_039, 1_000, "car", false),
-        (77_540, 2_499, "car", false),
-        (77_539, 2_500, "car", true),
-        (80_039, 0, "zero-gap", false),
-        (80_038, 1, "zero-gap", true),
+        (79_040, 1_000, "car", false),
+        (77_541, 2_499, "car", false),
+        (77_540, 2_500, "car", true),
+        (80_040, 0, "zero-gap", false),
+        (80_039, 1, "zero-gap", true),
     ] {
         let mut scene = Scene::new(1);
         let change = scene.changer(0, "car", 83_750, 10_000);
@@ -512,6 +512,7 @@ fn a_parked_vehicle_can_leave_with_its_tail_at_the_end_of_half_open_downstream_p
         .unwrap();
     let car = scene.world.vehicle(change.vehicle).unwrap();
     let first_clear = super::CUT + downstream.end_mm() + car.length_mm();
+    assert_eq!(first_clear, 125_369);
     let route = scene
         .world
         .register_route(RouteRegisterInput::new(scene.lanes[1].clone()))

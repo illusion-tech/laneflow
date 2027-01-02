@@ -5,7 +5,7 @@ use laneflow_static_network::{
     BoundedDistance, SharedNetworkRevision, StationAddress, StationCandidates,
     vehicle::{
         BodyEnvelope, GeometryWorkLimits, HandoffFootprint, HandoffLaneSide, HandoffQuery,
-        HandoffStationRange, HandoffTravelTarget, HandoffWindow, PoseBounds,
+        HandoffStationRange, HandoffWindow, PoseBounds,
     },
 };
 use std::sync::Arc;
@@ -278,10 +278,9 @@ const COMMITTED_TRAVEL_TOLERANCE_MM: u64 = 1;
 pub(super) fn clearance_motion_um(path: &LocatedTrajectory<'_>, work: u32) -> Option<u64> {
     let (mm, carry) = path
         .revision
-        .handoff_travel(
+        .handoff_reservation_length(
             &path.query,
             path.window,
-            HandoffTravelTarget::RearStationMm(path.query.rear_stations_mm[1]),
             COMMITTED_TRAVEL_TOLERANCE_MM,
             work,
         )
@@ -661,7 +660,11 @@ pub(super) fn position_on(
             (travel_um % 1000) as u16,
             COMMITTED_TRAVEL_TOLERANCE_MM,
             limits,
-            reserved,
+            if reserved {
+                super::sample::Sampling::Reserved
+            } else {
+                super::sample::Sampling::Grant
+            },
         )
         .0
         .ok()?;
@@ -866,14 +869,35 @@ fn fill_protections(
     }
     // 容纳整车，并为可能几乎整拍都落在目标普通路线上的余程保留间距。
     let target = target_end(sides)?;
-    let mut index = usize::try_from(path.cursor_runs[1].resolve(target.edge).ok()?).ok()?;
-    // 同一候选的剩余段也在完整行程内。独立细分可使剩余外包更宽，仅对同一
-    // 目标出现用两份外包的交集确定下游起点。上面的车身保护仍保留整个剩余外包。
-    let mut start = target.progress_mm[1];
-    if target.edge == full_target.edge {
-        start = start.min(full_target.progress_mm[1]);
-        if start < target.progress_mm[0].max(full_target.progress_mm[0]) {
-            return None;
+    let run = path.cursor_runs[1];
+    let mut index = run.resolve(full_target.edge).ok()? as usize;
+    let mut start = full_target.progress_mm[1];
+    let remaining = run.resolve(target.edge).ok()? as usize;
+    let upper = target.progress_mm[1];
+    if remaining == index
+        && upper.min(start) < target.progress_mm[0].max(full_target.progress_mm[0])
+    {
+        return None;
+    }
+    // 每次从获准时的同一出现、同一进度量取下游长度。较窄的剩余外包与
+    // 起点之间也须连续保护，补段不抵扣下游长度，更不能越过下一次横移。
+    if (remaining, upper) < (index, start) {
+        for i in remaining..=index {
+            let edge = *route.edges.get(i)?;
+            let lo = if i == remaining { upper } else { 0 };
+            let hi = if i == index {
+                start
+            } else {
+                traffic.lane_lengths_millimetres()[edge.index()]
+            };
+            if lo < hi {
+                pieces.push(HandoffProtection {
+                    role: 4,
+                    edge,
+                    start_mm: lo,
+                    end_mm: hi,
+                });
+            }
         }
     }
     let minimum = profile.length_mm().checked_add(profile.min_gap_mm())?;
@@ -1171,7 +1195,7 @@ impl StepWorkspace<'_> {
                     world.binding.config.fixed_delta_time_ms() as f32 / 1_000.0,
                 )
                 .ok_or(StepError::HandoffUnproven)?;
-                if let Some((gap, _)) = world
+                if let Some(leader) = world
                     .borrowed_handoff_leader(
                         vehicle,
                         route,
@@ -1180,9 +1204,9 @@ impl StepWorkspace<'_> {
                         horizon.bumper_gap_mm,
                     )
                     .map_err(|_| StepError::HandoffUnproven)?
-                    && (gap < 1 + i64::from(vehicle.carry_um != 0)
+                    && (leader.gap_mm < 1 + i64::from(leader.projected.carry_um != 0)
                         || !world
-                            .stops_behind(&vehicle, gap)
+                            .stops_behind(&leader.projected, leader.gap_mm)
                             .ok_or(StepError::HandoffUnproven)?)
                 {
                     continue;
@@ -1452,7 +1476,6 @@ impl StepWorkspace<'_> {
         let path = prepared
             .located(binding)
             .ok_or(StepError::HandoffUnproven)?;
-        let tolerance = u64::from(config.travel_tolerance_mm.get());
         let Some((current, _, progress_mm)) =
             position_on(&path, candidate.rear_travel_um, trial.limits, existing)
         else {
@@ -1533,12 +1556,12 @@ impl StepWorkspace<'_> {
                 .ok_or(StepError::HandoffUnproven)?;
             let range = if ahead <= plan.length_lower_um {
                 let Ok(bounds) = revision
-                    .handoff_travel_after_motion(
+                    .reserved_handoff_travel_after_motion(
                         &path.query,
                         path.window,
                         ahead / 1000,
                         (ahead % 1000) as u16,
-                        tolerance,
+                        COMMITTED_TRAVEL_TOLERANCE_MM,
                         trial.limits.tracks,
                     )
                     .bounds
@@ -1714,6 +1737,20 @@ impl StepWorkspace<'_> {
         moved.route_edge_index = front_index;
         moved.progress_mm = front_mm;
         moved.carry_um = carry_um;
+        if world.binding.has_borrowed_turns()
+            && !world
+                .handoff_target_advance_fits(
+                    route,
+                    candidate,
+                    prepared.terminal_front,
+                    vehicle,
+                    moved,
+                    travel,
+                )
+                .map_err(|_| StepError::HandoffUnproven)?
+        {
+            return Ok(None);
+        }
         out.assign_scalars(candidate);
         out.front_handed_off = next_foot.front_side == HandoffLaneSide::Target;
         out.rear_travel_um = total;
@@ -1772,24 +1809,27 @@ impl crate::kernel::state::WorldState {
                         .ok()?;
                     let rebuilt;
                     let path = preview.trajectory.as_ref()?;
-                    let (plan, full_target) = if let Some(cached) = PreparedRouteHandoff::cached(
-                        &self.derived.handoff_plans,
-                        record,
-                        vehicle.route,
-                    ) {
-                        (&cached.plan, cached.full_target)
+                    let (plan, full_target, clearance) = if let Some(cached) =
+                        PreparedRouteHandoff::cached(
+                            &self.derived.handoff_plans,
+                            record,
+                            vehicle.route,
+                        ) {
+                        (&cached.plan, cached.full_target, cached.clearance_um)
                     } else {
                         let dt = u32::try_from(self.binding.config.fixed_delta_time_ms()).ok()?;
                         rebuilt = preview.speed_plan(&trial, config, dt).ok()?;
                         let full = swept(path, path.query.rear_range()?, trial.limits.sweep)?;
-                        (&rebuilt, target_end(&full)?)
+                        (
+                            &rebuilt,
+                            target_end(&full)?,
+                            clearance_motion_um(path, trial.limits.tracks)?,
+                        )
                     };
                     if !plan.can_resume_at(record.rear_travel_um, vehicle.speed_mm_s) {
                         return None;
                     }
-                    if record.rear_travel_um >= plan.length_lower_um
-                        && record.rear_travel_um >= clearance_motion_um(path, trial.limits.tracks)?
-                    {
+                    if record.rear_travel_um >= clearance {
                         return None;
                     }
                     if !path.preserves_parking(read, vehicle.handle, trial.limits.sweep) {

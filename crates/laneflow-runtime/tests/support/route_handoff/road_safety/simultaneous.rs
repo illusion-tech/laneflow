@@ -66,6 +66,97 @@ fn prepare(scene: &mut Scene, target_lane: usize, rear_mm: u32) -> RouteHandoffR
 }
 
 #[test]
+fn a_narrower_remaining_sweep_cannot_leave_a_hole_at_a_target_lane_cut() {
+    use crate::snapshot_wire::{self as wire, HandoffProtectionRole as Role};
+    let mut scene = Scene::split_middle_lane();
+    let world = &mut scene.world;
+    let rev = world.revision();
+    let right = &scene.lanes[2];
+    let middle = &scene.lanes[1];
+    // 横移结束时前杠在 149.950 m。完整扫过外包越过 150 m 的切点，
+    // 第三拍剩余外包已退回上一条边。上下游的边内进度不能直接相减。
+    let rear = 116_550;
+    let window = RouteHandoffOccurrence {
+        revision: rev.network_revision(),
+        source_index: 1,
+        owner: BoundaryOwner::Section(RoadSectionOrdinal::from_raw(0)),
+        left_index: 1,
+        stations_mm: [rear + 14_000, rear + 16_000],
+    };
+    let route = world
+        .register_route(
+            RouteRegisterInput::new(vec![right[0], right[1], middle[1], middle[2]])
+                .with_handoffs(vec![window]),
+        )
+        .unwrap();
+    let profile = world
+        .profiles()
+        .profile_set()
+        .ordinal(crate::profile_id("car"))
+        .unwrap();
+    let vehicle = world
+        .spawn_vehicle(VehicleSpawnInput::new(
+            profile,
+            route,
+            1,
+            rear as u32 + 3400 - 24_000,
+            10_000,
+        ))
+        .unwrap();
+    let request = RouteHandoffRequest {
+        vehicle,
+        route,
+        revision: rev.network_revision(),
+        source_index: 1,
+        station_window_mm: [0, 200_000],
+        rear_stations_mm: [rear, rear + 30_000],
+        speed_m_s: 10.,
+        limits: GeometryWorkLimits::STANDARD,
+    };
+    let id = |edge| {
+        wire::StableId128::new(
+            rev.identity()
+                .stable_id(edge)
+                .unwrap()
+                .as_untyped()
+                .as_bytes(),
+        )
+    };
+    for tick in 1..=3 {
+        if tick == 1 {
+            world.step_with_route_handoffs(TICK, &[request]).unwrap();
+        } else {
+            world.step(TICK).unwrap();
+        }
+        let bytes = encode_lfrs(&world.capture_snapshot().unwrap());
+        let root = wire::size_prefixed_root_as_runtime_snapshot(&bytes).unwrap();
+        let held = root.vehicles().get(0).handoffs().get(0);
+        let piece = |role, edge| {
+            held.protections()
+                .iter()
+                .find(|p| p.role() == role && *p.edge() == id(edge))
+                .map(|p| (p.start_mm(), p.end_mm()))
+        };
+        let tail = piece(Role::Downstream, middle[2]).unwrap();
+        // 下一条边内的 160 mm 完整外包，加 10 m 续行和 2.5 m 间距。
+        assert_eq!(tail.1, 12_660);
+        if tick == 3 {
+            let body = piece(Role::Target, middle[1]).unwrap();
+            let bridge = piece(Role::Downstream, middle[1]).unwrap();
+            assert!(body.1 < 140_000 && bridge.0 < body.1);
+            assert_eq!(bridge.1, 140_000);
+            assert_eq!(tail.0, 0);
+            assert!(piece(Role::Target, middle[2]).is_none());
+        }
+    }
+    let mut replay = super::restore(&scene, NonZeroU32::new(3).unwrap());
+    scene.world.step(TICK).unwrap();
+    replay.step(TICK).unwrap();
+    assert!(!scene.held(vehicle));
+    assert_eq!(scene.world.vehicle(vehicle), replay.vehicle(vehicle));
+}
+
+#[test]
 fn distant_simultaneous_handoffs_restore_and_continue_after_front_transfer() {
     let mut scene = Scene::split_middle_lane();
 
