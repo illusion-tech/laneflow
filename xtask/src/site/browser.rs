@@ -705,6 +705,8 @@ fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result
     // 车到下一次保存才消失，时间轴上的一个像素不到一次保存，因此逐个像素试到它消失之后。移走过一辆车之后
     // 不再提示，提示留在那辆车的位置上，也不挡住点按。
     for right in [0.0, 1.0, 2.0] {
+        // 滑块已经在指针下面时，按下的是滑块，时间轴不动，因此先移到别处。
+        seek(MIDWAY, 0.0)?;
         seek(EARLY, right)?;
         tap(&tip, 0.0)?;
         if !wait_until(|| can(&remove))?
