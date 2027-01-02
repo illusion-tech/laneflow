@@ -790,6 +790,8 @@ pub(crate) struct ReadbackFindings {
     near_lanes: BTreeMap<String, Vec<Point>>,
     /// 停止线之前就可能接触的入口车道，和停止线须从照常选取的位置后移的距离，单位毫米。
     setbacks: BTreeMap<String, u32>,
+    /// 本轮使停止线后移的拒绝。本轮报告的那一条不在其中。
+    setback_causes: Vec<crate::Error>,
     /// 直行按道路限速定目标半径时不能转换、改为都按转弯的目标半径规划的路口。
     turn_target_junctions: BTreeSet<String>,
 }
@@ -819,15 +821,20 @@ impl ReadbackFindings {
         &self.setbacks
     }
 
-    /// 按各机动估算的 `more` 再后移入口车道的停止线。`current` 是本轮连接已经后移的距离。
+    pub(crate) fn take_setback_causes(&mut self) -> Vec<crate::Error> {
+        std::mem::take(&mut self.setback_causes)
+    }
+
+    /// 按各机动估算的距离再后移入口车道的停止线。`current` 是本轮连接已经后移的距离。
     fn set_back(
         &mut self,
-        more: BTreeMap<String, u64>,
+        contacts: StopLineContacts,
         paths: &[ManeuverPath],
         current: &HashMap<String, u32>,
     ) {
+        self.setback_causes = contacts.causes.into_values().collect();
         for path in paths {
-            let Some(&more) = more.get(&path.id) else {
+            let Some(&more) = contacts.setbacks.get(&path.id) else {
                 continue;
             };
             let more = u32::try_from(more).unwrap_or(u32::MAX);
@@ -842,6 +849,15 @@ impl ReadbackFindings {
             self.near_lanes.remove(lane);
         }
     }
+}
+
+/// 停止线之前就可能发生、后移停止线可以避开的接触。
+#[derive(Default)]
+struct StopLineContacts {
+    /// 各机动的停止线还须后移的距离，单位毫米。
+    setbacks: BTreeMap<String, u64>,
+    /// 各路口最先发现的一处。
+    causes: BTreeMap<String, crate::Error>,
 }
 
 enum RegenerationScope<'a> {
@@ -1414,17 +1430,17 @@ fn compile_regenerated(
     // 运行时不安装有机动门而没有策略的制品，所以没有冲突关系的信号路口也要出具策略。
     if !control_pairs.is_empty() || !network.traffic.signals.maneuver_gates.is_empty() {
         add_conflict_entry_gates(network.traffic, &control_pairs)?;
-        let mut setbacks = BTreeMap::new();
+        let mut contacts = StopLineContacts::default();
         let conflicts = read_conflict_passages(
             &artifacts,
             &cuts,
             network.traffic,
             &control_pairs,
             &stop_setbacks,
-            &mut setbacks,
+            &mut contacts,
         );
         if let RegenerationScope::FullNetwork { findings, .. } = &mut scope {
-            findings.set_back(setbacks, &network.traffic.maneuver_paths, &stop_setbacks);
+            findings.set_back(contacts, &network.traffic.maneuver_paths, &stop_setbacks);
         }
         let conflicts = conflicts?;
         let yields = control_pairs
@@ -1456,7 +1472,7 @@ fn compile_regenerated(
             network.traffic,
             &control_pairs,
             &stop_setbacks,
-            &mut BTreeMap::new(),
+            &mut StopLineContacts::default(),
         )?;
         if published != conflicts {
             return Err(invalid(
@@ -2686,16 +2702,16 @@ fn published_maneuvers<'a>(
     Ok(paths)
 }
 
-/// 从制品求出各对冲突关系的冲突通行段。有机动在停止线之前就可能接触时，把停止线还须后移的
-/// 距离按机动写入 `setbacks`；有一处后移不能解决时 `setbacks` 留空。`moved` 是各机动的停止线已经
-/// 后移的距离。
+/// 从制品求出各对冲突关系的冲突通行段。有机动在停止线之前就可能接触时，把这些接触写入
+/// `contacts`，返回的一条从中取出。有一处后移不能解决时 `contacts` 留空，返回这一处所在路口最先
+/// 发现的拒绝。`moved` 是各机动的停止线已经后移的距离。
 fn read_conflict_passages<'a>(
     artifacts: &super::TopologyArtifacts,
     cuts: &super::LaneCuts,
     traffic: &TrafficPackage,
     pairs: &'a [ControlPair],
     moved: &HashMap<String, u32>,
-    setbacks: &mut BTreeMap<String, u64>,
+    contacts: &mut StopLineContacts,
 ) -> Result<Vec<JunctionConflict<'a>>> {
     use super::junction_passages::{PassagePath, plan_staged_conflict, stop_line_setbacks};
 
@@ -2816,21 +2832,27 @@ fn read_conflict_passages<'a>(
         let moved = moved.get(path.id).copied().unwrap_or(0);
         u64::from(MAX_SETBACK_MM.saturating_sub(moved))
     };
+    let movements: HashMap<_, _> = (traffic.movements.iter())
+        .map(|movement| (movement.id.as_str(), movement.junction_id.as_str()))
+        .collect();
+    let junctions: HashMap<_, _> = (traffic.maneuver_paths.iter())
+        .map(|path| (path.id.as_str(), movements[path.movement_id.as_str()]))
+        .collect();
     let mut conflicts = Vec::with_capacity(pairs.len());
-    // 收齐全部停止线之前的接触，报告其中第一处。
-    let mut reached = None;
     for ControlPair {
         gates: [a, b],
         relation,
     } in pairs
     {
+        // 冲突双方在同一路口。
+        let junction = junctions[a.0.as_str()];
         let sides = resolve(a, true)
             .and_then(|a| Ok([a, resolve(b, *relation == ConflictRelation::OccupancyOnly)?]));
         let [(a, next_a, shift_a), (b, next_b, shift_b)] = match sides {
             Ok(sides) => sides,
             Err(error) => {
-                setbacks.clear();
-                return Err(reached.unwrap_or(error));
+                let mut causes = std::mem::take(contacts).causes;
+                return Err(causes.remove(junction).unwrap_or(error));
             }
         };
         let geometry = [a.geometry(), b.geometry()];
@@ -2847,17 +2869,17 @@ fn read_conflict_passages<'a>(
                     }
                 );
                 let ids = geometry.each_ref().map(|path| path.id);
-                reached.get_or_insert(error);
                 let needed = reaches_gate
                     .then(|| stop_line_setbacks(geometry, limits, CONTACT_WORK))
                     .and_then(|needed| needed.ok().flatten())
                     .filter(|needed| needed.iter().any(|&setback| setback > 0));
                 let Some(needed) = needed else {
-                    setbacks.clear();
-                    return Err(reached.take().expect("rejected conflict passage"));
+                    let mut causes = std::mem::take(contacts).causes;
+                    return Err(causes.remove(junction).unwrap_or(error));
                 };
+                (contacts.causes.entry(junction.to_owned())).or_insert(error);
                 for (id, setback) in ids.into_iter().zip(needed).filter(|row| row.1 > 0) {
-                    let known = setbacks.entry(id.to_owned()).or_default();
+                    let known = contacts.setbacks.entry(id.to_owned()).or_default();
                     *known = setback.max(*known);
                 }
                 continue;
@@ -2871,8 +2893,8 @@ fn read_conflict_passages<'a>(
             relation: *relation,
         });
     }
-    match reached {
-        Some(error) => Err(error),
+    match contacts.causes.pop_first() {
+        Some((_, error)) => Err(error),
         None => Ok(conflicts),
     }
 }

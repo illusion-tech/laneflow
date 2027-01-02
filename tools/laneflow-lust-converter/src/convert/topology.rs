@@ -815,8 +815,8 @@ fn convert_network_packages_inner(
         // 读回发现有连接新靠近外部车道，或有机动在停止线之前就可能接触时，据此重选连接。
         let mut findings = ReadbackFindings::default();
         let mut reselections = [0; 2];
-        // 开始后移停止线之前的拒绝。后移以后同一路口仍不成立时报告它。
-        let mut rejected = None;
+        // 各路口后移停止线之前的拒绝。后移以后同一路口仍不成立时报告它。
+        let mut rejected = Vec::new();
         let (mut artifacts, cuts, splice) = loop {
             let (near_lanes, setbacks) = (findings.near_lanes(), findings.setbacks().clone());
             let compiled = planner
@@ -842,17 +842,19 @@ fn convert_network_packages_inner(
                 Ok(compiled) => break compiled,
                 Err(error) => error,
             };
+            let causes = findings.take_setback_causes();
             let [near, setback] = &mut reselections;
             if *findings.setbacks() != setbacks && *setback < SETBACK_RESELECTIONS {
                 *setback += 1;
-                rejected.get_or_insert(error);
+                rejected.push(error);
+                rejected.extend(causes);
             } else if findings.near_lanes() > near_lanes && *near < NEAR_LANE_RESELECTIONS {
                 *near += 1;
             } else {
                 // 另一路口的拒绝与后移无关。多个来源组一起转换时，仍报告前者会改错路口。
-                let error = rejected
-                    .take()
-                    .filter(|first| planner.share_a_junction(first, &error))
+                let error = std::mem::take(&mut rejected)
+                    .into_iter()
+                    .find(|first| planner.share_a_junction(first, &error))
                     .unwrap_or(error);
                 // 直行按道路限速定目标半径时不能转换，改按转弯的目标半径从头规划，逐次增加路口。
                 let Some(retried) = planner.with_turn_targets(&findings, &error) else {

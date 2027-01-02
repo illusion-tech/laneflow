@@ -349,3 +349,45 @@ fn a_moved_stop_line_does_not_hide_why_another_junction_is_rejected() {
     let together = rejection(&network_of(&[blocked(), moved()]));
     assert_eq!(together.rejection(), alone.rejection(), "{together}");
 }
+
+/// 多个来源组在同一轮都有停止线之前的接触时，不能转换的一组仍报告它单独转换时的拒绝，与路口的
+/// 先后无关。
+#[test]
+fn contacts_found_together_keep_the_rejection_of_their_own_junction() {
+    let crossing = crossing_before_the_stop_line(0.4, ARM);
+    let straight = [turn("Ti", "To", &[]), turn("Ci", "Co", &[0])];
+    // 另一组的停止线须后移 3 m 以上，或者后移以后入口车道过短。
+    for (needed, keep) in [(3.1, ARM), (0.4, 4.2)] {
+        let mut lanes = crossing_before_the_stop_line(needed, keep);
+        lanes.retain(|lane| lane.id != "Wo");
+        for lane in &mut lanes {
+            lane.id = match lane.id {
+                "Si" => "Ti",
+                "No" => "To",
+                "Bi" => "Ci",
+                _ => "Co",
+            };
+        }
+        for [moved, blocked] in [["J", "K"], ["K", "J"]] {
+            let moved = Site {
+                id: moved,
+                origin: [0.0; 2],
+                lanes: &crossing,
+                turns: &FROM_SI,
+                phases: &[],
+            };
+            let blocked = || Site {
+                id: blocked,
+                origin: [300.0, 0.0],
+                lanes: &lanes,
+                turns: &straight,
+                phases: &[],
+            };
+            let alone = rejection(&network_of(&[blocked()]));
+            assert_eq!(fault(&alone), Some(CheckFault::PassageReachesGate));
+            let together = rejection(&network_of(&[moved, blocked()]));
+            assert_eq!(fault(&together), fault(&alone), "{needed}: {together}");
+            assert_eq!(together.rejection(), alone.rejection(), "{needed}");
+        }
+    }
+}
