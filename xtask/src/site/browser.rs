@@ -151,6 +151,8 @@ const WAVING: &str = "data-waving";
 const MENU_GLASS: &str = "data-live";
 /// 菜单打开期间，按钮的玻璃抛了出去，按钮本身隐去。
 const THROWN: &str = "data-thrown";
+/// 换外观之前，等图片的时间不超过这么久（site/src/optics/wave.ts）。
+const IMAGE_WAIT: Duration = Duration::from_millis(1_500);
 /// 很矮的手机横放，菜单放不下全部链接；以及同一台平板竖放与横放，横放时导航回到页首。
 const MENU_LOW: (u32, u32) = (640, 320);
 const MENU_TALL: (u32, u32) = (768, 1024);
@@ -376,15 +378,23 @@ fn check_player(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<()
     }
     let paused = browser.clips()?;
     let theme = browser.find(THEME)?;
-    let held = hold()?;
-    browser.press(&theme)?;
-    browser.press(&theme)?;
-    drop(held);
-    if !wait_until(|| Ok(browser.clips()? == paused))? {
-        let clips = browser.clips()?;
-        return Err(format!(
-            "录屏暂停时换外观，没有下载完又换回，应停在原处 {paused:?}，实际为 {clips:?}"
-        ));
+    // 先连按两次，第二次时页面还在等图片，没有换过去；再按一次，等新的一段开始下载后换回。
+    for times in [2, 1] {
+        let held = hold()?;
+        browser.tap(&theme, 0.0, times)?;
+        let mut is_loading = true;
+        if times == 1 {
+            is_loading = wait_until(|| Ok(browser.clips()?.len() == 2))?;
+            browser.tap(&theme, 0.0, 1)?;
+        }
+        drop(held);
+        thread::sleep(IMAGE_WAIT);
+        if !is_loading || !wait_until(|| Ok(browser.clips()? == paused))? {
+            let clips = browser.clips()?;
+            return Err(format!(
+                "录屏暂停时换外观，没有下载完又换回，应停在原处 {paused:?}，实际为 {clips:?}"
+            ));
+        }
     }
     // 换两次，最后回到原来的外观，不影响之后的核对。
     for _ in 0..2 {
@@ -426,20 +436,27 @@ fn check_handover(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(
     let mut end = 0.0;
     for state in ["playing", "paused", "ended"] {
         let player = browser.play_first_clip(port)?;
+        shared.change_theme(browser)?;
         if state == "ended" {
-            // 最后一步离结尾最近，不用等很久就放完。
+            // 最后一步离结尾最近，不用等很久就放完。换外观之后再选，核对环境慢时也不会先放完。
             browser.press(&browser.find(&last)?)?;
         }
-        shared.change_theme(browser)?;
+        let mut apart = None;
         let is_apart = wait_until(|| {
-            Ok(matches!(browser.clips()?.as_slice(), [(_, old), (_, new)] if old - new > 1.0))
+            let clips = browser.clips()?;
+            let is_apart = matches!(clips.as_slice(), [(_, old), (_, new)] if old - new > 1.0);
+            // 同时记下状态。核对环境太慢时，原来的一段可能在这之前已经放完。
+            apart = Some((browser.state(&player)?, clips));
+            Ok(is_apart)
         })?;
         if state == "paused" {
             browser.press(&browser.find(TOGGLE)?)?;
         }
         if !is_apart || !wait_until(|| Ok(browser.state(&player)? == state))? {
             return Err(format!(
-                "换外观后画面没有到，原来的一段应继续放，直到 {state}，实际为 {:?}",
+                "换外观后画面没有到，原来的一段应继续放，直到 {state}；两段刚刚相差一秒时为 {apart:?}，\
+                 最后为 {} {:?}",
+                browser.state(&player)?,
                 browser.clips()?
             ));
         }
@@ -603,7 +620,7 @@ fn check_operations(browser: &Browser<'_>, port: u16) -> Result<(), String> {
         if !wait_until(|| can(&remove))? {
             return Err("重放演示没有恢复，不能继续操作".to_owned());
         }
-        browser.tap(element, right)
+        browser.tap(element, right, 1)
     };
     // 每次点按时间轴上相同的位置，停在相同的一步。返回显示的步数。
     let seek = |share: f64, right: f64| -> Result<String, String> {
@@ -1332,14 +1349,17 @@ impl Browser<'_> {
         .map(|_| ())
     }
 
-    /// 用鼠标点按元素中心右侧 `right` 处。元素须已经在窗口中。
-    fn tap(&self, element: &str, right: f64) -> Result<(), String> {
+    /// 用鼠标在元素中心右侧 `right` 处接连点按 `times` 次。元素须已经在窗口中。
+    fn tap(&self, element: &str, right: f64, times: usize) -> Result<(), String> {
         let id = element.rsplit('/').next().unwrap_or_default();
-        let actions = json!([
-            { "type": "pointerMove", "origin": { ELEMENT: id }, "x": right.round(), "y": 0 },
-            { "type": "pointerDown", "button": 0 },
-            { "type": "pointerUp", "button": 0 },
-        ]);
+        let mut actions = vec![json!(
+            { "type": "pointerMove", "origin": { ELEMENT: id }, "x": right.round(), "y": 0 }
+        )];
+        for _ in 0..times {
+            actions.extend(
+                ["pointerDown", "pointerUp"].map(|kind| json!({ "type": kind, "button": 0 })),
+            );
+        }
         let mouse = json!({ "type": "pointer", "id": "mouse", "actions": actions });
         self.command("POST", "/actions", &json!({ "actions": [mouse] }))
             .map(|_| ())
@@ -1445,7 +1465,8 @@ impl Shared {
         let is_dark = browser.clips()?.iter().any(|(clip, _)| clip.contains(DARK));
         let late = if is_dark { LIGHT } else { DARK };
         *self.late.lock().map_err(|error| error.to_string())? = Some(late);
-        browser.press(&browser.find(THEME)?)?;
+        // 录屏正在播放，用一次点按完成；`press` 与页面往返几十次，录屏可能因此放完。
+        browser.tap(&browser.find(THEME)?, 0.0, 1)?;
         let is_waiting = || Ok(matches!(browser.clips()?.as_slice(), [_, (_, at)] if *at > 0.0));
         if wait_until(is_waiting)? {
             return Ok(());
