@@ -527,7 +527,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 `Evidence` workflow（`schedule` + `workflow_dispatch`，钉版 nextest
 `--run-ignored ignored-only --no-capture`）每日运行并可手动触发；不参与合并检查（#748）。
 它运行在共享 runner 上，不构成安静测量窗口，其中的时间数字不算正式结果
-（`development-gates.md` §5.1）。
+（`development-gates.md` §5.1）。它还执行编译器常规档全部负载组的完整场景，承担 ADR 0035 §6
+交给定时任务的部分；该用例核对发射结果与账本峰值，不测量时间。
 
 固定 LuST 路网上的转换基线由 `LuST baseline` workflow（`schedule` +
 `workflow_dispatch`）每周运行两次，不参与合并检查（#1756）。它运行转换器 lib 中的全部

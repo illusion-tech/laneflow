@@ -1,16 +1,21 @@
 //! #1441 正式常规档的实际计数、拒绝边界与失败复用验证。
 
+use std::collections::BTreeMap;
+
 use crate as compiler_api;
 use crate::{
-    CompileLimitDimension as D, CompileProfile, Compiler, DiagnosticBundle, DiagnosticPayload,
+    CompilationUnitBuilder, CompileLimitDimension as D, CompileProfile, Compiler, DiagnosticBundle,
+    DiagnosticPayload, SourceProcessingDimension,
 };
+use laneflow_static_contract::CanonicalNetworkDimension;
 
 mod capacity;
 mod diverging;
 mod workload;
+use diverging::{DivergingVariant, assemble_diverging_network};
 use workload::{
-    CANDIDATE_OPERATION_BYTES, SHAPES, WorkloadShape, assemble_mixed_network, build_mixed_network,
-    build_synthetic_module,
+    CANDIDATE_OPERATION_BYTES, REQUIRED_FULL_GROUPS, SHAPES, WorkloadShape, assemble_mixed_network,
+    build_mixed_network, build_synthetic_module,
 };
 
 // 登记工作负载的逐维来源包络与达到该值的负载。
@@ -52,60 +57,109 @@ fn assert_limit(diagnostics: &DiagnosticBundle, dimension: D) {
     );
 }
 
+/// 来源处理限额中除诊断数外的维度，以及规范路网容量的全部维度（ADR 0035 §6）。
+fn registered_dimensions() -> impl Iterator<Item = D> {
+    SourceProcessingDimension::ALL
+        .into_iter()
+        .filter(|dimension| *dimension != SourceProcessingDimension::DiagnosticCount)
+        .map(D::from)
+        .chain(CanonicalNetworkDimension::ALL.into_iter().map(D::from))
+}
+
+/// 编译一份输入，返回它在每个登记维度上的用量。
+fn compile_usage(
+    compiler: &mut Compiler,
+    name: &str,
+    builder: CompilationUnitBuilder,
+) -> BTreeMap<D, u64> {
+    let mut usage: BTreeMap<_, _> = ADMISSION_BOUNDARIES
+        .iter()
+        .map(|(dimension, _, _)| (*dimension, builder.already_admitted(*dimension)))
+        .collect();
+    let unit = builder.build().unwrap();
+    let largest_document = |size: fn(&crate::SourceDocumentDescriptor) -> u64| {
+        unit.source_document_descriptors().map(size).max().unwrap()
+    };
+    usage.insert(
+        D::SourceBytesPerModule,
+        largest_document(|document| u64::from(document.source_record_byte_len())),
+    );
+    // 单个字符串的登记值只由来源文档键达到。
+    usage.insert(
+        D::SingleStringBytes,
+        largest_document(|document| document.source_document_key().len() as u64),
+    );
+    let hir = crate::hir::build_hir(&unit).unwrap();
+    let mir = crate::mir::lower_to_mir(&unit, &hir).unwrap();
+    usage.insert(D::HirRecordCount, hir.hir_record_count);
+    usage.insert(D::MirRecordCount, mir.mir_record_count);
+    drop((hir, mir));
+    let output = compiler
+        .compile(unit)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    println!(
+        "regular-profile work case={name} units={}",
+        output.metrics().policy_validation_work_units()
+    );
+    usage.insert(D::LirRecordCount, output.metrics().lir_record_count());
+    for dimension in CanonicalNetworkDimension::ALL {
+        let count = output.lir().canonical_network_usage().get(dimension);
+        usage.insert(dimension.into(), count);
+    }
+    assert!(output.metrics().compiler_controlled_peak_bytes() <= CANDIDATE_OPERATION_BYTES);
+    assert!(compiler.retained_capacity_bytes() <= 16 * 1024 * 1024);
+    usage
+}
+
+fn widen(envelope: &mut BTreeMap<D, u64>, usage: &BTreeMap<D, u64>) {
+    for (dimension, count) in usage {
+        let widest = envelope.entry(*dimension).or_default();
+        *widest = (*widest).max(*count);
+    }
+}
+
 #[test]
 fn candidate_source_admission_and_stage_counts_match_workload_envelope() {
-    let mut envelope = [0_u64; ADMISSION_BOUNDARIES.len()];
-    let mut stage_envelope = [0_u64; 4];
+    let mut envelope = BTreeMap::new();
+    // 只计必过检查中执行全部五类操作的各组。
+    let mut required = BTreeMap::new();
     let mut compiler = Compiler::new();
     for (name, shape) in SHAPES {
         for disjoint in [false, true] {
             let shape = WorkloadShape { disjoint, ..shape };
             let builder = assemble_mixed_network(shape, false, candidate_limits())
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
-            for (index, (dimension, _, _)) in ADMISSION_BOUNDARIES.iter().enumerate() {
-                envelope[index] = envelope[index].max(builder.already_admitted(*dimension));
+            let usage = compile_usage(&mut compiler, name, builder);
+            widen(&mut envelope, &usage);
+            if REQUIRED_FULL_GROUPS.contains(&name) {
+                widen(&mut required, &usage);
             }
-            let unit = builder.build().unwrap();
-            let per_module = unit
-                .source_document_descriptors()
-                .map(|doc| u64::from(doc.source_record_byte_len()))
-                .max()
-                .unwrap();
-            let hir = crate::hir::build_hir(&unit).unwrap();
-            let mir = crate::mir::lower_to_mir(&unit, &hir).unwrap();
-            let counts = [per_module, hir.hir_record_count, mir.mir_record_count];
-            drop((hir, mir));
-            let output = compiler
-                .compile(unit)
-                .unwrap_or_else(|error| panic!("{name}: {error}"));
-            println!(
-                "regular-profile work case={name} disjoint={disjoint} units={}",
-                output.metrics().policy_validation_work_units()
-            );
-            for (index, count) in counts
-                .into_iter()
-                .chain([output.metrics().lir_record_count()])
-                .enumerate()
-            {
-                stage_envelope[index] = stage_envelope[index].max(count);
-            }
-            assert!(output.metrics().compiler_controlled_peak_bytes() <= CANDIDATE_OPERATION_BYTES);
-            assert!(compiler.retained_capacity_bytes() <= 16 * 1024 * 1024);
         }
     }
-    assert_eq!(
-        envelope,
-        ADMISSION_BOUNDARIES.map(|(_, value, _)| u64::from(value))
-    );
-    assert_eq!(
-        stage_envelope,
-        [
-            SOURCE_BYTES_PER_MODULE,
-            HIR_RECORDS,
-            MIR_RECORDS,
-            LIR_RECORDS
-        ]
-        .map(u64::from)
+    for variant in DivergingVariant::ALL {
+        let builder = assemble_diverging_network(variant, candidate_limits());
+        let usage = compile_usage(&mut compiler, "diverging-dense", builder);
+        widen(&mut required, &usage);
+    }
+    for (dimension, value, _) in ADMISSION_BOUNDARIES {
+        assert_eq!(envelope[&dimension], u64::from(value), "{dimension:?}");
+    }
+    for (dimension, value) in [
+        (D::SourceBytesPerModule, SOURCE_BYTES_PER_MODULE),
+        (D::HirRecordCount, HIR_RECORDS),
+        (D::MirRecordCount, MIR_RECORDS),
+        (D::LirRecordCount, LIR_RECORDS),
+    ] {
+        assert_eq!(envelope[&dimension], u64::from(value), "{dimension:?}");
+    }
+    let limits = candidate_limits();
+    let unreached: Vec<_> = registered_dimensions()
+        .map(|dimension| (dimension, required[&dimension], limits.value(dimension)))
+        .filter(|(_, reached, registered)| reached != registered)
+        .collect();
+    assert!(
+        unreached.is_empty(),
+        "在必过检查中执行全部操作的各组没有达到这些登记值（维度，达到值，登记值）：{unreached:?}"
     );
 }
 

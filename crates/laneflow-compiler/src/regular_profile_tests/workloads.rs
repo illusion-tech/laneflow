@@ -1,12 +1,15 @@
 //! 常规档的正式工作负载与操作资格回归（#1441）。
 //!
 //! 全程使用一万稳定实体常规档；政策边界、预算拒绝和失败复用由同目录的包内测试补充。
+//! 必过检查按 ADR 0035 §6 分配各组执行的操作；十一组负载与分流密集负载的
+//! 全部操作由 `Evidence` 每日执行。
 //! 受控请求字节不等于进程内存，不采集墙钟性能。
 
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 use laneflow_compiler as compiler_api;
@@ -20,13 +23,39 @@ use laneflow_format::{
     FormatLimits, RegistryCheckedFieldValue, ValueCheckedObjectView, preflight_object_values,
 };
 use laneflow_static_contract::{
-    CanonicalNetworkUsage, EntityKind, PortableObjectKind, StableId128,
+    CanonicalNetworkDimension, CanonicalNetworkUsage, EntityKind, PortableObjectKind, StableId128,
 };
 
+mod diverging;
 mod workload;
-use workload::{CANDIDATE_OPERATION_BYTES, SHAPES, WorkloadShape, build_mixed_network};
+use diverging::{DivergingVariant, FORKS, assemble_diverging_network};
+use workload::{
+    CANDIDATE_OPERATION_BYTES, REQUIRED_FULL_GROUPS, SHAPES, WorkloadShape, build_mixed_network,
+};
 
 struct StagingDirectory(PathBuf);
+
+impl StagingDirectory {
+    fn create(group: &str) -> Self {
+        // 同一进程内，必过用例与每日用例可能同时执行同一组。
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "laneflow-regular-profile-{}-{}-{group}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn assert_released(&self) {
+        assert_eq!(
+            fs::read_dir(&self.0).unwrap().count(),
+            0,
+            "staging released"
+        );
+    }
+}
 
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
@@ -34,6 +63,23 @@ impl Drop for StagingDirectory {
         let _ = fs::remove_dir(&self.0);
     }
 }
+
+/// 一次发射的账本峰值，用于核对峰值最大的一组是否在必过检查中执行全部操作。
+struct Peak {
+    group: &'static str,
+    operation: &'static str,
+    file_backed: bool,
+    bytes: u64,
+}
+
+const DIVERGING: &str = "diverging-dense";
+/// 分流密集负载的车道边：每个分流点的一条进口和三条分支。
+const DIVERGING_EDGES: u32 = FORKS * 4;
+/// 车道边之外，另有两个参与者类别和一个坐标系。
+const DIVERGING_ENTITIES: u32 = DIVERGING_EDGES + 3;
+/// 三条分支两两成对，每对两个方向。
+const DIVERGING_ROWS: u32 = FORKS * 6;
+const OPERATIONS: [&str; 5] = ["genesis", "self", "changed", "reordered", "disjoint"];
 
 struct Expected {
     name: &'static str,
@@ -58,10 +104,12 @@ macro_rules! workload_tests {
 
                 #[test]
                 fn publishes_candidates() {
-                    check_workload(&EXPECTED);
+                    check_workload(&EXPECTED, REQUIRED_FULL_GROUPS.contains(&EXPECTED.name));
                 }
             }
         )+
+
+        const GROUPS: [&Expected; 11] = [$(&$case::EXPECTED),+];
     };
 }
 
@@ -309,7 +357,7 @@ fn assert_same_objects(left: &PortablePublicationCandidate, right: &PortablePubl
 }
 
 fn emit_and_check(
-    expected: &Expected,
+    group: &str,
     operation: &str,
     output: &CompilationOutput,
     base: PortableDiffBase<'_>,
@@ -329,7 +377,6 @@ fn emit_and_check(
     .unwrap();
     let report = candidate.resource_report();
     assert!(report.peak_live_bytes() <= CANDIDATE_OPERATION_BYTES);
-    assert_role_coverage(&candidate, expected);
     check_portable_policy_sources(
         candidate.canonical_artifact().bytes(),
         output.source_map_input(),
@@ -348,7 +395,7 @@ fn emit_and_check(
     .unwrap();
     println!(
         "regular-profile case={} operation={operation} file_backed={} emission_peak={} diff_peak={} lfca_bytes={} lfsm_bytes={} lfsd_bytes={}",
-        expected.name,
+        group,
         staging.is_some(),
         report.peak_live_bytes(),
         report.diff_emission_peak_bytes(),
@@ -359,51 +406,72 @@ fn emit_and_check(
     candidate
 }
 
-fn check_workload(expected: &Expected) {
-    let staging_directory = StagingDirectory(std::env::temp_dir().join(format!(
-        "laneflow-regular-profile-{}-{}",
-        std::process::id(),
-        expected.name
-    )));
-    let directory = &staging_directory.0;
-    fs::create_dir(directory).unwrap();
-    let shape = expected.shape;
-    let output = compile_case(expected, shape);
-    let base = emit_and_check(
-        expected,
+/// 对同一目标分别做内存与文件发射，核对两者逐字节相同，并记录各自的账本峰值。
+fn emit_both(
+    group: &'static str,
+    operation: &'static str,
+    output: &CompilationOutput,
+    base: PortableDiffBase<'_>,
+    staging: &StagingDirectory,
+    peaks: &mut Vec<Peak>,
+) -> [PortablePublicationCandidate; 2] {
+    let candidates = [None, Some(staging.0.as_path())].map(|directory| {
+        let candidate = emit_and_check(group, operation, output, base, directory);
+        peaks.push(Peak {
+            group,
+            operation,
+            file_backed: directory.is_some(),
+            bytes: candidate.resource_report().peak_live_bytes(),
+        });
+        candidate
+    });
+    assert_same_objects(&candidates[0], &candidates[1]);
+    candidates
+}
+
+/// 每组都执行编译与 Genesis；`all_operations` 为真时再执行其余四类差异操作。
+fn check_workload(expected: &Expected, all_operations: bool) -> Vec<Peak> {
+    let staging = StagingDirectory::create(expected.name);
+    let mut peaks = Vec::new();
+    let output = compile_case(expected, expected.shape);
+    let [base, file] = emit_both(
+        expected.name,
         "genesis",
         &output,
         PortableDiffBase::Genesis,
-        None,
+        &staging,
+        &mut peaks,
     );
-    let file = emit_and_check(
-        expected,
-        "genesis",
-        &output,
-        PortableDiffBase::Genesis,
-        Some(directory),
-    );
-    assert_same_objects(&base, &file);
+    assert_role_coverage(&base, expected);
     check_portable_candidate(file, FormatLimits::HARD).unwrap();
-    let base_view = artifact_view(&base);
+    assert_eq!(identities(artifact_view(&base)).len(), 10_000);
+    if all_operations {
+        check_workload_diffs(expected, output, &base, &staging, &mut peaks);
+    }
+    check_portable_candidate(base, FormatLimits::HARD).unwrap();
+    staging.assert_released();
+    peaks
+}
+
+fn check_workload_diffs(
+    expected: &Expected,
+    output: CompilationOutput,
+    base: &PortablePublicationCandidate,
+    staging: &StagingDirectory,
+    peaks: &mut Vec<Peak>,
+) {
+    let shape = expected.shape;
+    let base_view = artifact_view(base);
     let base_identities = identities(base_view);
-    assert_eq!(base_identities.len(), 10_000);
-    let memory = emit_and_check(
-        expected,
+    for candidate in emit_both(
+        expected.name,
         "self",
         &output,
         PortableDiffBase::Artifact(base_view),
-        None,
-    );
-    let file = emit_and_check(
-        expected,
-        "self",
-        &output,
-        PortableDiffBase::Artifact(base_view),
-        Some(directory),
-    );
-    assert_same_objects(&memory, &file);
-    for candidate in [memory, file] {
+        staging,
+        peaks,
+    ) {
+        assert_role_coverage(&candidate, expected);
         for section in 1..=6 {
             assert_eq!(diff_rows(&candidate, section), 0, "self diff");
         }
@@ -419,12 +487,13 @@ fn check_workload(expected: &Expected) {
             output.metrics().semantic_fingerprint()
         );
         let candidate = emit_and_check(
-            expected,
+            expected.name,
             "source-permuted",
             &permuted,
             PortableDiffBase::Genesis,
             None,
         );
+        assert_role_coverage(&candidate, expected);
         assert_eq!(base.network_revision(), candidate.network_revision());
         assert_ne!(
             base.source_collection_digest(),
@@ -457,22 +526,15 @@ fn check_workload(expected: &Expected) {
         ),
     ] {
         let output = compile_case(expected, variant);
-        let memory = emit_and_check(
-            expected,
+        for candidate in emit_both(
+            expected.name,
             operation,
             &output,
             PortableDiffBase::Artifact(base_view),
-            None,
-        );
-        let file = emit_and_check(
-            expected,
-            operation,
-            &output,
-            PortableDiffBase::Artifact(base_view),
-            Some(directory),
-        );
-        assert_same_objects(&memory, &file);
-        for candidate in [memory, file] {
+            staging,
+            peaks,
+        ) {
+            assert_role_coverage(&candidate, expected);
             let target_identities = identities(artifact_view(&candidate));
             if variant.disjoint {
                 assert!(base_identities.is_disjoint(&target_identities));
@@ -523,13 +585,143 @@ fn check_workload(expected: &Expected) {
             check_portable_candidate(candidate, FormatLimits::HARD).unwrap();
         }
     }
-    check_portable_candidate(base, FormatLimits::HARD).unwrap();
+}
+
+fn compile_diverging(variant: DivergingVariant) -> CompilationOutput {
+    let unit = assemble_diverging_network(
+        variant,
+        CompileProfile::single_network_10k_stable_entities(),
+    )
+    .build()
+    .unwrap();
+    let output = Compiler::new()
+        .compile(unit)
+        .unwrap_or_else(|diagnostics| panic!("{variant:?}: {diagnostics}"));
+    let usage = output.lir().canonical_network_usage();
     assert_eq!(
-        fs::read_dir(directory).unwrap().count(),
-        0,
-        "staging released"
+        usage.get(CanonicalNetworkDimension::DivergingBranchCount),
+        u64::from(DIVERGING_ROWS)
     );
-    fs::remove_dir(directory).unwrap();
+    assert_eq!(
+        usage.get(CanonicalNetworkDimension::StableEntityCount),
+        u64::from(DIVERGING_ENTITIES)
+    );
+    assert!(output.metrics().compiler_controlled_peak_bytes() <= CANDIDATE_OPERATION_BYTES);
+    output
+}
+
+fn check_diverging_workload() -> Vec<Peak> {
+    let staging = StagingDirectory::create(DIVERGING);
+    let mut peaks = Vec::new();
+    let [base, file] = emit_both(
+        DIVERGING,
+        "genesis",
+        &compile_diverging(DivergingVariant::Base),
+        PortableDiffBase::Genesis,
+        &staging,
+        &mut peaks,
+    );
+    check_portable_candidate(file, FormatLimits::HARD).unwrap();
+    let base_view = artifact_view(&base);
+    let base_identities = identities(base_view);
+    assert_eq!(base_identities.len(), DIVERGING_ENTITIES as usize);
+    for (operation, variant) in OPERATIONS[1..].iter().zip(DivergingVariant::ALL) {
+        // 依次为实体、关系、几何、静态规则和其后两节的变更行数。
+        let rows = match variant {
+            DivergingVariant::Base => [0; 6],
+            DivergingVariant::Changed => [DIVERGING_EDGES, 0, DIVERGING_EDGES, 0, 0, 0],
+            // 每个分流点有两条连接各删去、新增一次，两条分支的几何随之移动。
+            DivergingVariant::Reconnected => [0, FORKS * 4, FORKS * 2, 0, 0, 0],
+            // 关系为每个分流点的三条连接，以及两个参与者类别间的继承。
+            DivergingVariant::Disjoint => [
+                DIVERGING_ENTITIES * 2,
+                (FORKS * 3 + 1) * 2,
+                DIVERGING_EDGES * 2,
+                0,
+                0,
+                0,
+            ],
+        };
+        for candidate in emit_both(
+            DIVERGING,
+            operation,
+            &compile_diverging(variant),
+            PortableDiffBase::Artifact(base_view),
+            &staging,
+            &mut peaks,
+        ) {
+            assert_eq!(
+                [1, 2, 3, 4, 5, 6].map(|section| diff_rows(&candidate, section)),
+                rows,
+                "{operation}"
+            );
+            let target_identities = identities(artifact_view(&candidate));
+            if variant == DivergingVariant::Disjoint {
+                assert!(base_identities.is_disjoint(&target_identities));
+            } else {
+                assert_eq!(base_identities, target_identities);
+            }
+            assert_eq!(
+                base.network_revision() == candidate.network_revision(),
+                variant == DivergingVariant::Base
+            );
+            check_portable_candidate(candidate, FormatLimits::HARD).unwrap();
+        }
+    }
+    check_portable_candidate(base, FormatLimits::HARD).unwrap();
+    staging.assert_released();
+    peaks
+}
+
+mod diverging_dense {
+    #[test]
+    fn publishes_candidates() {
+        super::check_diverging_workload();
+    }
+}
+
+#[test]
+fn groups_match_the_registered_shapes() {
+    assert_eq!(GROUPS.map(|group| (group.name, group.shape)), SHAPES);
+}
+
+/// 负载、登记值、操作资源预算、分配计划或账本的变更可能改变峰值时，也用本测试重新核对。
+#[test]
+#[ignore = "十一组负载与分流密集负载的完整场景，由 evidence.yml 每日运行（#1956）"]
+fn all_groups_run_every_operation_and_peak_owners_run_in_required_checks() {
+    // 逐组执行：个别机器上，多组同时写暂存文件会读回错误内容（#794）。
+    let mut peaks = check_diverging_workload();
+    for expected in GROUPS {
+        peaks.extend(check_workload(expected, true));
+    }
+    let mut uncovered = Vec::new();
+    for operation in OPERATIONS {
+        for file_backed in [false, true] {
+            let mut row: Vec<_> = peaks
+                .iter()
+                .filter(|peak| peak.operation == operation && peak.file_backed == file_backed)
+                .collect();
+            assert_eq!(row.len(), GROUPS.len() + 1);
+            row.sort_by_key(|peak| std::cmp::Reverse(peak.bytes));
+            for peak in &row {
+                println!(
+                    "regular-profile peak operation={operation} file_backed={file_backed} case={} bytes={}",
+                    peak.group, peak.bytes
+                );
+            }
+            let covered = row
+                .iter()
+                .take_while(|peak| peak.bytes == row[0].bytes)
+                .any(|peak| peak.group == DIVERGING || REQUIRED_FULL_GROUPS.contains(&peak.group));
+            if !covered {
+                uncovered.push((operation, file_backed, row[0].group));
+            }
+        }
+    }
+    assert!(
+        uncovered.is_empty(),
+        "这些操作与发射方式中，峰值最大的一组没有在必过检查中执行全部操作（操作，文件发射，负载组）：{uncovered:?}"
+    );
 }
 
 #[test]
@@ -543,19 +735,21 @@ fn regular_profile_source_metadata_preserves_canonical_usage_and_revision() {
         longer.metrics().semantic_fingerprint()
     );
     let base = emit_and_check(
-        ordinary,
+        ordinary.name,
         "metadata-base",
         &output,
         PortableDiffBase::Genesis,
         None,
     );
+    assert_role_coverage(&base, ordinary);
     let changed = emit_and_check(
-        long_documents,
+        long_documents.name,
         "long-documents",
         &longer,
         PortableDiffBase::Genesis,
         None,
     );
+    assert_role_coverage(&changed, long_documents);
     assert_eq!(base.network_revision(), changed.network_revision());
     assert_ne!(
         base.source_collection_digest(),
@@ -574,12 +768,13 @@ fn regular_profile_source_metadata_preserves_canonical_usage_and_revision() {
         contributions.metrics().semantic_fingerprint()
     );
     let extra_sources = emit_and_check(
-        sources,
+        sources.name,
         "contributing-sources",
         &contributions,
         PortableDiffBase::Genesis,
         None,
     );
+    assert_role_coverage(&extra_sources, sources);
     assert_eq!(base.network_revision(), extra_sources.network_revision());
     assert_ne!(
         base.source_collection_digest(),

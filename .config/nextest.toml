@@ -21,7 +21,10 @@ filter = '''
 priority = 90
 
 [[profile.default.overrides]]
-filter = "package(=laneflow-compiler) & binary(=regular_profile_workloads) & test(publishes_candidates)"
+filter = '''
+package(=laneflow-compiler) & binary(=regular_profile_workloads) &
+  (test(=all::publishes_candidates) | test(=long_documents::publishes_candidates))
+'''
 priority = 80
 
 # 开发中的快速测试：`cargo nextest run --profile quick --locked -p <包名>`。
@@ -58,16 +61,9 @@ not (
     (test(=in_memory_emission_has_no_unaccounted_full_object_buffer_and_releases_storage))) |
   (binary_id(=laneflow-compiler::regular_profile_workloads) &
     (test(=all::publishes_candidates) |
-     test(=combined::publishes_candidates) |
-     test(=curved::publishes_candidates) |
-     test(=geometry_dense::publishes_candidates) |
-     test(=joint::publishes_candidates) |
+     test(=diverging_dense::publishes_candidates) |
      test(=long_documents::publishes_candidates) |
-     test(=partitioned::publishes_candidates) |
-     test(=policy::publishes_candidates) |
-     test(=regular_profile_source_metadata_preserves_canonical_usage_and_revision) |
-     test(=signal_dense::publishes_candidates) |
-     test(=sources::publishes_candidates))) |
+     test(=regular_profile_source_metadata_preserves_canonical_usage_and_revision))) |
   (binary_id(=laneflow-runtime) &
     (test(=kernel::held_approach::tests::borrowed_driving::commands::long_exit::isolation::an_active_external_handoff_cannot_reach_the_protected_queue) |
      test(=kernel::held_approach::tests::borrowed_driving::commands::merge::both_orders_clear_each_gate_before_the_other_crosses) |
