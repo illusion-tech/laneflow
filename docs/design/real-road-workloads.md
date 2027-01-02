@@ -3,7 +3,7 @@ schema_version = 1
 id = "design-real-road-workloads"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-28"
+revised_date = "2027-01-03"
 summary = "定义 LuST 真实路网工作负载与验收范围。"
 scope = "LuST Scenario v2.0 的可复现获取、LaneFlow 静态转换、一万 真实路网性能补充 workload 与需求代表性 observation"
 applicability = "#applicability"
@@ -825,15 +825,21 @@ Spatial contract 在本 ID 下解决。
 #### 来源让行的编制
 
 转换器把来源声明的让行编制为机动门、冲突区和让行策略。本节冻结编制规则，依据是
-[#1830][lust-yield-issue] 的[实测][lust-yield-measurement]。转换器已按本节实现，固定来源的结果见
-本节末尾。
+[#1830][lust-yield-issue] 的[实测][lust-yield-measurement]。除[单侧冲突标记][lust-one-sided-conflicts]
+尚未实现外，转换器已按本节实现，固定来源的结果见本节末尾。
 
 无信号和有信号的路口都按本节编制，信号路口另外遵守下文[信号路口的编制][lust-signal-yield]。
 逐来源组核查和正式转换使用同一套编制，运行时的放行规则不变。
 
-**让行对象。** 让行对象取自请求矩阵。请求行缺失、无法绑定或冲突关系不对称时拒绝，不补写。
-同一路口的让行关系成环时也拒绝。判环只看下文“移除让行”之后保留的关系：已证明不接触的两条机动
-不会互相等待，来源矩阵经由它们成环不影响编制。
+**让行对象。** 让行对象取自请求矩阵。请求行缺失或无法绑定时拒绝，不补写。同一路口的让行关系成环
+时也拒绝。判环只看下文“移除让行”之后保留的关系：已证明不接触的两条机动不会互相等待，来源矩阵经由
+它们成环不影响编制。
+
+<a id="lust-one-sided-conflicts"></a>
+
+**单侧冲突标记。** 有冲突的两条机动，通常在请求矩阵的两行里都标出冲突。只有一行标出时，标出的一方
+让行、另一方不让行的，按双方有冲突、标出的一方让行编制，此后与两行都标出的让行规则相同，包括接触
+证明和移除让行。让行方向不是这样的单侧标记，来源没有给出可用的先后，拒绝转换。
 
 **在哪里让行。** 冲突关系包括本机动要让的机动、要让本机动的机动，以及占用互斥的机动。
 
@@ -1016,6 +1022,19 @@ LuST 的实测值。
 连同不需要编制让行的来源组和下节的信号路口，1,992 个来源组中有 1,489 组、10,341 条机动能够转换。
 改按尺寸范围计算后，通过的来源组集合保持不变，其中 4 组需要进一步后移停止线。503 个未通过组中，
 203 组首先因冲突通行段被拒，11 组首先因门前储车不足被拒。这是逐组结果，全城尚未合成一份制品。
+
+单侧冲突标记在固定来源中共有 73 对，涉及 52 个路口、125 条机动。这些路口都没有信号，73 对也都是标出
+的一方让行、另一方不让行。双方从同一条道路驶入，走相邻的两条车道，标出的一方转弯时横穿另一方：
+71 对是右转横穿直行，另外两对是右转横穿左转和左转横穿直行。固定来源的路网由 SUMO 0.27 生成，这一
+版本的[生成代码][sumo-request-027]只从转弯一方判断这种冲突，所以只写进让行一方的行，并不表示另一方
+与它没有冲突。
+
+这 52 个路口各为一个来源组，现行实现全部拒绝。在本机按单侧标记的规则试算，其中 17 组、140 条机动能够
+转换。其余 35 组改因其他原因被拒：23 组的冲突通行段不成立，11 组的车道发不出几何，1 组的内部等候点与
+请求矩阵不一致。
+
+也考虑过另外两种做法，都不采用。按没有冲突处理时，双方的路线实际相交，却没有通行规则约束。按占用互斥
+处理时，会丢掉来源已经给出的先后。
 
 路口 `-16142` 的两条左转在请求矩阵中没有让行对象，内部等候点却列出了来车，按
 前后不一致拒绝，不为它单设规则。
@@ -2356,6 +2375,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [sumo-026-arrival]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSBaseVehicle.cpp#L312-L338
 [sumo-026-arrived]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSVehicle.cpp#L526-L531
 [sumo-026-lane-position]: https://github.com/eclipse-sumo/sumo/blob/v0_26_0/sumo/src/microsim/MSLane.h#L296-L315
+[sumo-request-027]: https://github.com/eclipse-sumo/sumo/blob/v0_27_0/sumo/src/netbuild/NBRequest.cpp#L530-L620
 [numeric-determinism]: numeric-representation.md#determinism-and-errors
 [lust-arrival-issue]: https://github.com/illusion-tech/laneflow/issues/1655
 [lust-arrival-implementation]: https://github.com/illusion-tech/laneflow/issues/1658
@@ -2366,6 +2386,7 @@ frame contract，必须停止对应任务类别并完成独立 G1；满足 ADR �
 [lust-signal-yield]: #lust-signal-yield
 [lust-source-yield]: #lust-source-yield
 [lust-stop-setback]: #lust-stop-setback
+[lust-one-sided-conflicts]: #lust-one-sided-conflicts
 [lust-seam-study]: https://github.com/illusion-tech/laneflow/issues/1664
 [lane-emission-rules]: https://github.com/illusion-tech/laneflow/issues/1755#issuecomment-7749568942
 [source-shape]: #source-shape-recovery
