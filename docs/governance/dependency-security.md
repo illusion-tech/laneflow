@@ -3,11 +3,11 @@ schema_version = 1
 id = "governance-dependency-security"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-26"
+revised_date = "2027-01-03"
 summary = "规定许可证、依赖安全与漏洞治理。"
 scope = "LaneFlow 公开仓库的源代码许可、Rust/Cargo 依赖与网站 npm 依赖的许可证、漏洞、来源与持续更新治理"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1734", "https://github.com/illusion-tech/laneflow/issues/1847", "https://github.com/illusion-tech/laneflow/issues/1873"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/56", "https://github.com/illusion-tech/laneflow/issues/1574", "https://github.com/illusion-tech/laneflow/issues/1734", "https://github.com/illusion-tech/laneflow/issues/1847", "https://github.com/illusion-tech/laneflow/issues/1873", "https://github.com/illusion-tech/laneflow/issues/1963"]
 +++
 
 # 许可证与依赖安全基线
@@ -168,7 +168,7 @@ LaneFlow 固定 sccache `0.19.0` 作为 CI 编译缓存（内容寻址编译缓�
 
 作用域与信任面边界（依据 #1071 评估记录 §2/§7）：
 
-- `RUSTC_WRAPPER` 只在 `Rust checks`、`Evidence fixture tests`、`Placement fixture tests`、`Urban harness tests` 四个 job 启用；`Wire toolchain audit` 不启用。wire 审计的 hermetic 子编译经 `HERMETIC_SCRUB_ENV_EXACT` 剔除包装器环境，`SCCACHE_*` 配置对审计编译惰性；审计器引导构建不经缓存路径，检查信任面不扩大。
+- `RUSTC_WRAPPER` 只在 `Rust checks`、`Evidence fixture tests`、`Placement fixture tests`、`Urban harness tests`、`Web demo checks` 与 `Site checks` 启用（#1074、#1963）；`Wire toolchain audit` 与官网发布工作流（`.github/workflows/site-release.yml`，`cache-mode: none`）不启用。wire 审计的 hermetic 子编译经 `HERMETIC_SCRUB_ENV_EXACT` 剔除包装器环境，`SCCACHE_*` 配置对审计编译惰性；审计器引导构建与官网发布均不经缓存路径，检查与发布信任面不扩大。
 - 后端为 GitHub Actions 缓存（`SCCACHE_GHA_*`，键前缀 `sccache-v1-`）：写只在 `main` push，PR 与 `merge_group` 只读；失败语义为默认失败关闭，不设置 `SCCACHE_IGNORE_SERVER_IO_ERROR`。缓存内容无签名的残余风险按 #1071 评估记录 §4 的缓解清单处置（编译器身份入键、命中率统计进日志、`SCCACHE_GHA_VERSION` 换代清场、配额纳入运维观察）。
 - sccache 以 Apache-2.0 发布，落在本文允许列表内；作为 workspace 外二进制工具，不新增 crate 依赖面，RustSec / cargo-deny 审计归属不变。
 

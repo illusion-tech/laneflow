@@ -1009,37 +1009,24 @@ fn check_controls(
         if index > 0 {
             browser.show_in(viewport)?;
         }
-        let check_rects = || -> Result<(), String> {
-            for (name, control) in &controls {
-                let rect = browser.rect(control)?;
-                if !is_inside(&rect, viewport) {
-                    return Err(format!(
-                        "页面可见部分为 {viewport:?} 时，控件 `{name}` 应在其中，实际位于 {rect}"
-                    ));
-                }
-            }
-            Ok(())
-        };
-        let toggle_play = || -> Result<(), String> {
-            // 控件被其他元素盖住时，点击命令报错。
-            let was_paused = browser.attribute(&play, PAUSED)?.is_some();
-            browser.click(&play).map_err(|error| {
-                format!("页面可见部分为 {viewport:?} 时，不能点击播放按钮: {error}")
-            })?;
-            if browser.attribute(&play, PAUSED)?.is_some() == was_paused {
+        // 每轮先量位置再切换播放，确保 740×390 与 500×450 两次仍覆盖播放态。
+        for (name, control) in &controls {
+            let rect = browser.rect(control)?;
+            if !is_inside(&rect, viewport) {
                 return Err(format!(
-                    "页面可见部分为 {viewport:?} 时，点击播放按钮没有作用"
+                    "页面可见部分为 {viewport:?} 时，控件 `{name}` 应在其中，实际位于 {rect}"
                 ));
             }
-            Ok(())
-        };
-        // 偶数视口进入时正在播放，先暂停再量位置；奇数视口进入时已暂停，先量位置再恢复播放。
-        if index % 2 == 0 {
-            toggle_play()?;
-            check_rects()?;
-        } else {
-            check_rects()?;
-            toggle_play()?;
+        }
+        // 控件被其他元素盖住时，点击命令报错。
+        let was_paused = browser.attribute(&play, PAUSED)?.is_some();
+        browser.click(&play).map_err(|error| {
+            format!("页面可见部分为 {viewport:?} 时，不能点击播放按钮: {error}")
+        })?;
+        if browser.attribute(&play, PAUSED)?.is_some() == was_paused {
+            return Err(format!(
+                "页面可见部分为 {viewport:?} 时，点击播放按钮没有作用"
+            ));
         }
     }
     logs.push("手机横放、小屏手机与分屏的窗口中，首屏的控件都在窗口内，可以操作".to_owned());
