@@ -187,7 +187,7 @@ const MENU_WIDE: (u32, u32) = (1024, 768);
 const STARTUP: Duration = Duration::from_secs(30);
 /// 核对推进 6000 拍，通常在两秒内完成；负载较高的 CI 机器需要余量。
 const DEADLINE: Duration = Duration::from_secs(90);
-const POLL: Duration = Duration::from_millis(200);
+const POLL: Duration = Duration::from_millis(100);
 /// 引力波没有出现时，隔这么久再换一次主题。
 const RETRY: Duration = Duration::from_secs(5);
 /// 演示一拍的时长。
@@ -202,11 +202,163 @@ const RESUMED: Duration = Duration::from_millis(100);
 
 /// 核对 `dist` 中由 `commit` 构建的页面。
 pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
+    let is_old = OLD_HOMES.contains(&commit);
+    let has_gallery = dist.join(GALLERY_FILE).is_file();
+    let has_references = dist.join(REFERENCES_FILE).is_file();
+    let mut pages = TRANSLATIONS.to_vec();
+    if has_references {
+        pages.extend(REFERENCES);
+    }
+    let home = if is_old {
+        String::new()
+    } else {
+        fs::read_to_string(dist.join("index.html")).unwrap_or_default()
+    };
+    let has_glass = !is_old && has_script(dist, GLASS_SCRIPT)?;
+    let has_progress = home.contains(PROGRESS_MARK);
+    let has_again = home.contains(AGAIN_MARK);
+    let has_menu = home.contains(MENU_MARK);
+
+    let results = if is_old {
+        // 旧首页不核对主题、玻璃与后续新增交互，拆成两个独立会话并行。
+        thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                run_session(dist, commit, |browser, shared, port, logs| {
+                    PAGES
+                        .iter()
+                        .try_for_each(|page| check_page(browser, &shared.gate, port, page, logs))?;
+                    check_clock(browser, logs)
+                })
+            });
+            let second = scope.spawn(|| {
+                run_session(dist, commit, |browser, shared, port, logs| {
+                    GUIDES
+                        .iter()
+                        .try_for_each(|page| check_guide(browser, port, page, logs))?;
+                    if has_gallery {
+                        check_gallery(browser, &shared.clips, port, logs)?;
+                    }
+                    check_navigation(browser, &shared.gate, port, &pages, logs)?;
+                    logs.push(
+                        "这是已经发布的旧首页，不核对换主题、就地换语言、脚本缺失与控件的位置"
+                            .to_owned(),
+                    );
+                    Ok(())
+                })
+            });
+            vec![("首页核心", first.join()), ("静态页与导航", second.join())]
+        })
+    } else {
+        // 按主题与状态隔离为三个独立会话并行，避免换主题残留的夜间模式拖慢首屏核对。
+        thread::scope(|scope| {
+            let home_core = scope.spawn(|| {
+                run_session(dist, commit, |browser, shared, port, logs| {
+                    PAGES
+                        .iter()
+                        .try_for_each(|page| check_page(browser, &shared.gate, port, page, logs))?;
+                    check_clock(browser, logs)?;
+                    check_live_language(browser, &shared.gate, port, logs)?;
+                    check_controls(browser, &shared.gate, port, logs)
+                })
+            });
+            let replay_and_street = scope.spawn(|| {
+                run_session(dist, commit, |browser, shared, port, logs| {
+                    if has_progress {
+                        check_loading(browser, shared, port, logs)?;
+                    }
+                    if has_again {
+                        check_operations(browser, port, has_glass, logs)?;
+                    }
+                    check_missing_scripts(browser, &shared.missing, port, logs)?;
+                    if has_again {
+                        check_low_window(browser, port, logs)?;
+                    }
+                    if has_glass {
+                        check_idle_street(browser, port, logs)?;
+                        // 上一项停在 `/#same`，先离开以便下面重新载入首页。
+                        browser.open("about:blank")?;
+                        check_fallback(browser, shared, port, logs)?;
+                    }
+                    Ok(())
+                })
+            });
+            let static_and_media = scope.spawn(|| {
+                run_session(dist, commit, |browser, shared, port, logs| {
+                    GUIDES
+                        .iter()
+                        .try_for_each(|page| check_guide(browser, port, page, logs))?;
+                    if has_gallery {
+                        check_gallery(browser, &shared.clips, port, logs)?;
+                    }
+                    check_navigation(browser, &shared.gate, port, &pages, logs)?;
+                    check_theme(browser, port, logs)?;
+                    if has_menu {
+                        check_menu(browser, port, logs)?;
+                    }
+                    if has_glass {
+                        check_glass(browser, port, logs)?;
+                        check_menu_glass(browser, port, logs)?;
+                        check_idle_glass(browser, port, logs)?;
+                        check_lens(browser, port, logs)?;
+                        if has_gallery {
+                            check_player_language(browser, port, logs)?;
+                        }
+                    }
+                    if has_gallery {
+                        check_player(browser, &shared.gate, port, logs)?;
+                        check_handover(browser, shared, port, logs)?;
+                        if has_glass {
+                            check_live_glass(browser, port, logs)?;
+                        }
+                    }
+                    Ok(())
+                })
+            });
+            vec![
+                ("首页核心", home_core.join()),
+                ("重放与街景降级", replay_and_street.join()),
+                ("静态页与录屏", static_and_media.join()),
+            ]
+        })
+    };
+
+    let mut errors = Vec::new();
+    for (name, outcome) in results {
+        match outcome {
+            Ok((logs, result)) => {
+                for line in logs {
+                    println!("{line}");
+                }
+                if let Err(error) = result {
+                    errors.push(format!("[{name}] {error}"));
+                }
+            }
+            Err(_) => errors.push(format!("[{name}] 核对线程异常终止")),
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// 在独立的静态服务与无头 Chrome 会话中运行一组核对，结束时始终关闭会话。
+fn run_session(
+    dist: &Path,
+    commit: &str,
+    work: impl FnOnce(&Browser<'_>, &Shared, u16, &mut Vec<String>) -> Result<(), String>,
+) -> (Vec<String>, Result<(), String>) {
+    let mut logs = Vec::new();
     let shared = Arc::new(Shared::default());
-    let gate = &shared.gate;
-    let port =
-        serve(dist.to_owned(), &shared).map_err(|error| format!("无法提供网站文件: {error}"))?;
-    let driver = Driver::start()?;
+    let port = match serve(dist.to_owned(), &shared) {
+        Ok(port) => port,
+        Err(error) => return (logs, Err(format!("无法提供网站文件: {error}"))),
+    };
+    let driver = match Driver::start() {
+        Ok(driver) => driver,
+        Err(error) => return (logs, Err(error)),
+    };
     let (width, height) = WINDOW;
     let window = format!("--window-size={width},{height}");
     // 首页的画面需要 WebGL。核对环境没有显卡，由 SwiftShader 在处理器上绘制，因此把像素减少到四分之一；
@@ -215,7 +367,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
         "--headless=new", "--disable-gpu", "--enable-unsafe-swiftshader",
         "--force-device-scale-factor=0.5", "--no-sandbox", window,
     ]});
-    let created = driver.request(
+    let created = match driver.request(
         "POST",
         "/session",
         &json!({ "capabilities": { "alwaysMatch": {
@@ -223,80 +375,23 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             "goog:chromeOptions": options,
             "goog:loggingPrefs": { "browser": "ALL" },
         }}}),
-    )?;
-    let id = created["sessionId"]
-        .as_str()
-        .ok_or_else(|| format!("ChromeDriver 没有返回会话: {created}"))?;
+    ) {
+        Ok(created) => created,
+        Err(error) => return (logs, Err(error)),
+    };
+    let id = match created["sessionId"].as_str() {
+        Some(id) => id,
+        None => return (logs, Err(format!("ChromeDriver 没有返回会话: {created}"))),
+    };
     let browser = Browser {
         driver: &driver,
         session: format!("/session/{id}"),
         is_old: OLD_HOMES.contains(&commit),
     };
-    let mut pages = TRANSLATIONS.to_vec();
-    if dist.join(REFERENCES_FILE).is_file() {
-        pages.extend(REFERENCES);
-    }
-    let result = PAGES
-        .iter()
-        .try_for_each(|page| check_page(&browser, gate, port, page))
-        .and_then(|()| check_clock(&browser))
-        .and_then(|()| {
-            GUIDES
-                .iter()
-                .try_for_each(|page| check_guide(&browser, port, page))
-        })
-        .and_then(|()| {
-            if dist.join(GALLERY_FILE).is_file() {
-                check_gallery(&browser, &shared.clips, port)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|()| check_navigation(&browser, gate, port, &pages))
-        .and_then(|()| {
-            if browser.is_old {
-                println!("这是已经发布的旧首页，不核对换主题、就地换语言、脚本缺失与控件的位置");
-                return Ok(());
-            }
-            check_theme(&browser, port)?;
-            let home = fs::read_to_string(dist.join("index.html")).unwrap_or_default();
-            let has_glass = has_script(dist, GLASS_SCRIPT)?;
-            if home.contains(PROGRESS_MARK) {
-                check_loading(&browser, &shared, port)?;
-            }
-            if home.contains(AGAIN_MARK) {
-                check_operations(&browser, port, has_glass)?;
-            }
-            check_live_language(&browser, gate, port)?;
-            check_missing_scripts(&browser, &shared.missing, port)?;
-            if home.contains(AGAIN_MARK) {
-                check_low_window(&browser, port)?;
-            }
-            if home.contains(MENU_MARK) {
-                check_menu(&browser, port)?;
-            }
-            if has_glass {
-                check_glass(&browser, port)?;
-                check_menu_glass(&browser, port)?;
-                check_idle_glass(&browser, port)?;
-                check_idle_street(&browser, port)?;
-                check_lens(&browser, port)?;
-                check_fallback(&browser, &shared, port)?;
-                check_player_language(&browser, port)?;
-            }
-            check_controls(&browser, port)?;
-            if dist.join(GALLERY_FILE).is_file() {
-                check_player(&browser, gate, port)?;
-                check_handover(&browser, &shared, port)?;
-                if has_glass {
-                    check_live_glass(&browser, port)?;
-                }
-            }
-            Ok(())
-        });
+    let result = work(&browser, &shared, port, &mut logs);
     // 关闭会话才会结束浏览器进程。
     let closed = browser.command("DELETE", "", &json!({}));
-    result.and(closed.map(|_| ()))
+    (logs, result.and(closed.map(|_| ())))
 }
 
 fn check_page(
@@ -304,6 +399,7 @@ fn check_page(
     gate: &Mutex<()>,
     port: u16,
     page: &str,
+    logs: &mut Vec<String>,
 ) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}{page}");
     // 演示下载完之前的位置。控件出现时推开下方内容，会让访客失去正在看的位置，也会把图表推出
@@ -336,11 +432,18 @@ fn check_page(
             "`{page}` 的演示加载完成后推开了下方内容：核对区域加载前为 {before:?}，加载后为 {after:?}"
         ));
     }
-    println!("`{page}`：演示正在播放，浏览器与原生程序的哈希一致");
+    logs.push(format!(
+        "`{page}`：演示正在播放，浏览器与原生程序的哈希一致"
+    ));
     Ok(())
 }
 
-fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), String> {
+fn check_guide(
+    browser: &Browser<'_>,
+    port: u16,
+    page: &str,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}{page}");
     browser.open(&url)?;
     let copy = browser.find(COPY)?;
@@ -351,16 +454,21 @@ fn check_guide(browser: &Browser<'_>, port: u16, page: &str) -> Result<(), Strin
             "`{page}` 的复制按钮应当显示，实际为 {shown}\n{errors}"
         ));
     }
-    println!("`{page}`：复制按钮已显示，没有脚本错误");
+    logs.push(format!("`{page}`：复制按钮已显示，没有脚本错误"));
     Ok(())
 }
 
 /// 示例页的录屏点了才下载，并能在页面的安全策略下播放（docs/design/website.md §5.5）。
-fn check_gallery(browser: &Browser<'_>, clips: &AtomicU32, port: u16) -> Result<(), String> {
+fn check_gallery(
+    browser: &Browser<'_>,
+    clips: &AtomicU32,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     for (page, translated) in GALLERY {
         // 上一页播放时可能不止请求一次。
         clips.store(0, Ordering::Relaxed);
-        check_guide(browser, port, page)?;
+        check_guide(browser, port, page, logs)?;
         let player = browser.find(PLAYER)?;
         let early = clips.load(Ordering::Relaxed);
         browser.press(&browser.find(CLIP)?)?;
@@ -377,13 +485,18 @@ fn check_gallery(browser: &Browser<'_>, clips: &AtomicU32, port: u16) -> Result<
         if !wait_until(|| Ok(browser.address()? == expected))? {
             return Err(format!("从 `{page}` 切换语言没有到达 `{translated}`"));
         }
-        println!("`{page}`：录屏在点击后下载并播放");
+        logs.push(format!("`{page}`：录屏在点击后下载并播放"));
     }
     Ok(())
 }
 
 /// 录屏没有下载完时，访客最后的选择须保留；画面不在屏幕上时不播放。
-fn check_player(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<(), String> {
+fn check_player(
+    browser: &Browser<'_>,
+    gate: &Mutex<()>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     let hold = || gate.lock().map_err(|error| error.to_string());
     browser.show_in(PHONE)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", GALLERY[0].0))?;
@@ -459,12 +572,20 @@ fn check_player(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<()
             ));
         }
     }
-    println!("录屏保留下载期间的选择与换外观前的位置，画面离开屏幕即暂停，选步骤时滚回来再播放");
+    logs.push(
+        "录屏保留下载期间的选择与换外观前的位置，画面离开屏幕即暂停，选步骤时滚回来再播放"
+            .to_owned(),
+    );
     Ok(())
 }
 
 /// 播放中换外观，新的一段先读出时长、后收到画面。等待期间原来的一段继续放，接替时须对上它此刻的位置与状态。
-fn check_handover(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(), String> {
+fn check_handover(
+    browser: &Browser<'_>,
+    shared: &Shared,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     let last = format!("{PLAYER} li:last-child button");
     // 换外观的按钮与录屏须同时在屏幕上，否则点按钮时画面滚走，录屏随即暂停。
     browser.show_in(WINDOW)?;
@@ -527,7 +648,7 @@ fn check_handover(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(
     shared.hand_over(browser)?;
     check_replay(browser)?;
     *shared.edit.lock().map_err(|error| error.to_string())? = None;
-    println!("录屏播放中换外观，画面到得晚时仍接着原来的位置，暂停与放完的状态不变");
+    logs.push("录屏播放中换外观，画面到得晚时仍接着原来的位置，暂停与放完的状态不变".to_owned());
     Ok(())
 }
 
@@ -551,7 +672,10 @@ fn check_missing_scripts(
     browser: &Browser<'_>,
     missing: &Mutex<Option<&'static str>>,
     port: u16,
+    logs: &mut Vec<String>,
 ) -> Result<(), String> {
+    // 缺脚本核对不依赖窗口尺寸，使用小窗口减少软件渲染开销。
+    browser.show_in(CLOCK_WINDOW)?;
     let open_without = |script| -> Result<String, String> {
         *missing.lock().map_err(|error| error.to_string())? = Some(script);
         browser.open(&format!("http://127.0.0.1:{port}/"))?;
@@ -581,7 +705,7 @@ fn check_missing_scripts(
     }
     confirm_missing(browser, HOME_SCRIPT)?;
     *missing.lock().map_err(|error| error.to_string())? = None;
-    println!("页首的脚本或首页的脚本没有下载到时，文字仍可阅读");
+    logs.push("页首的脚本或首页的脚本没有下载到时，文字仍可阅读".to_owned());
     Ok(())
 }
 
@@ -596,7 +720,12 @@ fn confirm_missing(browser: &Browser<'_>, script: &str) -> Result<(), String> {
 
 /// 首屏与核对共用一次下载。核对的图表在屏幕上时由它先开始下载，首屏的进度也要计入它收到的部分。车流出现
 /// 之前，给键盘选车的按钮不能获得焦点。
-fn check_loading(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(), String> {
+fn check_loading(
+    browser: &Browser<'_>,
+    shared: &Shared,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     let hold = |file| -> Result<(), String> {
         *shared.late.lock().map_err(|error| error.to_string())? = file;
         Ok(())
@@ -626,13 +755,20 @@ fn check_loading(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<()
              选车按钮可用为 {was_ready}；车流出现为 {is_live}，选车按钮可用为 {is_ready}\n{errors}"
         ));
     }
-    println!("由核对先下载模拟模块时，首屏的进度计入已经收到的部分，车流出现之后才能选车");
+    logs.push(
+        "由核对先下载模拟模块时，首屏的进度计入已经收到的部分，车流出现之后才能选车".to_owned(),
+    );
     Ok(())
 }
 
 /// 重放演示中的操作：画面回到起点之后才能移走车辆；停在过去时，点按已经移走的车不影响后来的操作，移走其他
 /// 车辆则从那一刻重新推进。结果栏的玻璃只在播放时重画，暂停之后，不论提示显示还是隐去都应停下。
-fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result<(), String> {
+fn check_operations(
+    browser: &Browser<'_>,
+    port: u16,
+    has_glass: bool,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     browser.resize(WINDOW)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[1]))?;
     let find = |part: &str| browser.find(&format!("{DIGEST_CHECK} {part}"));
@@ -758,12 +894,16 @@ fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result
              偏离，实际为 {changed:?}\n{errors}"
         ));
     }
-    println!("重放演示回到起点之后才接受操作，在过去点按已经移走的车不影响后来的操作");
+    logs.push("重放演示回到起点之后才接受操作，在过去点按已经移走的车不影响后来的操作".to_owned());
     Ok(())
 }
 
 /// 录屏暂停时就地换语言，播放按钮的名称由脚本写入，也要随之更换。
-fn check_player_language(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_player_language(
+    browser: &Browser<'_>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     browser.show_in(WINDOW)?;
     let player = browser.play_first_clip(port)?;
     let toggle = browser.find(TOGGLE)?;
@@ -785,12 +925,16 @@ fn check_player_language(browser: &Browser<'_>, port: u16) -> Result<(), String>
              状态为 {state}\n{errors}"
         ));
     }
-    println!("录屏暂停时就地换语言，播放按钮的名称随之更换");
+    logs.push("录屏暂停时就地换语言，播放按钮的名称随之更换".to_owned());
     Ok(())
 }
 
 /// 画面滚出窗口、下方的控件仍然可见时，重放照常推进；整块演示都离开窗口之后才停下。
-fn check_low_window(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_low_window(
+    browser: &Browser<'_>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     browser.show_in(CONTROLS_ONLY)?;
     // 上一项核对留下的是 `/`，只差锚点时不会重新载入，因此打开另一种语言的页面。
     browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[1]))?;
@@ -835,49 +979,75 @@ fn check_low_window(browser: &Browser<'_>, port: u16) -> Result<(), String> {
              重放应回到起点（{is_back}）并继续推进（{is_replaying}）；整块演示离开窗口后应停下（{is_still}）"
         ));
     }
-    println!("重放演示的画面滚出窗口后，用下方的控件仍可以重放");
+    logs.push("重放演示的画面滚出窗口后，用下方的控件仍可以重放".to_owned());
     Ok(())
 }
 
 /// 首屏停留在窗口中，控件若落在窗口之外，访客滚动也看不到它们。
-fn check_controls(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_controls(
+    browser: &Browser<'_>,
+    gate: &Mutex<()>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
+    // 直接在首个小视口下打开页面，避免先按默认大窗口编译并绘制首屏。
+    browser.show_in(SMALL_VIEWPORTS[0])?;
+    // 画面播放时每个命令都要等一帧，因此在取到演示之前先找出各控件。
+    let held = gate.lock().map_err(|error| error.to_string())?;
     browser.open(&format!("http://127.0.0.1:{port}/"))?;
     let hero = browser.find(HERO)?;
-    if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
-        return Err("首页的演示没有开始播放".to_owned());
-    }
     let controls = CONTROLS
         .iter()
         .map(|control| Ok((*control, browser.find(control)?)))
         .collect::<Result<Vec<_>, String>>()?;
     let play = browser.find(PLAY)?;
-    for viewport in SMALL_VIEWPORTS {
-        browser.show_in(viewport)?;
-        for (name, control) in &controls {
-            let rect = browser.rect(control)?;
-            if !is_inside(&rect, viewport) {
+    drop(held);
+    if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
+        return Err("首页的演示没有开始播放".to_owned());
+    }
+    for (index, viewport) in SMALL_VIEWPORTS.iter().copied().enumerate() {
+        if index > 0 {
+            browser.show_in(viewport)?;
+        }
+        let check_rects = || -> Result<(), String> {
+            for (name, control) in &controls {
+                let rect = browser.rect(control)?;
+                if !is_inside(&rect, viewport) {
+                    return Err(format!(
+                        "页面可见部分为 {viewport:?} 时，控件 `{name}` 应在其中，实际位于 {rect}"
+                    ));
+                }
+            }
+            Ok(())
+        };
+        let toggle_play = || -> Result<(), String> {
+            // 控件被其他元素盖住时，点击命令报错。
+            let was_paused = browser.attribute(&play, PAUSED)?.is_some();
+            browser.click(&play).map_err(|error| {
+                format!("页面可见部分为 {viewport:?} 时，不能点击播放按钮: {error}")
+            })?;
+            if browser.attribute(&play, PAUSED)?.is_some() == was_paused {
                 return Err(format!(
-                    "页面可见部分为 {viewport:?} 时，控件 `{name}` 应在其中，实际位于 {rect}"
+                    "页面可见部分为 {viewport:?} 时，点击播放按钮没有作用"
                 ));
             }
-        }
-        // 控件被其他元素盖住时，点击命令报错。
-        let was_paused = browser.attribute(&play, PAUSED)?.is_some();
-        browser.click(&play).map_err(|error| {
-            format!("页面可见部分为 {viewport:?} 时，不能点击播放按钮: {error}")
-        })?;
-        if browser.attribute(&play, PAUSED)?.is_some() == was_paused {
-            return Err(format!(
-                "页面可见部分为 {viewport:?} 时，点击播放按钮没有作用"
-            ));
+            Ok(())
+        };
+        // 偶数视口进入时正在播放，先暂停再量位置；奇数视口进入时已暂停，先量位置再恢复播放。
+        if index % 2 == 0 {
+            toggle_play()?;
+            check_rects()?;
+        } else {
+            check_rects()?;
+            toggle_play()?;
         }
     }
-    println!("手机横放、小屏手机与分屏的窗口中，首屏的控件都在窗口内，可以操作");
+    logs.push("手机横放、小屏手机与分屏的窗口中，首屏的控件都在窗口内，可以操作".to_owned());
     Ok(())
 }
 
 /// 窄屏的菜单：窗口很矮时也能到达最后一个链接；打开后转到宽屏，导航回到页首，不盖住标志。
-fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_menu(browser: &Browser<'_>, port: u16, logs: &mut Vec<String>) -> Result<(), String> {
     let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
     browser.show_in(MENU_LOW)?;
     browser.open(&page)?;
@@ -910,13 +1080,13 @@ fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             "菜单应在转到宽屏后收起：之前打开 {was_open}，宽屏上在标志右侧 {is_beside}，转回后打开 {is_open}"
         ));
     }
-    println!("窄屏的菜单可以到达最后一个链接，转到宽屏后导航回到页首");
+    logs.push("窄屏的菜单可以到达最后一个链接，转到宽屏后导航回到页首".to_owned());
     Ok(())
 }
 
 /// 页首的玻璃由着色器绘制，换主题时有引力波，窄屏的菜单由按钮的玻璃胀开。着色器无法编译时，页面改用样式
 /// 绘制的玻璃，仍可使用，因此要单独核对。
-fn check_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_glass(browser: &Browser<'_>, port: u16, logs: &mut Vec<String>) -> Result<(), String> {
     let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
     browser.show_in(WINDOW)?;
     browser.open(&page)?;
@@ -948,13 +1118,17 @@ fn check_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             "玻璃与引力波没有全部绘制：页首、引力波出现、引力波离开、菜单准备好、菜单胀开依次为 {steps:?}\n{errors}"
         ));
     }
-    println!("页首的玻璃、换主题的引力波与窄屏的菜单都由着色器绘制");
+    logs.push("页首的玻璃、换主题的引力波与窄屏的菜单都由着色器绘制".to_owned());
     Ok(())
 }
 
 /// 菜单打开期间系统换了明暗，或开启了高对比度，画好的背景不再有效：菜单保持打开，改由样式绘制，收起后按钮
 /// 复原。关闭高对比度后，玻璃重新由着色器绘制。
-fn check_menu_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_menu_glass(
+    browser: &Browser<'_>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     browser.show_in(PHONE)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
     let (menu, list) = (browser.find(MENU)?, browser.find(MENU_LIST)?);
@@ -987,12 +1161,16 @@ fn check_menu_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
              两次各为胀开、交还、收起，最后是撤去玻璃与恢复，依次为 {steps:?}\n{errors}"
         ));
     }
-    println!("菜单打开期间系统换明暗或开启高对比度，菜单仍可使用，收起后按钮复原");
+    logs.push("菜单打开期间系统换明暗或开启高对比度，菜单仍可使用，收起后按钮复原".to_owned());
     Ok(())
 }
 
 /// 悬停着的按钮随窗口缩窄而隐去后，静止的页面不再重画玻璃。
-fn check_idle_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_idle_glass(
+    browser: &Browser<'_>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     browser.show_in(WIDE_ONLY_WINDOW)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
     let button = browser.find(WIDE_ONLY)?;
@@ -1006,12 +1184,16 @@ fn check_idle_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
         return Err("窗口缩窄后，悬停着的按钮没有隐去".to_owned());
     }
     confirm_idle_glass(browser, "悬停着的按钮隐去后")?;
-    println!("悬停着的按钮随窗口缩窄而隐去后，页首的玻璃不再重画");
+    logs.push("悬停着的按钮随窗口缩窄而隐去后，页首的玻璃不再重画".to_owned());
     Ok(())
 }
 
 /// 首屏暂停时，导航上的透镜还在移动，窗口就缩窄、导航隐去：静止的首屏不再重画玻璃。
-fn check_idle_street(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_idle_street(
+    browser: &Browser<'_>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     browser.show_in(WIDE_ONLY_WINDOW)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[0]))?;
     let hero = browser.find(HERO)?;
@@ -1041,12 +1223,16 @@ fn check_idle_street(browser: &Browser<'_>, port: u16) -> Result<(), String> {
              导航隐去为 {is_hidden}，此后停下为 {is_idle}"
         ));
     }
-    println!("导航随窗口缩窄而隐去后，暂停的首屏不再重画玻璃");
+    logs.push("导航随窗口缩窄而隐去后，暂停的首屏不再重画玻璃".to_owned());
     Ok(())
 }
 
 /// 录屏滚到页首后面仍在播放时，导航的玻璃里也是此刻的画面；播放之前和暂停之后不再重画。
-fn check_live_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_live_glass(
+    browser: &Browser<'_>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     browser.show_in(WINDOW)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", GALLERY[0].0))?;
     let list = browser.find(MENU_LIST)?;
@@ -1077,12 +1263,12 @@ fn check_live_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
         ));
     }
     confirm_idle_glass(browser, "页首后面的录屏停下后")?;
-    println!("录屏在页首后面播放时，玻璃里的画面跟着更新，停下后不再重画");
+    logs.push("录屏在页首后面播放时，玻璃里的画面跟着更新，停下后不再重画".to_owned());
     Ok(())
 }
 
 /// 按住导航中的链接再拖走，浏览器改为拖动链接；透镜仍须收回，否则这一排的文字一直由它绘制。
-fn check_lens(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_lens(browser: &Browser<'_>, port: u16, logs: &mut Vec<String>) -> Result<(), String> {
     browser.show_in(WINDOW)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
     let (list, text) = (browser.find(MENU_LIST)?, browser.find("h1")?);
@@ -1099,13 +1285,18 @@ fn check_lens(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             "按住导航中的链接时透镜应浮起，拖走之后应收回，实际浮起为 {is_lifted}，收回为 {is_returned}"
         ));
     }
-    println!("按住导航中的链接再拖走，透镜随之收回");
+    logs.push("按住导航中的链接再拖走，透镜随之收回".to_owned());
     Ok(())
 }
 
 /// 首屏的街景没有加载到，改为静态画面之后：加载期间浮起的导航文字交还给浏览器显示；画面滚到页首后面时，
 /// 玻璃透出它。引力波与玻璃用同一份代码重画页面，不再另外核对。
-fn check_fallback(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(), String> {
+fn check_fallback(
+    browser: &Browser<'_>,
+    shared: &Shared,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     let set = |place: &Mutex<Option<&'static str>>, file| -> Result<(), String> {
         *place.lock().map_err(|error| error.to_string())? = file;
         Ok(())
@@ -1153,15 +1344,20 @@ fn check_fallback(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(
              导航的截图由 {plain} 字节变为 {filled} 字节"
         ));
     }
-    check_late_picture(browser, shared, &list)?;
+    check_late_picture(browser, shared, &list, logs)?;
     // 没有加载到的报错在意料之中，不留给后面的核对。
     browser.errors()?;
-    println!("首屏的街景没有加载到时，导航的文字恢复显示，静态画面透过页首的玻璃");
+    logs.push("首屏的街景没有加载到时，导航的文字恢复显示，静态画面透过页首的玻璃".to_owned());
     Ok(())
 }
 
 /// 换主题后，新的静态画面在引力波离开之后才到：不必等访客滚动，页首的玻璃就透出它，随后不再重画。
-fn check_late_picture(browser: &Browser<'_>, shared: &Shared, list: &str) -> Result<(), String> {
+fn check_late_picture(
+    browser: &Browser<'_>,
+    shared: &Shared,
+    list: &str,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     let hold = |file| -> Result<(), String> {
         *shared.late.lock().map_err(|error| error.to_string())? = file;
         Ok(())
@@ -1183,7 +1379,7 @@ fn check_late_picture(browser: &Browser<'_>, shared: &Shared, list: &str) -> Res
         ));
     }
     confirm_idle_glass(browser, "晚到的静态画面画进玻璃后")?;
-    println!("换主题后，晚到的静态画面不必滚动就透过页首的玻璃");
+    logs.push("换主题后，晚到的静态画面不必滚动就透过页首的玻璃".to_owned());
     Ok(())
 }
 
@@ -1224,7 +1420,7 @@ fn is_inside(rect: &Value, (width, height): (u32, u32)) -> bool {
 }
 
 /// 选过的主题在重新打开页面后仍然有效。
-fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+fn check_theme(browser: &Browser<'_>, port: u16, logs: &mut Vec<String>) -> Result<(), String> {
     let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
     browser.open(&page)?;
     let button = browser.find(THEME)?;
@@ -1239,7 +1435,7 @@ fn check_theme(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             "换主题后应保持选择：之前为 {before:?}，按下按钮后为 {after:?}，重新打开后为 {reopened:?}"
         ));
     }
-    println!("换主题后重新打开页面，仍是选过的主题");
+    logs.push("换主题后重新打开页面，仍是选过的主题".to_owned());
     Ok(())
 }
 
@@ -1249,6 +1445,7 @@ fn check_navigation(
     gate: &Mutex<()>,
     port: u16,
     pages: &[(&str, &str)],
+    logs: &mut Vec<String>,
 ) -> Result<(), String> {
     let origin = format!("http://127.0.0.1:{port}");
     let held = gate.lock().map_err(|error| error.to_string())?;
@@ -1274,16 +1471,23 @@ fn check_navigation(
             "语言切换或 404 页面有错误，或应答不是 404:\n{errors}\n{refused}"
         ));
     }
-    println!("每页都可以切换语言，不存在的地址显示 404 页面");
+    logs.push("每页都可以切换语言，不存在的地址显示 404 页面".to_owned());
     Ok(())
 }
 
 /// 首页的演示正在播放时，就地换成另一种语言（docs/design/website.md §5.3）：不重新载入，模拟接着运行，
 /// 文字与地址和直接打开译文相同。
-fn check_live_language(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Result<(), String> {
+fn check_live_language(
+    browser: &Browser<'_>,
+    gate: &Mutex<()>,
+    port: u16,
+    logs: &mut Vec<String>,
+) -> Result<(), String> {
     let origin = format!("http://127.0.0.1:{port}");
     let (page, translated) = TRANSLATIONS[0];
     let address = format!("{origin}{translated}");
+    // 500 像素宽下语言切换链接仍在页首直接可见，同时能显著降低软件渲染引力波过渡的开销。
+    browser.show_in(CLOCK_WINDOW)?;
     // 画面播放时，每个命令都要等一帧，因此在取到演示之前找出各元素。
     let held = gate.lock().map_err(|error| error.to_string())?;
     browser.open(&address)?;
@@ -1296,7 +1500,7 @@ fn check_live_language(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Re
     if !wait_until(|| Ok(browser.state(&hero)? == "live"))? {
         return Err(format!("`{page}` 的演示没有开始播放"));
     }
-    let before = browser.step()?;
+    let before = browser.step_of(&hero)?;
     browser.click(&link)?;
     // 重新载入的页面中，原来的元素不再有效。
     let shown = || {
@@ -1310,14 +1514,20 @@ fn check_live_language(browser: &Browser<'_>, gate: &Mutex<()>, port: u16) -> Re
             shown()?
         ));
     }
-    let (reached, state, after) = (browser.address()?, browser.state(&hero)?, browser.step()?);
+    let (reached, state, after) = (
+        browser.address()?,
+        browser.state(&hero)?,
+        browser.step_of(&hero)?,
+    );
     let errors = browser.errors()?;
     if reached != address || state != "live" || after < before || !errors.is_empty() {
         return Err(format!(
             "就地换语言后，地址应为 {address}，实际为 {reached}；演示状态为 {state}，第 {before} 步变为第 {after} 步\n{errors}"
         ));
     }
-    println!("演示播放时就地换语言，模拟接着运行，由第 {before} 步到第 {after} 步");
+    logs.push(format!(
+        "演示播放时就地换语言，模拟接着运行，由第 {before} 步到第 {after} 步"
+    ));
     Ok(())
 }
 
@@ -1334,20 +1544,21 @@ fn wait_until(mut is_met: impl FnMut() -> Result<bool, String>) -> Result<bool, 
 }
 
 /// 演示只按访客看得见的时间推进（docs/design/website.md §5.3），停下期间的时间不补算。
-fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
+fn check_clock(browser: &Browser<'_>, logs: &mut Vec<String>) -> Result<(), String> {
     // 旧首页的画面在文字下方，较小的窗口回到顶部时看不到它；它绘制得快，不需要缩小窗口。
     let window = if browser.is_old { WINDOW } else { CLOCK_WINDOW };
     browser.resize(window)?;
     browser.scroll(-WHOLE_PAGE)?;
+    let step_target = browser.find(if browser.is_old { PROGRESS } else { HERO })?;
     let play = browser.find(PLAY)?;
     // 第一次按下使按钮获得焦点，之后只需发送按键。
     browser.press(&play)?;
-    let paused = browser.step()?;
+    let paused = browser.step_of(&step_target)?;
     browser.minimise()?;
     thread::sleep(HIDDEN);
     browser.resize(window)?;
     thread::sleep(RESUMED);
-    let step = browser.step()?;
+    let step = browser.step_of(&step_target)?;
     if step != paused {
         return Err(format!(
             "手工暂停后演示仍在推进：第 {paused} 步变为第 {step} 步"
@@ -1355,15 +1566,19 @@ fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
     }
     check_break(
         browser,
+        &step_target,
         "隐藏标签页后恢复",
         || browser.minimise(),
         || browser.resize(window),
+        logs,
     )?;
     check_break(
         browser,
+        &step_target,
         "移出屏幕后移回",
         || browser.scroll(WHOLE_PAGE),
         || browser.scroll(-WHOLE_PAGE),
+        logs,
     )
 }
 
@@ -1373,25 +1588,27 @@ fn check_clock(browser: &Browser<'_>) -> Result<(), String> {
 /// 页面每帧最多推进 12 拍，恢复后第一帧以内的偏差小于往返时间，在这里看不出来。
 fn check_break(
     browser: &Browser<'_>,
+    step_target: &str,
     action: &str,
     stop: impl Fn() -> Result<(), String>,
     resume: impl Fn() -> Result<(), String>,
+    logs: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut length = HIDDEN;
     for _ in 0..HIDDEN_ATTEMPTS {
         browser.strike()?;
         stop()?;
-        let (stopped, since) = wait_still(browser, length)
+        let (stopped, since) = wait_still(browser, step_target, length)
             .map_err(|error| format!("{action}：演示没有停下，{error}"))?;
         let hidden = since.elapsed();
         let start = Instant::now();
         resume()?;
-        if !wait_until(|| Ok(browser.step()? != stopped))? {
+        if !wait_until(|| Ok(browser.step_of(step_target)? != stopped))? {
             return Err(format!("{action}：演示停在第 {stopped} 步，没有继续"));
         }
         browser.strike()?;
         let limit = most_ticks(start.elapsed());
-        let ticks = browser.step()?.saturating_sub(stopped);
+        let ticks = browser.step_of(step_target)?.saturating_sub(stopped);
         if !can_show_catching_up(hidden, limit) {
             length = hidden.max(start.elapsed()) * 2;
             continue;
@@ -1401,9 +1618,9 @@ fn check_break(
                 "{action}：停下 {hidden:.1?} 后，演示推进了 {ticks} 步，超过可见时间对应的 {limit} 步"
             ));
         }
-        println!(
+        logs.push(format!(
             "{action}：停下 {hidden:.1?} 后，演示推进了 {ticks} 步，没有超过可见时间对应的 {limit} 步"
-        );
+        ));
         return Ok(());
     }
     Err(format!(
@@ -1412,15 +1629,19 @@ fn check_break(
 }
 
 /// 等到步数有 `length` 这么久没有变化，返回这个步数与它开始不变的时刻。
-fn wait_still(browser: &Browser<'_>, length: Duration) -> Result<(u64, Instant), String> {
+fn wait_still(
+    browser: &Browser<'_>,
+    step_target: &str,
+    length: Duration,
+) -> Result<(u64, Instant), String> {
     let start = Instant::now();
-    let mut still = (browser.step()?, Instant::now());
+    let mut still = (browser.step_of(step_target)?, Instant::now());
     while still.1.elapsed() < length {
         if start.elapsed() > DEADLINE + length {
             return Err(format!("第 {} 步仍在变化", still.0));
         }
         thread::sleep(POLL);
-        let step = browser.step()?;
+        let step = browser.step_of(step_target)?;
         if step != still.0 {
             still = (step, Instant::now());
         }
@@ -1744,11 +1965,11 @@ impl Browser<'_> {
             .map(|_| ())
     }
 
-    fn step(&self) -> Result<u64, String> {
+    fn step_of(&self, element: &str) -> Result<u64, String> {
         let text = if self.is_old {
-            self.text(&self.find(PROGRESS)?)?
+            self.text(element)?
         } else {
-            self.attribute(&self.find(HERO)?, TICK)?
+            self.attribute(element, TICK)?
                 .ok_or_else(|| format!("演示没有写出步数 `{TICK}`"))?
         };
         first_number(&text).ok_or_else(|| format!("读不出演示的步数: {text}"))
