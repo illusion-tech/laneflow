@@ -9,7 +9,7 @@ use laneflow_static_contract::{
 };
 use laneflow_static_network::{
     SharedNetworkRevision,
-    vehicle::{self, BodyEnvelope, RearAxleTrace, RoadRegion},
+    vehicle::{self, BodyEnvelope, MeasurementBudget, RearAxleTrace, RoadRegion},
 };
 
 /// 道路按走廊稳定身份，车型载荷按清单中的目标严格递增。两个集合都不能为空。
@@ -140,6 +140,27 @@ impl Catalog {
         })
     }
 
+    /// 复用前按走廊核对实际参与筛选和分离的外包及护栏次序。
+    pub fn same_bounds(
+        &self,
+        other: &Self,
+        index: usize,
+        stop: &Cancellation,
+    ) -> Result<bool, Error> {
+        let a = &self.roads[index];
+        let b = &other.roads[index];
+        if a.region != b.region || a.solids.len() != b.solids.len() {
+            return Ok(false);
+        }
+        for (i, j) in a.solids.clone().zip(b.solids.clone()) {
+            check(stop)?;
+            if self.rails[i] != other.rails[j] {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// 其他走廊上的物理实体不能靠同层求高或空查询排除。只有证明分离才不影响通过。
     pub fn foreign(
         &self,
@@ -147,8 +168,17 @@ impl Catalog {
         t: &Trial<'_>,
         area: Option<Envelope>,
         stop: &Cancellation,
+        budget: &mut MeasurementBudget<'_>,
     ) -> Result<Option<RoadCorridorId>, Error> {
+        if self.solids.is_empty() {
+            return Ok(None);
+        }
         let mut travel = None;
+        let length = t.track.trace.length_mm();
+        let radius = Self::radius(t);
+        let region = |range, budget: &mut MeasurementBudget<'_>| {
+            vehicle::travel_region(net, &t.track, range, radius, budget)
+        };
         for &i in &self.solids {
             check(stop)?;
             if i == t.track.corridor.index() {
@@ -170,11 +200,32 @@ impl Catalog {
                 let Some(rail) = rail else {
                     return Ok(Some(r.id));
                 };
-                let bound = travel.get_or_insert_with(|| {
-                    vehicle::travel_region(net, &t.track, Self::radius(t), stop)
-                });
-                if !bound.is_some_and(|vehicle| vehicle.separate(rail)) {
+                let Some(whole) = travel.get_or_insert_with(|| region([0, length], budget)) else {
                     return Ok(Some(r.id));
+                };
+                if budget.charge().is_err() {
+                    return Ok(Some(r.id));
+                }
+                if whole.separate(rail) {
+                    continue;
+                }
+                // 整程盒会斜跨相邻道路。逐段核对同一条护栏，任一闭段无法排除就保留。
+                // 零长姿态和一个窗内的短行程已经核对过，不能靠空循环放行。
+                let step = crate::windows::LENGTH;
+                if length <= step {
+                    return Ok(Some(r.id));
+                }
+                let mut start = 0;
+                while start < length {
+                    check(stop)?;
+                    let end = length.min(start + step);
+                    let Some(part) = region([start, end], budget) else {
+                        return Ok(Some(r.id));
+                    };
+                    if budget.charge().is_err() || !part.separate(rail) {
+                        return Ok(Some(r.id));
+                    }
+                    start = end;
                 }
             }
         }

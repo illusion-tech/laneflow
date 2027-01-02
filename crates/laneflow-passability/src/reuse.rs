@@ -83,6 +83,7 @@ pub struct Execution {
     pub road: RoadCorridorId,
     pub envelope: Option<Envelope>,
     /// 无法排除的首条其他走廊的实体。没有跨层分离证据时不签发通过裁决。
+    /// 缺面、报告或暂存不足而未开始求证时为空，不能据此推断周边已核清。
     pub foreign_obstacle: Option<RoadCorridorId>,
 }
 
@@ -145,7 +146,9 @@ impl Changes {
                 .identity()
                 .ordinal(road.id)
                 .ok_or(Error::InvalidManifest)?;
-            let result = if before.get(i).is_some_and(|r| r.id == road.id) {
+            let result = if before.get(i).is_some_and(|r| r.id == road.id)
+                && old.catalog.same_bounds(&new.catalog, i, stop)?
+            {
                 vehicle::compare_road(old.network, new.network, ordinal, stop)
             } else {
                 RoadMatch::Changed
@@ -219,9 +222,9 @@ impl Changes {
         if self.reads[trial.track.corridor.index()] == RoadMatch::IndexChanged {
             return Ok(Action::IndexChanged);
         }
-        if old.execution[j].foreign_obstacle != new.execution[i].foreign_obstacle
-            || old.execution[j].envelope != new.execution[i].envelope
-        {
+        // 变更走廊的新旧范围均已排除，其余走廊的外包和护栏次序也已逐一核实。
+        // 复用时直接带回原分离结论和逻辑计数，不再对行程分段求值。
+        if old.execution[j].envelope != new.execution[i].envelope {
             return Ok(Action::RoadChanged);
         }
         Ok(Action::Reused { previous: j })

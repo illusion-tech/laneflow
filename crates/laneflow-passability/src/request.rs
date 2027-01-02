@@ -122,6 +122,7 @@ pub struct TrialReport {
     /// 不能用本工况路面求高的第一段。更早的车道或站位错配另见 unbound_visit。
     pub surface_issue: Option<crate::SurfaceIssue>,
     pub report_limit: Option<ReportLimit>,
+    /// 等价冷算用量，含其他走廊护栏的行程求界、参考运动、调姿搜索和复核。
     pub work: u32,
     start: usize,
     count: usize,
@@ -222,7 +223,7 @@ impl fmt::Debug for Report<'_> {
 
 impl<'a> Report<'a> {
     /// 筛选、外包或连续核对规则变更时，旧版证据须重算。
-    pub const RULE_VERSION: u32 = 8;
+    pub const RULE_VERSION: u32 = 9;
 
     /// 预留的逻辑上界。暂存为全部同时执行的组共用的上界，不等于进程驻留内存。
     #[must_use]
@@ -510,7 +511,9 @@ fn status(trial: &Trial<'_>) -> TrialReport {
 
 fn run<'a>(
     network: &'a SharedNetworkRevision,
-    trial: &Trial<'_>,
+    catalog: &Catalog,
+    item: &mut Execution,
+    mut trial: Trial<'_>,
     mut row: TrialReport,
     stop: &Cancellation,
     evidence: &mut Vec<MotionReport<'a>>,
@@ -529,6 +532,11 @@ fn run<'a>(
         return Ok(row);
     }
     let mut budget = MeasurementBudget::new(trial.limits.work, stop);
+    item.foreign_obstacle = catalog.foreign(network, &trial, item.envelope, stop, &mut budget)?;
+    if item.foreign_obstacle.is_some() {
+        // 无法排除其他走廊实体时，保留材料缺口及独立违规。
+        trial.surroundings = None;
+    }
     let limit_row =
         |mut row: TrialReport, error: motion::Stop, work: u32| -> Result<TrialReport, Error> {
             let motion::Stop::Report(limit) = error else {
@@ -543,7 +551,7 @@ fn run<'a>(
         };
     let reference = match motion::verify(
         network,
-        trial,
+        &trial,
         Witness::reference(trial.track.trace.length_mm()),
         None,
         &mut budget,
@@ -559,7 +567,7 @@ fn run<'a>(
         let limit = detail_limit(trial.limits, 2, reference.reserved_windows());
         let outcome = control::search(
             network,
-            trial,
+            &trial,
             *active,
             &reference,
             &mut budget,
@@ -738,7 +746,6 @@ pub fn prepare<'a, 's>(
         }
         reservation.reserve(trial.limits, lanes)?;
         let envelope = report.catalog.envelope(trial);
-        let foreign_obstacle = report.catalog.foreign(network, trial, envelope, stop)?;
         slots.push(Some(report.execution.len()));
         report.execution.push(Execution {
             input_index: index,
@@ -746,7 +753,7 @@ pub fn prepare<'a, 's>(
             executed_work: 0,
             road: report.catalog.roads[trial.track.corridor.index()].id,
             envelope,
-            foreign_obstacle,
+            foreign_obstacle: None,
         });
     }
     if report.execution.is_empty() {

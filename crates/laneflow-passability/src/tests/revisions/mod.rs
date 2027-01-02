@@ -335,6 +335,21 @@ fn compare(a: &Cases<'_>, b: &Cases<'_>) -> (Update, Vec<Execution>, Vec<Verdict
     )
 }
 
+fn guardrail_trial(
+    net: &SharedNetworkRevision,
+    id: RoadCorridorId,
+    stations_mm: [u64; 2],
+) -> Trial<'_> {
+    let mut t = support::on_corridor(net, net.identity().ordinal(id).unwrap());
+    t.track.trace = RearAxleTrace::Corridor(CorridorTrace {
+        stations_mm,
+        from_m: [0.; 2],
+        to_m: [0.; 2],
+    });
+    t.surroundings.as_mut().unwrap().interior_m = [[-1000., 1000.]; 3];
+    t
+}
+
 #[test]
 fn short_travel_is_separate_from_a_foreign_guardrail_in_all_three_orientations() {
     let reference = city(30., 0., true);
@@ -342,14 +357,7 @@ fn short_travel_is_separate_from_a_foreign_guardrail_in_all_three_orientations()
     for (length, distance) in [(60., 30.), (200., 30.), (200., 60.), (60., 4.)] {
         for angle in [0., 15., 45.] {
             let net = parallel_roads(distance, 0., &[20.], angle, length, false);
-            let mut t = support::on_corridor(&net, net.identity().ordinal(id).unwrap());
-            t.track.trace = RearAxleTrace::Corridor(CorridorTrace {
-                stations_mm: [15_000, 25_000],
-                from_m: [0.; 2],
-                to_m: [0.; 2],
-            });
-            t.surroundings.as_mut().unwrap().interior_m = [[-1000., 1000.]; 3];
-            let inputs = [t];
+            let inputs = [guardrail_trial(&net, id, [15_000, 25_000])];
             let report = analyze(&net, Request::Trials(&inputs), &Cancellation::default()).unwrap();
             let near = distance == 4.;
             assert_eq!(
@@ -367,6 +375,177 @@ fn short_travel_is_separate_from_a_foreign_guardrail_in_all_three_orientations()
                 "{length} {distance} {angle}"
             );
         }
+    }
+}
+
+#[test]
+fn long_travel_is_separate_from_a_foreign_guardrail_at_each_orientation() {
+    let id = road_id(&city(30., 0., true), 0.);
+    for angle in [0., 15., 45.] {
+        let net = parallel_roads(30., 0., &[20.], angle, 200., false);
+        for metres in [
+            10, 15, 20, 25, 30, 40, 60, 70, 80, 90, 100, 110, 120, 140, 160, 170,
+        ] {
+            let inputs = [guardrail_trial(&net, id, [15_000, 15_000 + metres * 1_000])];
+            let r = analyze(&net, Request::Trials(&inputs), &Cancellation::default()).unwrap();
+            assert_eq!(
+                r.execution()[0].foreign_obstacle,
+                None,
+                "{angle}° {metres} m"
+            );
+            assert_eq!(
+                r.entries()[0].selected,
+                Verdict::Pass,
+                "{angle}° {metres} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn guardrail_in_the_last_partial_window_is_not_lost_in_either_direction() {
+    let net0 = city(4., 0., true);
+    let id = road_id(&net0, 0.);
+    let obstacle = road_id(&net0, 4.);
+    let stop = Cancellation::default();
+    // 走完 32 个整窗时可以证明分离。再走 4.5 米后，最后一个闭段无法排除。
+    for (rail, start, cut, end) in [
+        (192., 15_000, 175_000, 179_500),
+        (4., 185_000, 25_000, 20_500),
+    ] {
+        let net = parallel_roads(4., 0., &[rail], 45., 200., false);
+        for (last, expected) in [(cut, None), (end, Some(obstacle))] {
+            let t = guardrail_trial(&net, id, [start, last]);
+            let direction = if start < last { 1. } else { -1. };
+            let (sin, cos) = libm::sincos(45_f64.to_radians());
+            let z = start as f64 / 1_000. - 30.;
+            let mut line = t;
+            line.track.trace =
+                RearAxleTrace::Line(laneflow_static_network::vehicle::RearAxleLine {
+                    start_xz_m: [z * sin, z * cos],
+                    heading_xz: [direction * sin, direction * cos],
+                    length_mm: start.abs_diff(last),
+                });
+            for trial in [t, line] {
+                let inputs = [trial];
+                let r = analyze(&net, Request::Trials(&inputs), &stop).unwrap();
+                assert_eq!(
+                    r.execution()[0].foreign_obstacle,
+                    expected,
+                    "{start} {last}"
+                );
+                assert_eq!(
+                    r.entries()[0].selected,
+                    if expected.is_some() {
+                        Verdict::Unproven
+                    } else {
+                        Verdict::Pass
+                    },
+                    "{start} {last}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn guardrail_between_clear_endpoints_is_kept_at_rest_and_on_a_cut() {
+    let net = parallel_roads(4., 0., &[100.], 0., 200., false);
+    let id = road_id(&net, 0.);
+    let obstacle = road_id(&net, 4.);
+    // 锚点在站位 102 米，恰为从 12 米出发的第 18 个切口。
+    for (station, length, expected) in [
+        (12, 0, None),
+        (182, 0, None),
+        (102, 0, Some(obstacle)),
+        (97, 5_000, Some(obstacle)),
+        (12, 170_000, Some(obstacle)),
+    ] {
+        let mut t = support::on_corridor(&net, net.identity().ordinal(id).unwrap());
+        t.track.trace = RearAxleTrace::Line(laneflow_static_network::vehicle::RearAxleLine {
+            start_xz_m: [0., f64::from(station) - 30.],
+            heading_xz: [0., 1.],
+            length_mm: length,
+        });
+        t.surroundings.as_mut().unwrap().interior_m = [[-1000., 1000.]; 3];
+        let inputs = [t];
+        let r = analyze(&net, Request::Trials(&inputs), &Cancellation::default()).unwrap();
+        assert_eq!(
+            r.execution()[0].foreign_obstacle,
+            expected,
+            "{station} {length}"
+        );
+        assert_eq!(
+            r.entries()[0].selected,
+            if expected.is_some() {
+                Verdict::Unproven
+            } else {
+                Verdict::Pass
+            }
+        );
+    }
+}
+
+#[test]
+fn guardrail_windows_share_the_trial_budget_and_reuse_the_whole_result() {
+    let id = road_id(&city(30., 0., true), 0.);
+    let far = parallel_roads(30., 0., &[20.], 45., 200., false);
+    let near = parallel_roads(4., 0., &[20.], 45., 200., false);
+    let travel = [15_000, 185_000];
+    let trial = guardrail_trial(&far, id, travel);
+    let stop = Cancellation::default();
+    let inputs = [trial];
+    let r = analyze(&far, Request::Trials(&inputs), &stop).unwrap();
+    let total = r.entries()[0].work;
+    let separation = total - r.motions(0).unwrap()[0].work;
+    assert!(separation > 34);
+    println!("guardrail 170 m: separation={separation} total={total}");
+    for work in [0, separation - 1, separation, total - 1, total] {
+        let mut limited = trial;
+        limited.limits.work = work;
+        let inputs = [limited];
+        let r = analyze(&far, Request::Trials(&inputs), &stop).unwrap();
+        assert_eq!(
+            r.execution()[0].foreign_obstacle.is_some(),
+            work < separation,
+            "{work}"
+        );
+        assert_eq!(r.entries()[0].work, work);
+        assert_eq!(
+            r.entries()[0].selected,
+            if work == total {
+                Verdict::Pass
+            } else {
+                Verdict::Unproven
+            }
+        );
+    }
+    let mut a = Cases::from_trials(&far, vec![trial]);
+    let mut b = Cases::from_trials(&near, vec![guardrail_trial(&near, id, travel)]);
+    // 行程从站位 15 米出发，在 50 米处跨入末条边。
+    for plan in [&mut a, &mut b] {
+        let chain = plan
+            .net
+            .traffic()
+            .relations()
+            .authoring_edge_chain(plan.trials[0].track.traversable_lanes[0])
+            .unwrap();
+        plan.visits[0][0].travel_mm = [0, 35_000];
+        plan.visits[0].push(Visit {
+            edge: chain[2],
+            travel_mm: [35_000, 170_000],
+            incoming: Some(Via::Direct),
+        });
+    }
+    for (before, after, reuse, expected) in [
+        (&a, &a, true, Verdict::Pass),
+        (&b, &b, true, Verdict::Unproven),
+        (&a, &b, false, Verdict::Unproven),
+        (&b, &a, false, Verdict::Pass),
+    ] {
+        let (_, items, verdicts) = compare(before, after);
+        assert_eq!(verdicts, [expected]);
+        assert_eq!(matches!(items[0].action, Action::Reused { .. }), reuse);
     }
 }
 

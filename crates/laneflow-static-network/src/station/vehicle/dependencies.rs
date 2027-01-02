@@ -1,6 +1,6 @@
 //! 编制分析沿原路面域保守取界。按同一走廊的完整读取范围比较，不依赖命中点或摘要。
 use super::{
-    Cancellation, Path, RearAxleTrace, TrackQuery,
+    Cancellation, MeasurementBudget, Path, RearAxleTrace, TrackQuery,
     interval::Interval as I,
     surface::{Horizontal, Patch, shifted},
 };
@@ -169,7 +169,7 @@ pub fn road_region(
 }
 
 /// 同框架内的水平闭盒及向任意方向扩展的半径。仅用于排除相交。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HorizontalRegion {
     frame: CanonicalFrameId,
     center: Horizontal,
@@ -192,18 +192,19 @@ fn section_bounds(
     net: &SharedNetworkRevision,
     road: Road,
     [lo, hi]: [u64; 2],
-    stop: &Cancellation,
+    budget: &mut MeasurementBudget<'_>,
 ) -> Option<Horizontal> {
     let rows = net.station_mapping().surface_spans(road);
     if lo > hi || lo < rows.first()?.stations_nm()[0].0 || hi > rows.last()?.stations_nm()[1].0 {
         return None;
     }
     let frame = rows.first()?.frame;
-    let first = rows.partition_point(|r| r.stations_nm()[1].0 < lo);
+    let first = super::partition(rows, |r| r.stations_nm()[1].0 < lo, &mut budget.0).ok()?;
     let mut bounds: Option<Horizontal> = None;
     let mut end = lo;
     for row in &rows[first..] {
-        if stop.is_cancelled() || row.frame != frame {
+        budget.charge().ok()?;
+        if row.frame != frame {
             return None;
         }
         let [(a, _), (b, _)] = row.stations_nm();
@@ -225,16 +226,19 @@ fn section_bounds(
     bounds.filter(|p| end >= hi && p.iter().all(|v| v.finite()))
 }
 
-/// 求整条后轴轨迹在水平面内的外包。额外半径由调用方给出，须包含全部允许姿态和保护范围。
-/// 取消、绑定错误或求界不足时不提供分离依据。
+/// 求原后轴轨迹指定闭区间的水平外包。行程毫米从原起点量起，横移仍取原整程的保守界。
+/// 额外半径须包含全部允许姿态和保护范围。额度不足、取消、绑定或求界失败时不给出分离依据。
 #[must_use]
 pub fn travel_region(
     net: &SharedNetworkRevision,
     query: &TrackQuery<'_>,
+    [lo, hi]: [u64; 2],
     radius_m: f64,
-    stop: &Cancellation,
+    budget: &mut MeasurementBudget<'_>,
 ) -> Option<HorizontalRegion> {
-    if stop.is_cancelled()
+    budget.charge().ok()?;
+    if lo > hi
+        || hi > query.trace.length_mm()
         || query.revision != net.network_revision()
         || !radius_m.is_finite()
         || radius_m < 0.
@@ -252,7 +256,13 @@ pub fn travel_region(
     let mut radius = I::point(radius_m);
     let center = match query.trace {
         RearAxleTrace::Corridor(t) => {
-            let [a, b] = t.stations_mm;
+            let [start, end] = t.stations_mm;
+            // hi 已受起止站位之差限制，反向行驶时交换两端。
+            let [a, b] = if start <= end {
+                [start + lo, start + hi]
+            } else {
+                [start - hi, start - lo]
+            };
             // 两条线性偏移由 [0,1] 内的权重混合，任意位置都被四个端值包住。
             let mut lateral = 0_f64;
             for d in t.from_m.into_iter().chain(t.to_m) {
@@ -266,20 +276,21 @@ pub fn travel_region(
                 net,
                 query.corridor,
                 [
-                    a.min(b).checked_mul(super::NM_PER_MM)?,
-                    a.max(b).checked_mul(super::NM_PER_MM)?,
+                    a.checked_mul(super::NM_PER_MM)?,
+                    b.checked_mul(super::NM_PER_MM)?,
                 ],
-                stop,
+                budget,
             )?
         }
-        RearAxleTrace::Line(line) => {
+        RearAxleTrace::Line(_) => {
             let Path::Line { origin, heading } = Path::bind(query.trace, [0, 0]).ok()? else {
                 return None;
             };
             shifted(
                 origin,
                 heading,
-                I::ZERO.hull(I::meters(line.length_mm.checked_mul(super::NM_PER_MM)?)),
+                I::meters(lo.checked_mul(super::NM_PER_MM)?)
+                    .hull(I::meters(hi.checked_mul(super::NM_PER_MM)?)),
             )
         }
     };
@@ -362,11 +373,12 @@ pub fn guardrail_region(
     let side = usize::from(anchor_role == 2);
     let anchor = e.stations_nm()[side];
     let error = e.errors_nm()[side];
+    // 每条护栏在公共清单中只建一次锚点外包。实际行程另用工况自己的计数器。
     let center = section_bounds(
         net,
         e.corridor,
         [anchor.checked_sub(error)?, anchor.checked_add(error)?],
-        stop,
+        &mut MeasurementBudget::new(u32::MAX, stop),
     )?;
     let reach = seam_radius_mm(net, e)?
         + u64::from(lateral_mm.unsigned_abs())

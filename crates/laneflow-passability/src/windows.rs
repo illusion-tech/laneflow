@@ -5,7 +5,7 @@ use laneflow_static_network::vehicle::{
     SweepOutcome, TrackOutcome,
 };
 
-const LENGTH: u64 = 5_000;
+pub(crate) const LENGTH: u64 = 5_000;
 const MARGIN: u64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

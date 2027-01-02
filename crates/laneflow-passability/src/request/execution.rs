@@ -8,7 +8,7 @@ use crate::{
     TrialReport,
     budget::{Reservation, motion_capacity},
     reuse,
-    scope::{check, storage},
+    scope::{Catalog, check, storage},
 };
 use laneflow_static_network::SharedNetworkRevision;
 
@@ -32,6 +32,7 @@ pub(super) fn reserve_groups(reservation: &mut Reservation, count: usize) -> Res
 struct Inputs<'a, 'b> {
     network: &'a SharedNetworkRevision,
     trials: &'a [Trial<'a>],
+    catalog: &'b Catalog,
     previous: Option<&'b Report<'b>>,
     stop: &'b Cancellation,
 }
@@ -48,6 +49,7 @@ impl<'a> Inputs<'a, '_> {
             check(self.stop)?;
             if let Action::Reused { previous } = item.action {
                 let old = self.previous.ok_or(Error::WrongBaseline)?;
+                item.foreign_obstacle = old.execution[previous].foreign_obstacle;
                 *row = old.entries[previous];
                 row.start = group.motions.len();
                 for motion in old.motions(previous).ok_or(Error::WrongBaseline)? {
@@ -57,12 +59,15 @@ impl<'a> Inputs<'a, '_> {
                         .push(reuse::copy_motion(self.network, motion, self.stop)?);
                 }
             } else {
-                let mut trial = self.trials[item.input_index];
-                if item.foreign_obstacle.is_some() {
-                    // 无法排除其他走廊实体时，保留材料缺口及独立违规。
-                    trial.surroundings = None;
-                }
-                *row = run(self.network, &trial, *row, self.stop, &mut group.motions)?;
+                *row = run(
+                    self.network,
+                    self.catalog,
+                    item,
+                    self.trials[item.input_index],
+                    *row,
+                    self.stop,
+                    &mut group.motions,
+                )?;
                 if row.unbound_visit.is_some() && row.selected == crate::Verdict::Pass {
                     row.selected = crate::Verdict::Unproven;
                 }
@@ -93,6 +98,7 @@ pub(super) fn execute<'a>(
     let previous = reuse::prepare(&mut report, source, &bindings, stop)?;
     let inputs = Inputs {
         network: report.network,
+        catalog: &report.catalog,
         trials,
         previous,
         stop,

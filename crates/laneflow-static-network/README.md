@@ -24,6 +24,8 @@
 
 编制分析还可用 `vehicle::road_region` 取得完整走廊及其实体的三维外包，用
 `vehicle::compare_road` 核对稳定身份、同层投影域、路幅、支承、边界和查找布局。
+`vehicle::travel_region` 接收从原起点量起的行程毫米闭区间和共用的 `MeasurementBudget`，
+与 `vehicle::guardrail_region` 的结果核对水平分离。反向行驶按原站位递减，横移保留整程界。
 `GeometryReport::resolve_names` 只把具名边界的字符串改借自目标修订。
 整程输入、受影响范围和复用决定由分析包独立核对。
 
