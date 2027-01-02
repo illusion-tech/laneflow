@@ -12,6 +12,15 @@ pub struct HandoffSweepReport {
     pub work: u32,
 }
 
+/// 本拍位置到候选终点的持续预约和用于道路限速的源侧车身扫过。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HandoffRemainingReport {
+    /// 两侧持续保护，工作计数包括源侧车身扫过的边映射。
+    pub protection: HandoffSweepReport,
+    /// 仅在保护求证成功时有效。空表示已证整段余程不再触及源侧。
+    pub source_sweep: Option<StationCandidates>,
+}
+
 /// 一次完整横移的源侧连续扫过分段。与原查询、方向、车身及修订一起使用。
 /// 局部查询只读该证明，不按新的起点重新决定源侧释放时机。
 pub struct HandoffSweepPlan {
@@ -68,7 +77,7 @@ fn remaining_source(
 enum Sweep<'a> {
     Independent,
     Prepare(&'a mut Vec<SourceSpan>),
-    Remaining(&'a [SourceSpan]),
+    Remaining(&'a [SourceSpan], &'a mut Option<StationCandidates>),
     Movement(&'a [SourceSpan]),
 }
 
@@ -219,7 +228,9 @@ impl SharedNetworkRevision {
             let query = bound.query(q);
             let c = Candidate::bind(self, &query, &mut work)?;
             let mut stations = visit(&c, &bound, body, offsets, 0, &mut work, &mut sweep)?;
-            match sweep {
+            let raw_source = stations[0];
+            let remaining = matches!(sweep, Sweep::Remaining(..));
+            match &mut sweep {
                 Sweep::Independent => {}
                 Sweep::Prepare(rows) => {
                     let mut suffix: Option<I> = None;
@@ -231,12 +242,12 @@ impl SharedNetworkRevision {
                         suffix = Some(row.suffix);
                     }
                 }
-                Sweep::Remaining(rows) | Sweep::Movement(rows) => {
+                Sweep::Remaining(rows, _) | Sweep::Movement(rows) => {
                     // 闭区间相切仍受保护。余段沿用授权时的后缀，单拍与前视
                     // 再取交集，不能把整段预约当成本拍实际扫过。
                     let [start, end] = q.stations_nm()?;
                     let guard = remaining_source(rows, start, end, offsets[0], &mut work)?;
-                    stations[0] = if matches!(sweep, Sweep::Remaining(_)) {
+                    stations[0] = if remaining {
                         guard
                     } else {
                         stations[0]
@@ -250,6 +261,17 @@ impl SharedNetworkRevision {
                 if let Some(s) = station {
                     sides[i] = Some(footprint::map_side(self, q, &bound, i, s, &mut work)?);
                 }
+            }
+            if let Sweep::Remaining(_, source) = sweep {
+                // 道路限速只看余程车身可能触及的边。额外留给进入者的预约
+                // 可以更久，不能用它延长本车在源车道上的限速。
+                *source = if raw_source == stations[0] {
+                    sides[0].clone()
+                } else {
+                    raw_source
+                        .map(|s| footprint::map_side(self, q, &bound, 0, s, &mut work))
+                        .transpose()?
+                };
             }
             Ok(sides)
         };
@@ -275,16 +297,21 @@ impl HandoffSweepPlan {
         network: &SharedNetworkRevision,
         rear: HandoffStationRange,
         limit: u32,
-    ) -> HandoffSweepReport {
+    ) -> HandoffRemainingReport {
         let end = self.query.rear_stations_mm[1] * NM_PER_MM;
-        network.swept(
+        let mut source_sweep = None;
+        let protection = network.swept(
             &self.query,
             self.window,
             self.body,
             rear.hull(HandoffStationRange([end; 2])),
             limit,
-            Sweep::Remaining(&self.source),
-        )
+            Sweep::Remaining(&self.source, &mut source_sweep),
+        );
+        HandoffRemainingReport {
+            protection,
+            source_sweep,
+        }
     }
 
     /// 单拍或前视的连续扫过。与同一授权的源侧剩余证明取交集。

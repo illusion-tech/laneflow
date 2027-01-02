@@ -1497,12 +1497,10 @@ impl StepWorkspace<'_> {
         {
             return Ok(None);
         }
-        let Some(full) = prepared
+        let remaining = prepared
             .sweep
-            .remaining(revision, current.rear, trial.limits.sweep)
-            .sides
-            .ok()
-        else {
+            .remaining(revision, current.rear, trial.limits.sweep);
+        let Ok(full) = remaining.protection.sides else {
             return Ok(None);
         };
         let tick_travel_mm =
@@ -1533,12 +1531,18 @@ impl StepWorkspace<'_> {
         }
         let plan = &prepared.plan;
         let mut cap = profile.desired_speed_mm_s();
-        for p in physical.iter() {
-            cap = cap.min(
-                revision
-                    .traffic()
-                    .lane_speed_limits_millimetres_per_second()[p.edge.index()],
-            );
+        // 目标车道、补段及下游沿用原限速，角色 3 是两侧区间的副本。
+        // 源车道按余程连续车身扫过取限速，持续预约仍完整阻挡其他车。
+        let speeds = revision
+            .traffic()
+            .lane_speed_limits_millimetres_per_second();
+        for p in physical.iter().filter(|p| matches!(p.role, 2 | 4)) {
+            cap = cap.min(speeds[p.edge.index()]);
+        }
+        if let Some(source) = &remaining.source_sweep {
+            for address in source.addresses() {
+                cap = cap.min(speeds[address.edge.index()]);
+            }
         }
         if ordinary.status == VehicleStatus::Parked
             || vehicle.maneuver_traversal != ordinary.maneuver_traversal
@@ -1784,6 +1788,7 @@ impl StepWorkspace<'_> {
             let Some(remaining) = prepared
                 .sweep
                 .remaining(revision, next_rear, trial.limits.sweep)
+                .protection
                 .sides
                 .ok()
             else {
@@ -1864,6 +1869,7 @@ impl crate::kernel::state::WorldState {
                     let sides = prepared
                         .sweep
                         .remaining(revision, sample.rear, trial.limits.sweep)
+                        .protection
                         .sides
                         .ok()?;
                     let required = protections(

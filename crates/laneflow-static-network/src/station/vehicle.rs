@@ -26,10 +26,10 @@ mod sweep;
 pub use handoff::{
     HandoffAllowedStations, HandoffBinding, HandoffBodyReport, HandoffBodySide,
     HandoffDistanceBounds, HandoffFootprint, HandoffFootprintReport, HandoffLaneSide,
-    HandoffOutcome, HandoffQuery, HandoffReport, HandoffSideFootprint, HandoffSourceEvidence,
-    HandoffSourceModule, HandoffStationRange, HandoffSweepPlan, HandoffSweepReport, HandoffTarget,
-    HandoffTargetSide, HandoffTargets, HandoffTargetsError, HandoffTravelBounds,
-    HandoffTravelReport, HandoffTravelTarget, HandoffWindow,
+    HandoffOutcome, HandoffQuery, HandoffRemainingReport, HandoffReport, HandoffSideFootprint,
+    HandoffSourceEvidence, HandoffSourceModule, HandoffStationRange, HandoffSweepPlan,
+    HandoffSweepReport, HandoffTarget, HandoffTargetSide, HandoffTargets, HandoffTargetsError,
+    HandoffTravelBounds, HandoffTravelReport, HandoffTravelTarget, HandoffWindow,
 };
 pub use sweep::{
     BodyEnvelope, BoundaryHit, Clearance, GeometryReport, GeometryWorkLimits, SideClearanceReport,
