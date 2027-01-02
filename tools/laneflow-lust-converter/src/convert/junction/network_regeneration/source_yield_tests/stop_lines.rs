@@ -300,3 +300,94 @@ fn assert_waits_at_the_moved_stop_line(turns: &[Turn; 3]) {
     let last = seen.last().unwrap();
     assert!(last.iter().all(|car| car.completed), "{last:?}");
 }
+
+/// 多个来源组一起转换时，一组后移停止线以后已经成立，另一组因别的原因被拒。报告的是后者：按前者
+/// 重选连接改不了后者，还会使前者的拒绝盖住真正的原因。
+#[test]
+fn a_moved_stop_line_does_not_hide_why_another_junction_is_rejected() {
+    // 路口 J 的两条并行直行，车道边缘恰好相接，不能证明互不接触。
+    let touching = 3.2;
+    let parallel: Vec<Lane> = [("Ai", "Ao", 0.0), ("Ci", "Co", touching)]
+        .into_iter()
+        .flat_map(|(from, to, y)| {
+            let far = HALF + ARM;
+            [
+                Lane {
+                    id: from,
+                    entry: true,
+                    shape: vec![[-far, y], [-HALF, y]],
+                },
+                Lane {
+                    id: to,
+                    entry: false,
+                    shape: vec![[HALF, y], [far, y]],
+                },
+            ]
+        })
+        .collect();
+    let straight = [turn("Ai", "Ao", &[]), turn("Ci", "Co", &[])];
+    let blocked = || Site {
+        id: "J",
+        origin: [300.0, 0.0],
+        lanes: &parallel,
+        turns: &straight,
+        phases: &[],
+    };
+    let crossing = crossing_before_the_stop_line(0.4, ARM);
+    let moved = || Site {
+        id: "K",
+        origin: [0.0; 2],
+        lanes: &crossing,
+        turns: &FROM_SI,
+        phases: &[],
+    };
+    let converted = convert(&network_of(&[moved()])).unwrap();
+    assert!(setback_mm(&converted, "Si", "Wo").is_some());
+    let alone = rejection(&network_of(&[blocked()]));
+    assert_eq!(alone.rejection().0, RejectionCode::InteractionUnproven);
+
+    let together = rejection(&network_of(&[blocked(), moved()]));
+    assert_eq!(together.rejection(), alone.rejection(), "{together}");
+}
+
+/// 多个来源组在同一轮都有停止线之前的接触时，不能转换的一组仍报告它单独转换时的拒绝，与路口的
+/// 先后无关。
+#[test]
+fn contacts_found_together_keep_the_rejection_of_their_own_junction() {
+    let crossing = crossing_before_the_stop_line(0.4, ARM);
+    let straight = [turn("Ti", "To", &[]), turn("Ci", "Co", &[0])];
+    // 另一组的停止线须后移 3 m 以上，或者后移以后入口车道过短。
+    for (needed, keep) in [(3.1, ARM), (0.4, 4.2)] {
+        let mut lanes = crossing_before_the_stop_line(needed, keep);
+        lanes.retain(|lane| lane.id != "Wo");
+        for lane in &mut lanes {
+            lane.id = match lane.id {
+                "Si" => "Ti",
+                "No" => "To",
+                "Bi" => "Ci",
+                _ => "Co",
+            };
+        }
+        for [moved, blocked] in [["J", "K"], ["K", "J"]] {
+            let moved = Site {
+                id: moved,
+                origin: [0.0; 2],
+                lanes: &crossing,
+                turns: &FROM_SI,
+                phases: &[],
+            };
+            let blocked = || Site {
+                id: blocked,
+                origin: [300.0, 0.0],
+                lanes: &lanes,
+                turns: &straight,
+                phases: &[],
+            };
+            let alone = rejection(&network_of(&[blocked()]));
+            assert_eq!(fault(&alone), Some(CheckFault::PassageReachesGate));
+            let together = rejection(&network_of(&[moved, blocked()]));
+            assert_eq!(fault(&together), fault(&alone), "{needed}: {together}");
+            assert_eq!(together.rejection(), alone.rejection(), "{needed}");
+        }
+    }
+}
