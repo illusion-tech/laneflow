@@ -48,20 +48,33 @@ export function parseShadows(value: string, scale: number): Shadow[] {
 const pictures = new Map<string, HTMLImageElement>();
 const viewers = new Set<() => void>();
 
-/** 画到还没有取来的底图时先空着，取来之后调用 `redraw`。 */
-export function onPicture(redraw: () => void): void {
-  viewers.add(redraw);
+/**
+ * 还没有到的图片与录屏先空着，到了之后调用 `redraw`。`element` 是显示它的元素；样式中的底图可能用在多处，没有
+ * `element`。
+ */
+export function onPicture(redraw: (element?: Element) => void): void {
+  viewers.add(() => redraw());
+  for (const type of ['load', 'loadeddata'] as const) {
+    const arrive = ({ target }: Event): void => {
+      if (target instanceof Element) redraw(target);
+    };
+    document.addEventListener(type, arrive, { capture: true, passive: true });
+  }
 }
 
 /** 正在取的不重复取，没有取到的重新取。 */
 async function fetchPicture(address: string): Promise<void> {
-  let picture = pictures.get(address);
-  if (!picture || (picture.complete && !picture.naturalWidth)) {
-    picture = new Image();
-    picture.src = address;
-    pictures.set(address, picture);
+  const known = pictures.get(address);
+  if (known && (!known.complete || known.naturalWidth)) {
+    await known.decode().catch(() => undefined);
+    return;
   }
+  const picture = new Image();
+  picture.src = address;
+  pictures.set(address, picture);
   await picture.decode().catch(() => undefined);
+  // 等它的一方可能已经不再等了，例如引力波。
+  if (picture.naturalWidth) for (const redraw of viewers) redraw();
 }
 
 function addressOf(image: string): string | undefined {
@@ -144,7 +157,7 @@ export function fill(context: CanvasRenderingContext2D, image: string, box: Box,
   if (address) {
     const picture = pictures.get(address);
     if (picture?.naturalWidth) context.drawImage(picture, box.x, box.y, box.width, box.height);
-    else if (!picture) void fetchPicture(address).then(() => viewers.forEach((redraw) => redraw()));
+    else if (!picture) void fetchPicture(address);
     return;
   }
   const match = /^(repeating-)?(linear|radial)-gradient\((.*)\)$/.exec(image);
