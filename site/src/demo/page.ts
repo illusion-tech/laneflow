@@ -17,6 +17,20 @@ export function nextFrame(): Promise<number> {
 
 export const prefersStill = matchMedia('(prefers-reduced-motion: reduce)');
 
+const systemColors = matchMedia('(forced-colors: active)');
+/** 绘制中随时读取 `matches` 会使 Chromium 漏发 `change`，因此收到通知时记录下来。 */
+let isSystemColored = systemColors.matches;
+systemColors.addEventListener('change', ({ matches }) => (isSystemColored = matches));
+
+/** 系统的高对比度模式是否开启。它换掉文字的颜色，与玻璃的明暗不一定相配，因此不画玻璃。 */
+export function hasSystemColors(): boolean {
+  return isSystemColored;
+}
+
+export function onSystemColors(notify: () => void): void {
+  systemColors.addEventListener('change', notify);
+}
+
 /** 弹出层是否打开着。不支持弹出层的浏览器不认识 `:popover-open`，用它查询会报错。 */
 export function isPopoverOpen(target: HTMLElement): boolean {
   return Boolean(target.popover) && target.matches(':popover-open');

@@ -126,6 +126,7 @@ const CHOSEN_THEME: &str = "data-theme";
 const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
 /// WebDriver 中的回车键。
 const ENTER: &str = "\u{e007}";
+const ESCAPE: &str = "\u{e00c}";
 /// WebDriver 中的 Shift 键，单独按下不起作用。
 const SHIFT: &str = "\u{e008}";
 /// 超过页面高度的滚动距离：正数到底部，演示移出屏幕；负数回到顶部。
@@ -148,6 +149,8 @@ const GLASS_SCRIPT: &str = "glass.";
 const DRAWN: &str = "data-drawn";
 const WAVING: &str = "data-waving";
 const MENU_GLASS: &str = "data-live";
+/// 菜单打开期间，按钮的玻璃抛了出去，按钮本身隐去。
+const THROWN: &str = "data-thrown";
 /// 很矮的手机横放，菜单放不下全部链接；以及同一台平板竖放与横放，横放时导航回到页首。
 const MENU_LOW: (u32, u32) = (640, 320);
 const MENU_TALL: (u32, u32) = (768, 1024);
@@ -244,6 +247,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             }
             if has_script(dist, GLASS_SCRIPT)? {
                 check_glass(&browser, port)?;
+                check_menu_glass(&browser, port)?;
                 check_player_language(&browser, port)?;
             }
             check_controls(&browser, port)?;
@@ -861,6 +865,43 @@ fn check_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// 菜单打开期间系统换了明暗，或开启了高对比度，画好的背景不再有效：菜单保持打开，改由样式绘制，收起后按钮
+/// 复原。关闭高对比度后，玻璃重新由着色器绘制。
+fn check_menu_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    let has = |element: &str, name: &str| Ok(browser.attribute(element, name)?.is_some());
+    browser.show_in(PHONE)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
+    let (menu, list) = (browser.find(MENU)?, browser.find(MENU_LIST)?);
+    let mut steps = vec![wait_until(|| has(&list, MENU_GLASS))?];
+    for setting in [
+        ("prefers-color-scheme", "dark"),
+        ("forced-colors", "active"),
+    ] {
+        browser.emulate(None)?;
+        browser.click(&menu)?;
+        steps.push(wait_until(|| {
+            Ok(browser.attribute(&list, MENU_GLASS)?.as_deref() == Some("open"))
+        })?);
+        browser.emulate(Some(setting))?;
+        let is_plain = wait_until(|| Ok(!has(&list, MENU_GLASS)? && !has(&menu, THROWN)?))?;
+        steps.push(is_plain && browser.is_displayed(&list)?);
+        browser.key(ESCAPE)?;
+        steps.push(wait_until(|| Ok(!browser.is_displayed(&list)?))? && !has(&menu, THROWN)?);
+    }
+    steps.push(wait_until(|| Ok(!has(&menu, DRAWN)?))?);
+    browser.emulate(None)?;
+    steps.push(wait_until(|| has(&menu, DRAWN))?);
+    let errors = browser.errors()?;
+    if steps.contains(&false) || !errors.is_empty() {
+        return Err(format!(
+            "系统换明暗与开启高对比度时，打开的菜单应交还给样式绘制，按钮随后复原：菜单准备好，\
+             两次各为胀开、交还、收起，最后是撤去玻璃与恢复，依次为 {steps:?}\n{errors}"
+        ));
+    }
+    println!("菜单打开期间系统换明暗或开启高对比度，菜单仍可使用，收起后按钮复原");
+    Ok(())
+}
+
 /// 网站的脚本中有没有名称以 `name` 开头的。
 fn has_script(dist: &Path, name: &str) -> Result<bool, String> {
     let scripts = fs::read_dir(dist.join("_astro")).map_err(|error| error.to_string())?;
@@ -1307,7 +1348,11 @@ impl Browser<'_> {
     /// 向已有焦点的元素发送回车键。`press` 要先确认按钮可以按下，与页面往返几十次，画面播放时每次都要
     /// 等一帧。
     fn strike(&self) -> Result<(), String> {
-        let keys = ["keyDown", "keyUp"].map(|kind| json!({ "type": kind, "value": ENTER }));
+        self.key(ENTER)
+    }
+
+    fn key(&self, key: &str) -> Result<(), String> {
+        let keys = ["keyDown", "keyUp"].map(|kind| json!({ "type": kind, "value": key }));
         let keyboard = json!({ "type": "key", "id": "keyboard", "actions": keys });
         self.command("POST", "/actions", &json!({ "actions": [keyboard] }))
             .map(|_| ())
@@ -1348,6 +1393,21 @@ impl Browser<'_> {
             "POST",
             "/goog/cdp/execute",
             &json!({ "cmd": "Emulation.setDeviceMetricsOverride", "params": metrics }),
+        )
+        .map(|_| ())
+    }
+
+    /// 让页面以为系统的一项设置是这个值；`None` 时恢复。
+    fn emulate(&self, setting: Option<(&str, &str)>) -> Result<(), String> {
+        let features: Vec<_> = setting
+            .iter()
+            .map(|(name, value)| json!({ "name": name, "value": value }))
+            .collect();
+        let media = json!({ "features": features });
+        self.command(
+            "POST",
+            "/goog/cdp/execute",
+            &json!({ "cmd": "Emulation.setEmulatedMedia", "params": media }),
         )
         .map(|_| ())
     }

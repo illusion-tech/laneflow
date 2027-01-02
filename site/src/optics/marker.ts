@@ -89,7 +89,14 @@ export class Marker {
       const { signal } = stop;
       let isDragging = false;
       const move = (to: PointerEvent): void => {
-        if (to.pointerId !== pointerId || (!isDragging && Math.abs(to.clientX - from) < SLOP)) return;
+        if (to.pointerId !== pointerId) return;
+        // 在窗口之外松开时可能收不到通知，没有按着就不再是这次拖动。
+        if (!to.buttons) {
+          stop.abort();
+          release();
+          return;
+        }
+        if (!isDragging && Math.abs(to.clientX - from) < SLOP) return;
         if (!isDragging) row.setPointerCapture(pointerId);
         isDragging = true;
         this.#dragged = to.clientX;

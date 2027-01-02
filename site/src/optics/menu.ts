@@ -1,9 +1,9 @@
 /**
  * 窄屏的菜单：按钮的玻璃向下抛出，胀开成菜单；收起时缩回按钮。菜单的打开、收起与焦点仍由浏览器的弹出层
- * 处理，这里只画玻璃。
+ * 处理，这里只画玻璃；背后的画面或文字失效时，交还给样式绘制，菜单保持原样。
  */
 import { finishWave } from './wave';
-import { prefersStill } from '../demo/page';
+import { hasSystemColors, onSystemColors, prefersStill } from '../demo/page';
 import { onThemeChange } from '../scripts/theme';
 import { Spring } from '../street/spring';
 import { type Box, Surface } from './surface';
@@ -37,6 +37,8 @@ export class GlassMenu {
   /** 打开后的菜单。 */
   #panel: Box = { x: 0, y: 0, width: 0, height: 0 };
   #scrolled = 0;
+  /** 画下文字时菜单自身的滚动位置。 */
+  #readAt = 0;
   /** 背后的页面画好时的滚动位置；还没有画时为 `undefined`。 */
   #seenAt: number | undefined;
   #frame = 0;
@@ -72,7 +74,8 @@ export class GlassMenu {
     });
     addEventListener('scroll', this.#follow, { passive: true });
     addEventListener('resize', () => menu.hidePopover());
-    onThemeChange(() => (this.#seenAt = undefined));
+    onThemeChange(() => this.#release());
+    onSystemColors(() => this.#release());
   }
 
   get #isShown(): boolean {
@@ -80,7 +83,7 @@ export class GlassMenu {
   }
 
   get #isUsable(): boolean {
-    return !prefersStill.matches && !this.#hasFailed;
+    return !prefersStill.matches && !hasSystemColors() && !this.#hasFailed;
   }
 
   /** 无法绘制时收起玻璃，菜单改由样式绘制。 */
@@ -90,10 +93,18 @@ export class GlassMenu {
     } catch (error) {
       console.error(error);
       this.#hasFailed = true;
-      this.#isOpen = false;
-      this.#rest();
-      delete this.#menu.dataset['live'];
+      this.#release();
     }
+  }
+
+  /** 撤去玻璃，按钮复原。打开着的菜单由样式绘制到收起为止，下次打开时再画玻璃。 */
+  #release(): void {
+    cancelAnimationFrame(this.#frame);
+    this.#frame = 0;
+    this.#isOpen = false;
+    this.#rest();
+    if (this.#isShown || !this.#isUsable) delete this.#menu.dataset['live'];
+    else this.#menu.dataset['live'] = '';
   }
 
   /** 画下背后的页面。按下按钮时就画，松手后打开才不会停顿。 */
@@ -130,11 +141,8 @@ export class GlassMenu {
     requestAnimationFrame(() => {
       if (!this.#isOpen) return;
       this.#panel = boxOf(this.#menu);
-      // 胀开时隐去的文字，要先显示出来才能画下。
-      this.#menu.dataset['live'] = 'open';
-      this.#try(() => this.#surface.read(this.#panel, this.#menu));
+      this.#try(() => this.#read());
       if (this.#hasFailed) return;
-      this.#menu.dataset['live'] = 'opening';
       if (!wasMoving) this.#each((spring, side) => spring.jump(centred(from)[side]));
       this.#each((spring, side) => {
         spring.tune(...OPENING[side]);
@@ -152,9 +160,11 @@ export class GlassMenu {
 
   #close(): void {
     if (!this.#isOpen) {
-      if (!this.#hasFailed) this.#menu.dataset['live'] = '';
+      if (this.#isUsable) this.#menu.dataset['live'] = '';
       return;
     }
+    this.#try(() => this.#refresh());
+    if (this.#hasFailed) return;
     this.#isOpen = false;
     this.#menu.dataset['live'] = '';
     this.#each((spring, side) => {
@@ -162,6 +172,20 @@ export class GlassMenu {
       spring.target = centred(boxOf(this.#button))[side];
     });
     this.#wake();
+  }
+
+  /** 即将由画布显示文字时，画下此刻的样子，与可以点按的链接一致；菜单可能滚动过，也可能换了语言。 */
+  #refresh(): void {
+    if (this.#menu.dataset['live'] === 'open' || this.#menu.scrollTop !== this.#readAt) this.#read();
+  }
+
+  #read(): void {
+    const { dataset } = this.#menu;
+    // 隐去的文字要先显示出来才能画下。
+    dataset['live'] = 'open';
+    this.#surface.read(this.#panel, this.#menu);
+    dataset['live'] = 'opening';
+    this.#readAt = this.#menu.scrollTop;
   }
 
   /** 收回按钮之后，由按钮自己的玻璃接替。 */
@@ -220,8 +244,12 @@ export class GlassMenu {
       this.#rest();
       return;
     }
-    this.#try(() => this.#draw(x.value, y.value, Math.max(12, width.value), Math.max(12, height.value)));
-    if (!isSettled && !this.#hasFailed) this.#frame = requestAnimationFrame(this.#step);
+    this.#try(() => {
+      // 显存被收回后，背后的画面与文字都已经丢失。
+      if (this.#surface.isBlank) this.#release();
+      else this.#draw(x.value, y.value, Math.max(12, width.value), Math.max(12, height.value));
+    });
+    if (!isSettled && this.#seenAt !== undefined) this.#frame = requestAnimationFrame(this.#step);
   };
 
   #draw(x: number, y: number, width: number, height: number): void {
@@ -233,7 +261,10 @@ export class GlassMenu {
     // 文字完全出现后交给浏览器显示，可以选中，也不会随画布变糊。
     const lift = Math.min(1, Math.max(0, this.#lens.lift.value)) * smooth(0.9, 1, words);
     const isShown = this.#isOpen && words > 0.995 && lift < 0.004;
-    if (this.#isOpen) this.#menu.dataset['live'] = isShown ? 'open' : 'opening';
+    if (this.#isOpen) {
+      if (isShown) this.#menu.dataset['live'] = 'open';
+      else this.#refresh();
+    }
     const scale = 1 + 0.07 * (1 - words);
     const middle = centred(panel);
     const [dx, dy] = [x - middle.x, y - middle.y];
@@ -241,7 +272,7 @@ export class GlassMenu {
       [{ x: x - width / 2, y: y - height / 2, width, height, radius: radius + (Math.min(CORNER, radius) - radius) * spread, look: 'sheet' }],
       {
         x: panel.x + INSET - 4 * lift + dx,
-        y: panel.y + this.#lens.y.value - this.#menu.scrollTop - (ROW + 8 * lift) / 2 + dy,
+        y: panel.y + this.#lens.y.value - (this.#isOpen ? this.#menu.scrollTop : this.#readAt) - (ROW + 8 * lift) / 2 + dy,
         width: panel.width - INSET * 2 + 8 * lift,
         height: ROW + 8 * lift,
         alpha: Math.max(0, this.#lens.alpha.value) * words,

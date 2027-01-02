@@ -5,6 +5,9 @@
 import { STORED_THEME } from './stored-theme';
 
 const system = matchMedia('(prefers-color-scheme: dark)');
+/** 系统是否为深色。绘制中随时读取 `matches` 会使 Chromium 漏发 `change`，因此收到通知时记录下来。 */
+let isSystemDark = system.matches;
+system.addEventListener('change', ({ matches }) => (isSystemDark = matches));
 const root = document.documentElement;
 
 /** 换主题的方式：在 `apply` 前后可以加上过渡。返回假表示现在不能过渡。 */
@@ -14,7 +17,7 @@ const transitions: { street?: Transition; page?: Transition } = {};
 
 export function isDark(): boolean {
   const chosen = root.dataset['theme'];
-  return chosen ? chosen === 'dark' : system.matches;
+  return chosen ? chosen === 'dark' : isSystemDark;
 }
 
 /** 传入 `undefined` 时取消。两处都没有设置时直接切换。 */
@@ -49,7 +52,7 @@ export function loadTheme(toDark: boolean): (Promise<unknown> | undefined)[] {
 
 function choose(toDark: boolean): void {
   const theme = toDark ? 'dark' : 'light';
-  const isSystem = toDark === system.matches;
+  const isSystem = toDark === isSystemDark;
   if (isSystem) delete root.dataset['theme'];
   else root.dataset['theme'] = theme;
   try {
