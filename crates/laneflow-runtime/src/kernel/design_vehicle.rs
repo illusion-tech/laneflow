@@ -18,6 +18,7 @@ mod preference;
 mod steering;
 #[cfg(test)]
 pub(crate) use following::take_gap_work;
+pub(in crate::kernel) use motion::HandoffLeader;
 pub use preference::RouteDisplayPreference;
 pub use steering::BorrowedSteeringViolation;
 

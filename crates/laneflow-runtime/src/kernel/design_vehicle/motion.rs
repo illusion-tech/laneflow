@@ -12,6 +12,25 @@ use laneflow_motion_kernel::stop_distance_um;
 use laneflow_static_contract::MAX_SPEED_MM_S;
 use laneflow_static_network::VehicleProfileView;
 
+/// 目标侧的精确前杠和从其整毫米位置量取的前车间距。
+#[derive(Clone, Copy)]
+pub(in crate::kernel) struct HandoffLeader {
+    pub(in crate::kernel) projected: VehicleState,
+    pub(in crate::kernel) gap_mm: i64,
+    speed_mm_s: u32,
+}
+
+impl HandoffLeader {
+    /// 普通提案和硬截断还会扣一次真实余数，只把差额向不利方向舍入。
+    pub(in crate::kernel) fn proposal(self, actual_carry_um: u16) -> (i64, u32) {
+        (
+            self.gap_mm
+                .saturating_sub(i64::from(self.projected.carry_um > actual_carry_um)),
+            self.speed_mm_s,
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::kernel) enum MotionRange {
     Outside,
@@ -150,17 +169,65 @@ impl StepReadView<'_> {
         record: &crate::kernel::handoff::execution::ActiveRouteHandoff,
         terminal: (u32, u32),
         horizon_mm: u32,
-    ) -> Result<Option<(i64, u32)>, VehicleDesignError> {
-        let Some(mut projected) = Self::borrowed_target_position(vehicle, record, terminal)? else {
+    ) -> Result<Option<HandoffLeader>, VehicleDesignError> {
+        let Some(projected) = Self::borrowed_target_position(vehicle, record, terminal)? else {
             return Ok(None);
         };
-        // 运动提案的间隙只收整毫米，并另扣真实前杠余数。在此处才向前取整，
-        // 不能把额外扣去的不足一毫米又当作拍末已经走过的距离。
-        if projected.carry_um > vehicle.carry_um {
-            projected.progress_mm = projected.progress_mm.checked_add(1).ok_or(Unresolved)?;
+        Ok(self
+            .target_motion_leader(projected, route, horizon_mm)?
+            .map(|(gap_mm, speed_mm_s)| HandoffLeader {
+                projected,
+                gap_mm,
+                speed_mm_s,
+            }))
+    }
+
+    /// 按后轴行程保持的查询起点每拍至多前进 z。只有整毫米提交的真实
+    /// 前杠超过该界时，才要按更长的位移重新核对拍初目标侧停车空间。
+    pub(in crate::kernel) fn handoff_target_advance_fits(
+        self,
+        route: &CompiledRoute,
+        record: &crate::kernel::handoff::execution::ActiveRouteHandoff,
+        terminal: (u32, u32),
+        before: VehicleState,
+        after: VehicleState,
+        travel_um: u64,
+    ) -> Result<bool, VehicleDesignError> {
+        let Some(projected) = Self::borrowed_target_position(before, record, terminal)? else {
+            return Ok(true);
+        };
+        let advanced_mm = if after.route_edge_index <= projected.route_edge_index {
+            u64::from(after.progress_mm.saturating_sub(projected.progress_mm))
+        } else {
+            front_advance_mm(route, projected, after)
+                .ok_or(Unresolved)?
+                .unsigned_abs()
+        };
+        let advance = advanced_mm
+            .checked_mul(1000)
+            .and_then(|v| v.checked_add(u64::from(after.carry_um)))
+            .ok_or(Unresolved)?
+            .saturating_sub(u64::from(projected.carry_um));
+        if advance <= travel_um {
+            return Ok(true);
         }
-        projected.carry_um = vehicle.carry_um;
-        self.target_motion_leader(projected, route, horizon_mm)
+        let profile = self
+            .binding
+            .profiles
+            .get(before.profile)
+            .ok_or(Unresolved)?;
+        let delta_s = self.binding.config.fixed_delta_time_ms() as f32 / 1_000.;
+        let horizon =
+            leader_query_horizon(before.speed_mm_s, profile, delta_s).ok_or(Unresolved)?;
+        let extra = u32::try_from((advance - travel_um).div_ceil(1000)).map_err(|_| Unresolved)?;
+        let leader = self.target_motion_leader(
+            projected,
+            route,
+            horizon.bumper_gap_mm.saturating_add(extra),
+        )?;
+        Ok(leader.is_none_or(|(gap, _)| {
+            fits(gap, projected.carry_um, advance, after.speed_mm_s, profile)
+        }))
     }
 
     pub(super) fn borrowed_target_position(

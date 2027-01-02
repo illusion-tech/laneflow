@@ -6,6 +6,76 @@ use laneflow_runtime::{
 use std::num::NonZeroU32;
 
 #[test]
+fn reserved_motion_inverts_the_whole_curve_under_the_grant_budget() {
+    use laneflow_static_network::vehicle::{AxleDimensions, Failure, HandoffQuery};
+    let mut scene = Scene::new(1);
+    let change = scene.changer(0, "car", 83_750, 10_000);
+    let request = scene.request(&change);
+    let binding = change.binding.boundary_at(request.source_index).unwrap();
+    let query = HandoffQuery {
+        revision: binding.revision(),
+        frame: binding.frame(),
+        corridor: binding.corridor(),
+        station_window_mm: request.station_window_mm,
+        rear_stations_mm: [80_000, 105_000],
+        axles: AxleDimensions {
+            wheelbase_m: 2.65,
+            half_track_m: 0.8,
+            reference_height_m: 0.55,
+        },
+    };
+    let network = scene.world.revision();
+    let grant = |budget| network.handoff_reservation_length(&query, binding.window(), 1, budget);
+    let proof = grant(request.limits.tracks);
+    let distance = proof.bounds.unwrap().distance;
+    assert!(proof.work <= 4_096);
+    assert_eq!(grant(proof.work), proof);
+    let short = grant(proof.work - 1);
+    assert_eq!(short.bounds, Err(Failure::WorkLimit));
+    assert_eq!(short.work, proof.work - 1);
+
+    let inverse = |um: u64| {
+        let report = network.reserved_handoff_travel_after_motion(
+            &query,
+            binding.window(),
+            um / 1000,
+            (um % 1000) as u16,
+            1,
+            proof.work,
+        );
+        assert!(report.work <= proof.work);
+        let range = report.bounds.unwrap().rear.millimetres();
+        assert!(range[1] - range[0] <= 2);
+        range
+    };
+    // 平面直线，横移 3.5 m。独立积五次横移导数的模，再以固定步进的微米精度反查。
+    let rate = |u: f64| {
+        let product = u * (1. - u);
+        libm::hypot(25_000., 3_500. * 30. * product * product)
+    };
+    for i in 0..=127 {
+        let t = f64::from(i) / 127.;
+        let h = t / 256.;
+        let mm = (0..256)
+            .map(|j| {
+                let u = f64::from(j) * h;
+                h * (rate(u) + 4. * rate(u + h / 2.) + rate(u + h)) / 6.
+            })
+            .sum::<f64>();
+        let [lo, hi] = inverse((mm * 1000.).round() as u64);
+        let expected = 80_000. + 25_000. * t;
+        assert!(
+            (lo as f64..=hi as f64).contains(&expected),
+            "{i}: {lo}..={hi}"
+        );
+    }
+    let (whole, fraction) = distance.clearance_motion();
+    let end = whole * 1000 + u64::from(fraction);
+    assert_eq!(inverse(end - 1)[1], 105_000);
+    assert_eq!(inverse(end + 1), [105_000; 2]);
+}
+
+#[test]
 fn four_millisecond_handoff_remains_located_until_release_and_replays_at_tick_640() {
     let tick = TickInput::new(4);
     let mut scene = Scene::at_interval(1, 4);
@@ -124,7 +194,17 @@ fn fast_terminal_tick_finishes_with_the_whole_continuation_and_replays() {
         .iter()
         .find(|p| p.role() == wire::HandoffProtectionRole::Downstream)
         .unwrap();
-    assert_eq!(row.end_mm() - row.start_mm(), 12_500);
+    // 完整目标扫过止于 113,869 mm。第三拍的剩余段已缩短，补段不抵扣
+    // 10 m 普通续行和 2.5 m 间距。车身保护到下游保护之间不得留下空隙。
+    let anchor = 113_869 - super::CUT;
+    let body_end = held
+        .protections()
+        .iter()
+        .find(|p| p.role() == wire::HandoffProtectionRole::Target)
+        .unwrap()
+        .end_mm();
+    assert!(row.start_mm() < anchor && row.start_mm() < body_end);
+    assert_eq!(row.end_mm(), anchor + 12_500);
     let offset = row.0.as_ptr().addr() - shortened.as_ptr().addr();
     let mut old = *row;
     old.set_end_mm(old.start_mm() + 7_000);

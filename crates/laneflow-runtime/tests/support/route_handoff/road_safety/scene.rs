@@ -287,17 +287,17 @@ impl Scene {
     ) -> Self {
         let spaces = [
             ("space", 0, 348.5),
-            ("source-exit-near", 0, 79.039),
-            ("source-exit-short", 0, 77.540),
-            ("source-exit-exact", 0, 77.539),
-            ("source-exit-touch", 0, 80.039),
-            ("source-exit-one-mm", 0, 80.038),
+            ("source-exit-near", 0, 79.040),
+            ("source-exit-short", 0, 77.541),
+            ("source-exit-exact", 0, 77.540),
+            ("source-exit-touch", 0, 80.040),
+            ("source-exit-one-mm", 0, 80.039),
             ("target-skipped", 1, 100.),
             ("target-end", 1, 113.75),
             ("target-near", 1, 113.8),
             ("target-far", 1, 135.),
-            ("target-exit-tail-inside", 1, 125.363),
-            ("target-exit-tail-clear", 1, 125.364),
+            ("target-exit-tail-inside", 1, 125.368),
+            ("target-exit-tail-clear", 1, 125.369),
         ];
         let revision = network(
             cuts_m.map(f64::from).each_ref().map(std::slice::from_ref),
@@ -377,15 +377,7 @@ impl Scene {
         };
         let distance = reference
             .revision
-            .handoff_travel(
-                &query,
-                binding.window(),
-                laneflow_static_network::vehicle::HandoffTravelTarget::RearStationMm(
-                    request.rear_stations_mm[1],
-                ),
-                1,
-                request.limits.tracks,
-            )
+            .handoff_reservation_length(&query, binding.window(), 1, request.limits.tracks)
             .bounds
             .unwrap()
             .distance;

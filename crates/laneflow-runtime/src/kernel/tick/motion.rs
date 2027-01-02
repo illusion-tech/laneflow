@@ -44,6 +44,25 @@ pub(super) struct MotionOutputs<'o> {
 }
 
 impl<'a> crate::kernel::phase::StepReadView<'a> {
+    /// 同一侧只使用该侧的余数。最近车停车界可行时也覆盖更远前车，
+    /// 否则仍按共用进口的逐对规则查找被遮挡的义务。
+    fn side_hold_room(
+        self,
+        state: impl crate::kernel::vehicle_store::MotionRead,
+        compiled: &CompiledRoute,
+        profile: VehicleProfileView,
+        gap_mm: Option<i64>,
+    ) -> Option<Option<u64>> {
+        if let Some(gap) = gap_mm {
+            let room =
+                super::follower_safe_room_um(gap, profile.min_gap_mm(), state.position().carry_um);
+            if super::follower_feasible(state.speed_mm_s(), profile.emergency_decel(), room) {
+                return Some(Some(room));
+            }
+        }
+        self.entry_hold_room(state, compiled, profile, gap_mm).ok()
+    }
+
     pub(super) fn prepare_motion_inputs(
         self,
         state: impl crate::kernel::vehicle_store::MotionRead,
@@ -125,15 +144,16 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             ),
             None => None,
         };
-        let (leader, retain_gap) = if self.binding.has_borrowed_turns() {
-            let target = selected.as_ref().and_then(|d| d.borrowed_leader);
+        let target = selected.as_ref().and_then(|d| d.borrowed_leader);
+        let (leader, retain_gap, actual_gap) = if self.binding.has_borrowed_turns() {
             let shared = self
                 .shared_motion_leader(state, compiled, horizon.bumper_gap_mm)
                 .ok()?;
+            let shared = shared.map(|(gap, speed, _)| (gap, speed));
+            let actual_gap = leader.into_iter().chain(shared).min().map(|(gap, _)| gap);
             let protected = shared
-                .map(|(gap, speed, _)| (gap, speed))
                 .into_iter()
-                .chain(target)
+                .chain(target.map(|t| t.proposal(position.carry_um)))
                 .min();
             let hold = protected
                 .is_some_and(|(distance, _)| leader.is_none_or(|(gap, _)| distance <= gap));
@@ -144,9 +164,10 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
                     && self
                         .borrowed_motion_scope(state, compiled, horizon.bumper_gap_mm)?
                         .near()),
+                actual_gap,
             )
         } else {
-            (leader, false)
+            (leader, false, None)
         };
         let leader_gap = leader.map(|(gap, _)| gap);
         let leader_speed_mm_s = leader.map_or(0, |(_, speed)| speed);
@@ -307,17 +328,21 @@ impl<'a> crate::kernel::phase::StepReadView<'a> {
             envelope_m,
             proposal: None,
         };
-        let mut room = inputs
-            .safe_room_um()
-            .filter(|&r| super::follower_feasible(inputs.speed_mm_s, inputs.emergency_decel, r));
-        // 摆放预检会指定前车或单独试算无前车。保留它原有的硬截断判据：
-        // 不可行的近车约束若改为向零取整，恰好耗尽的间隙会被误留 1 µm。
-        // 共用进口在命令入口另作双向检查，实际步进再逐拍保持。
-        if room.is_none() && leader_gap_override.is_none() && self.binding.has_borrowed_turns() {
-            room = self
-                .entry_hold_room(state, compiled, profile, leader_gap)
-                .ok()?;
-        }
+        let room = if leader_gap_override.is_none() && self.binding.has_borrowed_turns() {
+            let actual = self.side_hold_room(state, compiled, profile, actual_gap)?;
+            if let Some(t) = target {
+                let projected =
+                    self.side_hold_room(&t.projected, compiled, profile, Some(t.gap_mm))?;
+                actual.into_iter().chain(projected).min()
+            } else {
+                actual
+            }
+        } else {
+            // 摆放预检保持原硬截断判据，不能因向零取整而误留 1 µm。
+            inputs
+                .safe_room_um()
+                .filter(|&r| super::follower_feasible(inputs.speed_mm_s, inputs.emergency_decel, r))
+        };
         inputs.follower_room_um = room.unwrap_or(laneflow_motion_kernel::NO_FOLLOWER_ROOM);
         if let Some(distance) = reservation_distance {
             inputs.preserve_handoff_clearance(

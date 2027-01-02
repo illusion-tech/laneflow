@@ -1,7 +1,9 @@
 //! 同一候选的三维后轴行程与有向站位互查。
+mod reservation;
 use super::*;
 use crate::station::vehicle::TRACK_WORK_LIMIT;
 use crate::station::vehicle::pose::{RearAxle, Vector};
+use reservation::Reservation;
 
 /// 指定候选起点之后的走廊站位或累计后轴行程，单位毫米。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +161,7 @@ struct Travel {
     offsets: Option<[u64; 2]>,
     target: Option<I>,
     refine_from_end: bool,
+    reservation: Option<Reservation>,
     tolerance_nm: u64,
     allowed_spread: I,
 }
@@ -175,6 +178,7 @@ impl Travel {
             offsets: None,
             target,
             refine_from_end: false,
+            reservation: None,
             tolerance_nm,
             // 按参数宽度分摊整条查询的误差，给加和、向外取整和逆查留出余量。
             allowed_spread: I::meters(tolerance_nm) / I::meters(length) * I::point(0.75),
@@ -195,11 +199,11 @@ impl Travel {
     fn segment(
         &mut self,
         span: [u64; 2],
-        from: Vector,
-        to: Vector,
+        [from, to]: [Vector; 2],
         velocity: Vector,
         speed: I,
         horizontal_mean: [I; 2],
+        acceleration: [I; 2],
     ) -> Result<bool, Failure> {
         let h = I::meters(span[1] - span[0]);
         let mut chord2 = I::ZERO;
@@ -256,9 +260,17 @@ impl Travel {
         {
             return Err(Failure::TravelResolution);
         }
+        if let Some(proof) = &mut self.reservation {
+            let spread = reservation::mean_spread(h, velocity, speed, acceleration);
+            proof.segment(span, self.distance, end, spread, self.tolerance_nm)?;
+        }
         self.offsets = offsets;
         self.distance = end;
-        Ok(false)
+        // 已证目标严格早于段末时，后面的积分段不会再含真实解。
+        Ok(self
+            .reservation
+            .as_ref()
+            .is_some_and(|proof| proof.reached()))
     }
 
     fn visit(
@@ -294,7 +306,7 @@ impl Travel {
                         + half_nm.square() * I::point(0.5);
                     let horizontal_mean =
                         std::array::from_fn(|i| mid.v[i] + half_nm * mid.a[i] + curvature * m.j[i]);
-                    self.segment(span, endpoints[0], endpoints[1], v, speed, horizontal_mean)
+                    self.segment(span, endpoints, v, speed, horizontal_mean, m.a)
                         .map(|reached| Segment::Visited { reached })
                 }
             });
@@ -320,6 +332,7 @@ impl Travel {
 enum Target {
     Station(u64),
     Distance(u64),
+    ReservationLength,
     ReservedMotion(u64),
 }
 
@@ -417,6 +430,25 @@ impl SharedNetworkRevision {
         self.travel(q, window, target, tolerance_mm, work_limit)
     }
 
+    /// 证明整段累计行程及任意中间行程的反查宽度都满足容差。
+    /// 与预约续行共用不依赖查询值的细分和同一工作上限，返回终点及全长界。
+    #[must_use]
+    pub fn handoff_reservation_length(
+        &self,
+        q: &HandoffQuery,
+        window: HandoffWindow,
+        tolerance_mm: u64,
+        work_limit: u32,
+    ) -> HandoffTravelReport {
+        self.travel(
+            q,
+            window,
+            Ok(Target::ReservationLength),
+            tolerance_mm,
+            work_limit,
+        )
+    }
+
     /// 预约仍持有时，反求限于曲线末端的后轴位置。若真实行程可能已耗尽，
     /// 位置界同时覆盖曲线内的可能解和末端。已证走完整条曲线时返回末端，
     /// 输出行程限于曲线本身。预约是否释放由调用方的整段清尾上界裁决。
@@ -454,8 +486,9 @@ impl SharedNetworkRevision {
                     (start.abs_diff(s), None)
                 }
                 Target::Station(_) => return Err(Failure::InvalidInput),
-                Target::Distance(d) | Target::ReservedMotion(d) => {
-                    (start.abs_diff(end), Some(I::meters(d)))
+                Target::Distance(d) => (start.abs_diff(end), Some(I::meters(d))),
+                Target::ReservationLength | Target::ReservedMotion(_) => {
+                    (start.abs_diff(end), None)
                 }
             };
             if tolerance_nm == 0 {
@@ -473,6 +506,11 @@ impl SharedNetworkRevision {
             }
             let last = rear(&c, length, &mut work)?;
             let mut walk = Travel::new(length, tolerance_nm, sought);
+            walk.reservation = match target {
+                Target::ReservationLength => Some(Reservation::new(None)),
+                Target::ReservedMotion(d) => Some(Reservation::new(Some(d))),
+                _ => None,
+            };
             let visit = |walk: &mut Travel, work: &mut Work| {
                 walk.visit(&c, [0, length], [first, last], 0, work)
             };
@@ -496,30 +534,23 @@ impl SharedNetworkRevision {
                         distance: HandoffDistanceBounds(distance_nm),
                     })
                 }
-                Target::Distance(d) | Target::ReservedMotion(d) => {
-                    let mut distance = [d; 2];
-                    if !reached && matches!(target, Target::ReservedMotion(_)) {
-                        let [low, high] = walk.distance_nm()?;
-                        if d > high {
-                            walk.offsets = Some([length; 2]);
-                            distance = [low, high];
-                        } else if (low..=high).contains(&d)
-                            && let Some([lo, _]) = walk.offsets
-                            && length - lo <= tolerance_nm
-                        {
-                            walk.offsets = Some([lo, length]);
-                            distance = [low, d];
-                        } else {
-                            return Err(Failure::TravelResolution);
-                        }
-                    } else if !reached {
+                Target::Distance(_) | Target::ReservedMotion(_) | Target::ReservationLength => {
+                    let ([lo, hi], distance) = if let Some(proof) = &walk.reservation {
+                        proof.resolve(length, walk.distance_nm()?)?
+                    } else if let Target::Distance(d) = target
+                        && reached
+                    {
+                        (walk.offsets.ok_or(Failure::TravelResolution)?, [d; 2])
+                    } else {
                         return Err(if walk.offsets.is_some() {
                             Failure::TravelResolution
                         } else {
                             Failure::InvalidInput
                         });
+                    };
+                    if hi - lo > tolerance_nm {
+                        return Err(Failure::TravelResolution);
                     }
-                    let [lo, hi] = walk.offsets.ok_or(Failure::TravelResolution)?;
                     let stations = if start < end {
                         [start + lo, start + hi]
                     } else {

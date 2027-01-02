@@ -166,8 +166,13 @@ impl RouteHandoffPreview<'_> {
                 footprint_work: 0,
             });
         };
-        let (result, travel_work, footprint_work) =
-            path.sample_geometry(distance_mm, 0, u64::from(tolerance_mm.get()), limits, false);
+        let (result, travel_work, footprint_work) = path.sample_geometry(
+            distance_mm,
+            0,
+            u64::from(tolerance_mm.get()),
+            limits,
+            Sampling::Trial,
+        );
         Some(RouteHandoffSampleReport {
             sample: result.map(|(sample, _)| RouteHandoffSample {
                 rear_travel_mm: distance_mm,
@@ -183,6 +188,13 @@ impl RouteHandoffPreview<'_> {
 
 type GeometrySample = Result<(LocatedSample, PoseBounds), RouteHandoffSampleError>;
 
+/// 首拍沿用严格的前杠归属，但行程必须和续行、恢复使用同一条反查曲线。
+pub(super) enum Sampling {
+    Trial,
+    Grant,
+    Reserved,
+}
+
 impl super::LocatedTrajectory<'_> {
     pub(super) fn sample_geometry(
         &self,
@@ -190,13 +202,14 @@ impl super::LocatedTrajectory<'_> {
         carry: u16,
         tolerance_mm: u64,
         limits: GeometryWorkLimits,
-        reserved: bool,
+        mode: Sampling,
     ) -> (GeometrySample, u32, u32) {
         let path = self;
         let mut travel_work = 0;
         let mut footprint_work = 0;
         let mut run = || {
-            let travel_at = if reserved {
+            let reserved = matches!(mode, Sampling::Reserved);
+            let travel_at = if !matches!(mode, Sampling::Trial) {
                 laneflow_static_network::SharedNetworkRevision::reserved_handoff_travel_after_motion
             } else {
                 laneflow_static_network::SharedNetworkRevision::handoff_travel_after_motion

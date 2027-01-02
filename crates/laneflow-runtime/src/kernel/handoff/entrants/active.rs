@@ -139,7 +139,7 @@ impl<'a> ActiveApproach<'a> {
         let bounds = self
             .path
             .revision
-            .handoff_travel_after_motion(
+            .reserved_handoff_travel_after_motion(
                 &self.path.query,
                 self.path.window,
                 total / 1000,
