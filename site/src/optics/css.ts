@@ -46,6 +46,23 @@ export function parseShadows(value: string, scale: number): Shadow[] {
 
 /** 样式中用作底图的图片。画布不能直接使用样式里的图片，要用到时先取来。 */
 const pictures = new Map<string, HTMLImageElement>();
+const viewers = new Set<() => void>();
+
+/** 画到还没有取来的底图时先空着，取来之后调用 `redraw`。 */
+export function onPicture(redraw: () => void): void {
+  viewers.add(redraw);
+}
+
+/** 正在取的不重复取，没有取到的重新取。 */
+async function fetchPicture(address: string): Promise<void> {
+  let picture = pictures.get(address);
+  if (!picture || (picture.complete && !picture.naturalWidth)) {
+    picture = new Image();
+    picture.src = address;
+    pictures.set(address, picture);
+  }
+  await picture.decode().catch(() => undefined);
+}
 
 function addressOf(image: string): string | undefined {
   return /^url\("(.*)"\)$/.exec(image)?.[1];
@@ -59,17 +76,12 @@ export async function loadBackdrops(root: Element): Promise<void> {
   ]);
   const loading = styles.map(({ display, backgroundImage }) => {
     const address = addressOf(backgroundImage);
-    if (display === 'none' || !address || pictures.has(address)) return undefined;
-    const picture = new Image();
-    picture.src = address;
-    pictures.set(address, picture);
-    // 没有取到的下次再取。
-    return picture.decode().catch(() => pictures.delete(address));
+    return display === 'none' || !address ? undefined : fetchPicture(address);
   });
   await Promise.all(loading);
 }
 
-/** 依次画出各层底色与底图。底图铺满指定的大小，不支持 `cover` 与 `contain`。 */
+/** 依次画出各层底色与底图。底图的大小可以是长度、百分比或 `cover`，不支持 `contain`。 */
 export function paintBackgrounds(
   context: CanvasRenderingContext2D,
   style: CSSStyleDeclaration,
@@ -92,9 +104,7 @@ export function paintBackgrounds(
   context.clip(shape);
   for (let index = images.length - 1; index >= 0; index -= 1) {
     const image = images[index] ?? '';
-    const [w = 'auto', h = 'auto'] = pick(sizes, index).split(/ (?![^(]*\))/);
-    const width = w === 'auto' ? box.width : length(w, box.width, scale);
-    const height = h === 'auto' ? box.height : length(h, box.height, scale);
+    const { width, height } = sizeOf(pick(sizes, index), image, box, scale);
     const [px = '0%', py = '0%'] = pick(places, index).split(/ (?![^(]*\))/);
     const tile = {
       x: box.x + length(px, box.width - width, scale),
@@ -113,11 +123,28 @@ export function paintBackgrounds(
   context.restore();
 }
 
-/** 用一种渐变填满 `box`。 */
+/** 一层底图的大小。`cover` 按图片原来的比例铺满；渐变没有自己的比例，与元素一样大。 */
+function sizeOf(size: string, image: string, box: Box, scale: number): { readonly width: number; readonly height: number } {
+  if (size === 'cover') {
+    const { naturalWidth = 0, naturalHeight = 0 } = pictures.get(addressOf(image) ?? '') ?? {};
+    if (!naturalWidth || !naturalHeight) return box;
+    const share = Math.max(box.width / naturalWidth, box.height / naturalHeight);
+    return { width: naturalWidth * share, height: naturalHeight * share };
+  }
+  const [width = 'auto', height = 'auto'] = size.split(/ (?![^(]*\))/);
+  return {
+    width: width === 'auto' ? box.width : length(width, box.width, scale),
+    height: height === 'auto' ? box.height : length(height, box.height, scale),
+  };
+}
+
+/** 用一种渐变或图片填满 `box`。 */
 export function fill(context: CanvasRenderingContext2D, image: string, box: Box, scale = 1): void {
-  const picture = pictures.get(addressOf(image) ?? '');
-  if (picture?.naturalWidth) {
-    context.drawImage(picture, box.x, box.y, box.width, box.height);
+  const address = addressOf(image);
+  if (address) {
+    const picture = pictures.get(address);
+    if (picture?.naturalWidth) context.drawImage(picture, box.x, box.y, box.width, box.height);
+    else if (!picture) void fetchPicture(address).then(() => viewers.forEach((redraw) => redraw()));
     return;
   }
   const match = /^(repeating-)?(linear|radial)-gradient\((.*)\)$/.exec(image);

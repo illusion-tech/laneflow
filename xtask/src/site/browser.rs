@@ -142,6 +142,8 @@ const MENU: &str = "button[popovertarget=\"menu\"]";
 const MENU_MARK: &str = "popovertarget=\"menu\"";
 const MENU_LIST: &str = "#menu";
 const MENU_END: &str = "#menu a:last-child";
+/// 导航中间的一个链接，不是当前页。
+const MENU_MIDDLE: &str = "#menu a:nth-child(3)";
 const BRAND: &str = ".brand";
 /// 绘制玻璃的脚本的名称开头。加入玻璃之前发布的网站没有它，回退时不核对。
 const GLASS_SCRIPT: &str = "glass.";
@@ -151,6 +153,11 @@ const WAVING: &str = "data-waving";
 const MENU_GLASS: &str = "data-live";
 /// 菜单打开期间，按钮的玻璃抛了出去，按钮本身隐去。
 const THROWN: &str = "data-thrown";
+/// 导航的文字正由浮起来的透镜绘制，浏览器不再显示。
+const LIFTED: &str = "data-lifted";
+/// 首屏的街景准备到哪一步。没有加载到时由静态画面代替，向下滚动这么多，画面就在页首后面。
+const STREET: &str = "data-street";
+const PICTURE_BEHIND: i32 = 360;
 /// 窄屏上不显示的按钮，它所在的窗口，以及它隐去后的窗口。
 const WIDE_ONLY: &str = ".side .repository";
 const WIDE_ONLY_WINDOW: (u32, u32) = (1060, 610);
@@ -258,6 +265,8 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
                 check_glass(&browser, port)?;
                 check_menu_glass(&browser, port)?;
                 check_idle_glass(&browser, port)?;
+                check_lens(&browser, port)?;
+                check_fallback(&browser, &shared, port)?;
                 check_player_language(&browser, port)?;
             }
             check_controls(&browser, port)?;
@@ -956,6 +965,82 @@ fn check_idle_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// 按住导航中的链接再拖走，浏览器改为拖动链接；透镜仍须收回，否则这一排的文字一直由它绘制。
+fn check_lens(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.show_in(WINDOW)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
+    let (list, text) = (browser.find(MENU_LIST)?, browser.find("h1")?);
+    let is_drawn = wait_until(|| browser.has(&list, DRAWN))?;
+    let link = browser.find(MENU_MIDDLE)?;
+    browser.tap(&link, 0.0, 0)?;
+    browser.drag("mousePressed", &link)?;
+    let is_lifted = wait_until(|| browser.has(&list, LIFTED))?;
+    browser.drag("mouseMoved", &text)?;
+    browser.drag("mouseReleased", &text)?;
+    let is_returned = wait_until(|| Ok(!browser.has(&list, LIFTED)?))?;
+    if !(is_drawn && is_lifted && is_returned) {
+        return Err(format!(
+            "按住导航中的链接时透镜应浮起，拖走之后应收回，实际浮起为 {is_lifted}，收回为 {is_returned}"
+        ));
+    }
+    println!("按住导航中的链接再拖走，透镜随之收回");
+    Ok(())
+}
+
+/// 首屏的街景没有加载到，改为静态画面之后：加载期间浮起的导航文字交还给浏览器显示；画面滚到页首后面时，
+/// 玻璃透出它。引力波与玻璃用同一份代码重画页面，不再另外核对。
+fn check_fallback(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<(), String> {
+    let set = |place: &Mutex<Option<&'static str>>, file| -> Result<(), String> {
+        *place.lock().map_err(|error| error.to_string())? = file;
+        Ok(())
+    };
+    set(&shared.late, Some(VEHICLES))?;
+    browser.show_in(WINDOW)?;
+    // 高对比度时页首的玻璃由样式绘制，只有街景能收回自己浮起的透镜。
+    browser.emulate(Some(("forced-colors", "active")))?;
+    browser.open(&format!("http://127.0.0.1:{port}/"))?;
+    let (root, list) = (browser.find("html")?, browser.find(MENU_LIST)?);
+    let reaches =
+        |step: &str| wait_until(|| Ok(browser.attribute(&root, STREET)?.as_deref() == Some(step)));
+    let is_open = reaches("open")?;
+    let link = browser.find(MENU_MIDDLE)?;
+    browser.tap(&link, 0.0, 0)?;
+    browser.drag("mousePressed", &link)?;
+    let is_lifted = wait_until(|| browser.has(&list, LIFTED))?;
+    // 扣住的文件改为不存在，送到一半就断开。
+    set(&shared.missing, Some(VEHICLES))?;
+    set(&shared.late, None)?;
+    let has_failed = reaches("failed")?;
+    let text = browser.find("h1")?;
+    browser.drag("mouseMoved", &text)?;
+    browser.drag("mouseReleased", &text)?;
+    let is_returned = wait_until(|| Ok(!browser.has(&list, LIFTED)?))?;
+    browser.emulate(None)?;
+    set(&shared.missing, None)?;
+    if !(is_open && is_lifted && has_failed && is_returned) {
+        return Err(format!(
+            "首屏的街景加载到一半失败时：街景出现为 {is_open}，导航的透镜浮起为 {is_lifted}，改为静态画面为 \
+             {has_failed}，导航的文字恢复显示为 {is_returned}"
+        ));
+    }
+
+    wait_until(|| browser.has(&list, DRAWN))?;
+    thread::sleep(GLASS_RESTS);
+    let plain = browser.detail(&list)?;
+    browser.scroll(PICTURE_BEHIND)?;
+    thread::sleep(GLASS_RESTS);
+    let filled = browser.detail(&list)?;
+    if filled * 4 < plain * 5 {
+        return Err(format!(
+            "首屏停在静态画面上，画面滚到页首后面时应透过玻璃看到，导航的截图只由 {plain} 字节变为 {filled} 字节"
+        ));
+    }
+    // 没有加载到的报错在意料之中，不留给后面的核对。
+    browser.errors()?;
+    println!("首屏的街景没有加载到时，导航的文字恢复显示，静态画面透过页首的玻璃");
+    Ok(())
+}
+
 /// 等玻璃停下，再确认它不会重画。
 fn confirm_idle_glass(browser: &Browser<'_>, moment: &str) -> Result<(), String> {
     thread::sleep(GLASS_RESTS);
@@ -1445,6 +1530,28 @@ impl Browser<'_> {
             .map(|_| ())
     }
 
+    /// 在元素中心按下、按着移来或松开鼠标。页面须停在顶部。WebDriver 移动鼠标时不说明按着哪个键，浏览器不会
+    /// 开始拖动链接。
+    fn drag(&self, kind: &str, element: &str) -> Result<(), String> {
+        let rect = self.rect(element)?;
+        let params = json!({
+            "type": kind,
+            "x": side(&rect, "x") + side(&rect, "width") / 2.0,
+            "y": side(&rect, "y") + side(&rect, "height") / 2.0,
+            "button": "left",
+            "buttons": i32::from(kind != "mouseReleased"),
+            "clickCount": 1,
+        });
+        let call = json!({ "cmd": "Input.dispatchMouseEvent", "params": params });
+        self.command("POST", "/goog/cdp/execute", &call).map(|_| ())
+    }
+
+    /// 元素截图的大小。画面越空白，截图越小。
+    fn detail(&self, element: &str) -> Result<usize, String> {
+        let image = self.command("GET", &format!("{element}/screenshot"), &json!({}))?;
+        Ok(image.as_str().map_or(0, str::len))
+    }
+
     /// 向已有焦点的元素发送回车键。`press` 要先确认按钮可以按下，与页面往返几十次，画面播放时每次都要
     /// 等一帧。
     fn strike(&self) -> Result<(), String> {
@@ -1532,7 +1639,7 @@ struct Shared {
     late: Mutex<Option<&'static str>>,
     /// 网页中的前一段文字换成后一段。
     edit: Mutex<Option<[String; 2]>>,
-    /// 地址含有这段文字的文件视为不存在。
+    /// 地址含有这段文字的文件视为不存在；已经送出开头的，不再送出其余部分。
     missing: Mutex<Option<&'static str>>,
     /// 录屏被请求的次数。
     clips: AtomicU32,
@@ -1663,6 +1770,10 @@ fn respond(mut stream: &TcpStream, dist: &Path, shared: &Shared) -> io::Result<(
         .is_ok_and(|late| late.is_some_and(|clip| path.contains(clip)))
     {
         thread::sleep(POLL);
+    }
+    let missing = shared.missing.lock().map_or(None, |file| *file);
+    if missing.is_some_and(|file| path.contains(file)) {
+        return Ok(());
     }
     stream.write_all(&content[head..])
 }

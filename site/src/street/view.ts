@@ -321,6 +321,7 @@ export class StreetView {
     this.#finishTurn();
     this.#listening.abort();
     this.#sizes.disconnect();
+    this.#panes.dispose();
     this.#renderer.dispose();
     const { copies, plan, tag, hint } = this.#stage;
     for (const element of [...copies, ...Object.values(plan), tag.root, tag.card, hint]) element.removeAttribute('style');
