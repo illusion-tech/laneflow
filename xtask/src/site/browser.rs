@@ -244,6 +244,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             }
             if has_script(dist, GLASS_SCRIPT)? {
                 check_glass(&browser, port)?;
+                check_player_language(&browser, port)?;
             }
             check_controls(&browser, port)?;
             if dist.join(GALLERY_FILE).is_file() {
@@ -666,6 +667,33 @@ fn check_operations(browser: &Browser<'_>, port: u16) -> Result<(), String> {
         ));
     }
     println!("重放演示回到起点之后才接受操作，在过去点按已经移走的车不影响后来的操作");
+    Ok(())
+}
+
+/// 录屏暂停时就地换语言，播放按钮的名称由脚本写入，也要随之更换。
+fn check_player_language(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.show_in(WINDOW)?;
+    let player = browser.play_first_clip(port)?;
+    let toggle = browser.find(TOGGLE)?;
+    browser.press(&toggle)?;
+    let is_paused = wait_until(|| Ok(browser.state(&player)? == "paused"))?;
+    let name = || browser.attribute(&toggle, "aria-label");
+    let before = name()?;
+    browser.click(&browser.find(LANGUAGE)?)?;
+    let is_renamed = wait_until(|| Ok(name()? != before))?;
+    let (after, state, errors) = (name()?, browser.state(&player)?, browser.errors()?);
+    if !is_paused
+        || !is_renamed
+        || after != browser.attribute(&toggle, "data-resume")?
+        || state != "paused"
+        || !errors.is_empty()
+    {
+        return Err(format!(
+            "录屏暂停时换语言，播放按钮的名称应随之更换，录屏仍然暂停：名称由 {before:?} 变为 {after:?}，\
+             状态为 {state}\n{errors}"
+        ));
+    }
+    println!("录屏暂停时就地换语言，播放按钮的名称随之更换");
     Ok(())
 }
 

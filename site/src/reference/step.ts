@@ -133,7 +133,10 @@ class Moment {
     this.#board.isPlain = true;
 
     this.#label();
-    onLanguageChange(() => this.#label());
+    onLanguageChange(() => {
+      this.#label();
+      this.#draw();
+    });
     this.#play.addEventListener('click', () => {
       this.#isPlaying = !this.#isPlaying;
       this.#label();

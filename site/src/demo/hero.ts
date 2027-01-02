@@ -69,8 +69,13 @@ export class Hero {
 
   /** 先显示没有车辆的街景，此时已可浏览三个视角；车辆与模拟下载完后，车流再出现。 */
   async start(): Promise<void> {
-    this.#status.textContent = strings().loading;
+    this.#say();
     this.#setPlaying(this.#isPlaying);
+    onLanguageChange(() => {
+      this.#say();
+      this.#namePlay();
+      this.#view?.relabel();
+    });
     const { canvas, views } = this.#stage;
     views.forEach((button, view) => {
       button.addEventListener('click', () => {
@@ -118,7 +123,7 @@ export class Hero {
     this.#replace(toTraffic(loaded));
     this.#root.dataset['state'] = 'live';
     this.#show('live');
-    this.#status.textContent = '';
+    this.#say();
   }
 
   /** 停在静态画面上，不自动重试；其余内容不受影响。 */
@@ -134,7 +139,14 @@ export class Hero {
     this.#traffic = undefined;
     this.#root.dataset['state'] = 'failed';
     this.#keepPlace(() => this.#show('failed'));
-    this.#status.textContent = strings().failed;
+    this.#say();
+  }
+
+  /** 画面上的说明：正在加载，或无法显示。 */
+  #say(): void {
+    const { loading, failed } = strings();
+    const isLive = this.#root.dataset['state'] === 'live';
+    this.#status.textContent = isLive ? '' : this.#hasFailed ? failed : loading;
   }
 
   /** 街景铺满窗口。 */
@@ -218,10 +230,6 @@ export class Hero {
     });
     // 首屏只剩一部分时，由整页的引力波过渡，画面须在同一刻重画才能取到。
     onPaint(() => this.#isVisible && this.#view?.redraw());
-    onLanguageChange(() => {
-      this.#namePlay();
-      this.#view?.relabel();
-    });
     setLanguageTransition('street', (link, apply) => {
       if (!this.#fillsWindow || !this.#view) return false;
       this.#view.turnLanguage(link, apply);
