@@ -76,9 +76,12 @@ export class GlassMenu {
     addEventListener('scroll', this.#follow, { passive: true });
     addEventListener('resize', () => menu.hidePopover());
     onPicture(() => {
-      // 显存被收回后，文字也已经丢失，不能只补画背后的页面。
-      if (this.#seenAt === undefined || this.#surface.isBlank) return;
-      this.#try(() => this.#look());
+      if (this.#seenAt === undefined) return;
+      this.#try(() => {
+        // 显存被收回后，文字也已经丢失，不能只补画背后的页面。
+        if (this.#surface.isBlank) this.#release();
+        else this.#look();
+      });
       this.#wake();
     });
     onThemeChange(() => this.#release());
