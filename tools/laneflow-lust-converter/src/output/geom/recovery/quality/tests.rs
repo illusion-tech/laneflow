@@ -87,6 +87,43 @@ fn both_fit_directions_match_exhaustive_reduction_bit_for_bit() {
     }
 }
 
+/// 直线的两个方向都是零、长度精确；端点在来源上的弯曲段须计入弦内部的偏离。
+#[test]
+fn fit_and_length_have_known_values_for_a_straight_and_a_bowed_curve() {
+    let ends = [[0.0; 3], [3.0, 0.0, 0.0]];
+    let straight = line_controls(&ends);
+    let zero = Fit {
+        curve_to_source_estimate_m: 0.0,
+        source_to_curve_estimate_m: 0.0,
+    };
+    let review = |curves: &[Control], source: &[Vec3]| {
+        review_fit(curves, source, &mut Units(u64::MAX)).unwrap()
+    };
+    assert_eq!(review(&straight, &ends), zero);
+    assert_eq!(length_estimates(&straight), [3.0; 2]);
+
+    let bowed: Control = [
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ];
+    // 曲线中点离弦 0.75 m。
+    let fit = review(&[bowed], &[bowed[0], bowed[3]]);
+    assert!(fit.curve_to_source_estimate_m >= 0.75, "{fit:?}");
+    assert!(fit.source_to_curve_estimate_m > 0.1, "{fit:?}");
+
+    // 来源折点落在一条弦的内部，两条折线重合。
+    let chord = [[0.0; 3], [2.0, 0.0, 0.0]];
+    let source = [chord[0], [1.0, 0.0, 0.0], chord[1]];
+    assert_eq!(
+        polyline_fit(&chord, &source, &mut Units(u64::MAX)),
+        Some(zero)
+    );
+}
+
 /// 曲线多、离来源有远有近时，复核按块跳过大部分弦，数值仍与全枚举逐位相同。
 #[test]
 fn review_fit_skips_distant_curves_without_changing_either_direction() {

@@ -223,8 +223,6 @@ model_faults! {
         PairedBudgetPartitions,
         ReviewBudgetSourceFit,
         ReviewBudgetCandidateSlots,
-        S1Budget,
-        S1Exhausted,
     }
     /// 让行冲突通道。
     ConflictPassage {

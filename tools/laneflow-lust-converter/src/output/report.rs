@@ -634,6 +634,28 @@ pub fn build_conversion_report(input: &ConversionReportInput) -> Result<Vec<u8>>
 mod tests {
     use crate::output::report::{ConversionReportInput, build_conversion_report};
 
+    /// 默认的 `serde_json` 浮点解析会差末位一个单位；报告和清单的数值须按最近值读回。
+    #[test]
+    fn json_numbers_are_read_back_correctly_rounded() {
+        for text in [
+            "10.220051765441895",
+            "10.220051765441896",
+            "0.009999999999999787",
+            "0.009999999999999789",
+            "1.7743044000000001",
+            "1.8793370999999999",
+            "1.8715220000000001",
+        ] {
+            let read: f64 = serde_json::from_str(text).unwrap();
+            assert_eq!(
+                read.to_bits(),
+                text.parse::<f64>().unwrap().to_bits(),
+                "{text}"
+            );
+            assert_eq!(serde_json::to_string(&read).unwrap(), text);
+        }
+    }
+
     #[test]
     fn conversion_report_records_payload_digests_not_self() {
         let lfca = b"LFCA-fake\n".to_vec();
