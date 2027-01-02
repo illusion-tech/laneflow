@@ -1,0 +1,23 @@
+[package]
+name = "laneflow-road-authoring"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "编制道路编辑来源并按当前候选的车辆准静态通过性报告提交发布。"
+publish = false
+
+[dependencies]
+laneflow-compiler = { version = "0.0.0", path = "../../crates/laneflow-compiler" }
+laneflow-format = { version = "0.0.0", path = "../../crates/laneflow-format" }
+laneflow-passability = { version = "0.0.0", path = "../../crates/laneflow-passability" }
+laneflow-static-contract = { version = "0.0.0", path = "../../crates/laneflow-static-contract" }
+laneflow-static-network = { version = "0.0.0", path = "../../crates/laneflow-static-network" }
+
+[dev-dependencies]
+laneflow-runtime = { version = "0.0.0", path = "../../crates/laneflow-runtime" }
+laneflow-spatial = { version = "0.0.0", path = "../../crates/laneflow-spatial" }
+
+[lints]
+workspace = true

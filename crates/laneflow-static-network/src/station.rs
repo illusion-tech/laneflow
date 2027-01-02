@@ -261,11 +261,22 @@ impl SharedStationMapping {
             .map(|i| &self.footprints[i])
     }
 
+    /// 在同一站位分段表中读取边的有向起讫切点（毫米）。逆向车道保留递减次序。
+    /// 机动内部边等没有站位映射的对象返回空，不能用边长推算走廊站位。
+    #[must_use]
+    pub fn edge_stations_mm(&self, edge: LaneEdgeOrdinal) -> Option<[u64; 2]> {
+        let edge = self.edges.get(edge.index()).copied().flatten()?;
+        let spans = edge.spans.slice(&self.segments);
+        Some([
+            spans.first()?.map.stations_mm()[0],
+            spans.last()?.map.stations_mm()[1],
+        ])
+    }
+
     /// 读取边在行驶方向末端的规范切点站位，单位毫米。
     #[must_use]
     pub fn edge_end_station_mm(&self, edge: LaneEdgeOrdinal) -> Option<u64> {
-        let edge = self.edges.get(edge.index()).copied().flatten()?;
-        Some(edge.spans.slice(&self.segments).last()?.map.stations_mm()[1])
+        self.edge_stations_mm(edge).map(|ends| ends[1])
     }
 
     /// 由站位分段索引读取同一编制车道的物理前一边。车道起点没有前一边。

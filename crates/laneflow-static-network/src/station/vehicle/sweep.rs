@@ -136,6 +136,93 @@ pub struct GeometryReport<'a> {
     pub sweep: SweepReport<'a>,
 }
 impl GeometryReport<'_> {
+    /// 将证据中的局部名改借自目标修订的同一所有者、同一接缝。只处理字符串的寿命。
+    /// 调用方仍须独立核实所有依赖、候选和几何内容，不能据此推断两次核对等价。
+    #[must_use]
+    pub fn resolve_names<'n>(
+        self,
+        net: &'n SharedNetworkRevision,
+        stop: &super::Cancellation,
+    ) -> Option<GeometryReport<'n>> {
+        use SweepOutcome::*;
+        let hit = |old: BoundaryHit<'_>| -> Option<BoundaryHit<'n>> {
+            let key = if let Some(name) = old.key {
+                let entries = net.station_mapping().boundary_extents();
+                let start = entries
+                    .partition_point(|e| (e.owner, e.left_index) < (old.owner, old.left_index));
+                let mut found = None;
+                for row in &entries[start..] {
+                    if stop.is_cancelled() {
+                        return None;
+                    }
+                    if (row.owner, row.left_index) != (old.owner, old.left_index) {
+                        break;
+                    }
+                    if row.local_key() == name {
+                        found = Some(row.local_key());
+                        break;
+                    }
+                }
+                Some(found?)
+            } else {
+                None
+            };
+            Some(BoundaryHit {
+                owner: old.owner,
+                left_index: old.left_index,
+                key,
+            })
+        };
+        let sweep = self.sweep;
+        let outcome = match sweep.outcome {
+            Clear(None) => Clear(None),
+            Clear(Some(c)) => Clear(Some(Clearance {
+                lower_m: c.lower_m,
+                boundary: hit(c.boundary)?,
+                range_nm: c.range_nm,
+            })),
+            Contact {
+                boundary,
+                at_mm,
+                body_point_m,
+            } => Contact {
+                boundary: hit(boundary)?,
+                at_mm,
+                body_point_m,
+            },
+            Denied {
+                boundary,
+                at_mm,
+                touch_station_mm,
+            } => Denied {
+                boundary: hit(boundary)?,
+                at_mm,
+                touch_station_mm,
+            },
+            Unproven {
+                range_mm,
+                boundary,
+                reason,
+            } => Unproven {
+                range_mm,
+                boundary: match boundary {
+                    Some(b) => Some(hit(b)?),
+                    None => None,
+                },
+                reason,
+            },
+        };
+        Some(GeometryReport {
+            tracks: self.tracks,
+            sweep: SweepReport {
+                outcome,
+                covered_prefix_mm: sweep.covered_prefix_mm,
+                work: sweep.work,
+                unchecked_mm: sweep.unchecked_mm,
+            },
+        })
+    }
+
     /// 路幅、转向、跨越许可及净空均取得连续证明。
     #[must_use]
     pub fn feasible(&self) -> bool {
@@ -352,6 +439,13 @@ fn horizontal(p: Vector) -> Horizontal {
 fn mid(x: I) -> f64 {
     x.lo + (x.hi - x.lo) * 0.5
 }
+impl<'a> Clearance<'a> {
+    /// 合并两段净空下界，保留限制更严的实体及其原行程位置。
+    #[must_use]
+    pub fn minimum(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        nearer(a, b)
+    }
+}
 fn nearer<'a>(a: Option<Clearance<'a>>, b: Option<Clearance<'a>>) -> Option<Clearance<'a>> {
     match (a, b) {
         (Some(a), Some(b)) => Some(
@@ -550,11 +644,11 @@ impl<'a> Sweep<'a, '_> {
             reason,
         });
         if work.exhausted {
-            self.unchecked = Some([range[0], self.candidate.trace_length_nm]);
+            self.unchecked = Some([range[0], work.end_nm(self.candidate.trace_length_nm)]);
         }
         if let Verdict::Unproven { reason, .. } = result {
             if reason == Failure::WorkLimit {
-                self.unchecked = Some([range[0], self.candidate.trace_length_nm]);
+                self.unchecked = Some([range[0], work.end_nm(self.candidate.trace_length_nm)]);
             }
             if matches!(
                 reason,
@@ -599,7 +693,8 @@ impl<'a> Sweep<'a, '_> {
                                 split = None;
                             }
                             Err(Failure::WorkLimit) => {
-                                self.unchecked = Some([range[0], self.candidate.trace_length_nm]);
+                                self.unchecked =
+                                    Some([range[0], work.end_nm(self.candidate.trace_length_nm)]);
                                 split = None;
                                 break;
                             }
@@ -649,8 +744,18 @@ impl SharedNetworkRevision {
         budgets: GeometryWorkLimits,
     ) -> GeometryReport<'_> {
         let tracks = self.track_report::<PARALLEL>(query, steering, budgets.tracks);
-        let range_mm = [0, query.trace.length_mm()];
-        let mut work = Work::new(budgets.sweep.min(SWEEP_WORK_LIMIT));
+        let work = Work::new(budgets.sweep.min(SWEEP_WORK_LIMIT));
+        let sweep = self.sweep_report(query, body, work);
+        GeometryReport { tracks, sweep }
+    }
+
+    pub(super) fn sweep_report(
+        &self,
+        query: &TrackQuery<'_>,
+        body: BodyEnvelope,
+        mut work: Work<'_>,
+    ) -> SweepReport<'_> {
+        let range_mm = work.travel_mm(query);
         let bound = if body.valid(query.axles.wheelbase_m) {
             Candidate::bind(self, query, &mut work)
         } else {
@@ -658,12 +763,12 @@ impl SharedNetworkRevision {
         };
         let (outcome, prefix, unchecked) = match bound {
             Ok(candidate) => {
-                let range = [0, candidate.trace_length_nm];
+                let range = range_mm.map(|p| p * super::NM_PER_MM);
                 let mut sweep = Sweep {
                     candidate,
                     shape: body,
                     result: Verdict::Clear(None),
-                    prefix: 0,
+                    prefix: range[0],
                     unchecked: None,
                     witness: None,
                 };
@@ -683,18 +788,15 @@ impl SharedNetworkRevision {
                     boundary: None,
                     reason,
                 },
-                0,
+                range_mm[0],
                 work.exhausted.then_some(range_mm),
             ),
         };
-        GeometryReport {
-            tracks,
-            sweep: SweepReport {
-                outcome,
-                covered_prefix_mm: prefix,
-                work: work.used,
-                unchecked_mm: unchecked,
-            },
+        SweepReport {
+            outcome,
+            covered_prefix_mm: prefix,
+            work: work.used,
+            unchecked_mm: unchecked,
         }
     }
 }

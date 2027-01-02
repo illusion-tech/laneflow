@@ -1,6 +1,6 @@
 use super::interval::Interval as I;
 use super::path::Motion;
-use super::pose::Pose;
+use super::pose::{Pose, PoseRate};
 use super::surface::dot;
 use super::{AxleDimensions, Failure, Wheel};
 
@@ -78,7 +78,28 @@ impl Steering {
         pose: &Pose,
         axle: AxleDimensions,
     ) -> Result<Option<(Wheel, SteeringConstraint)>, Failure> {
-        let (k, dk) = curvature(motion, pose, axle)?;
+        self.check_curvature(curvature(motion, pose, axle)?, axle)
+    }
+
+    pub fn check_adjusted(
+        &self,
+        m: &Motion,
+        pose: &Pose,
+        rates: &PoseRate,
+        axle: AxleDimensions,
+    ) -> Result<(), Failure> {
+        let k = curvature_with_rate(m, pose, rates)?;
+        if self.check_curvature(k, axle)?.is_some() {
+            return Err(Failure::Steering);
+        }
+        Ok(())
+    }
+
+    fn check_curvature(
+        &self,
+        (k, dk): (I, I),
+        axle: AxleDimensions,
+    ) -> Result<Option<(Wheel, SteeringConstraint)>, Failure> {
         let ell = I::point(axle.wheelbase_m);
         let mut uncertain = false;
         for (wheel, b) in [
@@ -118,6 +139,13 @@ pub(super) fn curvature(m: &Motion, pose: &Pose, axle: AxleDimensions) -> Result
     }
     let (h, dh) = m.heading()?;
     let rates = pose.rates(axle, m.v, h, dh)?;
+    curvature_with_rate(m, pose, &rates)
+}
+
+fn curvature_with_rate(m: &Motion, pose: &Pose, rates: &PoseRate) -> Result<(I, I), Failure> {
+    if m.a == [I::ZERO; 2] && m.j == [I::ZERO; 2] {
+        return Ok((I::ZERO, I::ZERO));
+    }
     let dn = rates.up;
     let rear_speed = rates.rear_speed;
     let normal = pose.up;

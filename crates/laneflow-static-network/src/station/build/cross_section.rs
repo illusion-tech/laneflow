@@ -102,16 +102,7 @@ pub(super) fn build(
         if let Some(prev) = rows.last() {
             validate(at, prev.corridor <= corridor)?;
             if prev.corridor == corridor {
-                validate(
-                    at,
-                    prev.frame == frame
-                        && prev.stations_mm[1] == nodes[0]
-                        && prev.jets[1][..3] == jets[0][..3],
-                )?;
-                // 水平法向共用；真实纵坡缝可以有不同的单侧纵向导数。
-                let [x, z] = [prev.jets[1][3], prev.jets[1][5]].map(f64::from);
-                let [u, v] = [jets[0][3], jets[0][5]].map(f64::from);
-                validate(at, x * v == z * u && x * u + z * v > 0.)?;
+                validate(at, continuous_seam(prev, frame, nodes[0], jets[0]))?;
             } else {
                 validate(at, lo == domain.start())?;
             }
@@ -266,4 +257,53 @@ pub(super) fn build(
         )?;
     }
     Ok((footprints.into_boxed_slice(), rows.into_boxed_slice()))
+}
+
+// 站位及误差、位置和水平法向须共用。真实纵坡缝允许有不同的单侧纵向导数。
+fn continuous_seam(
+    prev: &RoadSurfaceSpan,
+    frame: CanonicalFrameOrdinal,
+    start: (u64, u32),
+    jet: [f32; 9],
+) -> bool {
+    let end = prev.jets[1];
+    let [x, z] = [end[3], end[5]].map(f64::from);
+    let [u, v] = [jet[3], jet[5]].map(f64::from);
+    prev.frame == frame
+        && prev.stations_mm[1] == start
+        && end[..3] == jet[..3]
+        && x * v == z * u
+        && x * u + z * v > 0.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consecutive_spans_allow_a_grade_change_but_not_a_gap_or_a_switch_of_surface() {
+        let frame = CanonicalFrameOrdinal::try_from_usize(0).unwrap();
+        let end = [0., 4., 10., 0., 0.1, 1., 0., 0., 0.];
+        let row = RoadSurfaceSpan {
+            corridor: RoadCorridorOrdinal::try_from_usize(0).unwrap(),
+            frame,
+            stations_mm: [(0, 0), (10_000, 1)],
+            jets: [[0.; 9], end],
+            derivative_errors: [0.; 5],
+        };
+        let mut start = end;
+        start[4] = -0.1;
+        let seam = row.stations_mm[1];
+        assert!(continuous_seam(&row, frame, seam, start));
+        for station in [(9_999, 1), (10_001, 1), (10_000, 0)] {
+            assert!(!continuous_seam(&row, frame, station, start));
+        }
+        let other = CanonicalFrameOrdinal::try_from_usize(1).unwrap();
+        assert!(!continuous_seam(&row, other, seam, start));
+        for (i, value) in [(1, 4_f32.next_up()), (3, 0.001), (5, -1.)] {
+            let mut wrong = start;
+            wrong[i] = value;
+            assert!(!continuous_seam(&row, frame, seam, wrong));
+        }
+    }
 }

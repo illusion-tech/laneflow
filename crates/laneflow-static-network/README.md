@@ -13,6 +13,22 @@
 
 本 crate 不定义静态镜像文件、ABI、缓存或存档，不依赖编译器、交通运行时、Adapter 或文件系统。最终 worker 数、世界种子和运行时快照都不写入共享修订。
 
+只读试算可以用 `vehicle::MeasurementBudget` 统筹轮迹、扫过和分段求高。
+`initial_geometry` 先按整程核对，投影未证时尝试定位可区分的两个根。`in_window`
+限定原行程的参数范围，并可限定求根站位。每次局部投影仍检查原同层域内被裁去的区间。
+窗口共用总工作额度和取消信号。运行时的 `vehicle_geometry` 仍查完整候选。
+`ReferenceSection::surface_gap` 在原同层投影域内核对实际车身点，返回竖直高差的整段界与中点界。
+`ReferenceSection::controlled` 在同一轨迹参数上重建线性调姿后的刚体，核对轮迹、转向与速率。
+`adjustment_box` 只在一个位置包围整组调整，供核对必经点使用。车道边的有向起讫切点由
+`SharedStationMapping::edge_stations_mm` 读取。车型约束、整程衔接和报告由下游的[车辆通过性分析包][passability]处理。
+
+编制分析还可用 `vehicle::road_region` 取得完整走廊及其实体的三维外包，用
+`vehicle::compare_road` 核对稳定身份、同层投影域、路幅、支承、边界和查找布局。
+`vehicle::travel_region` 接收从原起点量起的行程毫米闭区间和共用的 `MeasurementBudget`，
+与 `vehicle::guardrail_region` 的结果核对水平分离。反向行驶按原站位递减，横移保留整程界。
+`GeometryReport::resolve_names` 只把具名边界的字符串改借自目标修订。
+整程输入、受影响范围和复用决定由分析包独立核对。
+
 ## 最小使用入口
 
 ```text
@@ -91,6 +107,7 @@ cargo test --locked -p laneflow-static-network
 
 [source-integration]: ../../docs/guides/source-integration.md
 [vehicle-fit]: #车型尺寸试算
+[passability]: ../laneflow-passability/README.md
 [vehicle-fit-design]: ../../docs/design/participant-profile-set.md#vehicle-fit
 [shared-static-network]: ../../docs/design/shared-static-network.md
 [shared-consumption]: ../../docs/design/traffic-runtime-shared-consumption.md

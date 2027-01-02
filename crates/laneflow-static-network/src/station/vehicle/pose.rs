@@ -101,6 +101,81 @@ impl RearAxle {
     }
 }
 
+// 原姿态的前向坡度为 g，水平左向坡度为 b。平面法向与 (-gH-bL,1) 平行。
+// 对两条向量同时求导，重新正交化后才能检查最终轮位和转向速率。
+fn normalized(raw: Vector, rate: Vector) -> Result<(Vector, Vector), Failure> {
+    let norm = (raw[0].square() + raw[1].square() + raw[2].square()).sqrt();
+    if norm.lo <= 0. || !norm.finite() {
+        return Err(Failure::Pose);
+    }
+    let unit = raw.map(|x| x / norm);
+    let dn = unit[0] * rate[0] + unit[1] * rate[1] + unit[2] * rate[2];
+    let derivative = std::array::from_fn(|i| (rate[i] - unit[i] * dn) / norm);
+    if !unit.into_iter().chain(derivative).all(Interval::finite) {
+        return Err(Failure::Pose);
+    }
+    Ok((unit, derivative))
+}
+
+impl Pose {
+    pub fn adjust(
+        &mut self,
+        rates: &mut PoseRate,
+        h: Horizontal,
+        dh: Horizontal,
+        delta: Vector,
+        derivative: Vector,
+    ) -> Result<(), Failure> {
+        self.rear[1] = self.rear[1] + delta[0];
+        rates.rear[1] = rates.rear[1] + derivative[0];
+        rates.rear_speed =
+            (rates.rear[0].square() + rates.rear[1].square() + rates.rear[2].square()).sqrt();
+        if !self.rear[1].finite() || rates.rear_speed.lo <= 0. || !rates.rear_speed.finite() {
+            return Err(Failure::Pose);
+        }
+        if delta[1..]
+            .iter()
+            .chain(&derivative[1..])
+            .all(|x| *x == Interval::ZERO)
+        {
+            return Ok(());
+        }
+        let horizontal = (self.forward[0].square() + self.forward[2].square()).sqrt();
+        let left = [h[1], -h[0]];
+        let dl = [dh[1], -dh[0]];
+        let normal = [self.up[0], self.up[2]];
+        let dn = [rates.up[0], rates.up[2]];
+        if horizontal.lo <= 0. || self.up[1].lo <= 0. {
+            return Err(Failure::Pose);
+        }
+        let g = self.forward[1] / horizontal + delta[1];
+        let dg = rates.forward[1] / (horizontal.square() * horizontal) + derivative[1];
+        let base = -dot(normal, left) / self.up[1];
+        let b = base + delta[2];
+        let db =
+            -(dot(dn, left) + dot(normal, dl) + base * rates.up[1]) / self.up[1] + derivative[2];
+        let n = |i: usize| -g * h[i] - b * left[i];
+        let d = |i: usize| -dg * h[i] - g * dh[i] - db * left[i] - b * dl[i];
+        (self.forward, rates.forward) = normalized([h[0], g, h[1]], [dh[0], dg, dh[1]])?;
+        (self.up, rates.up) =
+            normalized([n(0), Interval::ONE, n(1)], [d(0), Interval::ZERO, d(1)])?;
+        self.left = cross(self.up, self.forward);
+        let a = cross(rates.up, self.forward);
+        let b = cross(self.up, rates.forward);
+        rates.left = std::array::from_fn(|i| a[i] + b[i]);
+        if self.up[1].lo <= 0.
+            || !self
+                .left
+                .into_iter()
+                .chain(rates.left)
+                .all(Interval::finite)
+        {
+            return Err(Failure::Pose);
+        }
+        Ok(())
+    }
+}
+
 fn heights(
     surface: &Surface<'_>,
     center: Horizontal,
