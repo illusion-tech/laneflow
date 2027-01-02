@@ -3,11 +3,11 @@ schema_version = 1
 id = "design-traffic-runtime-snapshot"
 kind = "design"
 status = "accepted"
-revised_date = "2026-12-31"
+revised_date = "2027-01-02"
 summary = "定义运行时快照、恢复、摘要与跨修订迁移。"
 scope = "版本化 Runtime Snapshot 的设计原则、绑定集、保存/恢复语义、回放、确定性状态摘要与跨修订迁移入口"
 applicability = "#applicability"
-issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/283", "https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1904", "https://github.com/illusion-tech/laneflow/issues/1914"]
+issues = ["https://github.com/illusion-tech/laneflow/issues/282", "https://github.com/illusion-tech/laneflow/issues/283", "https://github.com/illusion-tech/laneflow/issues/302", "https://github.com/illusion-tech/laneflow/issues/540", "https://github.com/illusion-tech/laneflow/issues/1509", "https://github.com/illusion-tech/laneflow/issues/1512", "https://github.com/illusion-tech/laneflow/issues/1526", "https://github.com/illusion-tech/laneflow/issues/1859", "https://github.com/illusion-tech/laneflow/issues/1898", "https://github.com/illusion-tech/laneflow/issues/1904", "https://github.com/illusion-tech/laneflow/issues/1914", "https://github.com/illusion-tech/laneflow/issues/1955"]
 related = ["adr-0020", "adr-0021", "adr-0028", "adr-0029", "adr-0036", "design-borrowed-lane-turns", "design-parking-system", "design-participant-profile-set", "design-retire-precompiled-static-route", "design-shared-static-network", "design-traffic-observation-and-routing-integration", "design-traffic-runtime-revision-cutover"]
 +++
 
@@ -162,6 +162,8 @@ capacity、调用方自有 seed/随机流（宿主存档清单绑定；Runtime �
    现行试算允许以米每秒输入任意有限非负 binary64，联合版按求证时的规范 binary64 位型
    写 `u64`，零统一为正零。预算取与各自生产硬上限相交后的有效值。恢复重用该速度和两个逻辑上限。车辆现速另用 `speed_mm_s`
    保存，制动后两者可以不同。几何算法与确定性工作顺序按轨迹配置版本解释。
+   轨迹配置版本为 2，整段反查只约束可能同时含解的叶段。读方拒绝其他版本，不转换在途横移。
+   版本 2 尚未实施，[#1955][issue-1955] 实施前读写版本 1。[横断面设计 §5][clearance-speed]
 3. 保存从候选起点沿后轴三维轨迹累计的已提交行程 `rear_travel_um:u64`，再写前保险杠
    是否已交接（`u8`，0 为尚在源出现，1 为已进入目标出现）。行程含不足一毫米的余量，
    按下文从单一整数读回。活动期间边内进度取已提交前杠对应的有向毫米下界，普通车头积分余量为零。两侧已持约而前杠触及共边的外包仍跨两侧时，保留源游标；恢复时由候选行程与两侧保护共同复核。
@@ -751,6 +753,7 @@ Waiting traversal/membership/counter、Conflict eligibility/reservation/lag、di
 [adr-0033]: ../adr/0033-digest-role-and-algorithm-selection-authority.md
 [target-path-baseline]: https://github.com/illusion-tech/laneflow/blob/e267d4c9eead22d14f7111555a70c70637cd9f04/research/issue-537-target-path-baseline/README.md
 [issue-1904]: https://github.com/illusion-tech/laneflow/issues/1904
+[issue-1955]: https://github.com/illusion-tech/laneflow/issues/1955
 [adr-0036]: ../adr/0036-participant-profile-set-and-road-design-vehicle.md
 [participant-profile-set]: participant-profile-set.md
 [borrowed-lane-turns]: borrowed-lane-turns.md
