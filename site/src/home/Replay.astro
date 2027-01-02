@@ -124,6 +124,11 @@ const { text, digest } = Astro.props;
     animation: beckon 1.6s cubic-bezier(0.2, 0.6, 0.3, 1) infinite;
   }
 
+  /* 停在当时的大小，与文字一同淡出。 */
+  .tip:not([data-shown])::before {
+    animation-play-state: paused;
+  }
+
   .tip span {
     position: absolute;
     bottom: 40px;
