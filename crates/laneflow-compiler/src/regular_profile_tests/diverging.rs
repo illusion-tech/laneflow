@@ -1,27 +1,40 @@
-//! 分流邻接关系行数的容量资格：一万个稳定实体内，每个分流点有三条分支的登记负载。
+//! 分流邻接关系行数的容量负载：一万个稳定实体内，每个分流点有三条分支。
 
-use super::candidate_limits;
-use super::workload::CANDIDATE_OPERATION_BYTES;
-use crate::{
-    CanonicalFrameInput, CanonicalPoint3F32Input, CompilationOutput, CompilationUnitBuilder,
-    CompileLimitDimension, Compiler, LaneEdgeGeometryInput, LaneEdgeInput, LaneEdgeReference,
-    ParticipantClassInput, ParticipantClassReference, PortableDiffBase, PortableEmissionProvenance,
-    PortablePublicationCandidate, SourceModuleHeader, SourceModuleHeaderInput,
-    SyntheticModuleBuilder, check_portable_candidate, emit_portable_candidate,
-};
-use laneflow_format::{FormatLimits, preflight_object_values};
-use laneflow_static_contract::{CanonicalNetworkDimension, PortableObjectKind};
+use super::compiler_api::*;
 
-const FORKS: u64 = 2_499;
-/// 三条分支两两成对，每对两个方向。
-const ROWS: u64 = FORKS * 6;
-/// 每个分流点四条边，另有参与者类别、车型与坐标系各一个。
-const STABLE_ENTITIES: u64 = FORKS * 4 + 3;
+pub(super) const FORKS: u32 = 2_499;
 
-fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput {
+/// 差异场景所用的变体。除 `Disjoint` 外，稳定身份都与 `Base` 相同。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DivergingVariant {
+    Base,
+    /// 全部车道边的限速和几何都改变，连接关系不变。
+    Changed,
+    /// 每个分流点的中、右两条分支改接到别的分流点，全部分流邻接行随之改变。
+    Reconnected,
+    /// 两侧身份完全不相交。
+    Disjoint,
+}
+
+impl DivergingVariant {
+    pub(super) const ALL: [Self; 4] =
+        [Self::Base, Self::Changed, Self::Reconnected, Self::Disjoint];
+}
+
+/// 分流点排成网格，坐标不超出单个坐标系的范围。
+pub(super) fn assemble_diverging_network(
+    variant: DivergingVariant,
+    limits: CompileProfile,
+) -> CompilationUnitBuilder {
+    let namespace = if variant == DivergingVariant::Disjoint {
+        "city/diverging-dense-disjoint"
+    } else {
+        "city/diverging-dense"
+    };
+    let changed = variant == DivergingVariant::Changed;
     let header = SourceModuleHeader::new(
         SourceModuleHeaderInput {
-            vehicle_design: crate::road_editing::NetworkVehicleDesign::PASSENGER,
+            vehicle_design: road_editing::NetworkVehicleDesign::PASSENGER,
             authoring_namespace_id: namespace,
             source_document_key: &format!("{namespace}.document"),
             generator_build_id: "git:0123456789abcdef",
@@ -30,10 +43,10 @@ fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput
             random_seed: None,
             provenance: "repository:laneflow",
         },
-        limits,
+        &limits,
     )
     .unwrap();
-    let mut module = SyntheticModuleBuilder::new(header, limits).unwrap();
+    let mut module = SyntheticModuleBuilder::new(header, &limits).unwrap();
     module
         .add_participant_class(ParticipantClassInput {
             participant_class_key: "road",
@@ -45,13 +58,23 @@ fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput
             extends: Some(ParticipantClassReference::local("road")),
         })
         .unwrap();
+    let speed_limit_meters_per_second = if changed { 12.0 } else { 10.0 };
     let mut edges = Vec::new();
     for fork in 0..FORKS {
-        // 排成网格，坐标不超出单个坐标系的范围。
         let (x, z) = ((fork % 50) as f32 * 60.0, (fork / 50) as f32 * 40.0);
         let entry = format!("fork-{fork}");
-        let branches = [("left", 10.0), ("through", 0.0), ("right", -10.0)]
-            .map(|(name, offset)| (format!("{entry}-{name}"), offset));
+        // 改接时，中、右两条分支分别取自其后第一、第二个分流点，并移到本分流点的位置。
+        // 每条分支仍只接一个进口，实体、连接和几何点的总数都不变。
+        let branches = [("left", 10.0, 0), ("through", 0.0, 1), ("right", -10.0, 2)].map(
+            |(name, offset, shift)| {
+                let owner = if variant == DivergingVariant::Reconnected {
+                    (fork + shift) % FORKS
+                } else {
+                    fork
+                };
+                (format!("fork-{owner}-{name}"), offset)
+            },
+        );
         let successors = branches
             .each_ref()
             .map(|(key, _)| LaneEdgeReference::local(key));
@@ -59,7 +82,7 @@ fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput
             .add_lane_edge(LaneEdgeInput {
                 lane_edge_key: &entry,
                 length_meters: 20.0,
-                speed_limit_meters_per_second: 10.0,
+                speed_limit_meters_per_second,
                 successors: &successors,
             })
             .unwrap();
@@ -68,12 +91,13 @@ fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput
                 .add_lane_edge(LaneEdgeInput {
                     lane_edge_key: key,
                     length_meters: f64::from(400.0 + offset * offset).sqrt(),
-                    speed_limit_meters_per_second: 10.0,
+                    speed_limit_meters_per_second,
                     successors: &[],
                 })
                 .unwrap();
         }
-        let point = |x, z| CanonicalPoint3F32Input { x, y: 0.0, z };
+        let y = if changed { 0.25 } else { 0.0 };
+        let point = |x, z| CanonicalPoint3F32Input { x, y, z };
         edges.push((entry, [point(x, z), point(x + 20.0, z)]));
         for (key, offset) in branches {
             edges.push((key, [point(x + 20.0, z), point(x + 40.0, z + offset)]));
@@ -92,60 +116,7 @@ fn compile(namespace: &str, limits: &crate::CompileProfile) -> CompilationOutput
             lane_edge_geometries: &geometries,
         })
         .unwrap();
-    let mut unit = CompilationUnitBuilder::new(limits.clone());
+    let mut unit = CompilationUnitBuilder::new(limits);
     unit.add_synthetic_module(module.finish().unwrap()).unwrap();
-    Compiler::new()
-        .compile(unit.build().unwrap())
-        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"))
-}
-
-fn emit(output: &CompilationOutput, base: PortableDiffBase<'_>) -> PortablePublicationCandidate {
-    let candidate = emit_portable_candidate(
-        output,
-        &PortableEmissionProvenance::try_new("diverging-dense").unwrap(),
-        FormatLimits::HARD,
-        base,
-    )
-    .unwrap();
-    assert!(candidate.resource_report().peak_live_bytes() <= CANDIDATE_OPERATION_BYTES);
-    candidate
-}
-
-#[test]
-fn diverging_dense_network_reaches_the_row_capacity_within_the_regular_profile() {
-    let limits = candidate_limits();
-    assert_eq!(
-        limits.value(CompileLimitDimension::DivergingBranchCount),
-        ROWS
-    );
-    let output = compile("city/diverging-dense", &limits);
-    let usage = output.lir().canonical_network_usage();
-    assert_eq!(
-        usage.get(CanonicalNetworkDimension::DivergingBranchCount),
-        ROWS
-    );
-    assert_eq!(
-        usage.get(CanonicalNetworkDimension::StableEntityCount),
-        STABLE_ENTITIES
-    );
-    assert!(output.metrics().compiler_controlled_peak_bytes() <= CANDIDATE_OPERATION_BYTES);
-    let genesis = emit(&output, PortableDiffBase::Genesis);
-    let view = preflight_object_values(
-        genesis.canonical_artifact().bytes(),
-        PortableObjectKind::CanonicalArtifact,
-        FormatLimits::HARD,
-    )
-    .unwrap();
-    // 以自身为基线，以及两侧身份完全不相交。
-    check_portable_candidate(
-        emit(&output, PortableDiffBase::Artifact(view)),
-        FormatLimits::HARD,
-    )
-    .unwrap();
-    let disjoint = compile("city/diverging-dense-disjoint", &limits);
-    check_portable_candidate(
-        emit(&disjoint, PortableDiffBase::Artifact(view)),
-        FormatLimits::HARD,
-    )
-    .unwrap();
+    unit
 }

@@ -3,7 +3,7 @@ schema_version = 1
 id = "governance-github-workflow"
 kind = "governance"
 status = "active"
-revised_date = "2026-12-25"
+revised_date = "2027-01-02"
 summary = "规定 GitHub 议题、PR、项目与合并队列工作流。"
 scope = "LaneFlow 的 Issue、PR、Project、Milestone、Release 和 CI 治理"
 +++
@@ -527,7 +527,8 @@ required checks 全部通过后才可运行上述命令。检查尚未全部通�
 `Evidence` workflow（`schedule` + `workflow_dispatch`，钉版 nextest
 `--run-ignored ignored-only --no-capture`）每日运行并可手动触发；不参与合并检查（#748）。
 它运行在共享 runner 上，不构成安静测量窗口，其中的时间数字不算正式结果
-（`development-gates.md` §5.1）。
+（`development-gates.md` §5.1）。它还执行编译器常规档全部负载组的完整场景，承担 ADR 0035 §6
+交给定时任务的部分；该用例核对发射结果与账本峰值，不测量时间。
 
 固定 LuST 路网上的转换基线由 `LuST baseline` workflow（`schedule` +
 `workflow_dispatch`）每周运行两次，不参与合并检查（#1756）。它运行转换器 lib 中的全部
@@ -576,6 +577,17 @@ cargo nextest run -p laneflow-junction-generator --locked --features placement-f
 `laneflow-runtime` 的 `RESOURCE_TEST_LOCK` 会把资源探针类测试串行化，套件墙钟显著变长。
 该锁保留——libtest 路径的测试正确性依赖它；本地并行测试使用 nextest。
 
+开发中需要尽快得到反馈时，可以用 `quick` 配置跳过已登记的慢用例：
+
+```powershell
+cargo nextest run --profile quick --locked -p laneflow-runtime
+```
+
+`quick` 定义在 `.config/nextest.toml`，只排除登记为耗时 10 秒以上的用例，其余用例与默认配置
+相同。名单之外的用例超过 10 秒时，输出中标为 `SLOW`，但不会因此失败；机器繁忙时会多标出一些
+用例，须单独执行确认耗时。快速测试只用于开发中的反馈，不能代替提交 PR 前的验证，也不作为
+配置档资格验证的依据（[ADR 0035][adr-0035] §6）。CI 与 `run-workspace-tests` 不使用 `quick`。
+
 证据类测试不在本地常规运行；需要时按 `Evidence` workflow 的命令执行（钉版 nextest
 `--run-ignored ignored-only --test-threads 1 --no-capture` 加 `-E` 过滤）。
 
@@ -610,3 +622,4 @@ CI 失败不等于真回归，也不得默认当偶发放过。判读与处置�
 
 [adr-0026]: ../adr/0026-merge-governance-rebuild.md
 [adr-0027]: ../adr/0027-retire-external-review-check.md
+[adr-0035]: ../adr/0035-compile-limits-and-resource-ledger.md

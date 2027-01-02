@@ -3,8 +3,8 @@
 //! 排列，各组回报的覆盖清单按组的顺序拼接，两边不必再排序就能逐字相等。
 //!
 //! 分组按逐用例耗时定（运行 51146072376、51149136390）：runtime、lust-converter 加
-//! synth-harness、compiler 各成一组，其余包合成一组。compiler 一个包的执行时间几乎全是
-//! `regular_profile_workloads`；其余 20 个包合起来只有半分钟左右。
+//! synth-harness、compiler 各成一组，其余包合成一组。compiler 一个包的执行时间当时几乎全是
+//! `regular_profile_workloads`（#1956 去掉其中的重复场景后约占一半）；其余 20 个包合起来只有半分钟左右。
 
 pub(super) struct Group {
     pub(super) name: &'static str,

@@ -4,7 +4,7 @@ use super::compiler_api::*;
 // 两个共享准入实体和一个覆盖整个路网的路权策略集。信号密集组再分配一条独立边和坐标系，
 // 避免用多余类别填充时放大策略解析工作量。原有几何点总数不变。
 const FIXED_ENTITIES: u32 = 3;
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct WorkloadShape {
     pub(super) synthetic_tiles: u32,
     pub(super) conflict_tiles: u32,
@@ -123,6 +123,11 @@ pub(super) const SHAPES: [(&str, WorkloadShape); 11] = [
         },
     ),
 ];
+
+/// 十一组中须在必过检查里执行全部五类操作的负载（ADR 0035 §6），其余各组只执行编译与
+/// Genesis，完整场景由 `Evidence` 每日执行。分流密集负载不在十一组之内，同样执行全部操作。
+#[allow(dead_code, reason = "独立分配器测试也编入本文件，但不使用这份名单")]
+pub(super) const REQUIRED_FULL_GROUPS: [&str; 3] = ["mixed", "long-documents", "all"];
 
 fn synthetic_namespace(shape: WorkloadShape, partition: u32) -> String {
     let namespace = if shape.disjoint {
