@@ -274,7 +274,7 @@ pub struct OrdinaryStream {
 pub struct Plateau {
     /// 等高区半边长，单位为毫米。
     pub half_extent_mm: u32,
-    /// 沿行车方向，每条 36 米外接道路的有符号高差，单位为毫米。
+    /// 沿行车方向，每条 36 米外接道路的有符号高差，绝对值须为 1 至 60 毫米。
     pub rise_mm: i32,
 }
 
@@ -311,7 +311,8 @@ pub struct Junction {
     /// 单独编制到完整走廊文档的横移包络。两侧均须为相连路口的出口。
     pub corridor_crossing: Option<usize>,
     /// 独立双车道走廊在站位 50 米处的有符号高差，单位毫米。零表示水平。
-    /// 非零时仅验证全长 100 或 110 米的走廊，坡段始终在 26 至 74 米之间。
+    /// 非零时绝对值最多 24 毫米。两侧须等长，均为 100 米或均为 110 米。
+    /// 坡段固定在 26 至 74 米之间。
     pub corridor_rise_mm: i32,
     /// 许可相位，缺席为无信号。
     pub signal: Option<Signal>,

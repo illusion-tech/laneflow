@@ -7,6 +7,103 @@ use laneflow_runtime::{
 use std::sync::OnceLock;
 
 #[test]
+fn a_slow_source_leader_stays_outside_the_remaining_sweep_on_both_sides() {
+    use laneflow_runtime::SnapshotDigestLimits;
+    use std::num::NonZeroU32;
+
+    // 普通路网的两侧换道，回到源边的第二次出现不能接管第一次的占用。
+    for lane in [0, 2] {
+        for gap in (24_000..=29_000).step_by(1_000) {
+            for speed in [0, 300, 600, 1_000] {
+                let mut scene = Scene::new(1);
+                let change = scene.changer_on(lane, "car", 83_750, 10_000, true);
+                let leader = scene.straight(lane, 83_750 + gap + 4_500, speed);
+                let request = scene.request(&change);
+                scene
+                    .world
+                    .step_with_route_handoffs(TICK, &[request])
+                    .unwrap();
+                assert!(scene.held(change.vehicle), "{lane} {gap} {speed}");
+                let mut cold = super::restore(&scene, NonZeroU32::new(3).unwrap());
+                let mut crossed = false;
+                for tick in 1..=65 {
+                    let snapshot = scene.world.capture_snapshot().unwrap();
+                    let digest = deterministic_state_digest(&snapshot).unwrap();
+                    for world in [&scene.world, &cold] {
+                        assert_eq!(
+                            world
+                                .direct_state_digest(SnapshotDigestLimits::new(4 << 20))
+                                .unwrap(),
+                            digest
+                        );
+                    }
+                    assert_eq!(scene.world.vehicle(leader), cold.vehicle(leader));
+                    if !scene.held(change.vehicle) {
+                        break;
+                    }
+                    if !crossed
+                        && scene
+                            .world
+                            .vehicle(change.vehicle)
+                            .unwrap()
+                            .route_edge_index()
+                            == 2
+                    {
+                        crossed = true;
+                        cold = super::restore(&scene, NonZeroU32::new(3).unwrap());
+                    }
+                    scene
+                        .world
+                        .step(TICK)
+                        .unwrap_or_else(|err| panic!("{lane} {gap} {speed} {tick} {err:?}"));
+                    cold.step(TICK).unwrap();
+                }
+                assert!(crossed && !scene.held(change.vehicle));
+            }
+        }
+    }
+}
+
+#[test]
+fn restore_rejects_both_longer_and_shorter_source_protection() {
+    let mut scene = Scene::new(1);
+    let change = scene.changer(0, "car", 83_750, 10_000);
+    let request = scene.request(&change);
+    scene
+        .world
+        .step_with_route_handoffs(TICK, &[request])
+        .unwrap();
+    let bytes = encode_lfrs(&scene.world.capture_snapshot().unwrap());
+    let root = wire::size_prefixed_root_as_runtime_snapshot(&bytes).unwrap();
+    let held = root.vehicles().get(0).handoffs().get(0);
+    let source = held
+        .protections()
+        .iter()
+        .find(|p| p.role() == wire::HandoffProtectionRole::Source)
+        .unwrap();
+    let offset = source.0.as_ptr().addr() - bytes.as_ptr().addr();
+    for end in [source.end_mm() - 1, source.end_mm() + 1] {
+        let mut trial = bytes.clone();
+        let mut row = *source;
+        row.set_end_mm(end);
+        trial[offset..offset + row.0.len()].copy_from_slice(&row.0);
+        assert_eq!(
+            restore_lfrs(
+                &trial,
+                scene.world.revision(),
+                scene.world.profiles().profile_set().clone(),
+                scene.world.committed_source().clone(),
+                scene.world.config(),
+                scene.world.execution_config(),
+                SnapshotRestoreLimits::new(4 << 20, 4096)
+            )
+            .unwrap_err(),
+            SnapshotRestoreError::InvalidHandoffState
+        );
+    }
+}
+
+#[test]
 fn restore_requires_stopping_room_before_the_remaining_handoff() {
     let mut scene = Scene::new(1);
     let change = scene.changer(0, "car", 83_750, 10_000);

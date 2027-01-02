@@ -422,15 +422,20 @@ fn terminal_parking_arrival_is_emitted_once_when_an_earlier_vehicle_completes() 
 
 #[test]
 fn parking_departure_leaves_the_minimum_stopping_gap_before_a_handoff() {
-    for (exit_mm, gap_mm, profile_key, can_leave) in [
-        (79_040, 1_000, "car", false),
-        (77_541, 2_499, "car", false),
-        (77_540, 2_500, "car", true),
-        (80_040, 0, "zero-gap", false),
-        (80_039, 1, "zero-gap", true),
+    // 同一车位，段内后缘在第一拍比重新细分的结果保守 1 mm。
+    // 仍用原起点验证原地拒绝再驶出，并独立比较相邻起点的取等与差一毫米。
+    for (front, exit_mm, gap_mm, profile_key, can_leave) in [
+        (83_750, 79_040, 999, "car", false),
+        (83_750, 77_540, 2_499, "car", false),
+        (83_750, 80_039, 0, "zero-gap", false),
+        (83_751, 79_040, 1_000, "car", false),
+        (83_751, 77_541, 2_499, "car", false),
+        (83_751, 77_540, 2_500, "car", true),
+        (83_751, 80_040, 0, "zero-gap", false),
+        (83_751, 80_039, 1, "zero-gap", true),
     ] {
         let mut scene = Scene::new(1);
-        let change = scene.changer(0, "car", 83_750, 10_000);
+        let change = scene.changer(0, "car", front, 10_000);
         let request = scene.request(&change);
         scene
             .world
@@ -465,20 +470,24 @@ fn parking_departure_leaves_the_minimum_stopping_gap_before_a_handoff() {
             .unwrap()
             .vehicle;
         let before = encode_lfrs(&scene.world.capture_snapshot().unwrap());
-        let leave = scene.world.leave_parking(
-            parked,
-            LeaveParkingTarget::ExplicitSpace {
-                space,
-                route,
-                exit_route_occurrence: 1,
-            },
-        );
+        let target = || LeaveParkingTarget::ExplicitSpace {
+            space,
+            route,
+            exit_route_occurrence: 1,
+        };
+        let leave = scene.world.leave_parking(parked, target());
         if !can_leave {
             assert_eq!(leave, Err(ParkingError::HandoffConflict));
             assert_eq!(
                 before,
                 encode_lfrs(&scene.world.capture_snapshot().unwrap())
             );
+            if front == 83_750 && exit_mm != 79_040 {
+                scene.world.step(TICK).unwrap();
+                assert!(scene.held(change.vehicle));
+                scene.world.leave_parking(parked, target()).unwrap();
+                assert_eq!(scene.front(parked), exit_mm);
+            }
         } else {
             leave.unwrap();
             assert_eq!(scene.front(parked), exit_mm);

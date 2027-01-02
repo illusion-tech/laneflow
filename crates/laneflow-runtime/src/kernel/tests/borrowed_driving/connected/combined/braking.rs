@@ -59,7 +59,7 @@ fn passing_a_slow_bus_and_entering_with_long_headway_use_one_corridor() {
             fleet_at_speed(Some(f64::from(speed) / 1_000.))
         };
         let bus = fleet.profiles().iter().position(|p| p.length_mm() == 9_900);
-        let mut w = install(&t, fleet, 1);
+        let mut w = install(&t, fleet.clone(), 1);
         let car = if let Some(bus) = bus {
             let r = register_path(&mut w, &t, &[2, 4, 6, 0, 9], Plan::Car).0;
             spawn(&mut w, r, bus as u32, front, speed);
@@ -74,12 +74,30 @@ fn passing_a_slow_bus_and_entering_with_long_headway_use_one_corridor() {
             .unwrap();
         assert!(w.vehicle_route_handoffs(h).next().is_some());
         let mut crossed = false;
-        for _ in 0..2_500 {
+        let mut cold = None;
+        let mut restored = 0;
+        for tick in 1..=2_500 {
+            // 慢车仍在获准的源侧保护以外。原先能跑完全程，但途中不能存档。
+            let saved = later_queue::checked(&w);
+            if speed == 600 && matches!(tick, 7 | 18 | 19 | 22 | 23) {
+                assert!(w.vehicle_route_handoffs(h).next().is_some());
+                let mut setup = input(&t, fleet.clone(), 3);
+                setup.config = demand::queue_config();
+                cold = Some(matrix::resume_input(
+                    &saved,
+                    revisions::handoff_input(setup),
+                ));
+                restored += 1;
+            }
             let v = w.vehicle(h).unwrap();
             if v.status() == VehicleStatus::Completed {
                 break;
             }
             w.step(TickInput::new(STEP)).unwrap();
+            if let Some(other) = &mut cold {
+                other.step(TickInput::new(STEP)).unwrap();
+                matrix::equal(&w, other);
+            }
             let next = w.vehicle(h).unwrap();
             if v.route_edge_index() == 0 && next.route_edge_index() == 1 {
                 let advance = next.progress_mm().checked_sub(v.progress_mm()).unwrap();
@@ -87,6 +105,7 @@ fn passing_a_slow_bus_and_entering_with_long_headway_use_one_corridor() {
                 crossed = true;
             }
         }
+        assert_eq!(restored, if speed == 600 { 5 } else { 0 });
         assert!(crossed);
         assert_eq!(w.vehicle(h).unwrap().status(), VehicleStatus::Completed);
         assert!(w.vehicle_route_handoffs(h).next().is_none());

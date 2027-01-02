@@ -12,13 +12,73 @@ pub struct HandoffSweepReport {
     pub work: u32,
 }
 
+/// 一次完整横移的源侧连续扫过分段。与原查询、方向、车身及修订一起使用。
+/// 局部查询只读该证明，不按新的起点重新决定源侧释放时机。
+pub struct HandoffSweepPlan {
+    query: HandoffQuery,
+    window: HandoffWindow,
+    body: BodyEnvelope,
+    source: Vec<SourceSpan>,
+}
+
+struct SourceSpan {
+    end_nm: u64,
+    suffix: I,
+    from_rear: I,
+}
+
+// 每段的后轴由参考线沿水平法向偏移，唯一投影的参数等于构造站位。
+// 只裁首段的后缘，后续分段的全部外包继续保留，不能假定整车站位随时单调。
+fn remaining_source(
+    rows: &[SourceSpan],
+    start: u64,
+    end: u64,
+    offset: u64,
+    work: &mut Work,
+) -> Result<Option<I>, Failure> {
+    let first = partition(rows, |span| span.end_nm < offset, work)?;
+    let Some(row) = rows.get(first) else {
+        return Ok(None);
+    };
+    if offset == 0 || !row.from_rear.finite() {
+        return Ok(Some(row.suffix));
+    }
+    work.charge()?;
+    // 纳米整数转浮点时始终向外取整，跨过 2^53 也不能令释放界回退。
+    let rear_nm = if start < end {
+        start + offset
+    } else {
+        start - offset
+    } as f64;
+    let limit = I::rounded(rear_nm, rear_nm) / I::point(1e9) + row.from_rear;
+    let mut range = row.suffix;
+    if start < end {
+        range.lo = range.lo.max(limit.lo);
+    } else {
+        range.hi = range.hi.min(limit.hi);
+    }
+    let head = (range.lo <= range.hi).then_some(range);
+    let rest = rows.get(first + 1).map(|next| next.suffix);
+    Ok(match (head, rest) {
+        (Some(a), Some(b)) => Some(a.hull(b)),
+        _ => head.or(rest),
+    })
+}
+
+enum Sweep<'a> {
+    Independent,
+    Prepare(&'a mut Vec<SourceSpan>),
+    Remaining(&'a [SourceSpan]),
+    Movement(&'a [SourceSpan]),
+}
+
 fn motion_regions(
     c: &Candidate<'_, '_>,
     bound: &Bound,
     shape: BodyEnvelope,
     motion: &Motion,
     work: &mut Work,
-) -> Result<[Option<I>; 2], Failure> {
+) -> Result<[Option<footprint::StationRegion>; 2], Failure> {
     let pose = c.pose(motion, work)?;
     let coords = shape.ranges();
     footprint::within_outer(c, bound, &pose, coords, None, work)?;
@@ -40,9 +100,10 @@ fn visit(
     range: [u64; 2],
     depth: u8,
     work: &mut Work,
+    sweep: &mut Sweep<'_>,
 ) -> Result<[Option<I>; 2], Failure> {
     enum Span {
-        Enclosed([Option<I>; 2]),
+        Enclosed([Option<footprint::StationRegion>; 2]),
         Join(u64),
     }
     work.charge()?;
@@ -59,7 +120,20 @@ fn visit(
             Piece::Join { .. } => Err(Failure::SteeringSeam),
         });
     let (mid, depth) = match result {
-        Ok(Span::Enclosed(sides)) => return Ok(sides),
+        Ok(Span::Enclosed(sides)) => {
+            if let Sweep::Prepare(rows) = sweep
+                && let Some(source) = sides[0]
+            {
+                work.charge()?;
+                rows.try_reserve(1).map_err(|_| Failure::Unavailable)?;
+                rows.push(SourceSpan {
+                    end_nm: range[1],
+                    suffix: source.station,
+                    from_rear: source.from_rear,
+                });
+            }
+            return Ok(sides.map(|side| side.map(|s| s.station)));
+        }
         Ok(Span::Join(mid)) => (mid, depth),
         Err(Failure::Boundary | Failure::Pose | Failure::Projection)
             if depth < 20 && range[1] - range[0] > 1 =>
@@ -68,8 +142,8 @@ fn visit(
         }
         Err(failure) => return Err(failure),
     };
-    let left = visit(c, bound, shape, [range[0], mid], depth, work)?;
-    let right = visit(c, bound, shape, [mid, range[1]], depth, work)?;
+    let left = visit(c, bound, shape, [range[0], mid], depth, work, sweep)?;
+    let right = visit(c, bound, shape, [mid, range[1]], depth, work, sweep)?;
     Ok(std::array::from_fn(|i| match (left[i], right[i]) {
         (Some(a), Some(b)) => Some(a.hull(b)),
         (a, b) => a.or(b),
@@ -89,13 +163,88 @@ impl SharedNetworkRevision {
         rear: HandoffStationRange,
         work_limit: u32,
     ) -> HandoffSweepReport {
+        self.swept(q, window, body, rear, work_limit, Sweep::Independent)
+    }
+
+    /// 以一次完整扫过同时构造可重放的源侧证明。仅在报告成功时返回计划。
+    /// 分段记录和后缀合并计入同一次扫过预算。
+    #[must_use]
+    pub fn prepare_handoff_sweep(
+        &self,
+        q: &HandoffQuery,
+        window: HandoffWindow,
+        body: BodyEnvelope,
+        work_limit: u32,
+    ) -> (HandoffSweepReport, Option<HandoffSweepPlan>) {
+        let Some(rear) = q.rear_range() else {
+            return (
+                HandoffSweepReport {
+                    sides: Err(Failure::InvalidInput),
+                    work: 0,
+                },
+                None,
+            );
+        };
+        let mut source = Vec::new();
+        let report = self.swept(
+            q,
+            window,
+            body,
+            rear,
+            work_limit,
+            Sweep::Prepare(&mut source),
+        );
+        let plan = report.sides.is_ok().then_some(HandoffSweepPlan {
+            query: *q,
+            window,
+            body,
+            source,
+        });
+        (report, plan)
+    }
+
+    fn swept(
+        &self,
+        q: &HandoffQuery,
+        window: HandoffWindow,
+        body: BodyEnvelope,
+        rear: HandoffStationRange,
+        work_limit: u32,
+        mut sweep: Sweep<'_>,
+    ) -> HandoffSweepReport {
         let mut work = Work::new(work_limit.min(SWEEP_WORK_LIMIT));
-        let mut run = || {
+        let run = || {
             let offsets = body_side::body_offsets(q, body, rear.0)?;
             let bound = bind(self, q, window, &mut work)?;
             let query = bound.query(q);
             let c = Candidate::bind(self, &query, &mut work)?;
-            let stations = visit(&c, &bound, body, offsets, 0, &mut work)?;
+            let mut stations = visit(&c, &bound, body, offsets, 0, &mut work, &mut sweep)?;
+            match sweep {
+                Sweep::Independent => {}
+                Sweep::Prepare(rows) => {
+                    let mut suffix: Option<I> = None;
+                    for row in rows.iter_mut().rev() {
+                        work.charge()?;
+                        if let Some(rest) = suffix {
+                            row.suffix = row.suffix.hull(rest);
+                        }
+                        suffix = Some(row.suffix);
+                    }
+                }
+                Sweep::Remaining(rows) | Sweep::Movement(rows) => {
+                    // 闭区间相切仍受保护。余段沿用授权时的后缀，单拍与前视
+                    // 再取交集，不能把整段预约当成本拍实际扫过。
+                    let [start, end] = q.stations_nm()?;
+                    let guard = remaining_source(rows, start, end, offsets[0], &mut work)?;
+                    stations[0] = if matches!(sweep, Sweep::Remaining(_)) {
+                        guard
+                    } else {
+                        stations[0]
+                            .zip(guard)
+                            .and_then(|(part, held)| part.intersect(held))
+                    };
+                }
+            }
             let mut sides = [None, None];
             for (i, station) in stations.into_iter().enumerate() {
                 if let Some(s) = station {
@@ -109,5 +258,50 @@ impl SharedNetworkRevision {
             sides,
             work: work.used,
         }
+    }
+}
+
+impl HandoffSweepPlan {
+    /// 计划自身之外，从完整扫过保留的分段容量字节数。
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.source.capacity() * std::mem::size_of::<SourceSpan>()
+    }
+
+    /// 从当前后轴范围到候选终点的持续保护。仅释放已证明不再触及的源侧空间。
+    #[must_use]
+    pub fn remaining(
+        &self,
+        network: &SharedNetworkRevision,
+        rear: HandoffStationRange,
+        limit: u32,
+    ) -> HandoffSweepReport {
+        let end = self.query.rear_stations_mm[1] * NM_PER_MM;
+        network.swept(
+            &self.query,
+            self.window,
+            self.body,
+            rear.hull(HandoffStationRange([end; 2])),
+            limit,
+            Sweep::Remaining(&self.source),
+        )
+    }
+
+    /// 单拍或前视的连续扫过。与同一授权的源侧剩余证明取交集。
+    #[must_use]
+    pub fn movement(
+        &self,
+        network: &SharedNetworkRevision,
+        rear: HandoffStationRange,
+        limit: u32,
+    ) -> HandoffSweepReport {
+        network.swept(
+            &self.query,
+            self.window,
+            self.body,
+            rear,
+            limit,
+            Sweep::Movement(&self.source),
+        )
     }
 }

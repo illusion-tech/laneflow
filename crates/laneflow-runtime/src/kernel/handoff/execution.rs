@@ -5,7 +5,7 @@ use laneflow_static_network::{
     BoundedDistance, SharedNetworkRevision, StationAddress, StationCandidates,
     vehicle::{
         BodyEnvelope, GeometryWorkLimits, HandoffFootprint, HandoffLaneSide, HandoffQuery,
-        HandoffStationRange, HandoffWindow, PoseBounds,
+        HandoffStationRange, HandoffSweepPlan, HandoffWindow, PoseBounds,
     },
 };
 use std::sync::Arc;
@@ -181,16 +181,21 @@ pub(crate) struct HandoffProtection {
     pub(crate) end_mm: u32,
 }
 
-/// 按原候选重建轨迹、完整扫过的目标末段与速度计划，不写入快照。
+/// 按原候选重建轨迹、源侧连续分段、目标末段与速度计划，不写入快照。
 pub(crate) struct PreparedRouteHandoff {
     vehicle: VehicleHandle,
     route: RouteHandle,
+    profile: laneflow_static_contract::VehicleProfileOrdinal,
+    source_index: u32,
+    admitted_speed_bits: u64,
+    limits: GeometryWorkLimits,
     acquired_tick: u64,
     query: HandoffQuery,
     window: HandoffWindow,
     body: BodyEnvelope,
     runs: [std::ops::Range<usize>; 2],
     terminal_front: (u32, u32),
+    sweep: Arc<HandoffSweepPlan>,
     full_target: StationAddress,
     clearance_um: u64,
     plan: RouteHandoffSpeedPlan,
@@ -199,7 +204,10 @@ pub(crate) struct PreparedRouteHandoff {
 impl PreparedRouteHandoff {
     #[cfg(any(test, feature = "execution-evidence"))]
     pub(crate) fn retained_logical_bytes(&self) -> u64 {
-        std::mem::size_of::<Self>() as u64 + crate::kernel::state::vec_bytes(&self.plan.windows)
+        (std::mem::size_of::<Self>()
+            + std::mem::size_of::<HandoffSweepPlan>()
+            + self.sweep.retained_bytes()) as u64
+            + crate::kernel::state::vec_bytes(&self.plan.windows)
     }
     fn prepare(
         record: &ActiveRouteHandoff,
@@ -221,13 +229,21 @@ impl PreparedRouteHandoff {
         let plan = preview.speed_plan(trial, config, dt).ok()?;
         let p = preview.trajectory?;
         let terminal_front = p.terminal_front(trial.limits.sweep)?.2;
-        let sides = swept(&p, p.query.rear_range()?, trial.limits.sweep)?;
+        let (report, sweep) =
+            p.revision
+                .prepare_handoff_sweep(&p.query, p.window, p.body, trial.limits.sweep);
+        let sides = report.sides.ok()?;
         Some((
             Self {
+                sweep: Arc::new(sweep?),
                 full_target: target_end(&sides)?,
                 clearance_um: clearance_motion_um(&p, trial.limits.tracks)?,
                 vehicle: vehicle.handle,
                 route: vehicle.route,
+                profile: vehicle.profile,
+                source_index: record.source_index,
+                admitted_speed_bits: record.admitted_speed_bits,
+                limits: trial.limits,
                 acquired_tick: record.acquired_tick,
                 query: p.query,
                 window: p.window,
@@ -259,15 +275,24 @@ impl PreparedRouteHandoff {
     pub(in crate::kernel) fn cached<'a>(
         plans: &'a [Arc<Self>],
         record: &ActiveRouteHandoff,
-        route: RouteHandle,
+        vehicle: &VehicleState,
     ) -> Option<&'a Arc<Self>> {
         let index = plans
             .binary_search_by_key(&record.vehicle.index(), |plan| plan.vehicle.index())
             .ok()?;
         let plan = &plans[index];
         (plan.vehicle == record.vehicle
-            && plan.route == route
-            && plan.acquired_tick == record.acquired_tick)
+            && plan.vehicle == vehicle.handle
+            && plan.route == vehicle.route
+            && plan.profile == vehicle.profile
+            && plan.acquired_tick == record.acquired_tick
+            && plan.source_index == record.source_index
+            && record.trajectory_version == 1
+            && plan.query.station_window_mm == record.station_window_mm
+            && plan.query.rear_stations_mm == record.rear_stations_mm
+            && plan.admitted_speed_bits == record.admitted_speed_bits
+            && plan.limits.tracks == record.tracks
+            && plan.limits.sweep == record.sweep)
             .then_some(plan)
     }
 }
@@ -368,6 +393,7 @@ impl TrafficWorld {
 /// 已选曲线余长下界与车尾清空后开始普通续行的前杠游标。
 pub(in crate::kernel) struct SelectedPath<'a> {
     pub(super) path: LocatedTrajectory<'a>,
+    pub(super) sweep: Arc<HandoffSweepPlan>,
     pub(super) remaining_mm: u64,
     pub(super) clearance_remaining_mm: u64,
     pub(in crate::kernel) terminal_front: (u32, u32),
@@ -401,7 +427,7 @@ impl ActiveRouteHandoff {
         let binding = route.handoff_binding(&world.binding.revision)?;
         let rebuilt;
         let prepared = match selected.or_else(|| {
-            PreparedRouteHandoff::cached(&world.derived.handoff_plans, self, vehicle.route)
+            PreparedRouteHandoff::cached(&world.derived.handoff_plans, self, &vehicle)
                 .map(Arc::as_ref)
         }) {
             Some(plan) => plan,
@@ -422,6 +448,7 @@ impl ActiveRouteHandoff {
         };
         Some(SelectedPath {
             path: prepared.located(binding)?,
+            sweep: Arc::clone(&prepared.sweep),
             clearance_remaining_mm: prepared
                 .clearance_um
                 .saturating_sub(self.rear_travel_um)
@@ -450,24 +477,21 @@ impl ActiveRouteHandoff {
                 .compiled_route(vehicle.route)?
                 .handoff_binding(&world.binding.revision)?;
             let (trial, profile) = self.trial(world.binding, vehicle)?;
-            let path = match PreparedRouteHandoff::cached(
-                &world.derived.handoff_plans,
-                self,
-                vehicle.route,
-            ) {
-                Some(plan) => plan.located(binding)?,
-                None => {
-                    binding
-                        .preview(
-                            self.source_index,
-                            &trial,
-                            profile,
-                            super::Admission::BoundVehicle,
-                        )
-                        .ok()?
-                        .trajectory?
-                }
-            };
+            let path =
+                match PreparedRouteHandoff::cached(&world.derived.handoff_plans, self, &vehicle) {
+                    Some(plan) => plan.located(binding)?,
+                    None => {
+                        binding
+                            .preview(
+                                self.source_index,
+                                &trial,
+                                profile,
+                                super::Admission::BoundVehicle,
+                            )
+                            .ok()?
+                            .trajectory?
+                    }
+                };
             Some(path.parking_entry_reachable(trial.limits.sweep, entry))
         };
         prove() == Some(true)
@@ -494,7 +518,7 @@ impl ActiveRouteHandoff {
         binding.config.handoff_driving()?;
         let (trial, profile) = self.trial(binding, vehicle)?;
         let binding = route.handoff_binding(&binding.revision)?;
-        let path = match PreparedRouteHandoff::cached(plans, self, vehicle.route) {
+        let path = match PreparedRouteHandoff::cached(plans, self, &vehicle) {
             Some(plan) => plan.located(binding)?,
             None => {
                 binding
@@ -579,7 +603,12 @@ impl LocatedTrajectory<'_> {
         profile: laneflow_static_network::VehicleProfileView,
         dt_ms: u64,
     ) -> Option<([Option<StationCandidates>; 2], Vec<HandoffProtection>)> {
-        let sides = swept(self, self.query.rear_range()?, trial.limits.sweep)?;
+        let sides = self
+            .revision
+            .prepare_handoff_sweep(&self.query, self.window, self.body, trial.limits.sweep)
+            .0
+            .sides
+            .ok()?;
         let physical = protections(
             route,
             self,
@@ -1016,26 +1045,6 @@ pub(super) fn matches_entry(vehicle: VehicleState, sample: &LocatedSample) -> bo
         })
 }
 
-pub(super) fn swept(
-    path: &LocatedTrajectory<'_>,
-    rear: HandoffStationRange,
-    limit: u32,
-) -> Option<[Option<StationCandidates>; 2]> {
-    path.revision
-        .handoff_swept_occupancy(&path.query, path.window, path.body, rear, limit)
-        .sides
-        .ok()
-}
-
-pub(super) fn remaining_sweep(
-    path: &LocatedTrajectory<'_>,
-    rear: HandoffStationRange,
-    limit: u32,
-) -> Option<[Option<StationCandidates>; 2]> {
-    let end = HandoffStationRange::from_millimetres([path.query.rear_stations_mm[1]; 2])?;
-    swept(path, rear.hull(end), limit)
-}
-
 fn stop_lines_allow(
     world: StepReadView<'_>,
     route: HandoffRouteRef<'_>,
@@ -1462,7 +1471,7 @@ impl StepWorkspace<'_> {
         } else {
             &grants.plans
         };
-        let prepared = match PreparedRouteHandoff::cached(plans, candidate, vehicle.route) {
+        let prepared = match PreparedRouteHandoff::cached(plans, candidate, &vehicle) {
             Some(cached) => Arc::clone(cached),
             None => {
                 let Some((p, _)) = PreparedRouteHandoff::prepare(
@@ -1488,7 +1497,12 @@ impl StepWorkspace<'_> {
         {
             return Ok(None);
         }
-        let Some(full) = remaining_sweep(&path, current.rear, trial.limits.sweep) else {
+        let Some(full) = prepared
+            .sweep
+            .remaining(revision, current.rear, trial.limits.sweep)
+            .sides
+            .ok()
+        else {
             return Ok(None);
         };
         let tick_travel_mm =
@@ -1574,7 +1588,12 @@ impl StepWorkspace<'_> {
                     .ok_or(StepError::HandoffUnproven)?
             };
             let span = current.rear.hull(range);
-            let Some(lookahead) = swept(&path, span, trial.limits.sweep) else {
+            let Some(lookahead) = prepared
+                .sweep
+                .movement(revision, span, trial.limits.sweep)
+                .sides
+                .ok()
+            else {
                 return Ok(None);
             };
             let far = revision
@@ -1704,7 +1723,12 @@ impl StepWorkspace<'_> {
             )
         };
         let rear = current.rear.hull(next_rear);
-        let Some(this_tick) = swept(&path, rear, trial.limits.sweep) else {
+        let Some(this_tick) = prepared
+            .sweep
+            .movement(revision, rear, trial.limits.sweep)
+            .sides
+            .ok()
+        else {
             return Ok(None);
         };
         let entrants = super::entrants::check_other_entrants(
@@ -1757,7 +1781,12 @@ impl StepWorkspace<'_> {
         if terminal.is_some() {
             std::mem::swap(&mut out.protections, physical);
         } else {
-            let Some(remaining) = remaining_sweep(&path, next_rear, trial.limits.sweep) else {
+            let Some(remaining) = prepared
+                .sweep
+                .remaining(revision, next_rear, trial.limits.sweep)
+                .sides
+                .ok()
+            else {
                 return Ok(None);
             };
             if fill_protections(
@@ -1799,37 +1828,32 @@ impl crate::kernel::state::WorldState {
                     let route = read.compiled_route(vehicle.route)?;
                     let binding = route.handoff_binding(revision)?;
                     let (trial, profile) = record.trial(&self.binding, vehicle)?;
-                    let preview = binding
-                        .preview(
-                            record.source_index,
+                    let rebuilt;
+                    let prepared = if let Some(cached) =
+                        PreparedRouteHandoff::cached(&self.derived.handoff_plans, record, &vehicle)
+                    {
+                        cached.as_ref()
+                    } else {
+                        rebuilt = PreparedRouteHandoff::prepare(
+                            record,
+                            binding,
                             &trial,
                             profile,
-                            super::Admission::BoundVehicle,
-                        )
-                        .ok()?;
-                    let rebuilt;
-                    let path = preview.trajectory.as_ref()?;
-                    let (plan, full_target, clearance) = if let Some(cached) =
-                        PreparedRouteHandoff::cached(
-                            &self.derived.handoff_plans,
-                            record,
-                            vehicle.route,
-                        ) {
-                        (&cached.plan, cached.full_target, cached.clearance_um)
-                    } else {
-                        let dt = u32::try_from(self.binding.config.fixed_delta_time_ms()).ok()?;
-                        rebuilt = preview.speed_plan(&trial, config, dt).ok()?;
-                        let full = swept(path, path.query.rear_range()?, trial.limits.sweep)?;
-                        (
-                            &rebuilt,
-                            target_end(&full)?,
-                            clearance_motion_um(path, trial.limits.tracks)?,
-                        )
+                            vehicle,
+                            config,
+                            self.binding.config.fixed_delta_time_ms().try_into().ok()?,
+                        )?
+                        .0;
+                        &rebuilt
                     };
-                    if !plan.can_resume_at(record.rear_travel_um, vehicle.speed_mm_s) {
+                    let path = &prepared.located(binding)?;
+                    if !prepared
+                        .plan
+                        .can_resume_at(record.rear_travel_um, vehicle.speed_mm_s)
+                    {
                         return None;
                     }
-                    if record.rear_travel_um >= clearance {
+                    if record.rear_travel_um >= prepared.clearance_um {
                         return None;
                     }
                     if !path.preserves_parking(read, vehicle.handle, trial.limits.sweep) {
@@ -1837,12 +1861,16 @@ impl crate::kernel::state::WorldState {
                     }
                     let (sample, _, position) =
                         position_on(path, record.rear_travel_um, trial.limits, true)?;
-                    let sides = remaining_sweep(path, sample.rear, trial.limits.sweep)?;
+                    let sides = prepared
+                        .sweep
+                        .remaining(revision, sample.rear, trial.limits.sweep)
+                        .sides
+                        .ok()?;
                     let required = protections(
                         route,
                         path,
                         &sides,
-                        full_target,
+                        prepared.full_target,
                         profile,
                         handoff_tick_travel_mm(&trial, read.binding.config.fixed_delta_time_ms()),
                     )?;

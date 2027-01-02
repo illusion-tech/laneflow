@@ -27,9 +27,9 @@ pub use handoff::{
     HandoffAllowedStations, HandoffBinding, HandoffBodyReport, HandoffBodySide,
     HandoffDistanceBounds, HandoffFootprint, HandoffFootprintReport, HandoffLaneSide,
     HandoffOutcome, HandoffQuery, HandoffReport, HandoffSideFootprint, HandoffSourceEvidence,
-    HandoffSourceModule, HandoffStationRange, HandoffSweepReport, HandoffTarget, HandoffTargetSide,
-    HandoffTargets, HandoffTargetsError, HandoffTravelBounds, HandoffTravelReport,
-    HandoffTravelTarget, HandoffWindow,
+    HandoffSourceModule, HandoffStationRange, HandoffSweepPlan, HandoffSweepReport, HandoffTarget,
+    HandoffTargetSide, HandoffTargets, HandoffTargetsError, HandoffTravelBounds,
+    HandoffTravelReport, HandoffTravelTarget, HandoffWindow,
 };
 pub use sweep::{
     BodyEnvelope, BoundaryHit, Clearance, GeometryReport, GeometryWorkLimits, SideClearanceReport,

@@ -154,6 +154,12 @@ fn ground_millimetres(ground: Vector) -> Option<[[i64; 2]; 3]> {
     Some(result)
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StationRegion {
+    pub station: I,
+    pub from_rear: I,
+}
+
 // 站位梯度沿后轴到实体点的整条线段求界，使车体长度与宽度在旋转后仍各沿自身的轴。
 pub(super) fn station_enclosure(
     c: &Candidate<'_, '_>,
@@ -161,7 +167,7 @@ pub(super) fn station_enclosure(
     coords: Vector,
     rear: Projection,
     work: &mut Work,
-) -> Result<I, Failure> {
+) -> Result<StationRegion, Failure> {
     let [a, b, z] = coords;
     let world = horizontal(pose.point(a, b, z));
     let region = c.surface.project(world, work)?;
@@ -173,13 +179,21 @@ pub(super) fn station_enclosure(
         c.surface.project(domain, work)?.station_gradient
     };
     let mut s = rear.station;
+    let mut delta = I::ZERO;
     for (vector, coefficient) in [pose.forward, pose.left, pose.up].into_iter().zip(coords) {
-        s = s + dot(gradient, horizontal(vector)) * coefficient;
+        let term = dot(gradient, horizontal(vector)) * coefficient;
+        s = s + term;
+        delta = delta + term;
     }
     // 梯度约束的是连续曲线参数；目标端还保留其各发布行声明的站位误差。
-    s.with_error(region.station_error_m)
+    let station = s
+        .with_error(region.station_error_m)
         .intersect(region.station)
-        .ok_or(Failure::Projection)
+        .ok_or(Failure::Projection)?;
+    let from_rear = delta
+        .with_error(rear.station_error_m)
+        .with_error(region.station_error_m);
+    Ok(StationRegion { station, from_rear })
 }
 
 pub(super) fn within_outer(
@@ -359,7 +373,7 @@ fn stations(
             return Err(Failure::Boundary);
         }
         sides[i] = Some(Side {
-            enclosure: station_enclosure(c, &pose, coords, rear, work)?,
+            enclosure: station_enclosure(c, &pose, coords, rear, work)?.station,
             witness,
         });
     }
