@@ -126,7 +126,9 @@ export class Marker {
     this.#isPlaced = false;
   }
 
+  /** 还没有放好的一片下次直接到位，不算移动。 */
   get isMoving(): boolean {
+    if (!this.#isPlaced) return false;
     return (
       [this.#x, this.#width].some(({ value, target, velocity }) => Math.abs(target - value) > 0.05 || Math.abs(velocity) > 0.5) ||
       Math.abs(this.#lift.target - this.#lift.value) > 1e-3 ||

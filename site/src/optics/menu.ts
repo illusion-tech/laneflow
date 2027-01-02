@@ -7,6 +7,7 @@ import { hasSystemColors, onSystemColors, prefersStill } from '../demo/page';
 import { onThemeChange } from '../scripts/theme';
 import { Spring } from '../street/spring';
 import { onPicture } from './css';
+import { isLiveBehind, LIVE_SHARE } from './live';
 import { type Box, Surface } from './surface';
 
 /** 菜单的圆角。 */
@@ -42,6 +43,9 @@ export class GlassMenu {
   #readAt = 0;
   /** 背后的页面画好时的滚动位置；还没有画时为 `undefined`。 */
   #seenAt: number | undefined;
+  /** 上一次画背后的页面用去的毫秒数，与下一次画它的定时器。 */
+  #cost = 0;
+  #pause = 0;
   #frame = 0;
   #last = 0;
 
@@ -75,15 +79,7 @@ export class GlassMenu {
     });
     addEventListener('scroll', this.#follow, { passive: true });
     addEventListener('resize', () => menu.hidePopover());
-    onPicture(() => {
-      if (this.#seenAt === undefined) return;
-      this.#try(() => {
-        // 显存被收回后，文字也已经丢失，不能只补画背后的页面。
-        if (this.#surface.isBlank) this.#release();
-        else this.#look();
-      });
-      this.#wake();
-    });
+    onPicture(() => this.#renew());
     onThemeChange(() => this.#release());
     onSystemColors(() => this.#release());
   }
@@ -119,6 +115,7 @@ export class GlassMenu {
 
   /** 画下背后的页面。按下按钮时就画，松手后打开才不会停顿。 */
   #look(): void {
+    const start = performance.now();
     const width = Math.min(innerWidth, 460);
     const area = { x: innerWidth - width, y: 0, width, height: Math.min(innerHeight, 560) };
     this.#surface.area = area;
@@ -130,6 +127,18 @@ export class GlassMenu {
     const hidden = new Set<Element>([this.#menu, this.#sheet, this.#button]);
     this.#surface.look(area, (element) => hidden.has(element));
     this.#seenAt = scrollY;
+    this.#cost = performance.now() - start;
+  }
+
+  /** 背后的页面变化之后重画它。 */
+  #renew(): void {
+    if (this.#seenAt === undefined) return;
+    this.#try(() => {
+      // 显存被收回后，文字也已经丢失，不能只补画背后的页面。
+      if (this.#surface.isBlank) this.#release();
+      else this.#look();
+    });
+    this.#wake();
   }
 
   #open(): void {
@@ -259,7 +268,10 @@ export class GlassMenu {
       if (this.#surface.isBlank) this.#release();
       else this.#draw(x.value, y.value, Math.max(12, width.value), Math.max(12, height.value));
     });
-    if (!isSettled && this.#seenAt !== undefined) this.#frame = requestAnimationFrame(this.#step);
+    if (this.#seenAt === undefined) return;
+    clearTimeout(this.#pause);
+    if (!isSettled) this.#frame = requestAnimationFrame(this.#step);
+    else if (isLiveBehind([this.#menu])) this.#pause = window.setTimeout(() => this.#renew(), this.#cost / LIVE_SHARE);
   };
 
   #draw(x: number, y: number, width: number, height: number): void {
