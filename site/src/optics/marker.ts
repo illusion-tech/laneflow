@@ -84,24 +84,26 @@ export class Marker {
       this.#isHeld = true;
       wake();
       if (!isDraggable) return;
-      const from = event.clientX;
-      const move = ({ pointerId, clientX }: PointerEvent): void => {
-        if (this.#dragged === undefined && Math.abs(clientX - from) < SLOP) return;
-        if (!row.hasPointerCapture(pointerId)) row.setPointerCapture(pointerId);
-        this.#dragged = clientX;
-        this.#pointed = this.#nearest(clientX);
+      const { pointerId, clientX: from } = event;
+      const stop = new AbortController();
+      const { signal } = stop;
+      let isDragging = false;
+      const move = (to: PointerEvent): void => {
+        if (to.pointerId !== pointerId || (!isDragging && Math.abs(to.clientX - from) < SLOP)) return;
+        if (!isDragging) row.setPointerCapture(pointerId);
+        isDragging = true;
+        this.#dragged = to.clientX;
+        this.#pointed = this.#nearest(to.clientX);
         wake();
       };
-      row.addEventListener('pointermove', move, { passive: true });
-      const stop = new AbortController();
-      const finish = ({ type, clientX }: PointerEvent): void => {
+      const finish = (end: PointerEvent): void => {
+        if (end.pointerId !== pointerId) return;
         stop.abort();
-        row.removeEventListener('pointermove', move);
-        if (type === 'pointerup' && this.#dragged !== undefined) this.#nearest(clientX)?.click();
+        if (end.type === 'pointerup' && isDragging) this.#nearest(end.clientX)?.click();
       };
-      for (const type of ['pointerup', 'pointercancel'] as const) {
-        row.addEventListener(type, finish, { signal: stop.signal });
-      }
+      row.addEventListener('pointermove', move, { passive: true, signal });
+      // 还没有开始拖动时，可以在这一排之外松开，这一排收不到。
+      for (const type of ['pointerup', 'pointercancel'] as const) addEventListener(type, finish, { signal });
     });
     addEventListener('pointerup', release, { passive: true });
   }

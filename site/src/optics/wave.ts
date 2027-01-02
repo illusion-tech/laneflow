@@ -15,7 +15,7 @@ import turn from './shaders/turn.frag.glsl?raw';
 
 /** 期间关闭样式中的过渡，画下来的才是换好之后的样子，见 styles/site.css。 */
 const WAVING = 'data-waving';
-/** 等待图片的时长上限，单位为毫秒。 */
+/** 等待图片的时长上限，单位为毫秒。没有及时取来的不画，波浪离开后由浏览器显示。 */
 const IMAGE_WAIT = 1_200;
 
 let current: Wave | undefined;
@@ -139,7 +139,7 @@ export class Wave {
 export async function waveChange(button: HTMLElement, change: () => void, toDark?: boolean): Promise<void> {
   let wave: Wave | undefined;
   try {
-    await Promise.all([toDark === undefined ? undefined : prepareImages(toDark), loadBackdrops(document.body)]);
+    await inTime([toDark === undefined ? undefined : prepareImages(toDark), loadBackdrops(document.body)]);
     const { left, top, width, height } = button.getBoundingClientRect();
     wave = new Wave(left + width / 2, top + height / 2);
   } catch (error) {
@@ -149,7 +149,7 @@ export async function waveChange(button: HTMLElement, change: () => void, toDark
   if (!wave) return;
   // 由脚本绘制或写入的部分在此之后才收到通知。
   await Promise.resolve();
-  await loadBackdrops(document.body);
+  await inTime([loadBackdrops(document.body)]);
   try {
     await wave.release(toDark);
   } catch (error) {
@@ -166,5 +166,9 @@ export async function prepareImages(toDark: boolean): Promise<void> {
     image.loading = 'eager';
     return image.decode().catch(() => undefined);
   });
-  await Promise.race([Promise.all([...loading, ...loadTheme(toDark)]), new Promise((resolve) => setTimeout(resolve, IMAGE_WAIT))]);
+  await inTime([...loading, ...loadTheme(toDark)]);
+}
+
+async function inTime(loading: readonly (Promise<unknown> | undefined)[]): Promise<void> {
+  await Promise.race([Promise.all(loading), new Promise((resolve) => setTimeout(resolve, IMAGE_WAIT))]);
 }
