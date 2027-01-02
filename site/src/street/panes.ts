@@ -141,6 +141,12 @@ export class Panes {
     return marks;
   }
 
+  /** 不再绘制，透镜里的文字交还给浏览器显示。 */
+  dispose(): void {
+    this.#lifted?.removeAttribute('data-lifted');
+    this.#lifted = undefined;
+  }
+
   /** 画面大小改变后，小透镜直接到位，不从旧位置滑过来。 */
   settle(): void {
     this.#isPlaced = false;

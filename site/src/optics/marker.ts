@@ -75,10 +75,7 @@ export class Marker {
       if (event.target instanceof Element && event.target.matches(':focus-visible')) point(event);
     });
     row.addEventListener('focusout', leave);
-    row.addEventListener('pointercancel', () => {
-      leave();
-      release();
-    });
+    row.addEventListener('pointercancel', leave);
     row.addEventListener('pointerdown', (event) => {
       if (event.button !== 0 || !this.#pointed) return;
       this.#isHeld = true;
@@ -112,7 +109,8 @@ export class Marker {
       // 还没有开始拖动时，可以在这一排之外松开，这一排收不到。
       for (const type of ['pointerup', 'pointercancel'] as const) addEventListener(type, finish, { signal });
     });
-    addEventListener('pointerup', release, { passive: true });
+    // 按住链接移开时，浏览器改为拖动链接，只在窗口上通知取消。
+    for (const type of ['pointerup', 'pointercancel']) addEventListener(type, release, { passive: true });
   }
 
   #nearest(x: number): HTMLElement | undefined {

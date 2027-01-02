@@ -2,6 +2,7 @@
 import { hasSystemColors, isPopoverOpen, onSystemColors, onVisibility, prefersStill } from '../demo/page';
 import { onThemeChange } from '../scripts/theme';
 import { Spring } from '../street/spring';
+import { onPicture } from './css';
 import { Marker } from './marker';
 import { onPaintGlass } from './paint';
 import { type Box, isLook, type Pane, Surface } from './surface';
@@ -103,6 +104,7 @@ export class Glass {
     for (const element of [host, ...elements, ...(reach ? [document.body] : [])]) sizes.observe(element);
     onThemeChange(() => this.refresh());
     onSystemColors(() => this.refresh());
+    onPicture(() => this.refresh());
     onPaintGlass((hasChanged) => {
       if (!this.#isVisible || this.#hasFailed || (!hasChanged && !this.#isStale)) return;
       this.#isStale = true;
