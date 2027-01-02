@@ -87,6 +87,8 @@ const CONTROLS_ONLY: (u32, u32) = (1100, 420);
 const EARLY: f64 = -0.33;
 const MIDWAY: f64 = -0.16;
 const LATE: f64 = -0.08;
+/// 在时间轴上逐个像素向右寻找车辆消失之后的位置，最多试这么多次。
+const TRIES: i32 = 12;
 /// 暂停时，步数在这么久之内不变，画面已经停在点按的时刻。
 const SETTLED: Duration = Duration::from_millis(400);
 const PLAY: &str = "[data-part=\"play\"]";
@@ -678,6 +680,8 @@ fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result
     if has_glass {
         confirm_idle_glass(browser, "重放演示暂停、提示显示时")?;
     }
+    // 移走车辆记在下一次保存，再下一次保存中才没有它。滑块的数值是第几次保存。
+    let gone = browser.value(&scrub)?.ceil() + 1.0;
     take()?;
     if has_glass {
         confirm_idle_glass(browser, "重放演示移车后暂停、提示隐去后")?;
@@ -702,18 +706,31 @@ fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result
     }
 
     tap(&play, 0.0)?;
-    // 车到下一次保存才消失，时间轴上的一个像素不到一次保存，因此逐个像素试到它消失之后。移走过一辆车之后
-    // 不再提示，提示留在那辆车的位置上，也不挡住点按。
-    for right in [0.0, 1.0, 2.0] {
+    // 从移走它的那一刻起，逐个像素向右试到它消失之后。移走过一辆车之后不再提示，提示留在那辆车的位置上，也
+    // 不挡住点按。
+    let mut reached = f64::NAN;
+    for right in 0..TRIES {
         // 滑块已经在指针下面时，按下的是滑块，时间轴不动，因此先移到别处。
         seek(MIDWAY, 0.0)?;
-        seek(EARLY, right)?;
+        seek(EARLY, f64::from(right))?;
+        reached = browser.value(&scrub)?;
         tap(&tip, 0.0)?;
         if !wait_until(|| can(&remove))?
             || browser.attribute(&play, "aria-pressed")?.as_deref() == Some("true")
         {
-            return Err("停在过去时，点按已经移走的车使演示重新推进".to_owned());
+            return Err(format!(
+                "停在过去的第 {reached} 次保存时，点按已经移走的车使演示重新推进"
+            ));
         }
+        if reached >= gone {
+            break;
+        }
+    }
+    let is_past = reached >= gone;
+    if !is_past {
+        return Err(format!(
+            "时间轴应移到车辆消失之后，即第 {gone} 次保存，实际只到第 {reached} 次"
+        ));
     }
     let kept = (seek(LATE, 0.0)?, read()?);
     seek(EARLY, 0.0)?;
@@ -1517,6 +1534,13 @@ impl Browser<'_> {
     fn text(&self, element: &str) -> Result<String, String> {
         let text = self.command("GET", &format!("{element}/text"), &json!({}))?;
         Ok(text.as_str().unwrap_or_default().to_owned())
+    }
+
+    /// 滑块的数值，没有四舍五入。读不到时，任何比较的结果都为假。
+    fn value(&self, slider: &str) -> Result<f64, String> {
+        let property = format!("{slider}/property/valueAsNumber");
+        let value = self.command("GET", &property, &json!({}))?;
+        Ok(value.as_f64().unwrap_or(f64::NAN))
     }
 
     fn is_enabled(&self, element: &str) -> Result<bool, String> {
