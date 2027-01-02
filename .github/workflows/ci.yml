@@ -1053,6 +1053,12 @@ jobs:
       RUN_WEB_DEMO: >-
         ${{ (github.event_name != 'pull_request' && needs.changes.outputs.rust == 'true') ||
             (github.event_name == 'pull_request' && needs.pr-plan.outputs.web_demo == 'true') }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "on"
+      ACTIONS_CACHE_SERVICE_V2: "on"
+      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      # 仅对原生目标启用 lld；wasm32 目标使用自带 rust-lld，不能传全局 RUSTFLAGS。
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - name: Fail closed when path detection or the PR plan did not succeed
         if: >-
@@ -1088,6 +1094,39 @@ jobs:
         if: env.RUN_WEB_DEMO == 'true'
         uses: ./.github/actions/setup-wasm-bindgen
 
+      - name: Fetch sccache 0.19.0
+        id: sccache-archive
+        if: env.RUN_WEB_DEMO == 'true'
+        uses: ./.github/actions/fetch-verified-archive
+        with:
+          url: https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz
+          # 资产摘要钉版；解出的包装器二进制摘要镜像钉在
+          # tools/laneflow-lust-converter/src/output/pipeline.rs（ADR 0034）。
+          sha256: aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+          filename: sccache.tar.gz
+
+      - name: Install sccache 0.19.0
+        if: env.RUN_WEB_DEMO == 'true'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.sccache-archive.outputs.archive }}
+        run: |
+          set -euo pipefail
+
+          extract_dir="$RUNNER_TEMP/sccache-extract"
+          mkdir -p "$extract_dir"
+          tar --extract --gzip --file "$ARCHIVE" --directory "$extract_dir"
+          install -m 0755 "$extract_dir/sccache-v0.19.0-x86_64-unknown-linux-musl/sccache" "$RUNNER_TEMP/sccache"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Configure sccache
+        if: env.RUN_WEB_DEMO == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
       # 浏览器接口只在 wasm32 上编译，不在工作区 Clippy 的范围内。--no-deps：只检查演示
       # crate，它依赖的包仍由工作区 Clippy 在原生目标上检查。
       - name: Check wasm32 lints
@@ -1104,6 +1143,11 @@ jobs:
           set -euo pipefail
           export CHROMEDRIVER="${CHROMEWEBDRIVER:?}/chromedriver"
           cargo run --locked -p xtask -- check-web-demo
+
+      - name: Show sccache statistics
+        if: ${{ !cancelled() && env.RUN_WEB_DEMO == 'true' }}
+        shell: bash
+        run: sccache --show-stats
 
       - name: Skip web demo checks when the demo is not affected
         if: env.RUN_WEB_DEMO != 'true'
@@ -1129,6 +1173,12 @@ jobs:
         ${{ (github.event_name != 'pull_request' &&
              (needs.changes.outputs.rust == 'true' || needs.changes.outputs.site == 'true')) ||
             (github.event_name == 'pull_request' && needs.pr-plan.outputs.site == 'true') }}
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: "on"
+      ACTIONS_CACHE_SERVICE_V2: "on"
+      SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
+      # 仅对原生目标启用 lld；wasm32 目标使用自带 rust-lld，不能传全局 RUSTFLAGS。
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - name: Fail closed when path detection or the PR plan did not succeed
         if: >-
@@ -1174,6 +1224,39 @@ jobs:
           node-version-file: site/.node-version
           package-manager-cache: false
 
+      - name: Fetch sccache 0.19.0
+        id: sccache-archive
+        if: env.RUN_SITE == 'true'
+        uses: ./.github/actions/fetch-verified-archive
+        with:
+          url: https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz
+          # 资产摘要钉版；解出的包装器二进制摘要镜像钉在
+          # tools/laneflow-lust-converter/src/output/pipeline.rs（ADR 0034）。
+          sha256: aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd
+          filename: sccache.tar.gz
+
+      - name: Install sccache 0.19.0
+        if: env.RUN_SITE == 'true'
+        shell: bash
+        env:
+          ARCHIVE: ${{ steps.sccache-archive.outputs.archive }}
+        run: |
+          set -euo pipefail
+
+          extract_dir="$RUNNER_TEMP/sccache-extract"
+          mkdir -p "$extract_dir"
+          tar --extract --gzip --file "$ARCHIVE" --directory "$extract_dir"
+          install -m 0755 "$extract_dir/sccache-v0.19.0-x86_64-unknown-linux-musl/sccache" "$RUNNER_TEMP/sccache"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Configure sccache
+        if: env.RUN_SITE == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
       # Chrome 与 ChromeDriver 用 runner 镜像自带的一对，两者版本相配。
       - name: Build and verify site
         id: site
@@ -1183,6 +1266,11 @@ jobs:
           set -euo pipefail
           export CHROMEDRIVER="${CHROMEWEBDRIVER:?}/chromedriver"
           cargo run --locked -p xtask -- check-site
+
+      - name: Show sccache statistics
+        if: ${{ !cancelled() && env.RUN_SITE == 'true' }}
+        shell: bash
+        run: sccache --show-stats
 
       # 供审阅时在本地打开，见 site/README.md。
       - name: Upload site
