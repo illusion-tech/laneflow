@@ -222,6 +222,9 @@ crate 的 `target/` 下新建 `lust-population-regression-<进程号>` 目录，
 `fixed_lust_slices_keep_source_continuation_evidence` 核对每个来源组裁剪后重新绑定的续行
 证据与整网相同。
 
+`fixed_lust_groups_convert_together_as_they_do_alone` 把三个来源组合编成一份制品，核对各组的
+重选互不影响：每条机动的重新生成记录都与逐组转换相同。
+
 `fixed_lust_group_assessment`、`fixed_lust_source_yield_assessment` 和
 `fixed_lust_source_junction_lane_baseline` 各自运行整网评估，合计四种 5° 配置。复测转换器改动时，设置 `LUST_ASSESSMENT_OUTPUT_DIR` 可在核对基线的同时
 取得这四份报告，不必再用 `assess-groups` 重算相同的配置：

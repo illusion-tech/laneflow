@@ -2743,6 +2743,47 @@ mod tests {
         );
     }
 
+    /// 固定来源的三个来源组合编成一份制品。`-22650` 须后移停止线，`-12` 与 `-4214` 的直行须改按转弯的
+    /// 目标半径规划。各组的重选互不影响，结果与逐组转换相同。
+    #[test]
+    #[ignore = "requires LUST_SOURCE_DIR at the fixed LuST source"]
+    fn fixed_lust_groups_convert_together_as_they_do_alone() {
+        let source = PathBuf::from(std::env::var_os("LUST_SOURCE_DIR").expect("source"));
+        let options = GroupAssessmentOptions {
+            direction_profile: DirectionProfile::Compact5Deg,
+            gap_acceptance: Some(GapAcceptance::UrbanConservativeV1),
+            ..GroupAssessmentOptions::default()
+        };
+        let inputs = AssessmentInputs::read(&source, &options).expect("fixed LuST inputs");
+        let source = inputs.source();
+        let conversion = assessment_conversion(&inputs.verified.options, &options);
+        let records = |junctions: &[&str]| -> BTreeMap<String, serde_json::Value> {
+            let (network, programs, arrivals) = slice_source(&source, junctions);
+            let (artifacts, _, _) = convert_network_packages_with_splice(
+                &network,
+                &programs,
+                source.profiles,
+                &conversion,
+                source.report_source.clone(),
+                &arrivals,
+                &SurveyedPlans::new(),
+            )
+            .unwrap_or_else(|error| panic!("convert {junctions:?}: {error}"));
+            (artifacts.junction_regeneration.iter())
+                .map(|(id, record)| (id.clone(), serde_json::to_value(record).unwrap()))
+                .collect()
+        };
+        let has = |records: &BTreeMap<String, serde_json::Value>, field: &str| {
+            records.values().any(|record| record.get(field).is_some())
+        };
+        let [moved, signalled, other] = ["-22650", "-12", "-4214"].map(|id| records(&[id]));
+        assert!(has(&moved, "stopLineSetbackMm"));
+        assert!(has(&signalled, "turnTargets") && has(&other, "turnTargets"));
+        let together = records(&["-22650", "-12", "-4214"]);
+        let alone: BTreeMap<_, _> = [moved, signalled, other].into_iter().flatten().collect();
+        assert_eq!(together, alone);
+    }
+
     /// 固定来源上沿用来源路口几何时的车道校验基线。完成转换的来源组和读回的车道只应随转换器的
     /// 改进增加；偏离出自折点的倒圆，车道数随读回的车道变化。
     #[test]
