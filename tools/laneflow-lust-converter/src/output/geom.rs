@@ -1076,8 +1076,6 @@ pub(crate) fn repair_curve(
     // 0.105m）并在发射时按量化后的真实弦做 weld 预检，可稳定通过。
     let mut sink = EmissionSink::new(first);
     for (j, span) in spans.iter().enumerate() {
-        #[cfg(test)]
-        sampling_observation::outer_span(j, spans.len());
         // 外部车道上相邻倒圆之间剩下的直线可能不足一条规范弦：不单独发射，并入后一段的首弦。
         // 来源自己的短弦（两端是原样保留的折点）照常发射。
         if corners == Corners::Rounded
@@ -1485,13 +1483,7 @@ fn emit_sampled_span(
     sink: &mut EmissionSink,
 ) -> Result<()> {
     match span_curve(j, span, clamp_start, clamp_finish, spans)? {
-        SpanCurve::Line(_a, b, _direction) => {
-            #[cfg(test)]
-            if s1::reshape::capture_line_if_active(_a, b, _direction) {
-                return Ok(());
-            }
-            sink.push(b)
-        }
+        SpanCurve::Line(_, b, _) => sink.push(b),
         SpanCurve::Cubic(BezierSpan {
             a,
             c1,
@@ -1499,13 +1491,7 @@ fn emit_sampled_span(
             b,
             dir_a,
             dir_b,
-        }) => {
-            #[cfg(test)]
-            if let Some(result) = s1::sample_if_active(j, [a, c1, c2, b, dir_a, dir_b], sink) {
-                return result;
-            }
-            sample_cubic(a, c1, c2, b, dir_a, dir_b, sink)
-        }
+        }) => sample_cubic(a, c1, c2, b, dir_a, dir_b, sink),
     }
 }
 
@@ -1656,7 +1642,7 @@ fn cubic_arc_len(a: Vec3, c1: Vec3, c2: Vec3, b: Vec3) -> f64 {
 /// 片数按局部几何一次选定（质量目标 × 弧长容量下界），初始候选为等 t 参数
 /// 划分；局部失败时回溯一轮做等切向角重划分（见 emit_angle_pieces），两轮
 /// 都找不到合格候选报 `CurveFault::SamplingExhausted`，不与已证预算冲突混同。
-fn sample_cubic_impl(
+fn sample_cubic(
     a: Vec3,
     c1: Vec3,
     c2: Vec3,
@@ -1772,31 +1758,6 @@ fn sample_cubic_impl(
         }
     }
     unreachable!("loop returns by round {}", SAMPLE_BACKTRACK_ROUNDS);
-}
-
-#[cfg(not(test))]
-use sample_cubic_impl as sample_cubic;
-
-#[cfg(test)]
-pub(crate) mod sampling_observation;
-
-#[cfg(test)]
-pub(crate) mod s1;
-
-#[cfg(test)]
-fn sample_cubic(
-    a: Vec3,
-    c1: Vec3,
-    c2: Vec3,
-    b: Vec3,
-    dir_a: Vec3,
-    dir_b: Vec3,
-    sink: &mut EmissionSink,
-) -> Result<()> {
-    let call = sampling_observation::enter([a, c1, c2, b, dir_a, dir_b], sink);
-    let result = sample_cubic_impl(a, c1, c2, b, dir_a, dir_b, sink);
-    sampling_observation::finish(call, &result);
-    result
 }
 
 /// 一段待采样的三次 Bezier 及其两端切向（束参数，避开 too_many_arguments）。

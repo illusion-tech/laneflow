@@ -71,7 +71,7 @@ const DECLARED_ARC_DIVERGENCE_CEILING_METERS: f64 = 25.0;
 #[cfg(test)]
 pub(crate) mod registration_fixture;
 #[cfg(test)]
-mod s1;
+mod successor_tests;
 
 /// Entity counts of the compiled network, used by the conversion report and manifest.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -956,8 +956,6 @@ fn add_edges<'a>(
         approaches: approach_edges,
         ..
     } = geometry_sources;
-    #[cfg(test)]
-    let clamps = geometry_sources.clamps;
     let mut cuts = LaneCuts::default();
     let mut standalone = HashMap::new();
     let frame = re::CanonicalFrameReference::local(LUST_FRAME_ID)?;
@@ -1009,11 +1007,6 @@ fn add_edges<'a>(
                     observe::record_edge(
                         &edge.id,
                         &spatial.centerline.points,
-                        [clamps.at_start(&edge.id), clamps.at_finish(&edge.id)],
-                        [
-                            clamps.source_at_start(&edge.id),
-                            clamps.source_at_finish(&edge.id),
-                        ],
                         Ok(&repaired.program),
                     );
                 }
@@ -1022,16 +1015,7 @@ fn add_edges<'a>(
             Err(error) => {
                 #[cfg(test)]
                 if matches!(mode, RecoveryMode::Network) {
-                    observe::record_edge(
-                        &edge.id,
-                        &spatial.centerline.points,
-                        [clamps.at_start(&edge.id), clamps.at_finish(&edge.id)],
-                        [
-                            clamps.source_at_start(&edge.id),
-                            clamps.source_at_finish(&edge.id),
-                        ],
-                        Err(&error),
-                    );
+                    observe::record_edge(&edge.id, &spatial.centerline.points, Err(&error));
                 }
                 let full = format!("lane edge {:?}: {error}", edge.id);
                 if let Some(diagnostics) = diagnostics.as_mut() {
@@ -1301,8 +1285,6 @@ fn path_keys(traffic: &TrafficPackage) -> Result<HashMap<String, PathKeys>> {
             },
         );
     }
-    #[cfg(test)]
-    s1::preserve_path_keys(&mut keys);
     Ok(keys)
 }
 
@@ -1637,11 +1619,9 @@ pub(crate) mod observe {
         Failed,
     }
 
-    /// 一条边 `repair_curve` 的原样输入：规范坐标中心线与首/末边界钳制方向。
+    /// 一条边 `repair_curve` 的原样输入：规范坐标中心线。
     pub(crate) struct EdgeInput {
         pub(crate) points: Vec<[f64; 3]>,
-        pub(crate) clamps: [Option<[f64; 3]>; 2],
-        pub(crate) clamp_sources: [Option<crate::ClampSource>; 2],
     }
 
     /// 一次转换的观察记录；边按发射顺序记录，`inputs` 与 `edges` 同序。
@@ -1743,8 +1723,6 @@ pub(crate) mod observe {
     pub(super) fn record_edge(
         edge_id: &str,
         points: &[[f64; 3]],
-        clamps: [Option<[f64; 3]>; 2],
-        clamp_sources: [Option<&crate::ClampSource>; 2],
         result: std::result::Result<&re::RoadEditingCurveProgram, &crate::Error>,
     ) {
         ACTIVE.with(|slot| {
@@ -1756,8 +1734,6 @@ pub(crate) mod observe {
                 observation.edges.push((edge_id.to_owned(), emission));
                 observation.inputs.push(EdgeInput {
                     points: points.to_vec(),
-                    clamps,
-                    clamp_sources: clamp_sources.map(|source| source.cloned()),
                 });
             }
         });

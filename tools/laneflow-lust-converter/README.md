@@ -265,10 +265,7 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --te
 | `fixed_source_keeps_the_distinct_10130_lamps_and_admission_phases` | `-10130` 各灯位的灯色与逐相位准入证据                                                        |
 | `fixed_lust_10130_reads_back_both_green_levels`                    | `-10130` 在首弦内插入的内部机动门，以及各绿灯相位从制品读回的等级                            |
 | `fixed_lust_736_preserves_windows`                                 | `-736` 重新生成后保留原换道窗口                                                              |
-| `pinned_signal_components_recover_through_executable_emission`     | 若干信号分量和路口内车道对的恢复、拒绝原因与编制长度                                         |
-| `pinned_stop_line_partition_includes_every_departing_maneuver`     | 共享停止线的分组包含从该入口出发的全部机动                                                   |
-| `pinned_short_internal_turns_use_the_same_source_fit_bound`        | 两条短路口内车道按公布的来源拟合界判定                                                       |
-| `pinned_internal_seams_compile_with_their_emitted_programs`        | 三处原先方向不连续的接缝按发射的程序直接通过编译                                             |
+| `pinned_signal_components_recover_through_executable_emission`     | 若干信号分量和路口内车道对的恢复、拒绝原因与编制长度，三处接缝无须恢复即可编译               |
 
 人口回归核对 10,000 条真实入选记录的来源到达位置，并从固定输入中取出 `h27802c1:1`
 的整条行程和原始道路。该车使用来源车型 `passenger1`，在 `--32338_0` 的来源位置为
@@ -290,11 +287,8 @@ cargo test -p laneflow-lust-converter --locked --lib --release -- --ignored --ex
 rejected-shared-entry），`lust_stub_weld_candidates_match_manifest` 对固定来源重扫比对身份
 集合。批准范围变更须先回 #253 裁定并手工更新该文件，不以诊断清单覆写。
 
-历史 pinned 重放入口与 `PINNED_RESEARCH_ROOT` 外部数据依赖已随 #1385 退役；
-仍有效的最小回归输入已按文档边界归位到 `tests/fixtures/`（#1411 起信号闭合
-局部输入统一复用 `issue-1113-controls.json`，历史迁入件已退役），源码注释与
-输出来源字段中的
-`research/...` 路径以含数据冻结提交 checkout 为根，正本在该提交可查。
+源码注释与输出来源字段中的 `research/...` 路径以含数据冻结提交 checkout 为根，正本在
+该提交可查。
 
 #### 精确十进制渲染回归与局部测量
 

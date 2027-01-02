@@ -1081,6 +1081,40 @@ mod tests {
 
     const STEP: f64 = 1.0 / SCORE_BUCKETS_PER_UNIT;
 
+    /// 恢复搜索复用一次扫描求多种片数的切分参数，须与采样逐次重扫的结果逐位相同。
+    #[test]
+    fn reused_scan_matches_the_sampler_split_parameters_bit_for_bit() {
+        let bits = |params: Vec<f64>| params.into_iter().map(f64::to_bits).collect::<Vec<_>>();
+        for [a, c1, c2, b] in [
+            [[0.0; 3], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+            [
+                [7_300.0, 0.0, 0.0],
+                [7_300.2, 0.3, 0.0],
+                [7_301.0, 0.8, 0.0],
+                [7_301.1, 0.0, 0.0],
+            ],
+            // 两端控制点重合，端点处没有切向。
+            [[0.0; 3], [0.0; 3], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+        ] {
+            let span = BezierSpan {
+                a,
+                c1,
+                c2,
+                b,
+                dir_a: [1.0, 0.0, 0.0],
+                dir_b: [1.0, 0.0, 0.0],
+            };
+            let (table, _) = scan(&span);
+            for n in [2, 7, 32, 257, 2_048] {
+                assert_eq!(
+                    table.as_deref().map(|table| bits(split_params(table, n))),
+                    tangent_angle_split_params(&span, n).map(bits),
+                    "{n} pieces"
+                );
+            }
+        }
+    }
+
     #[test]
     fn ranked_slot_keeps_one_candidate_per_score_bucket() {
         let list = [0.25, 0.5, 0.75];

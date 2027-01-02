@@ -369,9 +369,61 @@ fn pinned_signal_components_recover_through_executable_emission() {
                     .any(|pair| pair == [a, b])
             })
             .unwrap();
-        let part = super::super::s1::clip_paths(&traffic, HashSet::from([path.id.as_str()]));
+        let part = clip_fixed_paths(&traffic, HashSet::from([path.id.as_str()]));
         assert!(run(&part).unwrap().geometry_recovery.is_empty());
     }
+}
+
+/// 从任一机动开始裁剪都带上同一停止线的全部出发机动，即使它的门不受信号控制；
+/// 只以该车道为终点的机动不会带入停止线。门缺失时停止线仍保留，由编译器拒绝缺失覆盖。
+#[test]
+fn a_stop_line_keeps_all_departures_but_not_arrivals() {
+    let mut traffic = successor_tests::small_observation().traffic.unwrap();
+    let [path, other] = [0, 1].map(|i| traffic.maneuver_paths[i].clone());
+    assert_eq!(path.entry_edge_id, other.entry_edge_id);
+    let gate = traffic
+        .signals
+        .maneuver_gates
+        .iter_mut()
+        .find(|gate| gate.maneuver_path_id == path.id)
+        .unwrap();
+    gate.signal_control = crate::output::model::SignalControl::None;
+    let mut arriving = path.clone();
+    arriving.id = "arriving".into();
+    arriving.entry_edge_id = path.exit_edge_id.clone();
+    arriving.internal_edge_ids.clear();
+    arriving.exit_edge_id = path.entry_edge_id.clone();
+    traffic.maneuver_paths.push(arriving.clone());
+
+    let clip = |traffic: &TrafficPackage, id: &str| {
+        let part = clip_fixed_paths(traffic, HashSet::from([id]));
+        let paths: BTreeSet<_> = part.maneuver_paths.into_iter().map(|p| p.id).collect();
+        let signals = part.signals;
+        (
+            paths,
+            [
+                signals.stop_lines.len(),
+                signals.maneuver_gates.len(),
+                signals.controllers.len(),
+            ],
+        )
+    };
+    let departures = BTreeSet::from([path.id.clone(), other.id.clone()]);
+    for seed in [&path, &other] {
+        assert_eq!(clip(&traffic, &seed.id), (departures.clone(), [1, 2, 1]));
+    }
+    assert_eq!(
+        clip(&traffic, &arriving.id),
+        (BTreeSet::from([arriving.id.clone()]), [0, 0, 0])
+    );
+
+    traffic
+        .signals
+        .maneuver_gates
+        .retain(|gate| gate.maneuver_path_id != path.id);
+    assert_eq!(clip(&traffic, &path.id), (departures.clone(), [1, 1, 1]));
+    traffic.signals.maneuver_gates.clear();
+    assert_eq!(clip(&traffic, &path.id).1[..2], [1, 0]);
 }
 
 #[test]

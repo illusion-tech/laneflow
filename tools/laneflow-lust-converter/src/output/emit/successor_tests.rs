@@ -1,7 +1,41 @@
 //! 直连声明与含内边路径共存时的生产发射回归。
 
+use serde_json::json;
+
 use super::*;
 use crate::output::model::{Centerline, SpatialEdge};
+
+/// T 形路口以默认选项转换一次，返回拓扑和每条车道的真实发射结果。
+pub(super) fn small_observation() -> observe::EmissionObservation {
+    use crate::convert::profiles::VehicleProfiles;
+    use crate::convert::topology::{
+        TopologyConvertOptions, convert_network_topology_with_tll_and_profiles,
+    };
+    use crate::sumo::{parse_sumo_network_xml, parse_tll_static_xml};
+    let network = parse_sumo_network_xml(include_str!(
+        "../../../tests/fixtures/minimal/t-junction.net.xml"
+    ))
+    .unwrap();
+    let signals = parse_tll_static_xml(include_str!(
+        "../../../tests/fixtures/minimal/t-junction.tll.xml"
+    ))
+    .unwrap();
+    let profiles = VehicleProfiles::explicit_xml(include_str!(
+        "../../../tests/fixtures/minimal/vtypes.add.xml"
+    ))
+    .unwrap();
+    let (result, observation) = observe::capture(|| {
+        convert_network_topology_with_tll_and_profiles(
+            &network,
+            &signals,
+            profiles.rows(),
+            &TopologyConvertOptions::default(),
+            geom::ReportSource::unverified_unknown(),
+        )
+    });
+    result.unwrap();
+    observation
+}
 
 fn mixed_paths(join_direct: bool) -> (TrafficPackage, SpatialPackage, HashSet<String>) {
     let observation = small_observation();
@@ -31,7 +65,7 @@ fn mixed_paths(join_direct: bool) -> (TrafficPackage, SpatialPackage, HashSet<St
                         .iter()
                         .map(|p| {
                             if join_direct && id == "sumo:east_0" {
-                                fixture_translate(*p, [-10.0, 0.0, 0.0])
+                                [p[0] - 10.0, p[1], p[2]]
                             } else {
                                 *p
                             }
