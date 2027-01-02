@@ -144,11 +144,14 @@ export class Glass {
     return row !== undefined && this.#shown.includes(row);
   }
 
-  /** 背后的画面由脚本推动，或者有过渡。 */
+  /** 背后的画面由脚本推动，或者有过渡。一直循环的动画只是提示，磨砂之后看不出来，不为它重画。 */
   get #isShifting(): boolean {
     const { backdrop } = this.#options;
     if (!backdrop) return false;
-    return backdrop.hasAttribute('data-moving') || backdrop.getAnimations({ subtree: true }).some(({ playState }) => playState === 'running');
+    if (backdrop.hasAttribute('data-moving')) return true;
+    return backdrop
+      .getAnimations({ subtree: true })
+      .some(({ playState, effect }) => playState === 'running' && effect?.getTiming().iterations !== Infinity);
   }
 
   /** 背后有正在播放的录屏。 */

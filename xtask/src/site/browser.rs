@@ -155,9 +155,8 @@ const THROWN: &str = "data-thrown";
 const WIDE_ONLY: &str = ".side .repository";
 const WIDE_ONLY_WINDOW: (u32, u32) = (1060, 610);
 const NARROW_WINDOW: (u32, u32) = (740, 520);
-/// 玻璃停下所需的时间，与静止的页面在一秒里运行脚本的时间上限，单位为秒。
+/// 玻璃停下所需的时间。
 const GLASS_RESTS: Duration = Duration::from_millis(1_500);
-const IDLE_SCRIPT: f64 = 0.02;
 /// 换外观之前，等图片的时间不超过这么久（site/src/optics/wave.ts）。
 const IMAGE_WAIT: Duration = Duration::from_millis(1_500);
 /// 很矮的手机横放，菜单放不下全部链接；以及同一台平板竖放与横放，横放时导航回到页首。
@@ -240,11 +239,12 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             }
             check_theme(&browser, port)?;
             let home = fs::read_to_string(dist.join("index.html")).unwrap_or_default();
+            let has_glass = has_script(dist, GLASS_SCRIPT)?;
             if home.contains(PROGRESS_MARK) {
                 check_loading(&browser, &shared, port)?;
             }
             if home.contains(AGAIN_MARK) {
-                check_operations(&browser, port)?;
+                check_operations(&browser, port, has_glass)?;
             }
             check_live_language(&browser, gate, port)?;
             check_missing_scripts(&browser, &shared.missing, port)?;
@@ -254,7 +254,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             if home.contains(MENU_MARK) {
                 check_menu(&browser, port)?;
             }
-            if has_script(dist, GLASS_SCRIPT)? {
+            if has_glass {
                 check_glass(&browser, port)?;
                 check_menu_glass(&browser, port)?;
                 check_idle_glass(&browser, port)?;
@@ -604,8 +604,8 @@ fn check_loading(browser: &Browser<'_>, shared: &Shared, port: u16) -> Result<()
 }
 
 /// 重放演示中的操作：画面回到起点之后才能移走车辆；停在过去时，点按已经移走的车不影响后来的操作，移走其他
-/// 车辆则从那一刻重新推进。
-fn check_operations(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+/// 车辆则从那一刻重新推进。结果栏的玻璃只在播放时重画，暂停之后，不论提示显示还是隐去都应停下。
+fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result<(), String> {
     browser.resize(WINDOW)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", PAGES[1]))?;
     let find = |part: &str| browser.find(&format!("{DIGEST_CHECK} {part}"));
@@ -654,7 +654,13 @@ fn check_operations(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     if !wait_until(|| Ok(browser.attribute(&tip, "data-shown")?.is_some()))? {
         return Err("重放演示没有标出建议移走的车".to_owned());
     }
+    if has_glass {
+        confirm_idle_glass(browser, "重放演示暂停、提示显示时")?;
+    }
     take()?;
+    if has_glass {
+        confirm_idle_glass(browser, "重放演示移车后暂停、提示隐去后")?;
+    }
     seek(MIDWAY, 0.0)?;
     take()?;
     let end = seek(LATE, 0.0)?;
@@ -669,6 +675,9 @@ fn check_operations(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             "移走两辆车后应有车辆偏离，结论为 {removed}；重放时画面回到起点之后才能再移走车辆，\
              可以移走为 {is_ready}，结论为 {shown}"
         ));
+    }
+    if has_glass && browser.glass_calls()? == 0 {
+        return Err("重放演示恢复播放后，结果栏的玻璃没有随画面重画".to_owned());
     }
 
     tap(&play, 0.0)?;
@@ -855,11 +864,10 @@ fn check_menu(browser: &Browser<'_>, port: u16) -> Result<(), String> {
 /// 绘制的玻璃，仍可使用，因此要单独核对。
 fn check_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     let page = format!("http://127.0.0.1:{port}{}", GUIDES[0]);
-    let has = |element: &str, name: &str| Ok(browser.attribute(element, name)?.is_some());
     browser.show_in(WINDOW)?;
     browser.open(&page)?;
     let (root, list) = (browser.find("html")?, browser.find(MENU_LIST)?);
-    let is_drawn = wait_until(|| has(&list, DRAWN))?;
+    let is_drawn = wait_until(|| browser.has(&list, DRAWN))?;
     let button = browser.find(THEME)?;
     // 引力波的脚本另外下载，下载完之前直接换主题，因此隔一段时间再按一次。
     let mut pressed = None::<Instant>;
@@ -868,14 +876,14 @@ fn check_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             browser.press(&button)?;
             pressed = Some(Instant::now());
         }
-        has(&root, WAVING)
+        browser.has(&root, WAVING)
     })?;
-    let has_ended = wait_until(|| has(&root, WAVING).map(|is_waving| !is_waving))?;
+    let has_ended = wait_until(|| browser.has(&root, WAVING).map(|is_waving| !is_waving))?;
 
     browser.show_in(PHONE)?;
     browser.open(&page)?;
     let (menu, list) = (browser.find(MENU)?, browser.find(MENU_LIST)?);
-    let is_ready = wait_until(|| has(&list, MENU_GLASS))?;
+    let is_ready = wait_until(|| browser.has(&list, MENU_GLASS))?;
     browser.click(&menu)?;
     let is_open =
         wait_until(|| Ok(browser.attribute(&list, MENU_GLASS)?.as_deref() == Some("open")))?;
@@ -893,11 +901,10 @@ fn check_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
 /// 菜单打开期间系统换了明暗，或开启了高对比度，画好的背景不再有效：菜单保持打开，改由样式绘制，收起后按钮
 /// 复原。关闭高对比度后，玻璃重新由着色器绘制。
 fn check_menu_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
-    let has = |element: &str, name: &str| Ok(browser.attribute(element, name)?.is_some());
     browser.show_in(PHONE)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
     let (menu, list) = (browser.find(MENU)?, browser.find(MENU_LIST)?);
-    let mut steps = vec![wait_until(|| has(&list, MENU_GLASS))?];
+    let mut steps = vec![wait_until(|| browser.has(&list, MENU_GLASS))?];
     for setting in [
         ("prefers-color-scheme", "dark"),
         ("forced-colors", "active"),
@@ -908,14 +915,17 @@ fn check_menu_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
             Ok(browser.attribute(&list, MENU_GLASS)?.as_deref() == Some("open"))
         })?);
         browser.emulate(Some(setting))?;
-        let is_plain = wait_until(|| Ok(!has(&list, MENU_GLASS)? && !has(&menu, THROWN)?))?;
+        let is_plain =
+            wait_until(|| Ok(!browser.has(&list, MENU_GLASS)? && !browser.has(&menu, THROWN)?))?;
         steps.push(is_plain && browser.is_displayed(&list)?);
         browser.key(ESCAPE)?;
-        steps.push(wait_until(|| Ok(!browser.is_displayed(&list)?))? && !has(&menu, THROWN)?);
+        steps.push(
+            wait_until(|| Ok(!browser.is_displayed(&list)?))? && !browser.has(&menu, THROWN)?,
+        );
     }
-    steps.push(wait_until(|| Ok(!has(&menu, DRAWN)?))?);
+    steps.push(wait_until(|| Ok(!browser.has(&menu, DRAWN)?))?);
     browser.emulate(None)?;
-    steps.push(wait_until(|| has(&menu, DRAWN))?);
+    steps.push(wait_until(|| browser.has(&menu, DRAWN))?);
     let errors = browser.errors()?;
     if steps.contains(&false) || !errors.is_empty() {
         return Err(format!(
@@ -932,25 +942,30 @@ fn check_idle_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     browser.show_in(WIDE_ONLY_WINDOW)?;
     browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
     let button = browser.find(WIDE_ONLY)?;
-    let is_drawn = wait_until(|| Ok(browser.attribute(&button, DRAWN)?.is_some()))?;
+    let is_drawn = wait_until(|| browser.has(&button, DRAWN))?;
     // 只移动鼠标，不按下。
     browser.tap(&button, 0.0, 0)?;
     thread::sleep(GLASS_RESTS);
     browser.show_in(NARROW_WINDOW)?;
     browser.tap(&browser.find("h1")?, 0.0, 0)?;
-    thread::sleep(GLASS_RESTS);
-    let before = browser.script_time()?;
-    thread::sleep(Duration::from_secs(1));
-    let spent = browser.script_time()? - before;
-    // 读不到数值时也算没有通过。
-    let is_idle = spent < IDLE_SCRIPT;
-    if !is_drawn || browser.is_displayed(&button)? || !is_idle {
-        return Err(format!(
-            "悬停着的按钮隐去后，静止的页面不应再重画玻璃：一秒里运行脚本 {spent:.3} 秒"
-        ));
+    if !is_drawn || browser.is_displayed(&button)? {
+        return Err("窗口缩窄后，悬停着的按钮没有隐去".to_owned());
     }
+    confirm_idle_glass(browser, "悬停着的按钮隐去后")?;
     println!("悬停着的按钮随窗口缩窄而隐去后，页首的玻璃不再重画");
     Ok(())
+}
+
+/// 等玻璃停下，再确认它不会重画。
+fn confirm_idle_glass(browser: &Browser<'_>, moment: &str) -> Result<(), String> {
+    thread::sleep(GLASS_RESTS);
+    let calls = browser.glass_calls()?;
+    if calls == 0 {
+        return Ok(());
+    }
+    Err(format!(
+        "{moment}，静止的页面不应再重画玻璃，一秒里却调用了 {calls} 次它的函数"
+    ))
 }
 
 /// 网站的脚本中有没有名称以 `name` 开头的。
@@ -1294,6 +1309,10 @@ impl Browser<'_> {
         Ok(value.as_str().map(str::to_owned))
     }
 
+    fn has(&self, element: &str, name: &str) -> Result<bool, String> {
+        Ok(self.attribute(element, name)?.is_some())
+    }
+
     /// 元素显示出来的文字。
     fn text(&self, element: &str) -> Result<String, String> {
         let text = self.command("GET", &format!("{element}/text"), &json!({}))?;
@@ -1383,22 +1402,31 @@ impl Browser<'_> {
         .map(|_| ())
     }
 
-    /// 页面至今运行脚本的时间，单位为秒。
-    fn script_time(&self) -> Result<f64, String> {
-        let run = |name| {
-            let call = json!({ "cmd": format!("Performance.{name}"), "params": {} });
-            self.command("POST", "/goog/cdp/execute", &call)
-        };
-        run("enable")?;
-        let metrics = run("getMetrics")?;
-        let found = metrics["metrics"]
-            .as_array()
-            .into_iter()
+    /// 一秒里调用绘制玻璃的函数多少次。
+    fn glass_calls(&self) -> Result<u64, String> {
+        self.profile("enable", &json!({}))?;
+        self.profile("startPreciseCoverage", &json!({ "callCount": true }))?;
+        thread::sleep(Duration::from_secs(1));
+        let coverage = self.profile("takePreciseCoverage", &json!({}))?;
+        self.profile("stopPreciseCoverage", &json!({}))?;
+        self.profile("disable", &json!({}))?;
+        let scripts = coverage["result"].as_array().ok_or("没有读到调用次数")?;
+        let functions = scripts.iter().filter(|script| {
+            let url = script["url"].as_str().unwrap_or_default();
+            url.rsplit('/')
+                .next()
+                .is_some_and(|name| name.starts_with(GLASS_SCRIPT))
+        });
+        Ok(functions
+            .filter_map(|script| script["functions"].as_array())
             .flatten()
-            .find(|metric| metric["name"] == "ScriptDuration");
-        Ok(found.map_or(f64::NAN, |metric| {
-            metric["value"].as_f64().unwrap_or(f64::NAN)
-        }))
+            .filter_map(|function| function["ranges"][0]["count"].as_u64())
+            .sum())
+    }
+
+    fn profile(&self, name: &str, params: &Value) -> Result<Value, String> {
+        let call = json!({ "cmd": format!("Profiler.{name}"), "params": params });
+        self.command("POST", "/goog/cdp/execute", &call)
     }
 
     /// 用鼠标在元素中心右侧 `right` 处接连点按 `times` 次。元素须已经在窗口中。
