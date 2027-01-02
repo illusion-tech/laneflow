@@ -151,6 +151,13 @@ const WAVING: &str = "data-waving";
 const MENU_GLASS: &str = "data-live";
 /// 菜单打开期间，按钮的玻璃抛了出去，按钮本身隐去。
 const THROWN: &str = "data-thrown";
+/// 窄屏上不显示的按钮，它所在的窗口，以及它隐去后的窗口。
+const WIDE_ONLY: &str = ".side .repository";
+const WIDE_ONLY_WINDOW: (u32, u32) = (1060, 610);
+const NARROW_WINDOW: (u32, u32) = (740, 520);
+/// 玻璃停下所需的时间，与静止的页面在一秒里运行脚本的时间上限，单位为秒。
+const GLASS_RESTS: Duration = Duration::from_millis(1_500);
+const IDLE_SCRIPT: f64 = 0.02;
 /// 换外观之前，等图片的时间不超过这么久（site/src/optics/wave.ts）。
 const IMAGE_WAIT: Duration = Duration::from_millis(1_500);
 /// 很矮的手机横放，菜单放不下全部链接；以及同一台平板竖放与横放，横放时导航回到页首。
@@ -250,6 +257,7 @@ pub(super) fn check(dist: &Path, commit: &str) -> Result<(), String> {
             if has_script(dist, GLASS_SCRIPT)? {
                 check_glass(&browser, port)?;
                 check_menu_glass(&browser, port)?;
+                check_idle_glass(&browser, port)?;
                 check_player_language(&browser, port)?;
             }
             check_controls(&browser, port)?;
@@ -919,6 +927,32 @@ fn check_menu_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
     Ok(())
 }
 
+/// 悬停着的按钮随窗口缩窄而隐去后，静止的页面不再重画玻璃。
+fn check_idle_glass(browser: &Browser<'_>, port: u16) -> Result<(), String> {
+    browser.show_in(WIDE_ONLY_WINDOW)?;
+    browser.open(&format!("http://127.0.0.1:{port}{}", GUIDES[0]))?;
+    let button = browser.find(WIDE_ONLY)?;
+    let is_drawn = wait_until(|| Ok(browser.attribute(&button, DRAWN)?.is_some()))?;
+    // 只移动鼠标，不按下。
+    browser.tap(&button, 0.0, 0)?;
+    thread::sleep(GLASS_RESTS);
+    browser.show_in(NARROW_WINDOW)?;
+    browser.tap(&browser.find("h1")?, 0.0, 0)?;
+    thread::sleep(GLASS_RESTS);
+    let before = browser.script_time()?;
+    thread::sleep(Duration::from_secs(1));
+    let spent = browser.script_time()? - before;
+    // 读不到数值时也算没有通过。
+    let is_idle = spent < IDLE_SCRIPT;
+    if !is_drawn || browser.is_displayed(&button)? || !is_idle {
+        return Err(format!(
+            "悬停着的按钮隐去后，静止的页面不应再重画玻璃：一秒里运行脚本 {spent:.3} 秒"
+        ));
+    }
+    println!("悬停着的按钮随窗口缩窄而隐去后，页首的玻璃不再重画");
+    Ok(())
+}
+
 /// 网站的脚本中有没有名称以 `name` 开头的。
 fn has_script(dist: &Path, name: &str) -> Result<bool, String> {
     let scripts = fs::read_dir(dist.join("_astro")).map_err(|error| error.to_string())?;
@@ -1347,6 +1381,24 @@ impl Browser<'_> {
             &json!({ "text": ENTER }),
         )
         .map(|_| ())
+    }
+
+    /// 页面至今运行脚本的时间，单位为秒。
+    fn script_time(&self) -> Result<f64, String> {
+        let run = |name| {
+            let call = json!({ "cmd": format!("Performance.{name}"), "params": {} });
+            self.command("POST", "/goog/cdp/execute", &call)
+        };
+        run("enable")?;
+        let metrics = run("getMetrics")?;
+        let found = metrics["metrics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|metric| metric["name"] == "ScriptDuration");
+        Ok(found.map_or(f64::NAN, |metric| {
+            metric["value"].as_f64().unwrap_or(f64::NAN)
+        }))
     }
 
     /// 用鼠标在元素中心右侧 `right` 处接连点按 `times` 次。元素须已经在窗口中。
