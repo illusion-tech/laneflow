@@ -1,5 +1,5 @@
 /** 让标有 `data-glass` 的元素折射背后的页面。没有下载到，或浏览器不支持时，它们仍是样式绘制的磨砂玻璃。 */
-import { isPopoverOpen, onVisibility, prefersStill } from '../demo/page';
+import { hasSystemColors, isPopoverOpen, onSystemColors, onVisibility, prefersStill } from '../demo/page';
 import { onThemeChange } from '../scripts/theme';
 import { Spring } from '../street/spring';
 import { Marker } from './marker';
@@ -51,6 +51,8 @@ export class Glass {
   #isVisible = false;
   /** 背后的页面已经改变，要重画。 */
   #isStale = true;
+  /** 这一排由这里绘制时才有透镜。窄屏上打开的菜单不是，它的文字仍由浏览器显示。 */
+  #hasLens = false;
   #isLifted = false;
   #hasFailed = false;
   #scrolled = scrollY;
@@ -94,6 +96,7 @@ export class Glass {
     });
     for (const element of [host, ...elements, ...(reach ? [document.body] : [])]) sizes.observe(element);
     onThemeChange(() => this.refresh());
+    onSystemColors(() => this.refresh());
     onPaintGlass((hasChanged) => {
       if (!this.#isVisible || this.#hasFailed || (!hasChanged && !this.#isStale)) return;
       this.#isStale = true;
@@ -159,7 +162,7 @@ export class Glass {
     this.#draw(seconds);
     if (this.#hasFailed) return;
     const isMoving =
-      this.#marker?.isMoving ||
+      (this.#hasLens && this.#marker?.isMoving) ||
       [...this.#press.values()].some(({ value, target, velocity }) => Math.abs(target - value) > 1e-3 || Math.abs(velocity) > 1e-2);
     if (this.#isVisible && (isMoving || isLive)) this.#frame = requestAnimationFrame(this.#step);
   };
@@ -184,7 +187,8 @@ export class Glass {
 
   #render(seconds: number): void {
     const { host, elements, isShown, handle, marker } = this.#options;
-    const shown = (isShown?.() ?? true) ? elements.filter(isDrawn) : [];
+    const isOwn = !hasSystemColors() && (isShown?.() ?? true);
+    const shown = isOwn ? elements.filter(isDrawn) : [];
     this.#surface.canvas.hidden = !shown.length;
     for (const element of elements) element.toggleAttribute('data-drawn', shown.includes(element));
     if (!shown.length) {
@@ -217,7 +221,8 @@ export class Glass {
     this.#place(around(panes), origin);
     if (this.#isStale || this.#surface.isBlank) this.#look(origin);
     if (prefersStill.matches) this.#marker?.settle();
-    const lens = this.#marker?.step(seconds);
+    this.#hasLens = Boolean(marker && shown.includes(marker.row));
+    const lens = this.#hasLens ? this.#marker?.step(seconds) : undefined;
     const isLifted = Boolean(lens && lens.lift > 0.004);
     if (isLifted !== this.#isLifted) marker?.row.toggleAttribute('data-lifted', isLifted);
     this.#isLifted = isLifted;
