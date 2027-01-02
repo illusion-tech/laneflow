@@ -105,6 +105,7 @@ impl<'a> ActiveApproach<'a> {
         let remaining_sweep = selected_path
             .sweep
             .remaining(path.revision, current.rear, limits.sweep)
+            .protection
             .sides
             .map_err(|_| work.invariant())?;
         let remaining_mm = selected_path.remaining_mm;

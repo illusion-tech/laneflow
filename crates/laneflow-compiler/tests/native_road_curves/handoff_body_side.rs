@@ -627,12 +627,16 @@ fn check_reserved_source(n: &SharedNetworkRevision, q: &HandoffQuery, w: Handoff
         let b = at((step as u64 * 250 + 1).min(30 * M));
         let rear = rear_range([a.min(b), a.max(b)]);
         let remaining = plan.remaining(n, rear, SWEEP_WORK_LIMIT);
-        assert_eq!(plan.remaining(n, rear, remaining.work), remaining);
+        let work = remaining.protection.work;
+        assert_eq!(plan.remaining(n, rear, work), remaining);
+        let end_rear = rear_range([end, end]);
+        let actual = n.handoff_swept_occupancy(q, w, BODY, rear.hull(end_rear), SWEEP_WORK_LIMIT);
+        assert_eq!(remaining.source_sweep, actual.sides.unwrap()[0]);
         assert_eq!(
-            plan.remaining(n, rear, remaining.work - 1).sides,
+            plan.remaining(n, rear, work - 1).protection.sides,
             Err(Failure::WorkLimit)
         );
-        let [source, _] = remaining.sides.unwrap();
+        let [source, _] = remaining.protection.sides.unwrap();
         if let Some(current) = &source {
             let prior = previous.as_ref().unwrap();
             for address in current.addresses() {
