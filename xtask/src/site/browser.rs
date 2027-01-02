@@ -80,7 +80,7 @@ const SCRUB: &str = "[data-part=\"scrub\"]";
 const COUNT: &str = "[data-part=\"count\"]";
 const TIP: &str = "[data-part=\"tip\"]";
 const TRACK: &str = "[data-part=\"track\"]";
-/// 画面正在改变时带有的属性。
+/// 画面正在改变时带有的属性，与页面的玻璃同时加入。
 const MOVING: &str = "data-moving";
 /// 重放演示的画面，以及画面滚出去之后下方的控件仍然可见的矮窗口。
 const BOARD: &str = ".board";
@@ -91,6 +91,8 @@ const MIDWAY: f64 = -0.16;
 const LATE: f64 = -0.08;
 /// 在时间轴上逐个像素向右寻找车辆消失之后的位置，最多试这么多次。
 const TRIES: i32 = 12;
+/// 重放演示每隔这么多步保存一次。
+const STEPS_PER_SAVE: f64 = 4.0;
 /// 两次读取步数的间隔，由此判断演示是否在推进。
 const BETWEEN_READS: Duration = Duration::from_millis(400);
 const PLAY: &str = "[data-part=\"play\"]";
@@ -655,14 +657,23 @@ fn check_operations(browser: &Browser<'_>, port: u16, has_glass: bool) -> Result
         }
         browser.tap(element, right, 1)
     };
+    // 滑块立即到位，画面随后才追上。绘制停顿时步数也会暂时不变，不能由此认为画面已经停稳。
+    let has_arrived = || {
+        if has_glass {
+            return Ok(!browser.has(&track, MOVING)?);
+        }
+        // 更早的页面没有这一标记，比较显示的步数与滑块指向的一步。
+        let shown = browser.text(&count)?;
+        let shown: String = shown.chars().filter(char::is_ascii_digit).collect();
+        let wanted = (browser.value(&scrub)? * STEPS_PER_SAVE).round();
+        Ok::<_, String>(shown == wanted.to_string())
+    };
     // 每次点按时间轴上相同的位置，停在相同的一步。返回显示的步数。
     let seek = |share: f64, right: f64| -> Result<String, String> {
         tap(&scrub, width * share + right)?;
-        // 滑块立即到位，画面随后才追上，追上之前时间轴带有 `data-moving`。绘制停顿时步数也会暂时不变，不能
-        // 由它判断。
         let is_settled = wait_until(|| {
             let is_paused = browser.attribute(&play, "aria-pressed")?.as_deref() == Some("false");
-            Ok(is_paused && !browser.has(&track, MOVING)?)
+            Ok(is_paused && has_arrived()?)
         })?;
         if !is_settled {
             return Err("重放演示暂停后，画面没有停在时间轴上点按的时刻".to_owned());
